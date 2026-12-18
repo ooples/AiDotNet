@@ -188,6 +188,10 @@ public class OfflineLicenseHardeningTests
             var request = Assert.Single(handler.Requests);
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.EndsWith("/get-revocations", request.Url);
+            Assert.Equal(string.Empty, request.Body);
+
+            // Let the background install and cache write finish before the cache directory is removed.
+            await Task.Delay(500);
         }
         finally
         {
@@ -216,6 +220,29 @@ public class OfflineLicenseHardeningTests
         finally
         {
             OnlineLicenseServices.ResetRevocationListThrottleForTesting();
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task RevocationList_WrittenByAnotherProcess_IsPickedUp()
+    {
+        // Another process refreshed the cached list on disk; this process must not keep using what it
+        // loaded at startup until its own next refresh.
+        await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
+        string token = Token(jti: "hardening-other-process");
+        try
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
+            Assert.Equal(LicenseKeyStatus.Active, ValidateOffline(token).Status);
+
+            OnlineLicenseServices.CacheCrlForTesting(
+                LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "hardening-other-process" }));
+            Assert.Equal(LicenseKeyStatus.Revoked, ValidateOffline(token).Status);
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
         }
     }
 

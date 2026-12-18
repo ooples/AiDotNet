@@ -26,8 +26,9 @@ public class AiModelBuilderModelMetadataTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
-    public void SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
+    public async System.Threading.Tasks.Task SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
     {
+        await System.Threading.Tasks.Task.Yield();
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("metadata425"));
         var (x, y) = CreateLinearDataset(samples: 40, features: 3, seed: 42);
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
@@ -78,8 +79,9 @@ public class AiModelBuilderModelMetadataTests : IDisposable
     }
 
     [Fact(Timeout = 30000)]
-    public void ConfigureExport_RejectsAnInvalidSpdxLicense()
+    public async System.Threading.Tasks.Task ConfigureExport_RejectsAnInvalidSpdxLicense()
     {
+        await System.Threading.Tasks.Task.Yield();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
 
         Assert.Throws<ArgumentException>(() => builder.ConfigureExport(new ExportConfig { License = "Apache 2.0" }));

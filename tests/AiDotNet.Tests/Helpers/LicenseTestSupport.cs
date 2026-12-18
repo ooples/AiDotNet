@@ -203,7 +203,18 @@ internal static class LicenseTestSupport
         public void Dispose()
         {
             _scope.Dispose();
-            if (System.IO.Directory.Exists(_dir)) System.IO.Directory.Delete(_dir, recursive: true);
+            // A background revocation-list write may still be finishing; retry briefly before giving up.
+            for (int attempt = 0; attempt < 20 && System.IO.Directory.Exists(_dir); attempt++)
+            {
+                try
+                {
+                    System.IO.Directory.Delete(_dir, recursive: true);
+                }
+                catch (System.IO.IOException) when (attempt < 19)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
         }
     }
 

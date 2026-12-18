@@ -26,10 +26,20 @@ public class OnlineLicenseServicesTests
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
-        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKeyV2()) { ServerUrl = string.Empty };
+        // A server-validated key: an aidn2 token is verified locally whatever the endpoint (Codex N3), so only
+        // a server key's result can depend on the endpoint. The new endpoint revokes the key.
+        var key = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://first.invalid/check" };
+        using var provider = new SimulatedProvider
+        {
+            ResponseFor = url => url.StartsWith("https://first.invalid", StringComparison.Ordinal)
+                ? """{"valid":true,"capabilities":["model:load"]}"""
+                : """{"valid":false,"error":"license_revoked"}"""
+        };
+        using var http = new System.Net.Http.HttpClient(provider);
+        using var client = LicensingHttp.OverrideClientForTesting(http);
         using var scope = ModelPersistenceGuard.SetActiveLicenseKey(key);
         ModelPersistenceGuard.EnforceBeforeLoad();
-        key.ServerUrl = "http://127.0.0.1:1/check";
+        key.ServerUrl = "https://second.invalid/check";
         Assert.Throws<AiDotNet.Exceptions.LicenseRequiredException>(ModelPersistenceGuard.EnforceBeforeLoad);
     }
 
@@ -96,6 +106,7 @@ public class OnlineLicenseServicesTests
     private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
     {
         internal string? Response { get; set; } = """{"valid":true}""";
+        internal Func<string, string?>? ResponseFor { get; set; }
         internal int Calls { get; private set; }
         internal Task? HoldResponse { get; set; }
 
@@ -104,10 +115,11 @@ public class OnlineLicenseServicesTests
         {
             Calls++;
             if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
-            if (Response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
+            string? response = ResponseFor is null ? Response : ResponseFor(request.RequestUri?.ToString() ?? string.Empty);
+            if (response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new System.Net.Http.StringContent(Response)
+                Content = new System.Net.Http.StringContent(response)
             };
         }
     }
@@ -121,15 +133,19 @@ public class OnlineLicenseServicesTests
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
-        var signed = LicenseTestSupport.SignedKeyV2();
-        var online = new AiDotNetLicenseKey(signed) { ServerUrl = "https://provider.invalid/check" };
-        var offline = new LicenseValidator(new AiDotNetLicenseKey(signed) { ServerUrl = string.Empty });
+        // The server is authoritative for a server-validated key; an aidn2 token is never sent to it (Codex
+        // N3). The "cached offline" grant is the signed token cached for that server key, which a server
+        // revocation must refuse too.
+        var online = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://provider.invalid/check" };
+        OnlineLicenseServices.CacheOfflineTokenForTesting(ServerKey,
+            LicenseTestSupport.SignedKeyV2(mach: LicenseValidator.GetMachineIdHash()));
+        Func<LicenseKeyStatus?> cachedOffline = () => OnlineLicenseServices.TryValidateCachedOfflineToken(ServerKey)?.Status;
         using var fast = new SimulatedProvider();
         using var http = new System.Net.Http.HttpClient(fast);
         var active = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
         var other = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
         Assert.Equal(LicenseKeyStatus.Active, active.Validate().Status);
-        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Active, cachedOffline());
 
         fast.Response = """{"valid":false,"error":"license_revoked"}""";
         if (alreadyRevoked) Assert.Equal(LicenseKeyStatus.Revoked, other.Validate().Status);
@@ -141,16 +157,16 @@ public class OnlineLicenseServicesTests
         {
             Assert.Equal(1, delayed.Calls);
             Assert.Equal(LicenseKeyStatus.Revoked, (await other.ValidateAsync()).Status);
-            Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+            Assert.Equal(LicenseKeyStatus.Revoked, cachedOffline());
             Assert.Equal(LicenseKeyStatus.Revoked, (await active.ValidateAsync()).Status);
         }
         finally { release.SetResult(true); }
         Assert.Equal(LicenseKeyStatus.Revoked, (await outstanding).Status);
-        Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Revoked, cachedOffline());
 
         fast.Response = """{"valid":true}""";
         Assert.Equal(LicenseKeyStatus.Active, (await other.ValidateAsync()).Status);
-        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Active, cachedOffline());
     }
 
     [Theory(Timeout = 60000)]
@@ -202,7 +218,10 @@ public class OnlineLicenseServicesTests
         try
         {
             Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key, () => now, http).Validate().Status);
-            Assert.True(OnlineValidationAttestation.HasValidWithin(key.Key, TimeSpan.FromDays(30)));
+            // Codex N3: the token is verified locally; the server is never consulted, so it never records an
+            // online success that could outrank the signed denial below.
+            Assert.Equal(0, provider.Calls);
+            Assert.False(OnlineValidationAttestation.HasValidWithin(key.Key, TimeSpan.FromDays(30)));
             if (revoke)
                 Assert.True(LicenseRevocationProvider.TryInstallFetched(LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "restart" }), now));
             else
