@@ -1,4 +1,3 @@
-using System.Buffers;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Tensors.Engines;
@@ -74,9 +73,13 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     /// <inheritdoc />
     public virtual Matrix<T> ComputePairwise(Matrix<T> data)
     {
-        // Distances above the diagonal mirrored below it, with a zero diagonal.
+        // Distances above the diagonal mirrored below it, with a zero diagonal. The matrix is symmetrized in
+        // place only when it comes from the base two-matrix overload, which always returns a new matrix; an
+        // override may return a matrix it keeps (a cache, say), so its result is copied before writing.
         int n = data.Rows;
-        var full = ComputePairwise(data, data);
+        var full = OverridesTwoMatrixPairwise()
+            ? ComputePairwise(data, data).Clone()
+            : ComputePairwiseCore(data, data);
         if (n == 0)
         {
             return full;
@@ -98,7 +101,10 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     }
 
     /// <inheritdoc />
-    public virtual Matrix<T> ComputePairwise(Matrix<T> x, Matrix<T> y)
+    public virtual Matrix<T> ComputePairwise(Matrix<T> x, Matrix<T> y) => ComputePairwiseCore(x, y);
+
+    /// <summary>The base two-matrix computation; always returns a newly allocated matrix.</summary>
+    private Matrix<T> ComputePairwiseCore(Matrix<T> x, Matrix<T> y)
     {
         if (x.Columns != y.Columns)
         {
@@ -107,6 +113,22 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
         }
 
         return ClusteringTensorOps.PairwiseRowReduce(x, y, ComputeRowPairs);
+    }
+
+    private bool? _overridesTwoMatrixPairwise;
+
+    /// <summary>True when this metric's type overrides <see cref="ComputePairwise(Matrix{T}, Matrix{T})"/>.</summary>
+    private bool OverridesTwoMatrixPairwise()
+    {
+        if (_overridesTwoMatrixPairwise is bool known)
+        {
+            return known;
+        }
+
+        var method = GetType().GetMethod(nameof(ComputePairwise), new[] { typeof(Matrix<T>), typeof(Matrix<T>) });
+        bool overrides = method is not null && method.DeclaringType != typeof(DistanceMetricBase<T>);
+        _overridesTwoMatrixPairwise = overrides;
+        return overrides;
     }
 
     /// <summary>
@@ -136,24 +158,14 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
         var result = new Tensor<T>(new[] { rows });
         var rSpan = result.AsWritableSpan();
 
-        T[] leftBuf = ArrayPool<T>.Shared.Rent(cols);
-        T[] rightBuf = ArrayPool<T>.Shared.Rent(cols);
-        try
+        // Every Compute call gets its own row vectors: a custom metric may keep a vector it was given, so
+        // the rows are never shared scratch that a later row (or the array pool) would overwrite.
+        for (int r = 0; r < rows; r++)
         {
-            var leftVec = Vector<T>.Wrap(leftBuf, 0, cols);
-            var rightVec = Vector<T>.Wrap(rightBuf, 0, cols);
-            for (int r = 0; r < rows; r++)
-            {
-                int offset = r * cols;
-                aSpan.Slice(offset, cols).CopyTo(leftBuf.AsSpan(0, cols));
-                bSpan.Slice(offset, cols).CopyTo(rightBuf.AsSpan(0, cols));
-                rSpan[r] = Compute(leftVec, rightVec);
-            }
-        }
-        finally
-        {
-            ArrayPool<T>.Shared.Return(leftBuf);
-            ArrayPool<T>.Shared.Return(rightBuf);
+            int offset = r * cols;
+            var left = aSpan.Slice(offset, cols).ToArray();
+            var right = bSpan.Slice(offset, cols).ToArray();
+            rSpan[r] = Compute(Vector<T>.Wrap(left, 0, cols), Vector<T>.Wrap(right, 0, cols));
         }
 
         return result;
