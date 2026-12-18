@@ -531,6 +531,65 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         => Engine.SigmoidInPlace(tensor);
 
     /// <summary>
+    /// Matrix NMS (Wang et al. 2020, SOLOv2 Sec. 4; the official SOLO <c>matrix_nms</c>): every candidate keeps its
+    /// place and its score is multiplied by a decay computed from its IoU with higher-scored masks of the same class,
+    /// <c>min_i exp(-sigma IoU(i,j)^2) / exp(-sigma max_k IoU(k,i)^2)</c> over higher-scored i (gaussian kernel). Scores
+    /// below <paramref name="updateThreshold"/> are then dropped and the rest are sorted and cut to
+    /// <paramref name="maxPerImage"/>.
+    /// </summary>
+    /// <remarks>
+    /// The pairwise intersections are one matrix product of the flattened binary masks; the n x n decay is computed on
+    /// those plain values. Before the decay the candidates are sorted by score and cut to <paramref name="maxBeforeNms"/>
+    /// (SOLO's <c>nms_pre</c>).
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Reads and writes one scalar confidence per instance object; the mask work is one engine matrix product.")]
+    private protected List<InstanceMask<T>> ApplyMatrixNMS(List<InstanceMask<T>> instances, double sigma = 2.0,
+        double updateThreshold = 0.05, int maxPerImage = 100, int maxBeforeNms = 500)
+    {
+        var sorted = instances.OrderByDescending(i => NumOps.ToDouble(i.Confidence)).Take(maxBeforeNms).ToList();
+        int n = sorted.Count;
+        if (n == 0) return sorted;
+
+        var rows = new Tensor<T>[n];
+        for (int i = 0; i < n; i++) rows[i] = Engine.Reshape(sorted[i].Mask, new[] { 1, sorted[i].Mask.Length });
+        var masks = Engine.TensorConcatenate(rows, axis: 0);
+        var inter = Engine.TensorMatMul(masks, Engine.TensorTranspose(masks)).Cast<double>().ToArray();
+        var area = Engine.ReduceSum(masks, new[] { 1 }, keepDims: false).Cast<double>().ToArray();
+
+        // iou[i, j] for i < j and the same class (the upper triangle of iou * label in matrix_nms), zero elsewhere.
+        var iou = new double[n, n];
+        var compensate = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = i + 1; j < n; j++)
+            {
+                if (sorted[i].ClassId != sorted[j].ClassId) continue;
+                double union = area[i] + area[j] - inter[i * n + j];
+                double v = union > 0 ? inter[i * n + j] / union : 0.0;
+                iou[i, j] = v;
+                if (v > compensate[j]) compensate[j] = v;
+            }
+        }
+
+        var kept = new List<InstanceMask<T>>();
+        for (int j = 0; j < n; j++)
+        {
+            // Column j of decay / compensate: rows i >= j carry iou 0, so they contribute exp(sigma c_i^2) >= 1, and the
+            // minimum over every row matches matrix_nms exactly.
+            double decay = double.PositiveInfinity;
+            for (int i = 0; i < n; i++)
+                decay = Math.Min(decay, Math.Exp(-sigma * iou[i, j] * iou[i, j]) / Math.Exp(-sigma * compensate[i] * compensate[i]));
+            double score = NumOps.ToDouble(sorted[j].Confidence) * decay;
+            if (score < updateThreshold) continue;
+            var instance = sorted[j];
+            instance.Confidence = NumOps.FromDouble(score);
+            kept.Add(instance);
+        }
+
+        return kept.OrderByDescending(i => NumOps.ToDouble(i.Confidence)).Take(maxPerImage).ToList();
+    }
+
+    /// <summary>
     /// Applies NMS to filter overlapping instances.
     /// </summary>
     protected List<InstanceMask<T>> ApplyMaskNMS(List<InstanceMask<T>> instances, double iouThreshold)

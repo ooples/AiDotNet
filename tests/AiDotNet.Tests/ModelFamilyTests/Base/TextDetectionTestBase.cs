@@ -93,6 +93,10 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         switch (detector)
         {
             case CRAFT<T>:
+                // CRAFT's scores are conv_cls's raw outputs (no sigmoid, as the reference), so the zeroed network scores
+                // 0 everywhere; its two one-channel score biases at 1 mark the whole map as text and link.
+                foreach (var scoreBias in trainable.Where(chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 1))
+                    scoreBias.Tensor.Fill(ToT(1));
                 // One 32x32 component: niter = int(sqrt(1024 * 32 / 1024) * 2) = 11, so the reference dilation
                 // grows each side by (1 + 11) / 2 = 6 cells, [-6, 37] at stride 2, clipped to the 64x64 image.
                 AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 1, (0, 0, 64, 64));
