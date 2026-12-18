@@ -320,81 +320,70 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         int epochs = 200,
         double learningRate = 0.01)
     {
-        var lr = NumOps.FromDouble(learningRate);
+        if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
+        if (adjacencyMatrix is null) throw new ArgumentNullException(nameof(adjacencyMatrix));
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
+            throw new ArgumentOutOfRangeException(nameof(learningRate));
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        // The full-batch step goes through the tape (forward, loss, backward, configured optimizer), as
+        // GraphAttentionNetwork.TrainOnGraph does. It used to run the forward and the loss gradient and then call
+        // UpdateParameters with no backward pass, which threw on every GraphSAGE layer (#3091).
+        SetAdjacencyMatrix(adjacencyMatrix);
+
+        // The mask selects the loss rows (MaskedRowLoss), so a held-out node is not on the tape at all; the forward
+        // still runs over the whole graph, which is how the training nodes aggregate from it.
+        LossFunctionBase<T>? maskedLoss = null;
+        if (trainMask is not null)
         {
-            // Set all layers to training mode
-            foreach (var layer in Layers)
+            if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
+                throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
+            if (_lossFunction is not LossFunctionBase<T> maskableLoss)
             {
-                layer.SetTrainingMode(true);
+                throw new InvalidOperationException(
+                    "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out rows can be " +
+                    $"excluded from the tape; '{_lossFunction.GetType().Name}' does not derive from it.");
             }
 
-            // Forward pass
-            var output = Forward(nodeFeatures, adjacencyMatrix);
-
-            // Compute loss gradient
-            var gradOutput = ComputeLossGradient(output, labels, trainMask);
-
-            // Backward pass
-
-            // Update parameters
-            foreach (var layer in Layers)
-            {
-                layer.UpdateParameters(lr);
-            }
+            maskedLoss = new MaskedRowLoss<T>(maskableLoss, trainMask);
         }
 
-        // Set layers back to inference mode
-        foreach (var layer in Layers)
+        var trainingOptimizer = ResolveGraphTrainingOptimizer(learningRate);
+        var originalLoss = LossFunction;
+        if (maskedLoss is not null)
+            LossFunction = maskedLoss;
+
+        try
         {
-            layer.SetTrainingMode(false);
+            for (int epoch = 0; epoch < epochs; epoch++)
+            {
+                SetTrainingMode(true);
+                try
+                {
+                    TrainWithTape(nodeFeatures, labels, trainingOptimizer);
+                }
+                finally
+                {
+                    SetTrainingMode(false);
+                }
+            }
+        }
+        finally
+        {
+            LossFunction = originalLoss;
         }
     }
 
     /// <summary>
-    /// Computes the gradient of the cross-entropy loss.
+    /// The optimizer a graph training call steps with: the configured optimizer at the methods' default learning
+    /// rate, otherwise Adam at the requested rate (the GraphAttentionNetwork convention).
     /// </summary>
-    private Tensor<T> ComputeLossGradient(Tensor<T> predictions, Tensor<T> labels, bool[]? mask)
-    {
-        var gradient = new Tensor<T>(predictions._shape);
-        int numNodes = predictions.Shape[0];
-        int numClasses = predictions.Shape[1];
-        int count = 0;
-
-        // Count training nodes
-        for (int i = 0; i < numNodes; i++)
-        {
-            if (mask == null || mask[i]) count++;
-        }
-
-        if (count == 0) return gradient;
-
-        var scale = NumOps.Divide(NumOps.One, NumOps.FromDouble(count));
-        if (numNodes == 0 || numClasses == 0) return gradient;
-
-        // Row softmax with the max as the scan from MinValue found it (strictly larger values only, so NaN
-        // is skipped): a MinValue column in front and ArgMax (first of ties) reproduce it.
-        var logits = Engine.TensorSlice(predictions, [0, 0], [numNodes, numClasses]);
-        var floor = new Tensor<T>([numNodes, 1]);
-        floor.Fill(NumOps.MinValue);
-        var withFloor = Engine.TensorConcatenate(new[] { floor, logits }, 1);
-        var maxIndex = Engine.Reshape(Engine.TensorArgMax(withFloor, 1), [numNodes, 1]);
-        var maxLogit = Engine.TensorTakeAlongDim(withFloor, maxIndex, 1);   // [numNodes, 1]
-        var probs = Engine.TensorExp(Engine.TensorSubtract(logits, maxLogit));
-        var prob = Engine.TensorDivide(probs, Engine.ReduceSum(probs, new[] { 1 }, keepDims: true));
-
-        // Gradient = (softmax - label) / count, on the masked rows only
-        var rowGradient = Engine.TensorMultiplyScalar(
-            Engine.TensorSubtract(prob, Engine.TensorSlice(labels, [0, 0], [numNodes, numClasses])), scale);
-        if (mask == null)
-            return rowGradient;
-
-        var rowMask = new Tensor<bool>(
-            Enumerable.Range(0, numNodes * numClasses).Select(flat => mask[flat / numClasses]).ToArray(),
-            [numNodes, numClasses]);
-        return Engine.TensorWhere(rowMask, rowGradient, gradient);
-    }
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveGraphTrainingOptimizer(double learningRate)
+        => Math.Abs(learningRate - 0.01) < 1e-15
+            ? _optimizer
+            : new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+                this,
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = learningRate, UseAMSGrad = false });
 
     /// <summary>
     /// Performs mini-batch training using neighbor sampling for scalability.
@@ -435,7 +424,9 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         double learningRate = 0.01,
         int numSamples = 25)
     {
-        var lr = NumOps.FromDouble(learningRate);
+        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
+            throw new ArgumentOutOfRangeException(nameof(learningRate));
+        var trainingOptimizer = ResolveGraphTrainingOptimizer(learningRate);
         var random = RandomHelper.CreateSeededRandom(42);
 
         for (int epoch = 0; epoch < epochs; epoch++)
@@ -452,24 +443,16 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
                 var (sampledFeatures, sampledAdj, sampledLabels) = SampleSubgraph(
                     nodeFeatures, adjacencyMatrix, labels, batchIndices, numSamples, random);
 
-                // Set all layers to training mode
-                foreach (var layer in Layers)
+                // One tape step on the sampled subgraph (forward, loss, backward, optimizer); it had no backward pass.
+                SetAdjacencyMatrix(sampledAdj);
+                SetTrainingMode(true);
+                try
                 {
-                    layer.SetTrainingMode(true);
+                    TrainWithTape(sampledFeatures, sampledLabels, trainingOptimizer);
                 }
-
-                // Forward pass on sampled subgraph
-                var output = Forward(sampledFeatures, sampledAdj);
-
-                // Compute loss gradient
-                var gradOutput = ComputeLossGradient(output, sampledLabels, null);
-
-                // Backward pass
-
-                // Update parameters
-                foreach (var layer in Layers)
+                finally
                 {
-                    layer.UpdateParameters(lr);
+                    SetTrainingMode(false);
                 }
             }
         }

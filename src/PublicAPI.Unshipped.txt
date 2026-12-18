@@ -28963,3 +28963,5 @@ AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
+override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

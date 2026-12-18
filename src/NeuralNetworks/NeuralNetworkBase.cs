@@ -21882,6 +21882,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Installs <paramref name="optimizer"/> as this network's train optimizer in place of a constructor default, for
+    /// an owner that builds the network and documents its optimizer (a GAN's generator and discriminator). Unlike
+    /// <see cref="AdoptConfiguredOptimizer"/> it overrides an optimizer the network adopted for itself; unlike
+    /// <see cref="SetBaseTrainOptimizer"/> it keeps the optimizer defaulted (an out-of-memory retry may still rebuild it)
+    /// and never replaces one a caller configured explicitly.
+    /// </summary>
+    internal void ReplaceDefaultedOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is null) throw new ArgumentNullException(nameof(optimizer));
+        if (_baseTrainOptimizerExplicitlyConfigured)
+            return;
+        if (!IsSameInstance(_baseTrainOptimizer, optimizer))
+        {
+            Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+            RestartFusedSessions(disabled: FusedTrainingDisabledByConfiguration);
+        }
+        _baseTrainOptimizer = optimizer;
+        _baseTrainOptimizerLearningRate = null;
+    }
+
+    /// <summary>
     /// The optimizer the next tape training step will use when the model's Train override passes its own
     /// (<see cref="TrainingOptimizer"/>): the same precedence as the training step itself, so a caller that adjusts
     /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
