@@ -29204,8 +29204,6 @@ AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.get -> int
 AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.set -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.get -> double
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.set -> void
-AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.get -> bool
-AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.set -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.UniPCMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, int solverOrder = 2, bool useFlowSigmas = false, double flowShift = 1) -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -29230,11 +29228,9 @@ override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.SetTimesteps(int 
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 *REMOVED*const AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.ReferenceMaximumNoiseLevel = 350 -> int
-*REMOVED*AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
-AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions() -> void
-AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>! other) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.get -> int
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.set -> void
 AiDotNet.VisionLanguage.Editing.EmuEdit<T>.InstructionTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
