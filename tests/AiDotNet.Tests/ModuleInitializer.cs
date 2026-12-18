@@ -158,6 +158,9 @@ internal static class TestModuleInitializer
         // require Active + the model:save capability — exactly what
         // ModelPersistenceGuard itself honours. The scope-bound CI aidn2 key still qualifies because CI sets
         // AIDOTNET_LICENSE_SCOPE, so it verifies Active here and is (correctly) kept.
+        // The test host never fetches the real revocation list in the background, whatever license it runs
+        // with (tests that exercise the refresh install their own HTTP client, which re-enables it for that flow).
+        AiDotNet.Helpers.OnlineLicenseServices.RevocationListRefreshDisabledForTesting = true;
         string? _envLicenseKey = System.Environment.GetEnvironmentVariable("AIDOTNET_LICENSE_KEY");
         bool _envKeyOfflineUsable = false;
         if (!string.IsNullOrWhiteSpace(_envLicenseKey))
@@ -183,10 +186,6 @@ internal static class TestModuleInitializer
                 : new System.Collections.Generic.Dictionary<string, byte[]>(System.StringComparer.Ordinal);
             _trustedKeys[Helpers.LicenseTestSupport.TestKid] = Helpers.LicenseTestSupport.TestPublicKey;
             AiDotNet.Helpers.LicensePublicKeyProvider.OverrideForTesting(_trustedKeys);
-
-            // The test host never fetches the real revocation list in the background (tests that exercise
-            // the refresh install their own HTTP client, which re-enables it for that flow).
-            AiDotNet.Helpers.OnlineLicenseServices.RevocationListRefreshDisabledForTesting = true;
 
             // A REAL signed enterprise aidn2 token carrying every paid capability.
             System.Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY",

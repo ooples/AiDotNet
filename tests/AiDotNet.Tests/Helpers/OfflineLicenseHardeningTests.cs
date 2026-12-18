@@ -310,6 +310,52 @@ public class OfflineLicenseHardeningTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task OutageReceipt_InTheEarlierTwoFieldFormat_IsValidButGrantsNothing()
+    {
+        // A receipt written by an earlier SDK: "<key hash>|<unix time>" and its machine-keyed HMAC, built here
+        // byte for byte the way that SDK wrote it.
+        await Task.Yield();
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet-att-" + Guid.NewGuid().ToString("N"));
+        const string key = "AIDN-TEST-LEGACY-RECEIPT";
+        try
+        {
+            string keyHash;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                keyHash = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes("license-attest:" + key)));
+            }
+
+            string data = keyHash + "|" + DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            byte[] signingKey;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                signingKey = sha.ComputeHash(Encoding.UTF8.GetBytes("AiDotNet.OnlineValidation.v1:" + MachineFingerprint.GetMachineId()));
+            }
+
+            string signature;
+            using (var hmac = new System.Security.Cryptography.HMACSHA256(signingKey))
+            {
+                signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(data)));
+            }
+
+            System.IO.File.WriteAllText(path, data + "\n" + signature);
+            using (OnlineValidationAttestation.OverridePathForTesting(path))
+            {
+                Assert.True(OnlineValidationAttestation.HasValidWithin(key, OnlineValidationAttestation.AttestationValidity));
+                Assert.False(ModelPersistenceGuard.IsLicensedFor(
+                    new LicenseValidationResult(LicenseKeyStatus.ValidationPending), key, LicenseCapabilities.ModelSave));
+                Assert.True(ModelPersistenceGuard.IsLicensedFor(
+                    new LicenseValidationResult(LicenseKeyStatus.ValidationPending), key, LicenseCapabilities.None));
+            }
+        }
+        finally
+        {
+            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task OutageReceipt_NeverAppliesToASignedToken()
     {
         // A signed aidn2 token is verified locally and is never pending; a receipt can't stand in for it.
