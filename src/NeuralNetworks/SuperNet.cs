@@ -73,6 +73,11 @@ namespace AiDotNet.NeuralNetworks
         [TrainableParameter]
         private readonly List<Matrix<T>> _architectureParams;
 
+        // Which edges a materialized architecture keeps: entry EdgeIndex(node, from) is 1 for a kept edge and 0 for a
+        // removed one; null keeps every edge (the dense supernet).
+        [FittedParameter]
+        private int[]? _edgeMask;
+
         // Network weights - parameters for each operation
         [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Fit)]
         private readonly Dictionary<string, Vector<T>> _weights;
@@ -315,7 +320,56 @@ namespace AiDotNet.NeuralNetworks
                 mixtures.Add(Engine.Softmax(ArchitectureView(node), axis: 1));
             }
 
-            return GatedForward(rows, mixtures, null);
+            return GatedForward(rows, mixtures, EdgeActivity());
+        }
+
+        private static int EdgeIndex(int node, int from) => (node * (node + 1) / 2) + from;
+
+        /// <summary>
+        /// Keeps only the given incoming edges (<c>(node, from)</c>, node 0-based as in the alphas) of every node that
+        /// <paramref name="edges"/> names; a node it does not name keeps all of its edges. A searcher that derives a
+        /// sparse cell (a chain, or the top edges of each node) thereby gets that cell, not the dense one with the
+        /// unnamed edges filled in.
+        /// </summary>
+        internal void KeepOnlyEdges(IEnumerable<(int Node, int From)> edges)
+        {
+            var named = edges.Where(e => e.Node >= 0 && e.Node < _numNodes && e.From >= 0 && e.From <= e.Node).ToList();
+            if (named.Count == 0)
+            {
+                _edgeMask = null;
+                return;
+            }
+
+            var mask = Enumerable.Repeat(1, EdgeIndex(_numNodes, 0)).ToArray();
+            foreach (int node in named.Select(e => e.Node).Distinct())
+                for (int from = 0; from <= node; from++)
+                    mask[EdgeIndex(node, from)] = 0;
+            foreach (var (node, from) in named)
+                mask[EdgeIndex(node, from)] = 1;
+            _edgeMask = mask;
+        }
+
+        /// <summary>Whether edge <c>from -> node</c> is part of the cell (always, unless an edge mask removed it).</summary>
+        internal bool IsEdgeKept(int node, int from)
+            => _edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0) || _edgeMask[EdgeIndex(node, from)] != 0;
+
+        /// <summary>The (edge, operation) activity of every node under the edge mask, or null when every edge is kept.</summary>
+        private IReadOnlyList<bool[,]>? EdgeActivity()
+        {
+            if (_edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0))
+                return null;
+
+            var active = new List<bool[,]>(_numNodes);
+            for (int node = 0; node < _numNodes; node++)
+            {
+                var mask = new bool[node + 1, _numOperations];
+                for (int from = 0; from <= node; from++)
+                    for (int op = 0; op < _numOperations; op++)
+                        mask[from, op] = IsEdgeKept(node, from);
+                active.Add(mask);
+            }
+
+            return active;
         }
 
         /// <summary>The number of candidate operations on every edge.</summary>
