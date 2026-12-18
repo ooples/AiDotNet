@@ -181,13 +181,18 @@ public class LearningCurveFitDetector<T, TInput, TOutput> : FitDetectorBase<T, T
         if (curve.Count < 2)
             return NumOps.Zero;
 
-        var x = Enumerable.Range(0, curve.Count).Select(i => NumOps.FromDouble(i)).ToList();
+        var steps = new double[curve.Count];
+        for (int i = 0; i < steps.Length; i++) steps[i] = i;
+        var x = new Vector<T>(ConversionsHelper.FromDoubles<T>(steps));
+        var y = new Vector<T>(curve.ToArray());
         var n = NumOps.FromDouble(curve.Count);
 
-        var sumX = x.Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
-        var sumY = curve.Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
-        var sumXY = x.Zip(curve, (xi, yi) => NumOps.Multiply(xi, yi)).Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
-        var sumX2 = x.Select(xi => NumOps.Multiply(xi, xi)).Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
+        // The least-squares sums, as engine reductions.
+        var engine = AiDotNetEngine.Current;
+        var sumX = engine.Sum(x);
+        var sumY = engine.Sum(y);
+        var sumXY = engine.DotProduct(x, y);
+        var sumX2 = engine.DotProduct(x, x);
 
         var numerator = NumOps.Subtract(NumOps.Multiply(n, sumXY), NumOps.Multiply(sumX, sumY));
         var denominator = NumOps.Subtract(NumOps.Multiply(n, sumX2), NumOps.Multiply(sumX, sumX));
@@ -219,11 +224,14 @@ public class LearningCurveFitDetector<T, TInput, TOutput> : FitDetectorBase<T, T
     /// </remarks>
     private T CalculateVariance(List<T> curve)
     {
-        var mean = curve.Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
+        // Sample variance Σ(x − mean)² / (n − 1), with the sums as engine reductions.
+        var engine = AiDotNetEngine.Current;
+        var values = new Vector<T>(curve.ToArray());
+        var mean = curve.Count == 0 ? NumOps.Zero : engine.Sum(values);
         mean = NumOps.Divide(mean, NumOps.FromDouble(curve.Count));
 
-        var variance = curve.Select(x => NumOps.Multiply(NumOps.Subtract(x, mean), NumOps.Subtract(x, mean)))
-                            .Aggregate(NumOps.Zero, (acc, val) => NumOps.Add(acc, val));
+        var deviations = engine.Subtract(values, Vector<T>.CreateDefault(values.Length, mean));
+        var variance = curve.Count == 0 ? NumOps.Zero : engine.DotProduct(deviations, deviations);
 
         return NumOps.Divide(variance, NumOps.FromDouble(curve.Count - 1));
     }

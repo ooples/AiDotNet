@@ -560,7 +560,9 @@ public static class CompiledStepRandom<T>
     {
         var span = tensor.AsWritableSpan();
         double width = max - min;
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble(min + width * random.NextDouble());
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = min + width * random.NextDouble();
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 }

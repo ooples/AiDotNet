@@ -30,8 +30,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Training;
 /// <typeparam name="T">The numeric type used in the model</typeparam>
 public class EfficientQATOptimizer<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly QATTrainingHook<T> _qatHook;
     private readonly Dictionary<string, BlockQuantizationState> _blockStates = new();
@@ -289,7 +287,8 @@ public class EfficientQATOptimizer<T>
             return weights;
         }
 
-        var result = new T[n];
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         int effectiveBitWidth = blockState.BitWidth;
         double oneMinusAlpha = 1.0 - alpha;
 
@@ -309,7 +308,7 @@ public class EfficientQATOptimizer<T>
             // Quantize block
             for (int i = start; i < end; i++)
             {
-                double val = Convert.ToDouble(weights[i]);
+                double val = source[i];
 
                 // Fake quantize
                 double quantized = Math.Round(val / scale) + zeroPoint;
@@ -317,11 +316,11 @@ public class EfficientQATOptimizer<T>
                 double dequantized = (quantized - zeroPoint) * scale;
 
                 double output = alpha < 1.0 ? oneMinusAlpha * val + alpha * dequantized : dequantized;
-                result[i] = NumOps.FromDouble(output);
+                result[i] = output;
             }
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
@@ -349,7 +348,8 @@ public class EfficientQATOptimizer<T>
             return gradOutput;
         }
 
-        var result = new T[n];
+        var result = new double[n];
+        var gradients = ConversionsHelper.ToDoubles<T>(gradOutput.AsSpan());
         int blockSize = blockState.BlockSize;
         int numBlocks = blockState.BlockScales.Length;
 
@@ -364,16 +364,16 @@ public class EfficientQATOptimizer<T>
             {
                 if (i < gradOutput.Length)
                 {
-                    double grad = Convert.ToDouble(gradOutput[i]);
+                    double grad = gradients[i];
 
                     // Scale gradient by block scale for proper learning
                     // This helps the optimizer account for quantization effects
-                    result[i] = NumOps.FromDouble(grad * scale);
+                    result[i] = grad * scale;
                 }
             }
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
@@ -394,6 +394,7 @@ public class EfficientQATOptimizer<T>
         int numBlocks = blockState.BlockScales.Length;
         int effectiveBitWidth = blockState.BitWidth;
 
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         double qMax = _config.UseSymmetricQuantization ?
             (1 << (effectiveBitWidth - 1)) - 1 :
             (1 << effectiveBitWidth) - 1;
@@ -407,7 +408,7 @@ public class EfficientQATOptimizer<T>
             double maxAbs = 0;
             for (int i = start; i < end; i++)
             {
-                maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(weights[i])));
+                maxAbs = Math.Max(maxAbs, Math.Abs(source[i]));
             }
 
             // Optimal scale for this block

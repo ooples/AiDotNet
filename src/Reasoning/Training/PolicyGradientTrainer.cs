@@ -350,21 +350,18 @@ internal class PolicyGradientTrainer<T>
 
     private Vector<T> CalculateReturns(List<T> rewards)
     {
-        // Calculate discounted cumulative rewards
-        var returns = new List<T>();
-        T cumulativeReturn = _numOps.Zero;
+        // Discounted returns G_i = r_i + gamma * G_{i+1}, accumulated backwards in double and converted once.
+        var rewardValues = ConversionsHelper.ToDoubles<T>(rewards.ToArray());
+        var returns = new double[rewardValues.Length];
+        double cumulativeReturn = 0.0;
 
-        // Go backwards through rewards
-        for (int i = rewards.Count - 1; i >= 0; i--)
+        for (int i = rewardValues.Length - 1; i >= 0; i--)
         {
-            cumulativeReturn = _numOps.Add(
-                rewards[i],
-                _numOps.Multiply(_numOps.FromDouble(_discountFactor), cumulativeReturn)
-            );
-            returns.Insert(0, cumulativeReturn);
+            cumulativeReturn = rewardValues[i] + (_discountFactor * cumulativeReturn);
+            returns[i] = cumulativeReturn;
         }
 
-        return new Vector<T>(returns);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(returns));
     }
 
     private Vector<T> CalculateAdvantages(Vector<T> returns)
@@ -375,15 +372,22 @@ internal class PolicyGradientTrainer<T>
             return returns;  // No advantage calculation on first batch
         }
 
-        // Advantage = Return - Baseline
-        var advantages = new List<T>();
-        for (int i = 0; i < returns.Length; i++)
+        // Advantage = return - baseline, with the baseline repeated cyclically to the returns' length.
+        var baseline = _baseline.AsSpan();
+        if (baseline.Length == 0)
         {
-            T advantage = _numOps.Subtract(returns[i], _baseline[i % _baseline.Length]);
-            advantages.Add(advantage);
+            // An empty baseline carries no estimate; the advantage is the return itself.
+            return returns;
         }
 
-        return new Vector<T>(advantages);
+        var tiled = new T[returns.Length];
+        for (int offset = 0; offset < tiled.Length; offset += baseline.Length)
+        {
+            int count = Math.Min(baseline.Length, tiled.Length - offset);
+            baseline.Slice(0, count).CopyTo(tiled.AsSpan(offset, count));
+        }
+
+        return AiDotNetEngine.Current.Subtract(returns, new Vector<T>(tiled));
     }
 
     private void UpdateBaseline(Vector<T> returns)
@@ -394,19 +398,18 @@ internal class PolicyGradientTrainer<T>
             return;
         }
 
-        // Exponential moving average
+        // Exponential moving average over the overlapping prefix, in double.
         double alpha = 0.1;  // Smoothing factor
-
-        var updated = new List<T>();
-        for (int i = 0; i < Math.Min(returns.Length, _baseline.Length); i++)
+        int length = Math.Min(returns.Length, _baseline.Length);
+        var oldValues = ConversionsHelper.ToDoubles<T>(_baseline.AsSpan().Slice(0, length));
+        var newValues = ConversionsHelper.ToDoubles<T>(returns.AsSpan().Slice(0, length));
+        var smoothed = new double[length];
+        for (int i = 0; i < length; i++)
         {
-            double oldVal = Convert.ToDouble(_baseline[i]);
-            double newVal = Convert.ToDouble(returns[i]);
-            double smoothed = oldVal * (1 - alpha) + newVal * alpha;
-            updated.Add(_numOps.FromDouble(smoothed));
+            smoothed[i] = oldValues[i] * (1 - alpha) + newValues[i] * alpha;
         }
 
-        _baseline = new Vector<T>(updated);
+        _baseline = new Vector<T>(ConversionsHelper.FromDoubles<T>(smoothed));
     }
 
     private T CalculatePolicyLoss(List<ReasoningChain<T>> chains, Vector<T> advantages)
@@ -416,9 +419,10 @@ internal class PolicyGradientTrainer<T>
         // Here we approximate with chain quality weighted by advantages
 
         double totalLoss = 0.0;
+        var advantageValues = ConversionsHelper.ToDoubles<T>(advantages.AsSpan());
         for (int i = 0; i < chains.Count; i++)
         {
-            double advantage = Convert.ToDouble(advantages[i % advantages.Length]);
+            double advantage = advantageValues[i % advantageValues.Length];
             double chainScore = Convert.ToDouble(chains[i].OverallScore);
 
             // Negative log likelihood weighted by advantage

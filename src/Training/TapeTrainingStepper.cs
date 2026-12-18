@@ -553,6 +553,7 @@ internal sealed class TapeTrainingStepper<T>
     /// rewinds the arena the gradients live in), summed in place, and scaled by 1/count, so the result equals the
     /// sum-then-scale a hand-written accumulation loop computes.
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Per-micro-batch orchestration: the element work is engine ops; the loop reads one scalar loss per micro-batch.")]
     public static T EagerAccumulatedObjectiveStep(
         IReadOnlyList<Tensor<T>> parameters,
         int microBatchCount,
