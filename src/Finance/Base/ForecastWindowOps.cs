@@ -75,34 +75,23 @@ internal static class ForecastWindowOps
             var result = new Tensor<T>(new[] { batch, length, features });
             var dst = result.AsWritableSpan();
             var inSpan = input.AsSpan();
-            int inStrideT = input.Shape[2];
+            int inStrideT = features;
             int inStrideB = input.Shape[1] * inStrideT;
             int outStrideB = length * features;
 
             if (steps == 0)
             {
-                if (inStrideT == features && inStrideB == outStrideB)
+                // The input's feature stride is its own feature count, so each batch row's leading window is
+                // one contiguous run: copy it whole, or all batches at once when the time extents match.
+                if (inStrideB == outStrideB)
                 {
                     inSpan.Slice(0, batch * outStrideB).CopyTo(dst);
-                }
-                else if (inStrideT == features)
-                {
-                    int rowLen = length * features;
-                    for (int b = 0; b < batch; b++)
-                    {
-                        inSpan.Slice(b * inStrideB, rowLen).CopyTo(dst.Slice(b * outStrideB, rowLen));
-                    }
                 }
                 else
                 {
                     for (int b = 0; b < batch; b++)
                     {
-                        int inB = b * inStrideB;
-                        int outB = b * outStrideB;
-                        for (int t = 0; t < length; t++)
-                        {
-                            inSpan.Slice(inB + t * inStrideT, features).CopyTo(dst.Slice(outB + t * features, features));
-                        }
+                        inSpan.Slice(b * inStrideB, outStrideB).CopyTo(dst.Slice(b * outStrideB, outStrideB));
                     }
                 }
 
@@ -114,7 +103,7 @@ internal static class ForecastWindowOps
             int predStrideT = predTensor.Shape[2];
             int predStrideB = predTensor.Shape[1] * predStrideT;
 
-            if (inStrideT == features && predStrideT == features)
+            if (predStrideT == features)
             {
                 int keepLen = keep * features;
                 int stepLen = steps * features;
