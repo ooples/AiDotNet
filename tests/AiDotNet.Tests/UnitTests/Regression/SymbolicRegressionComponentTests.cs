@@ -6,6 +6,8 @@ using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Preprocessing;
+using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -90,6 +92,43 @@ public class SymbolicRegressionComponentTests
         model.Train(x, y);
         var probe = new Matrix<double>(new double[,] { { 1, 0 }, { -1, 0 }, { 0, 0 }, { 0.5, 0.0001 } });
         Assert.All(model.Predict(probe).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
+    private static PreprocessingPipeline<double, Matrix<double>, Matrix<double>> Scaling()
+        => new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add("scale", new StandardScaler<double>());
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Training_a_copy_does_not_refit_the_source_models_pipeline()
+    {
+        var (x, y) = Data(120, 5);
+        var model = new SymbolicRegression<double>(Options(), preprocessingPipeline: Scaling());
+        model.Train(x, y);
+        var before = model.Predict(x).ToArray();
+
+        // The copy trains on shifted features: with a shared pipeline its centering moved the source's too.
+        var shifted = new Matrix<double>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+            for (int j = 0; j < x.Columns; j++)
+                shifted[i, j] = x[i, j] + 100;
+        var copy = Assert.IsType<SymbolicRegression<double>>(model.Clone());
+        copy.Train(shifted, y);
+
+        Assert.Equal(before, model.Predict(x).ToArray());
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Serialization_round_trip_keeps_the_fitted_pipeline()
+    {
+        var (x, y) = Data(120, 5);
+        var model = new SymbolicRegression<double>(Options(), preprocessingPipeline: Scaling());
+        model.Train(x, y);
+
+        var restored = new SymbolicRegression<double>(Options());
+        restored.Deserialize(model.Serialize());
+
+        Assert.Equal(model.Predict(x).ToArray(), restored.Predict(x).ToArray());
     }
 
     [Fact]

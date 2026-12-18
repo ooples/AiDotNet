@@ -402,6 +402,29 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     }
 
     /// <summary>
+    /// The pipeline as JSON, fitted state included, with the same type-safe settings model persistence uses.
+    /// </summary>
+    internal string ToJson() => JsonConvert.SerializeObject(this, PersistenceSettings());
+
+    /// <summary>Restores a pipeline written by <see cref="ToJson"/>.</summary>
+    internal static PreprocessingPipeline<T, TInput, TOutput> FromJson(string json)
+        => JsonConvert.DeserializeObject<PreprocessingPipeline<T, TInput, TOutput>>(json, PersistenceSettings())
+           ?? throw new InvalidOperationException("The preprocessing pipeline payload is empty.");
+
+    /// <summary>
+    /// An independent copy of this pipeline and its transformers that keeps their fitted state (unlike
+    /// <see cref="Clone"/>, which shares the transformers and drops the fitted state).
+    /// </summary>
+    internal PreprocessingPipeline<T, TInput, TOutput> DeepCopy() => FromJson(ToJson());
+
+    private static JsonSerializerSettings PersistenceSettings() => new JsonSerializerSettings
+    {
+        TypeNameHandling = TypeNameHandling.Auto,
+        SerializationBinder = new AiDotNet.Serialization.SafeSerializationBinder(),
+        Converters = AiDotNet.Serialization.JsonConverterRegistry.GetAllConverters()
+    };
+
+    /// <summary>
     /// Creates a clone of this pipeline without fitted state.
     /// </summary>
     /// <returns>A new unfitted pipeline with the same structure.</returns>

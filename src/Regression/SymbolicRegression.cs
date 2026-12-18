@@ -133,7 +133,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// apply the exact same transformations to new data during predictions.
     /// </para>
     /// </remarks>
-    private readonly PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
+    private PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
 
     /// <summary>
     /// The component that detects when a satisfactory model has been found.
@@ -225,6 +225,12 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the best symbolic model discovered during optimization.
     /// </summary>
+    /// <remarks>
+    /// This is the bare expression, fitted on the training data AFTER the constructor's preprocessing pipeline: when a
+    /// pipeline is configured it reads transformed features (and their column order), so pass it pipeline output, or
+    /// call <see cref="Predict"/> on this model, which applies the fitted pipeline to raw inputs first. Without a
+    /// pipeline it reads raw inputs, as before.
+    /// </remarks>
     public IFullModel<T, Matrix<T>, Vector<T>>? BestModel => _bestModel;
 
     /// <summary>
@@ -741,6 +747,38 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
 
     /// <summary>
+    /// Serializes the model: the base payload, then the fitted preprocessing pipeline (empty when none), which the
+    /// generated model state does not carry.
+    /// </summary>
+    public override byte[] Serialize()
+    {
+        var core = base.Serialize();
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+        writer.Write(core.Length);
+        writer.Write(core);
+        writer.Write(_preprocessingPipeline is null ? string.Empty : _preprocessingPipeline.ToJson());
+        writer.Flush();
+        return ms.ToArray();
+    }
+
+    /// <summary>Restores a model written by <see cref="Serialize"/>, its fitted preprocessing pipeline included.</summary>
+    public override void Deserialize(byte[] modelData)
+    {
+        if (modelData is null) throw new ArgumentNullException(nameof(modelData));
+        using var ms = new MemoryStream(modelData);
+        using var reader = new BinaryReader(ms);
+        int coreLength = reader.ReadInt32();
+        if (coreLength < 0 || coreLength > modelData.Length - sizeof(int))
+            throw new InvalidOperationException("The symbolic regression payload is malformed.");
+        base.Deserialize(reader.ReadBytes(coreLength));
+        string pipelineJson = reader.ReadString();
+        _preprocessingPipeline = pipelineJson.Length == 0
+            ? null
+            : PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(pipelineJson);
+    }
+
+    /// <summary>
     /// Creates a new instance of the Symbolic Regression model with the same configuration.
     /// </summary>
     /// <returns>A new instance of the Symbolic Regression model.</returns>
@@ -774,7 +812,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             fitnessCalculator: _fitnessCalculator,
             fitDetector: _fitDetector,
             outlierRemoval: _outlierRemoval,
-            preprocessingPipeline: _preprocessingPipeline);
+            // Each instance owns its fitted pipeline: training the copy must not refit the source's transformers.
+            preprocessingPipeline: _preprocessingPipeline?.DeepCopy());
 
         // Copy the best model found (if any)
         if (_bestModel != null)
