@@ -1,5 +1,13 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.FeatureSelection.Wrapper;
@@ -13,9 +21,48 @@ internal static class WrapperScoringOps
 {
     private const double Epsilon = 1e-10;
 
+    private static bool CanUseDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool CanUseDirectCpuReal<T>()
+        => CanUseDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static bool IsDense<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>The given columns of <paramref name="data"/> as an [n, k] tensor.</summary>
-    public static Tensor<T> Columns<T>(Matrix<T> data, int[] features) =>
-        Tensor<T>.FromMatrix(PreprocessingTensorOps.SelectColumns(data, features));
+    public static Tensor<T> Columns<T>(Matrix<T> data, int[] features)
+    {
+        if (CanUseDirectCpu<T>())
+        {
+            int n = data.Rows;
+            int cols = data.Columns;
+            int k = features.Length;
+            var outArr = new T[n * k];
+            var src = data.AsSpan();
+            for (int j = 0; j < k; j++)
+            {
+                if ((uint)features[j] >= (uint)cols) goto Fallback;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int srcOff = i * cols;
+                int dstOff = i * k;
+                for (int j = 0; j < k; j++)
+                {
+                    outArr[dstOff + j] = src[srcOff + features[j]];
+                }
+            }
+
+            return new Tensor<T>(outArr, new[] { n, k });
+        }
+
+    Fallback:
+        return Tensor<T>.FromMatrix(PreprocessingTensorOps.SelectColumns(data, features));
+    }
 
     /// <summary>
     /// |Pearson r| of each given column with <paramref name="target"/>, as [k]; 0 when the column's or the target's
@@ -68,6 +115,12 @@ internal static class WrapperScoringOps
         if (k < 2)
             return ops.Zero;
 
+        if (CanUseDirectCpuReal<T>() && data.Rows > 0)
+        {
+            if (TryMeanAbsPairCorrelationDirect(data, features, denominatorGuard: false, out T direct))
+                return direct;
+        }
+
         var engine = AiDotNetEngine.Current;
         var centered = FilterStatisticTensorOps.CenterColumns(Columns(data, features));
         var sumOfSquares = SelectorTensorOps.ColumnSumOfSquares(centered);
@@ -82,6 +135,177 @@ internal static class WrapperScoringOps
         // replaced (NaN > 1e-10 is false, so its pairs count 0), but 0 * NaN would put the NaN back into the sum
         T total = engine.TensorSum(SelectorTensorOps.ZeroUnless(counted, engine.TensorAbs(correlation)));
         return ops.Divide(total, ops.FromDouble(k * (k - 1) / 2));
+    }
+
+    private static bool TryMeanAbsPairCorrelationDirect<T>(Matrix<T> data, int[] features, bool denominatorGuard, out T result)
+    {
+        int n = data.Rows;
+        int cols = data.Columns;
+        int k = features.Length;
+        for (int j = 0; j < k; j++)
+        {
+            if ((uint)features[j] >= (uint)cols)
+            {
+                result = MathHelper.GetNumericOperations<T>().Zero;
+                return false;
+            }
+        }
+
+        int pairs = k * (k - 1) / 2;
+        if (typeof(T) == typeof(double))
+        {
+            double[] means = ArrayPool<double>.Shared.Rent(k);
+            double[] roots = ArrayPool<double>.Shared.Rent(k);
+            double[] centered = ArrayPool<double>.Shared.Rent(n * k);
+            try
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                Array.Clear(means, 0, k);
+                for (int i = 0; i < n; i++)
+                {
+                    int srcOff = i * cols;
+                    for (int j = 0; j < k; j++) means[j] += Unsafe.Add(ref src, srcOff + features[j]);
+                }
+
+                for (int j = 0; j < k; j++) means[j] /= n;
+
+                // Store column-major in centered [k, n] for cache-friendly pairwise dot products.
+                for (int i = 0; i < n; i++)
+                {
+                    int srcOff = i * cols;
+                    for (int j = 0; j < k; j++)
+                    {
+                        centered[j * n + i] = Unsafe.Add(ref src, srcOff + features[j]) - means[j];
+                    }
+                }
+
+                for (int j = 0; j < k; j++)
+                {
+                    int off = j * n;
+                    double ss = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = centered[off + i];
+                        ss += d * d;
+                    }
+
+                    if (!denominatorGuard)
+                    {
+                        roots[j] = ss > Epsilon ? Math.Sqrt(ss) : -1.0;
+                    }
+                    else
+                    {
+                        roots[j] = ss >= 0.0 ? Math.Sqrt(ss) : -1.0;
+                    }
+                }
+
+                double total = 0.0;
+                for (int a = 0; a < k; a++)
+                {
+                    double ra = roots[a];
+                    if (ra < 0.0) continue;
+                    int offA = a * n;
+                    for (int b = a + 1; b < k; b++)
+                    {
+                        double rb = roots[b];
+                        if (rb < 0.0) continue;
+                        double denom = ra * rb;
+                        if (denominatorGuard && !(denom > Epsilon)) continue;
+                        int offB = b * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++) dot += centered[offA + i] * centered[offB + i];
+                        total += Math.Abs(dot / denom);
+                    }
+                }
+
+                double avg = total / pairs;
+                result = Unsafe.As<double, T>(ref avg);
+                return true;
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(means);
+                ArrayPool<double>.Shared.Return(roots);
+                ArrayPool<double>.Shared.Return(centered);
+            }
+        }
+        else
+        {
+            const float eps = (float)Epsilon;
+            float[] means = ArrayPool<float>.Shared.Rent(k);
+            float[] roots = ArrayPool<float>.Shared.Rent(k);
+            float[] centered = ArrayPool<float>.Shared.Rent(n * k);
+            try
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                Array.Clear(means, 0, k);
+                for (int i = 0; i < n; i++)
+                {
+                    int srcOff = i * cols;
+                    for (int j = 0; j < k; j++) means[j] += Unsafe.Add(ref src, srcOff + features[j]);
+                }
+
+                for (int j = 0; j < k; j++) means[j] /= n;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int srcOff = i * cols;
+                    for (int j = 0; j < k; j++)
+                    {
+                        centered[j * n + i] = Unsafe.Add(ref src, srcOff + features[j]) - means[j];
+                    }
+                }
+
+                for (int j = 0; j < k; j++)
+                {
+                    int off = j * n;
+                    float ss = 0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float d = centered[off + i];
+                        ss += d * d;
+                    }
+
+                    if (!denominatorGuard)
+                    {
+                        roots[j] = ss > eps ? (float)Math.Sqrt(ss) : -1f;
+                    }
+                    else
+                    {
+                        roots[j] = ss >= 0f ? (float)Math.Sqrt(ss) : -1f;
+                    }
+                }
+
+                float total = 0f;
+                for (int a = 0; a < k; a++)
+                {
+                    float ra = roots[a];
+                    if (ra < 0f) continue;
+                    int offA = a * n;
+                    for (int b = a + 1; b < k; b++)
+                    {
+                        float rb = roots[b];
+                        if (rb < 0f) continue;
+                        float denom = ra * rb;
+                        if (denominatorGuard && !(denom > eps)) continue;
+                        int offB = b * n;
+                        float dot = 0f;
+                        for (int i = 0; i < n; i++) dot += centered[offA + i] * centered[offB + i];
+                        total += Math.Abs(dot / denom);
+                    }
+                }
+
+                float avg = total / pairs;
+                result = Unsafe.As<float, T>(ref avg);
+                return true;
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(means);
+                ArrayPool<float>.Shared.Return(roots);
+                ArrayPool<float>.Shared.Return(centered);
+            }
+        }
     }
 
     /// <summary>
@@ -116,6 +340,54 @@ internal static class WrapperScoringOps
     /// </summary>
     public static Tensor<T> Predict<T>(Tensor<T> x, Tensor<T> slopes, Tensor<T> xMean, T yMean)
     {
+        if (CanUseDirectCpuReal<T>() && IsDense(x) && IsDense(slopes) && IsDense(xMean)
+            && x.Rank == 2 && slopes.Length == x.Shape[1] && xMean.Length == x.Shape[1])
+        {
+            int mRows = x.Shape[0];
+            int kCols = x.Shape[1];
+            var outArr = new T[mRows];
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(slopes.AsSpan()));
+                ref double xmRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xMean.AsSpan()));
+                ref double oRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                double ym = Unsafe.As<T, double>(ref yMean);
+                for (int i = 0; i < mRows; i++)
+                {
+                    int rowOff = i * kCols;
+                    double dot = 0.0;
+                    for (int j = 0; j < kCols; j++)
+                    {
+                        dot += (Unsafe.Add(ref xRef, rowOff + j) - Unsafe.Add(ref xmRef, j)) * Unsafe.Add(ref sRef, j);
+                    }
+
+                    Unsafe.Add(ref oRef, i) = dot + ym;
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(slopes.AsSpan()));
+                ref float xmRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xMean.AsSpan()));
+                ref float oRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                float ym = Unsafe.As<T, float>(ref yMean);
+                for (int i = 0; i < mRows; i++)
+                {
+                    int rowOff = i * kCols;
+                    float dot = 0f;
+                    for (int j = 0; j < kCols; j++)
+                    {
+                        dot += (Unsafe.Add(ref xRef, rowOff + j) - Unsafe.Add(ref xmRef, j)) * Unsafe.Add(ref sRef, j);
+                    }
+
+                    Unsafe.Add(ref oRef, i) = dot + ym;
+                }
+            }
+
+            return new Tensor<T>(outArr, new[] { mRows });
+        }
+
         var engine = AiDotNetEngine.Current;
         int m = x.Shape[0];
         int k = x.Shape[1];
@@ -129,12 +401,59 @@ internal static class WrapperScoringOps
     /// </summary>
     public static T RSquared<T>(Tensor<T> y, Tensor<T> predictions)
     {
+        if (CanUseDirectCpuReal<T>() && IsDense(y) && IsDense(predictions) && y.Length == predictions.Length && y.Length > 0)
+        {
+            int n = y.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                double mean = 0.0;
+                for (int i = 0; i < n; i++) mean += Unsafe.Add(ref yRef, i);
+                mean /= n;
+                double ssRes = 0.0;
+                double ssTot = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double yi = Unsafe.Add(ref yRef, i);
+                    double r = yi - Unsafe.Add(ref pRef, i);
+                    double t = yi - mean;
+                    ssRes += r * r;
+                    ssTot += t * t;
+                }
+
+                double r2 = ssTot > Epsilon ? 1.0 - (ssRes / ssTot) : 0.0;
+                return Unsafe.As<double, T>(ref r2);
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                float mean = 0f;
+                for (int i = 0; i < n; i++) mean += Unsafe.Add(ref yRef, i);
+                mean /= n;
+                float ssRes = 0f;
+                float ssTot = 0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float yi = Unsafe.Add(ref yRef, i);
+                    float r = yi - Unsafe.Add(ref pRef, i);
+                    float t = yi - mean;
+                    ssRes += r * r;
+                    ssTot += t * t;
+                }
+
+                float r2 = ssTot > (float)Epsilon ? 1f - (ssRes / ssTot) : 0f;
+                return Unsafe.As<float, T>(ref r2);
+            }
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        T ssRes = PreprocessingTensorOps.SumOfSquares(engine.TensorSubtract(y, predictions));
-        T ssTot = PreprocessingTensorOps.SumOfSquares(engine.TensorSubtractScalar(y, engine.TensorMean(y)));
-        return ops.GreaterThan(ssTot, PreprocessingTensorOps.Tolerance<T>(Epsilon))
-            ? ops.Subtract(ops.One, ops.Divide(ssRes, ssTot))
+        T ssResT = PreprocessingTensorOps.SumOfSquares(engine.TensorSubtract(y, predictions));
+        T ssTotT = PreprocessingTensorOps.SumOfSquares(engine.TensorSubtractScalar(y, engine.TensorMean(y)));
+        return ops.GreaterThan(ssTotT, PreprocessingTensorOps.Tolerance<T>(Epsilon))
+            ? ops.Subtract(ops.One, ops.Divide(ssResT, ssTotT))
             : ops.Zero;
     }
 
@@ -143,6 +462,20 @@ internal static class WrapperScoringOps
     /// </summary>
     public static Tensor<T> ExcludeRows<T>(Tensor<T> x, int start, int end)
     {
+        if (CanUseDirectCpu<T>() && IsDense(x) && (x.Rank == 1 || x.Rank == 2)
+            && start >= 0 && end >= start && end <= x.Shape[0])
+        {
+            int mRows = x.Shape[0];
+            int kCols = x.Rank == 1 ? 1 : x.Shape[1];
+            int outRows = mRows - (end - start);
+            var outArr = new T[outRows * kCols];
+            var src = x.AsSpan();
+            var dst = outArr.AsSpan();
+            if (start > 0) src.Slice(0, start * kCols).CopyTo(dst.Slice(0, start * kCols));
+            if (end < mRows) src.Slice(end * kCols, (mRows - end) * kCols).CopyTo(dst.Slice(start * kCols));
+            return x.Rank == 1 ? new Tensor<T>(outArr, new[] { outRows }) : new Tensor<T>(outArr, new[] { outRows, kCols });
+        }
+
         var engine = AiDotNetEngine.Current;
         int m = x.Shape[0];
         var parts = new List<Tensor<T>>();
@@ -154,10 +487,25 @@ internal static class WrapperScoringOps
     }
 
     /// <summary>Rows <paramref name="start"/> .. <paramref name="start"/> + <paramref name="count"/> - 1 of an [m] or [m, k] tensor.</summary>
-    public static Tensor<T> RowBlock<T>(Tensor<T> x, int start, int count) =>
-        x.Rank == 1
+    public static Tensor<T> RowBlock<T>(Tensor<T> x, int start, int count)
+    {
+        if (CanUseDirectCpu<T>() && IsDense(x) && (x.Rank == 1 || x.Rank == 2)
+            && start >= 0 && count >= 0 && start + count <= x.Shape[0])
+        {
+            int kCols = x.Rank == 1 ? 1 : x.Shape[1];
+            var outArr = new T[count * kCols];
+            if (count > 0 && kCols > 0)
+            {
+                x.AsSpan().Slice(start * kCols, count * kCols).CopyTo(outArr);
+            }
+
+            return x.Rank == 1 ? new Tensor<T>(outArr, new[] { count }) : new Tensor<T>(outArr, new[] { count, kCols });
+        }
+
+        return x.Rank == 1
             ? AiDotNetEngine.Current.TensorSlice(x, new[] { start }, new[] { count })
             : AiDotNetEngine.Current.TensorSlice(x, new[] { start, 0 }, new[] { count, x.Shape[1] });
+    }
 
     /// <summary>
     /// In-sample R^2 of the least-squares fit (with intercept) of <paramref name="target"/> on the given columns,
@@ -222,8 +570,28 @@ internal static class WrapperScoringOps
     public static Tensor<T> Draws<T>(Random random, int count) => FromDraws<T>(NextDoubles(random, count));
 
     /// <summary>Uniform draws already taken from a generator, as a 1-D tensor in T (converted once as a whole).</summary>
-    public static Tensor<T> FromDraws<T>(double[] draws) =>
-        new Tensor<double>((double[])draws.Clone(), new[] { draws.Length }).Cast<T>();
+    public static Tensor<T> FromDraws<T>(double[] draws)
+    {
+        if (CanUseDirectCpuReal<T>() && GradientTape<double>.Current is null)
+        {
+            int n = draws.Length;
+            var outArr = new T[n];
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = draws[i];
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = (float)draws[i];
+            }
+
+            return new Tensor<T>(outArr, new[] { n });
+        }
+
+        return new Tensor<double>((double[])draws.Clone(), new[] { draws.Length }).Cast<T>();
+    }
 
     /// <summary>
     /// Every <paramref name="stride"/>-th entry of a 1-D tensor starting at <paramref name="offset"/>
@@ -231,6 +599,15 @@ internal static class WrapperScoringOps
     /// </summary>
     public static Tensor<T> Strided<T>(Tensor<T> values, int stride, int offset)
     {
+        if (CanUseDirectCpu<T>() && IsDense(values) && stride > 0 && offset >= 0 && offset < stride)
+        {
+            int cnt = values.Length / stride;
+            var outArr = new T[cnt];
+            var src = values.AsSpan();
+            for (int i = 0; i < cnt; i++) outArr[i] = src[i * stride + offset];
+            return new Tensor<T>(outArr, new[] { cnt });
+        }
+
         var engine = AiDotNetEngine.Current;
         int count = values.Length / stride;
         return engine.Reshape(engine.TensorSliceAxis(engine.Reshape(values, new[] { count, stride }), 1, offset), new[] { count });
@@ -239,18 +616,61 @@ internal static class WrapperScoringOps
     /// <summary><c>scale x + offset</c> element-wise.</summary>
     public static Tensor<T> Affine<T>(Tensor<T> x, T scale, T offset)
     {
+        if (CanUseDirectCpuReal<T>() && IsDense(x))
+        {
+            int n = x.Length;
+            var outArr = new T[n];
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                double sc = Unsafe.As<T, double>(ref scale);
+                double off = Unsafe.As<T, double>(ref offset);
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) * sc + off;
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                float sc = Unsafe.As<T, float>(ref scale);
+                float off = Unsafe.As<T, float>(ref offset);
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) * sc + off;
+            }
+
+            return new Tensor<T>(outArr, x._shape);
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorAddScalar(engine.TensorMultiplyScalar(x, scale), offset);
     }
 
     /// <summary>A 1-D tensor holding <paramref name="values"/>.</summary>
-    public static Tensor<T> FromList<T>(IReadOnlyList<T> values) =>
-        new Tensor<T>(values.ToArray(), new[] { values.Count });
+    public static Tensor<T> FromList<T>(IReadOnlyList<T> values)
+    {
+        var arr = new T[values.Count];
+        for (int i = 0; i < arr.Length; i++) arr[i] = values[i];
+        return new Tensor<T>(arr, new[] { arr.Length });
+    }
+
     /// <summary>
     /// A [length] vector holding <paramref name="values"/> at their keys and <paramref name="fill"/> elsewhere.
     /// </summary>
     public static Vector<T> ScoresVector<T>(int length, T fill, IReadOnlyDictionary<int, T> values)
     {
+        if (CanUseDirectCpu<T>())
+        {
+            var arr = new T[length];
+            arr.AsSpan().Fill(fill);
+            foreach (var kv in values)
+            {
+                if ((uint)kv.Key >= (uint)length) goto Fallback;
+                arr[kv.Key] = kv.Value;
+            }
+
+            return new Vector<T>(arr);
+        }
+
+    Fallback:
         var result = PreprocessingTensorOps.Filled(new[] { length }, fill);
         if (values.Count > 0)
         {
@@ -268,6 +688,22 @@ internal static class WrapperScoringOps
     /// </summary>
     public static Vector<T> ScoresVector<T>(int length, T fill, int[] keys, Tensor<T> values)
     {
+        if (CanUseDirectCpu<T>() && IsDense(values) && values.Length == keys.Length)
+        {
+            var arr = new T[length];
+            arr.AsSpan().Fill(fill);
+            var vSpan = values.AsSpan();
+            for (int i = 0; i < keys.Length; i++)
+            {
+                int idx = keys[i];
+                if ((uint)idx >= (uint)length) goto Fallback;
+                arr[idx] = vSpan[i];
+            }
+
+            return new Vector<T>(arr);
+        }
+
+    Fallback:
         var result = PreprocessingTensorOps.Filled(new[] { length }, fill);
         if (keys.Length > 0)
         {
@@ -279,8 +715,26 @@ internal static class WrapperScoringOps
     }
 
     /// <summary>The entries of a 1-D tensor at <paramref name="positions"/>, as [positions.Length].</summary>
-    public static Tensor<T> Gather<T>(Tensor<T> values, int[] positions) =>
-        AiDotNetEngine.Current.TensorIndexSelect(values, new Tensor<int>((int[])positions.Clone(), new[] { positions.Length }), 0);
+    public static Tensor<T> Gather<T>(Tensor<T> values, int[] positions)
+    {
+        if (CanUseDirectCpu<T>() && IsDense(values) && values.Rank == 1)
+        {
+            int n = values.Shape[0];
+            var outArr = new T[positions.Length];
+            var src = values.AsSpan();
+            for (int i = 0; i < positions.Length; i++)
+            {
+                int idx = positions[i];
+                if ((uint)idx >= (uint)n) goto Fallback;
+                outArr[i] = src[idx];
+            }
+
+            return new Tensor<T>(outArr, new[] { positions.Length });
+        }
+
+    Fallback:
+        return AiDotNetEngine.Current.TensorIndexSelect(values, new Tensor<int>((int[])positions.Clone(), new[] { positions.Length }), 0);
+    }
 
     /// <summary>
     /// Mean |Pearson r| over the pairs (i &lt; j) of the given columns, a pair scoring 0 when <c>sqrt(sxx * syy)</c> is
@@ -292,6 +746,12 @@ internal static class WrapperScoringOps
         int k = features.Length;
         if (k < 2)
             return ops.Zero;
+
+        if (CanUseDirectCpuReal<T>() && data.Rows > 0)
+        {
+            if (TryMeanAbsPairCorrelationDirect(data, features, denominatorGuard: true, out T direct))
+                return direct;
+        }
 
         var engine = AiDotNetEngine.Current;
         var centered = FilterStatisticTensorOps.CenterColumns(Columns(data, features));
@@ -314,17 +774,103 @@ internal static class WrapperScoringOps
         if (features.Length == 0)
             return PreprocessingTensorOps.Filled(new[] { length }, MathHelper.GetNumericOperations<T>().Zero);
 
+        if (CanUseDirectCpuReal<T>())
+        {
+            var outArr = new T[length];
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int i = 0; i < features.Length; i++)
+                {
+                    int idx = features[i];
+                    if ((uint)idx >= (uint)length) goto Fallback;
+                    Unsafe.Add(ref dRef, idx) += 1.0;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int i = 0; i < features.Length; i++)
+                {
+                    int idx = features[i];
+                    if ((uint)idx >= (uint)length) goto Fallback;
+                    Unsafe.Add(ref dRef, idx) += 1f;
+                }
+            }
+
+            return new Tensor<T>(outArr, new[] { length });
+        }
+
+    Fallback:
         var engine = AiDotNetEngine.Current;
         var oneHot = engine.TensorOneHot<T>(new Tensor<int>((int[])features.Clone(), new[] { features.Length }), length);
         return engine.ReduceSum(oneHot, new[] { 0 }, false);
     }
 
     /// <summary>A [rows, length] 0/1 tensor whose row r marks <paramref name="subsets"/>[r].</summary>
-    public static Tensor<T> MembershipRows<T>(IReadOnlyList<int[]> subsets, int length) =>
-        AiDotNetEngine.Current.TensorStack(subsets.Select(subset => Membership<T>(subset, length)).ToArray(), 0);
+    public static Tensor<T> MembershipRows<T>(IReadOnlyList<int[]> subsets, int length)
+    {
+        if (CanUseDirectCpuReal<T>() && subsets.Count > 0)
+        {
+            int rows = subsets.Count;
+            var outArr = new T[rows * length];
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    var sub = subsets[r];
+                    int rowOff = r * length;
+                    for (int i = 0; i < sub.Length; i++)
+                    {
+                        int idx = sub[i];
+                        if ((uint)idx >= (uint)length) goto Fallback;
+                        Unsafe.Add(ref dRef, rowOff + idx) += 1.0;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    var sub = subsets[r];
+                    int rowOff = r * length;
+                    for (int i = 0; i < sub.Length; i++)
+                    {
+                        int idx = sub[i];
+                        if ((uint)idx >= (uint)length) goto Fallback;
+                        Unsafe.Add(ref dRef, rowOff + idx) += 1f;
+                    }
+                }
+            }
+
+            return new Tensor<T>(outArr, new[] { rows, length });
+        }
+
+    Fallback:
+        return AiDotNetEngine.Current.TensorStack(subsets.Select(subset => Membership<T>(subset, length)).ToArray(), 0);
+    }
 
     /// <summary>The positions of the true entries of a mask, ascending.</summary>
-    public static int[] Positions(bool[] mask) => Enumerable.Range(0, mask.Length).Where(j => mask[j]).ToArray();
+    public static int[] Positions(bool[] mask)
+    {
+        int count = 0;
+        for (int i = 0; i < mask.Length; i++)
+        {
+            if (mask[i]) count++;
+        }
+
+        if (count == 0) return Array.Empty<int>();
+        var result = new int[count];
+        int w = 0;
+        for (int i = 0; i < mask.Length; i++)
+        {
+            if (mask[i]) result[w++] = i;
+        }
+
+        return result;
+    }
 
     /// <summary>
     /// Per feature, the sum of the scores of the subsets ([rows] <paramref name="scores"/>) that contain it, as
@@ -332,11 +878,52 @@ internal static class WrapperScoringOps
     /// </summary>
     public static Tensor<T> ScoreSums<T>(IReadOnlyList<int[]> subsets, Tensor<T> scores, int length)
     {
+        if (subsets.Count == 0)
+            return PreprocessingTensorOps.Filled(new[] { length }, MathHelper.GetNumericOperations<T>().Zero);
+
+        if (CanUseDirectCpuReal<T>() && IsDense(scores) && scores.Length == subsets.Count)
+        {
+            int rows = subsets.Count;
+            var outArr = new T[length];
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    var sub = subsets[r];
+                    double sc = Unsafe.Add(ref sRef, r);
+                    for (int i = 0; i < sub.Length; i++)
+                    {
+                        int idx = sub[i];
+                        if ((uint)idx >= (uint)length) goto Fallback;
+                        Unsafe.Add(ref dRef, idx) += sc;
+                    }
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    var sub = subsets[r];
+                    float sc = Unsafe.Add(ref sRef, r);
+                    for (int i = 0; i < sub.Length; i++)
+                    {
+                        int idx = sub[i];
+                        if ((uint)idx >= (uint)length) goto Fallback;
+                        Unsafe.Add(ref dRef, idx) += sc;
+                    }
+                }
+            }
+
+            return new Tensor<T>(outArr, new[] { length });
+        }
+
+    Fallback:
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        if (subsets.Count == 0)
-            return PreprocessingTensorOps.Filled(new[] { length }, ops.Zero);
-
         var membership = MembershipRows<T>(subsets, length);
         var shape = new[] { subsets.Count, length };
         var contributions = engine.TensorWhere(engine.TensorGreaterThan(membership, ops.Zero),
