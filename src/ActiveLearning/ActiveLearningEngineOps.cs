@@ -505,9 +505,9 @@ internal static class ActiveLearningEngineOps
                 {
                     int off = r * d;
                     double nm = Unsafe.Add(ref nr, r);
-                    double inv = nm > 0.0 ? 1.0 / nm : 1.0;
+                    double div = nm > 0.0 ? nm : 1.0;
                     for (int c = 0; c < d; c++)
-                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) * inv;
+                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / div;
                 }
             }
             else
@@ -519,9 +519,9 @@ internal static class ActiveLearningEngineOps
                 {
                     int off = r * d;
                     float nm = Unsafe.Add(ref nr, r);
-                    float inv = nm > 0.0f ? 1.0f / nm : 1.0f;
+                    float div = nm > 0.0f ? nm : 1.0f;
                     for (int c = 0; c < d; c++)
-                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) * inv;
+                        Unsafe.Add(ref dst, off + c) = Unsafe.Add(ref src, off + c) / div;
                 }
             }
 
@@ -622,9 +622,8 @@ internal static class ActiveLearningEngineOps
                 if (!(maxAbs > 0.0)) return rows;
                 var result = new Tensor<T>(rows.Shape.ToArray());
                 ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                double inv = 1.0 / maxAbs;
                 for (int i = 0; i < len; i++)
-                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * inv;
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) / maxAbs;
                 return result;
             }
             else
@@ -640,9 +639,8 @@ internal static class ActiveLearningEngineOps
                 if (!(maxAbs > 0.0f)) return rows;
                 var result = new Tensor<T>(rows.Shape.ToArray());
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                float inv = 1.0f / maxAbs;
                 for (int i = 0; i < len; i++)
-                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * inv;
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) / maxAbs;
                 return result;
             }
         }
@@ -1506,11 +1504,10 @@ internal static class ActiveLearningEngineOps
         }
 
         double safeScale = scale > 0.0 ? scale : 1.0;
-        double inv = 1.0 / safeScale;
         double sum = 0.0;
         for (int j = 0; j < d; j++)
         {
-            double u = Unsafe.Add(ref src, off + j) * inv;
+            double u = Unsafe.Add(ref src, off + j) / safeScale;
             sum += u * u;
         }
 
@@ -1540,11 +1537,10 @@ internal static class ActiveLearningEngineOps
         }
 
         float safeScale = scale > 0.0f ? scale : 1.0f;
-        float inv = 1.0f / safeScale;
         float sum = 0.0f;
         for (int j = 0; j < d; j++)
         {
-            float u = Unsafe.Add(ref src, off + j) * inv;
+            float u = Unsafe.Add(ref src, off + j) / safeScale;
             sum += u * u;
         }
 
@@ -1574,11 +1570,10 @@ internal static class ActiveLearningEngineOps
         }
 
         double safeScale = scale > 0.0 ? scale : 1.0;
-        double inv = 1.0 / safeScale;
         double sum = 0.0;
         for (int j = 0; j < d; j++)
         {
-            double u = (Unsafe.Add(ref a, aOff + j) - Unsafe.Add(ref b, bOff + j)) * inv;
+            double u = (Unsafe.Add(ref a, aOff + j) - Unsafe.Add(ref b, bOff + j)) / safeScale;
             sum += u * u;
         }
 
@@ -1608,11 +1603,10 @@ internal static class ActiveLearningEngineOps
         }
 
         float safeScale = scale > 0.0f ? scale : 1.0f;
-        float inv = 1.0f / safeScale;
         float sum = 0.0f;
         for (int j = 0; j < d; j++)
         {
-            float u = (Unsafe.Add(ref a, aOff + j) - Unsafe.Add(ref b, bOff + j)) * inv;
+            float u = (Unsafe.Add(ref a, aOff + j) - Unsafe.Add(ref b, bOff + j)) / safeScale;
             sum += u * u;
         }
 
