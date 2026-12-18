@@ -6,6 +6,7 @@ using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -104,7 +105,12 @@ public class TransUNetReferenceTests
 
         var model = SmallModel(imageSize, inputShape[1], classes);
         model.LoadTorchWeights(TorchTensorSource.From(Weights));
-        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), (long)model.GetParameters().Length);
+        // torch counts trainable tensors; this library's BatchNorm also counts its two running-statistic buffers.
+        long torchCount = expected.GetProperty("parameter_count").GetInt64();
+        long trainable = model.Layers.OfType<LayerBase<double>>().Sum(l => (long)l.GetTrainableParameters().Sum(t => t.Length));
+        long buffers = model.Layers.OfType<BatchNormalizationLayer<double>>().Sum(n => 2L * n.GetGamma().Length);
+        Assert.Equal(torchCount, trainable);
+        Assert.Equal(torchCount + buffers, (long)model.GetParameters().Length);
         model.SetTrainingMode(false);
         var actual = model.Predict(Input(inputShape));
 

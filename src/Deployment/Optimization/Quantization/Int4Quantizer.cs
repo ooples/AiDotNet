@@ -83,10 +83,11 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             throw new ArgumentException("Calibration data cannot be null or empty", nameof(calibrationData));
 
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         var paramValues = new List<double>();
         for (int i = 0; i < parameters.Length; i++)
         {
-            paramValues.Add(Convert.ToDouble(parameters[i]));
+            paramValues.Add(sourceValues[i]);
         }
 
         double min = paramValues.Min();
@@ -147,6 +148,7 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
     private Vector<T> QuantizeParameters(Vector<T> parameters, QuantizationConfiguration config)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         double scaleFactor;
         if (_scaleFactors.TryGetValue("global", out var sf1))
         {
@@ -158,7 +160,7 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             // (weight-only MinMax), so a bare Mode=Int4 still quantizes sensibly instead of using 1.0.
             double absMax = 1e-6;
             for (int i = 0; i < parameters.Length; i++)
-                absMax = Math.Max(absMax, Math.Abs(Convert.ToDouble(parameters[i])));
+                absMax = Math.Max(absMax, Math.Abs(sourceValues[i]));
             scaleFactor = absMax / MaxLevel;
         }
         var zeroPoint = _zeroPoints.TryGetValue("global", out var zp1) ? zp1 : 0;
@@ -166,7 +168,7 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         var quantizedValues = new T[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
-            var value = Convert.ToDouble(parameters[i]);
+            var value = sourceValues[i];
 
             // Quantize onto the 4-bit grid, then dequantize for storage (simulated quantization).
             var quantizedValue = Math.Round(value / scaleFactor) + zeroPoint;

@@ -39,8 +39,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly Dictionary<string, int> _zeroPoints = new();
@@ -143,6 +141,7 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeWithAWQ(Vector<T> parameters, QuantizationConfiguration config)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
         int groupSize = config.Granularity == QuantizationGranularity.PerGroup ? config.GroupSize : n;
         int numGroups = (n + groupSize - 1) / groupSize;
@@ -151,13 +150,13 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         double qMin = config.UseSymmetricQuantization ? -(1 << (bitWidth - 1)) : 0;
         double qMax = config.UseSymmetricQuantization ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
 
-        var result = new T[n];
+        var result = new double[n];
         var weights = new double[n];
 
         // Convert to double
         for (int i = 0; i < n; i++)
         {
-            weights[i] = Convert.ToDouble(parameters[i]);
+            weights[i] = sourceValues[i];
         }
 
         // Get activation-based importance scales
@@ -230,7 +229,7 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 // Scale back down
                 dequantized /= scaleFactor;
 
-                result[i] = NumOps.FromDouble(dequantized);
+                result[i] = dequantized;
             }
         }
 
@@ -241,7 +240,8 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             _zeroPoints["global"] = 0;
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>

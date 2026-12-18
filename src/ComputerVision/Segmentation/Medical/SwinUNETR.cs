@@ -84,7 +84,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// <c>[classes, D, H, W]</c>.
     /// </remarks>
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => _options is not null && _options.SpatialDimensions == 3
+        => _options is not null && SpatialDims == 3
             ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
             : SpatialStrideContract(inputRank, 1);
 
@@ -112,7 +112,9 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// <summary>The native network.</summary>
     internal SwinUNETRNetwork<T> Network => _network ?? throw new InvalidOperationException("SwinUNETR has no native network in ONNX mode.");
 
-    private int SpatialDims => _options.SpatialDimensions;
+    // The options' spatial dimensions, or in ONNX mode the export's own (its declared input rank minus two).
+    private int SpatialDims => _spatialDims;
+    private readonly int _spatialDims;
     #endregion
 
     #region Constructors
@@ -139,11 +141,13 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
                 ?? DefaultTrainingLoss(options),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new SwinUNETROptions(_options);
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
         _modelSize = _options.ModelSize;
+        _spatialDims = _options.SpatialDimensions;
         InitializeLayers();
     }
 
@@ -204,10 +208,15 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         // The options are checked before the base opens the session, so invalid options never leave one open.
         : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new SwinUNETROptions(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
         _modelSize = _options.ModelSize;
+        // Capability checks and slice or volume dispatch follow the export: a [B, C, H, W] export is 2D and a
+        // [B, C, D, H, W] export 3D, whatever the options say; the options apply when the export declares no rank.
+        var declared = _onnxSession?.InputMetadata.Values.FirstOrDefault();
+        _spatialDims = declared is not null && declared.Dimensions.Length is 4 or 5 ? declared.Dimensions.Length - 2 : _options.SpatialDimensions;
         InitializeLayers();
     }
     #endregion
@@ -337,7 +346,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
                     nameof(target));
             target = AddLeadingBatchDimension(target);
         }
-        if (Common.SegmentationTargets.IsClassLabels(target, SpatialDims, _numClasses))
+        // With one class the mask [B, spatial...] is that class's foreground, not class indices.
+        if (_numClasses > 1 && Common.SegmentationTargets.IsClassLabels(target, SpatialDims, _numClasses))
             Common.SegmentationTargets.ValidateClassLabels(target, _numClasses, nameof(target),
                 _options.IgnoreIndex);
         return target;
@@ -397,7 +407,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "SwinUNETR" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "SpatialDimensions", _options.SpatialDimensions }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "SwinUNETR" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "SpatialDimensions", SpatialDims }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 

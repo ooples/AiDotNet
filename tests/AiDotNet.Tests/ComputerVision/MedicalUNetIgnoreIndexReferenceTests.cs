@@ -21,7 +21,7 @@ namespace AiDotNet.Tests.ComputerVision;
 /// loss is nnU-Net v2's own <c>DC_and_CE_loss(ignore_label)</c>. Also checks the label check, the option's validation and
 /// its wiring into the default losses.
 /// </summary>
-public class SegmentationIgnoreIndexReferenceTests
+public class MedicalUNetIgnoreIndexReferenceTests
 {
     private const double Tolerance = 1e-10;
 
@@ -66,30 +66,6 @@ public class SegmentationIgnoreIndexReferenceTests
 
     [Theory]
     [InlineData("Ignore255")]
-    [InlineData("IgnoreClass1")]
-    public void TransUNetLoss_MatchesTorchIgnoreIndexAndMonaiMaskedDice(string name)
-    {
-        var data = Case("TransUNet", name);
-        var (logits, labels) = Inputs(data);
-        var loss = new TransUNetDiceCrossEntropyLoss<double>(logits.Shape[1], data.GetProperty("ignore_index").GetInt32());
-        double expected = data.GetProperty("loss").GetDouble();
-        AssertClose(expected, loss.ComputeTapeLoss(logits, labels).ToArray()[0], name);
-        AssertClose(expected, loss.ComputeTapeLoss(logits, WithChannelAxis(labels)).ToArray()[0], name + " [B, 1, H, W]");
-    }
-
-    [Theory]
-    [InlineData("Ignore255")]
-    [InlineData("Volume")]
-    public void SwinUNETRLoss_MatchesTorchIgnoreIndexAndMonaiMaskedDice(string name)
-    {
-        var data = Case("SwinUNETR", name);
-        var (logits, labels) = Inputs(data);
-        var loss = new SwinUNETRDiceCrossEntropyLoss<double>(logits.Rank - 2, logits.Shape[1], data.GetProperty("ignore_index").GetInt32());
-        AssertClose(data.GetProperty("loss").GetDouble(), loss.ComputeTapeLoss(logits, labels).ToArray()[0], name);
-    }
-
-    [Theory]
-    [InlineData("Ignore255")]
     [InlineData("IgnoreClass2")]
     [InlineData("AllIgnored")]
     public void NnUNetLoss_MatchesNnUNetIgnoreLabel(string name)
@@ -114,19 +90,6 @@ public class SegmentationIgnoreIndexReferenceTests
         var loss = new ChannelwiseDiceLoss<double>(averageChannels: data.GetProperty("reduce_channel").GetString() == "mean",
             ignoreIndex: data.GetProperty("ignore_index").GetInt32());
         AssertClose(data.GetProperty("loss").GetDouble(), loss.ComputeTapeLoss(probabilities, labels).ToArray()[0], name);
-    }
-
-    [Fact]
-    public void WithoutIgnoreIndex_TheLossesAreUnchanged()
-    {
-        // Labels with nothing ignored give the same loss through the masked path as through the plain one.
-        var (logits, _) = Inputs(Case("TransUNet", "Ignore255"));
-        var labelValues = new double[2 * 4 * 5];
-        for (int j = 0; j < labelValues.Length; j++) labelValues[j] = (long)j * 7 / 5 % 3;
-        var labels = new Tensor<double>(labelValues, new[] { 2, 4, 5 });
-        double plain = new TransUNetDiceCrossEntropyLoss<double>(3).ComputeTapeLoss(logits, labels).ToArray()[0];
-        double masked = new TransUNetDiceCrossEntropyLoss<double>(3, 255).ComputeTapeLoss(logits, labels).ToArray()[0];
-        AssertClose(plain, masked, "TransUNet");
     }
 
     [Fact]
@@ -167,23 +130,6 @@ public class SegmentationIgnoreIndexReferenceTests
     }
 
     [Fact]
-    public void Model_WithCustomLoss_AppliesTheIgnoreIndexToIt()
-    {
-        var model = new TransUNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
-                NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0, inputHeight: 32,
-                inputWidth: 32, inputDepth: 1, outputSize: 3),
-            lossFunction: new MeanSquaredErrorLoss<double>(),
-            options: new TransUNetOptions { NumClasses = 3, HiddenSize = 32, TransformerLayers = 1, AttentionHeads = 4, MlpSize = 64, IgnoreIndex = 255 });
-        var wrapped = Assert.IsType<IgnoreIndexMaskedLoss<double>>(model.DefaultLossFunction);
-        Assert.IsType<MeanSquaredErrorLoss<double>>(wrapped.Inner);
-        var input = new Tensor<double>(Enumerable.Range(0, 32 * 32).Select(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3)).ToArray(), new[] { 1, 1, 32, 32 });
-        var labels = Enumerable.Range(0, 32 * 32).Select(i => i % 4 == 1 ? 255.0 : i * 7 / 5 % 3).ToArray();
-        model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 }));
-        labels[5] = 3.0;
-        Assert.Throws<ArgumentException>(() => model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 })));
-    }
-
-    [Fact]
     public void ValidateClassLabels_AcceptsTheIgnoredLabelOnly()
     {
         var labels = new Tensor<double>(new[] { 0.0, 1.0, 255.0, 2.0 }, new[] { 1, 4 });
@@ -197,33 +143,65 @@ public class SegmentationIgnoreIndexReferenceTests
     public void IgnoreIndex_IsRejectedWhereNoClassLabelLossReadsIt()
     {
         // The default is the published recipe: nothing ignored.
-        Assert.Null(new TransUNetOptions().IgnoreIndex);
-        new TransUNetOptions { IgnoreIndex = 255 }.Validate();
-        new SwinUNETROptions { IgnoreIndex = 255 }.Validate();
+        Assert.Null(new NnUNetOptions().IgnoreIndex);
         new NnUNetOptions { IgnoreIndex = 255 }.Validate();
+        new MedNeXtOptions { IgnoreIndex = 255 }.Validate();
+        new UMambaOptions { IgnoreIndex = 255 }.Validate();
         new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }.Validate();
         // A single class has no labels to ignore; a model whose loss reads no labels cannot honour it.
-        Assert.Throws<ArgumentException>(() => new TransUNetOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
+        Assert.Throws<ArgumentException>(() => new NnUNetOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
+        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
         Assert.Throws<ArgumentException>(() => new SegFormerOptions { IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { IgnoreIndex = 255 }.Validate());
         // Copies keep it.
-        Assert.Equal(255, new TransUNetOptions(new TransUNetOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new NnUNetOptions(new NnUNetOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new MedNeXtOptions(new MedNeXtOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new UMambaOptions(new UMambaOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new ViMUNetOptions(new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }).IgnoreIndex);
+    }
+
+    private static NeuralNetworkArchitecture<double> Architecture(int classes) =>
+        new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0,
+            inputHeight: 32, inputWidth: 32, inputDepth: 1, outputSize: classes);
+
+    private static Tensor<double> Image() =>
+        new(Enumerable.Range(0, 32 * 32).Select(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3)).ToArray(), new[] { 1, 1, 32, 32 });
+
+    private static double[] IgnoredLabels() => Enumerable.Range(0, 32 * 32).Select(i => i % 4 == 1 ? 255.0 : i * 7 / 5 % 3).ToArray();
+
+    [Fact]
+    public void NnUNet_DefaultLoss_ReadsTheOption()
+    {
+        var model = new NnUNet<double>(Architecture(3),
+            options: new NnUNetOptions { NumClasses = 3, ModelSize = NnUNetModelSize.UNet2D, IgnoreIndex = 255 });
+        Assert.Equal(255, Assert.IsType<NnUNetDiceCrossEntropyLoss<double>>(model.DefaultLossFunction).IgnoreIndex);
+
+        // A mask with ignored pixels trains; a label that names no class is still rejected.
+        var labels = IgnoredLabels();
+        model.Train(Image(), new Tensor<double>(labels, new[] { 1, 32, 32 }));
+        labels[5] = 3.0;
+        Assert.Throws<ArgumentException>(() => model.Train(Image(), new Tensor<double>(labels, new[] { 1, 32, 32 })));
     }
 
     [Fact]
-    public void DefaultLosses_ReadTheOption()
+    public void NnUNet_WithCustomLoss_AppliesTheIgnoreIndexToIt()
     {
-        var model = new TransUNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
-                NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0, inputHeight: 32,
-                inputWidth: 32, inputDepth: 1, outputSize: 3),
-            options: new TransUNetOptions { NumClasses = 3, HiddenSize = 32, TransformerLayers = 1, AttentionHeads = 4, MlpSize = 64, IgnoreIndex = 255 });
-        Assert.Equal(255, Assert.IsType<TransUNetDiceCrossEntropyLoss<double>>(model.DefaultLossFunction).IgnoreIndex);
-
-        // A mask with ignored pixels trains; a label that names no class is still rejected.
-        var input = new Tensor<double>(Enumerable.Range(0, 32 * 32).Select(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3)).ToArray(), new[] { 1, 1, 32, 32 });
-        var labels = Enumerable.Range(0, 32 * 32).Select(i => i % 4 == 1 ? 255.0 : i * 7 / 5 % 3).ToArray();
-        model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 }));
+        var model = new NnUNet<double>(Architecture(3), lossFunction: new MeanSquaredErrorLoss<double>(),
+            options: new NnUNetOptions { NumClasses = 3, ModelSize = NnUNetModelSize.UNet2D, IgnoreIndex = 255 });
+        var wrapped = Assert.IsType<IgnoreIndexMaskedLoss<double>>(model.DefaultLossFunction);
+        Assert.IsType<MeanSquaredErrorLoss<double>>(wrapped.Inner);
+        var labels = IgnoredLabels();
+        model.Train(Image(), new Tensor<double>(labels, new[] { 1, 32, 32 }));
         labels[5] = 3.0;
-        Assert.Throws<ArgumentException>(() => model.Train(input, new Tensor<double>(labels, new[] { 1, 32, 32 })));
+        Assert.Throws<ArgumentException>(() => model.Train(Image(), new Tensor<double>(labels, new[] { 1, 32, 32 })));
+    }
+
+    [Fact]
+    public void ViMUNet_DefaultLoss_ReadsTheOption()
+    {
+        var model = new ViMUNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, inputSize: 0, inputHeight: 32,
+                inputWidth: 32, inputDepth: 3, outputSize: 3),
+            options: new ViMUNetOptions { NumClasses = 3, IgnoreIndex = 255 });
+        Assert.Equal(255, Assert.IsType<ChannelwiseDiceLoss<double>>(model.DefaultLossFunction).IgnoreIndex);
     }
 }

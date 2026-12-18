@@ -49,8 +49,7 @@ internal sealed class FsdpAllGatherParameter<T> : AutogradFunction<T>
         // Drop the shard padding tail and reshape to the full parameter shape.
         if (flat.Length == _fullLen)
             return Tensor<T>.FromVector(flat).Reshape(_fullShape);
-        var trimmed = new T[_fullLen];
-        for (int i = 0; i < _fullLen; i++) trimmed[i] = flat[i];
+        var trimmed = flat.AsSpan().Slice(0, _fullLen).ToArray();
         return Tensor<T>.FromVector(new Vector<T>(trimmed)).Reshape(_fullShape);
     }
 

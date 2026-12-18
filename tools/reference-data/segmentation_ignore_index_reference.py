@@ -33,6 +33,11 @@ import urllib.request
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Upstream sources are downloaded into a directory private to this run (mkdtemp: owner-only, unpredictable name), so
+# no file another user pre-created in the shared temporary directory, and no partial download of an earlier run, is
+# ever imported.
+DOWNLOADS = tempfile.mkdtemp(prefix="aidotnet-torch-em-")
 import _fixture  # noqa: E402
 
 OUT = _fixture.fixture_path("tests/AiDotNet.Tests/ComputerVision/ReferenceData/segmentation_ignore_index_reference.json")
@@ -93,7 +98,7 @@ def nnunet(logits, labels, ignore):
 
 
 def load_torch_em_dice():
-    directory = os.path.join(tempfile.gettempdir(), "aidotnet-torch-em-" + TORCH_EM_COMMIT[:12])
+    directory = DOWNLOADS
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, "dice.py")
     if not os.path.exists(path):

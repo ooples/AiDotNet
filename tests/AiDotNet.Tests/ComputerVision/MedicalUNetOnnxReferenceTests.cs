@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -12,13 +11,13 @@ using Xunit;
 namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
-/// ONNX mode of the segmentation models against onnxruntime (tools/reference-data/segmentation_onnx_reference.py): two
+/// ONNX mode of the medical U-Nets (MedNeXt) against onnxruntime (tools/reference-data/segmentation_onnx_reference.py): two
 /// tiny random-weight torch.onnx exports, an image convolution with stride 2 (logits at half the input's size) and a
 /// volume convolution. They check that the batch axis is added where the export's declared input rank puts it (and
 /// removed again), and that an export's coarser dense logits are resized back to the input's height and width as
 /// <c>F.interpolate(mode="bilinear", align_corners=False)</c> resizes them.
 /// </summary>
-public class SegmentationOnnxReferenceTests
+public class MedicalUNetOnnxReferenceTests
 {
     // onnxruntime computes in float32; the model reads its float32 output and resizes in double, as the reference does.
     private const double Tolerance = 1e-6;
@@ -107,27 +106,5 @@ public class SegmentationOnnxReferenceTests
         for (int b = 0; b < inputShape[0]; b++)
             AssertClose(output.Skip(b * volume).Take(volume).ToArray(), model.Predict(Sample(input, b)),
                 outputShape.Skip(1).ToArray(), $"volume {b}");
-    }
-
-    [Fact]
-    public void YOLOv8Seg_DenseExport_IsBatched_ResizedToTheInput_AndDecodedAtTheImageSize()
-    {
-        var data = Case("Image");
-        int[] inputShape = Ints(data.GetProperty("input_shape"));
-        int[] resizedShape = Ints(data.GetProperty("resized_shape"));
-        var resized = Values(data.GetProperty("resized"));
-        var model = new YOLOv8Seg<double>(Architecture(inputShape[2], inputShape[3], 1, 3), FixturePath("segmentation_onnx_image.onnx"),
-            new YOLOv8SegOptions { NumClasses = 3 });
-        var input = Input(inputShape);
-
-        AssertClose(resized, model.Predict(input), resizedShape, "batched");
-        var image = Sample(input, 0);
-        int plane = resized.Length / resizedShape[0];
-        AssertClose(resized.Take(plane).ToArray(), model.Predict(image), resizedShape.Skip(1).ToArray(), "image 0");
-
-        var result = model.DetectInstances(image);
-        Assert.Equal(inputShape[2], result.ImageHeight);
-        Assert.Equal(inputShape[3], result.ImageWidth);
-        Assert.All(result.Instances, instance => Assert.Equal(new[] { inputShape[2], inputShape[3] }, instance.Mask.Shape.ToArray()));
     }
 }

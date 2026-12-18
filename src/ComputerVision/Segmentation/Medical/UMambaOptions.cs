@@ -61,6 +61,10 @@ public class UMambaOptions : SegmentationModelOptions
     /// </remarks>
     public int SpatialDimensions { get; set; } = 3;
 
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>

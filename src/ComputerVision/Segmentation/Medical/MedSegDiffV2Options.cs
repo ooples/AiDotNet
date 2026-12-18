@@ -70,7 +70,8 @@ public class MedSegDiffV2Options : SegmentationModelOptions, IMedSegDiffV2Settin
     /// (<c>--use_scale_shift_norm</c>, false).</summary>
     public bool UseScaleShiftNorm { get; set; }
 
-    /// <summary>Diffusion steps for training and sampling (<c>--diffusion_steps</c>, 1000, linear schedule).</summary>
+    /// <summary>Diffusion steps for training and sampling (<c>--diffusion_steps</c>, 1000, linear schedule; at least 21, since
+    /// the schedule ends at beta = 20 / steps, which must stay below 1).</summary>
     public int DiffusionSteps { get; set; } = 1000;
 
     /// <summary>Independent samples fused per prediction (<c>--num_ensemble</c>, 5).</summary>

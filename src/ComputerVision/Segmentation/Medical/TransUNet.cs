@@ -122,7 +122,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
             (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new TransUNetOptions(_options);
         // TransUNet defaults to 224x224, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
@@ -155,7 +156,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         : base(architecture, onnxModelPath, (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new TransUNetOptions(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
         InitializeLayers();
@@ -185,7 +187,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         if (preparedTarget is null || preparedInput.Rank != 4) return (preparedInput, preparedTarget);
         if (preparedTarget.Rank == 2 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
-        if (Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
+        // With one class the mask [B, H, W] is that class's foreground, not class indices.
+        if (_numClasses > 1 && Common.SegmentationTargets.IsClassLabels(preparedTarget, 2, _numClasses))
             Common.SegmentationTargets.ValidateClassLabels(preparedTarget, _numClasses, nameof(target),
                 _options.IgnoreIndex);
         return (preparedInput, preparedTarget);

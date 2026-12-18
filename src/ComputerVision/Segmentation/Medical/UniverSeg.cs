@@ -121,10 +121,10 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         UniverSegOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the paper's Adam lazily from
         // [PaperOptimizer], which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction ?? new UniverSegSoftDiceLoss<T>(), (options ??= new UniverSegOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, optimizer, lossFunction ?? new UniverSegSoftDiceLoss<T>(), (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        options.Validate();
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new UniverSegOptions(_options);
         // UniverSeg defaults to 128x128, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
@@ -145,10 +145,10 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         UniverSegOptions? options = null)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new UniverSegOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, onnxModelPath, (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        options.Validate();
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new UniverSegOptions(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
         (_encoderFeatures, _decoderFeatures) = ValidateFeatures(_options);
@@ -195,6 +195,16 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    // A validated copy of the caller's options, checked in the base-constructor argument so an invalid configuration
+    // throws before the ONNX constructor opens its session.
+    private static UniverSegOptions Checked(UniverSegOptions? options)
+    {
+        var copy = new UniverSegOptions(options ?? new UniverSegOptions());
+        copy.Validate();
+        ValidateFeatures(copy);
+        return copy;
+    }
+
     private static (int[] Encoder, int[] Decoder) ValidateFeatures(UniverSegOptions options)
     {
         var encoder = options.EncoderFeatures?.ToArray() ?? Array.Empty<int>();

@@ -85,7 +85,8 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
         : base(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<T>(),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new MedSegDiffV2Options(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -106,7 +107,8 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
         // The options are checked before the base opens the session.
         : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new MedSegDiffV2Options(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -233,7 +235,7 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
 
     /// <inheritdoc />
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
-        => MedSegDiffV2Runtime<T>.SliceResult(Engine, Predict(slice));
+        => MedSegDiffV2Runtime<T>.SliceResult(Engine, Predict(slice), logits: !_useNativeMode);
 
     /// <inheritdoc />
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume) => SegmentSlice(volume);
