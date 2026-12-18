@@ -184,7 +184,8 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
 
         var volatility = Graph.VolatilitySeries(returnPanel);
         var dependencies = Graph.DistanceCorrelationMatrix(volatility);
-        return Graph.FilterTmfg(dependencies);
+        // Ties between equal dependencies break on each asset's own returns, so the graph permutes with the assets.
+        return Graph.FilterTmfg(dependencies, returnPanel);
     }
 
     /// <summary>
