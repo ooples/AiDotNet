@@ -160,4 +160,51 @@ public class SchedulerCorrectness3094Tests
             Assert.Equal(1.0 - tNext, x[0], 12);
         }
     }
+
+    // The forward process of the consistency sampler uses the sigma Step uses, so a forward-noised start converted to
+    // sampling coordinates (x / sqrt(alpha_cumprod)) is x_0 + sigma n, and an exact epsilon recovers x_0.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(3, 1)]
+    [InlineData(4, 2)]
+    public void ConsistencyModel_ForwardNoiseUsesTheSamplingSigma(int steps, int startStep)
+    {
+        var config = new SchedulerConfig<double>(2, 0.1, 0.1, BetaSchedule.Linear);
+        var scheduler = new ConsistencyModelScheduler<double>(steps == 1 ? config : Config(), seed: 3);
+        scheduler.SetTimesteps(steps);
+        int t = scheduler.Timesteps[startStep];
+        double sigma = steps == 1 ? 80.0 : Math.Exp(Math.Log(80.0) + ((double)startStep / (steps - 1) * (Math.Log(0.002) - Math.Log(80.0))));
+
+        var clean = new Vector<double>(new[] { 0.0, 0.5, -0.25 });
+        var noise = new Vector<double>(new[] { 1.0, -0.5, 2.0 });
+        Assert.Equal(1.0 / (1.0 + (sigma * sigma)), scheduler.GetAlphaCumulativeProduct(t), 12);
+        var vp = scheduler.AddNoise(clean, noise, t);
+        double sqrtAlpha = Math.Sqrt(scheduler.GetAlphaCumulativeProduct(t));
+        var start = new Vector<double>(vp.ToArray().Select(v => v / sqrtAlpha).ToArray());
+        for (int i = 0; i < clean.Length; i++)
+            Assert.Equal(clean[i] + (sigma * noise[i]), start[i], 9);
+
+        // Epsilon prediction: x_0 = x - sigma eps. On the last step the clean estimate is returned as is; otherwise
+        // the re-noise is zero noise here, leaving x_0 exactly.
+        var next = scheduler.Step(noise, t, start, 0.0, new Vector<double>(clean.Length));
+        for (int i = 0; i < clean.Length; i++)
+            Assert.Equal(clean[i], next[i], 9);
+    }
+
+    // DPM-Solver-v3 delegates to DPM-Solver++ multistep, so it must expose that solver's N + 1 point grid.
+    [Theory]
+    [InlineData(TimestepSpacing.Linspace)]
+    [InlineData(TimestepSpacing.Leading)]
+    [InlineData(TimestepSpacing.Trailing)]
+    public void DPMSolverV3_ExposesTheWrappedSolversTimestepGrid(TimestepSpacing spacing)
+    {
+        var config = new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear) { TimestepSpacing = spacing };
+        var v3 = new DPMSolverV3Scheduler<double>(config);
+        var solver = new DPMSolverMultistepScheduler<double>(config, 3);
+        v3.SetTimesteps(4);
+        solver.SetTimesteps(4);
+        Assert.Equal(solver.Timesteps, v3.Timesteps);
+        if (spacing == TimestepSpacing.Linspace)
+            Assert.Equal(new[] { 999, 749, 500, 250 }, v3.Timesteps);
+    }
 }

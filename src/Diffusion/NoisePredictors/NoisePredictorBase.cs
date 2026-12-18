@@ -2402,10 +2402,22 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
             return SinusoidalTimestepEmbedding(continuous);
         if (_timestepEmbeddingCache.TryGetValue(timestep, out var cached))
             return cached;
-        if (_continuousTimestepMap is { } map)
-            return _timestepEmbeddingCache[timestep] = SinusoidalTimestepEmbedding(map(timestep));
-        return _timestepEmbeddingCache[timestep] = SinusoidalTimestepEmbedding(timestep);
+        return _timestepEmbeddingCache[timestep] = SinusoidalTimestepEmbedding(ModelTimestep(timestep));
     }
+
+    /// <summary>
+    /// The value the denoiser embeds for integer scheduler timestep <paramref name="timestep"/>: the installed
+    /// continuous map's value (EDM's c_noise = ln(sigma) / 4), or the timestep itself when no map is installed.
+    /// </summary>
+    /// <param name="timestep">The integer scheduler timestep.</param>
+    /// <returns>The model timestep <see cref="GetTimestepEmbedding(int)"/> embeds.</returns>
+    /// <remarks>
+    /// The <see cref="GetTimestepEmbedding(Tensor{T})"/> overload embeds its values as given, so a caller that builds
+    /// a timestep tensor from integer timesteps writes these values into it: the two overloads then embed the same
+    /// coordinate, and the tensor stays a live input (a compiled plan replays each batch's own values).
+    /// </remarks>
+    internal double ModelTimestep(int timestep) =>
+        _continuousTimestepMap is { } map ? map(timestep) : timestep;
 
     private Tensor<T> SinusoidalTimestepEmbedding(double timestep)
     {
@@ -2440,9 +2452,11 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// from engine ops.
     /// </summary>
     /// <remarks>
-    /// Row b equals <see cref="GetTimestepEmbedding"/> of timestep b. Because the timesteps arrive as a tensor
-    /// rather than an int, a compiled training plan can take them as an input and replay with each batch's own
-    /// timesteps; the int overload bakes the traced timestep into the plan.
+    /// The values are model timesteps: row b equals <see cref="GetTimestepEmbedding(double)"/> of value b, and
+    /// a tensor of <see cref="ModelTimestep"/> values gives row b equal to <see cref="GetTimestepEmbedding(int)"/> of
+    /// integer timestep b (with no continuous map installed the two are the same integers). Because the timesteps
+    /// arrive as a tensor rather than an int, a compiled training plan can take them as an input and replay with each
+    /// batch's own timesteps; the int overload bakes the traced timestep into the plan.
     /// </remarks>
     public virtual Tensor<T> GetTimestepEmbedding(Tensor<T> timesteps)
     {

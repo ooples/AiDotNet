@@ -269,6 +269,13 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     protected virtual bool CanPredictFromTimestepTensor => false;
 
     /// <summary>
+    /// The value a training timestep tensor carries for integer timestep <paramref name="timestep"/>: the model
+    /// timestep the predictor's integer path embeds for it, so the tensor and int paths condition on the same
+    /// coordinate. The identity unless the predictor maps integer timesteps to continuous ones.
+    /// </summary>
+    private protected virtual double TrainingModelTimestep(int timestep) => timestep;
+
+    /// <summary>
     /// Predicts scheduler noise for a noisy training batch whose per-element timesteps arrive as a <c>[B]</c>
     /// tensor. Must equal <see cref="PredictTrainingNoise(Tensor{T}, int[], bool, Tensor{T}, Tensor{T})"/> for
     /// the same timesteps.
@@ -309,7 +316,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         int perElement = noisySample.Length / batch;
         var packedData = new T[batch * (perElement + 1)];
         var sampleSpan = noisySample.AsSpan();
-        var stepValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, step => (double)step));
+        var stepValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep));
         for (int b = 0; b < batch; b++)
         {
             sampleSpan.Slice(b * perElement, perElement).CopyTo(packedData.AsSpan(b * (perElement + 1), perElement));
@@ -1811,7 +1818,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         if (isBatched && CanPredictFromTimestepTensor)
         {
             timestepTensor = new Tensor<T>([timesteps.Length]);
-            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, step => (double)step), timestepTensor.AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep), timestepTensor.AsWritableSpan());
         }
 
         Tensor<T>? noiseTensor = null;

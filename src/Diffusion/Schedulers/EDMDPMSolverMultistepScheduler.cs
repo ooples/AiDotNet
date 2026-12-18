@@ -114,21 +114,29 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
         base.SetTimesteps(inferenceSteps);
         int n = inferenceSteps;
         int last = Config.TrainTimesteps - 1;
-        _sigmas = new double[n + 1];
+        _sigmas = InferenceSigmas(n);
         var timesteps = new int[n];
         for (int i = 0; i < n; i++)
         {
             double ramp = n == 1 ? 0.0 : (double)i / (n - 1);
-            _sigmas[i] = Karras(ramp);
             int t = (int)Math.Round(last * (1.0 - ramp));
             if (i > 0) t = Math.Min(t, timesteps[i - 1] - 1);
             timesteps[i] = Math.Max(0, t);
         }
-        _sigmas[n] = 0.0; // final_sigmas_type "zero"
         SetTimestepArray(timesteps);
         _modelOutputs.Clear();
         _stepIndex = 0;
         _lowerOrderNums = 0;
+    }
+
+    /// <summary>The Karras noise levels of <paramref name="n"/> inference steps, then the final 0.</summary>
+    private double[] InferenceSigmas(int n)
+    {
+        var sigmas = new double[n + 1];
+        for (int i = 0; i < n; i++)
+            sigmas[i] = Karras(n == 1 ? 0.0 : (double)i / (n - 1));
+        sigmas[n] = 0.0; // final_sigmas_type "zero"
+        return sigmas;
     }
 
     /// <inheritdoc />
@@ -181,6 +189,7 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
         if (_sigmas.Length == 0)
             throw new InvalidOperationException("Call SetTimesteps() before Step().");
         int steps = _sigmas.Length - 1;
+        BeginAtTimestep(timestep);
         if (_stepIndex >= steps)
             throw new InvalidOperationException("Every inference step has been taken; call SetTimesteps() to start again.");
 
@@ -224,7 +233,26 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
         return prev;
     }
 
+    /// <summary>
+    /// Starts a fresh trajectory at the schedule position of <paramref name="timestep"/>: an image-to-X loop noises
+    /// its start to a strength-selected timestep and steps only the rest of the schedule, so the first update must
+    /// use that timestep's noise level, not the first one. A full trajectory starts at index 0 as before.
+    /// </summary>
+    private void BeginAtTimestep(int timestep)
+    {
+        if (_stepIndex != 0 || _modelOutputs.Count != 0)
+            return;
+        int index = Array.IndexOf(Timesteps, timestep);
+        if (index > 0 && index < _sigmas.Length - 1)
+            _stepIndex = index;
+    }
+
     /// <inheritdoc />
+    /// <remarks>
+    /// Besides the configuration, the state carries the trajectory: the noise levels (<c>sigmas</c>), the cursor
+    /// (<c>step_index</c>, <c>lower_order_nums</c>) and the data predictions the next multistep update reads
+    /// (<c>model_outputs</c>), so <see cref="LoadState"/> resumes sampling where it stopped.
+    /// </remarks>
     public override Dictionary<string, object> GetState()
     {
         var state = base.GetState();
@@ -234,8 +262,87 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
         state["sigma_data"] = _sigmaData;
         state["rho"] = _rho;
         state["solver_order"] = _solverOrder;
+        state["sigmas"] = (double[])_sigmas.Clone();
         state["step_index"] = _stepIndex;
+        state["lower_order_nums"] = _lowerOrderNums;
+        state["model_outputs"] = _modelOutputs.Select(output => output.ToArray()).ToArray();
         return state;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Restores the schedule and the sampling trajectory <see cref="GetState"/> saved. A state without
+    /// <c>sigmas</c> rebuilds the Karras levels of its timesteps; one without a cursor starts the trajectory at its
+    /// first step. Everything is validated before any of it is installed.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
+    /// <exception cref="ArgumentException">The saved schedule or trajectory is inconsistent.</exception>
+    public override void LoadState(Dictionary<string, object> state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        int[] timesteps = state.TryGetValue("timesteps", out var timestepsObj) && timestepsObj is int[] saved
+            ? saved
+            : Timesteps;
+        if (timesteps.Length == 0)
+        {
+            if (state.ContainsKey("step_index") && Convert.ToInt32(state["step_index"]) != 0)
+                throw new ArgumentException("A state with no timesteps cannot carry a sampling position.", nameof(state));
+            base.LoadState(state);
+            _sigmas = Array.Empty<double>();
+            _modelOutputs.Clear();
+            _stepIndex = 0;
+            _lowerOrderNums = 0;
+            return;
+        }
+
+        double[] sigmas;
+        if (state.TryGetValue("sigmas", out var sigmasObj))
+        {
+            sigmas = sigmasObj as double[] ?? throw new ArgumentException("'sigmas' must be a double[].", nameof(state));
+            if (sigmas.Length != timesteps.Length + 1)
+                throw new ArgumentException(
+                    $"'sigmas' has {sigmas.Length} entries; {timesteps.Length} timesteps need {timesteps.Length + 1}.", nameof(state));
+            for (int i = 0; i < sigmas.Length; i++)
+            {
+                bool valid = i < sigmas.Length - 1 ? sigmas[i] > 0 && !double.IsInfinity(sigmas[i]) : sigmas[i] == 0.0;
+                if (!valid)
+                    throw new ArgumentException($"'sigmas'[{i}] = {sigmas[i]} is not a valid noise level.", nameof(state));
+            }
+            sigmas = (double[])sigmas.Clone();
+        }
+        else
+        {
+            sigmas = InferenceSigmas(timesteps.Length);
+        }
+
+        int stepIndex = state.TryGetValue("step_index", out var stepObj) ? Convert.ToInt32(stepObj) : 0;
+        int lowerOrderNums = state.TryGetValue("lower_order_nums", out var lowerObj) ? Convert.ToInt32(lowerObj) : 0;
+        var outputs = new List<Vector<T>>();
+        if (state.TryGetValue("model_outputs", out var outputsObj))
+        {
+            var arrays = outputsObj as T[][] ?? throw new ArgumentException("'model_outputs' must be a T[][].", nameof(state));
+            foreach (var array in arrays)
+                outputs.Add(new Vector<T>(array ?? throw new ArgumentException("'model_outputs' has a null entry.", nameof(state))));
+        }
+
+        if (stepIndex < 0 || stepIndex > timesteps.Length)
+            throw new ArgumentOutOfRangeException(nameof(state), stepIndex,
+                $"'step_index' must be between 0 and {timesteps.Length}.");
+        if (lowerOrderNums < 0 || lowerOrderNums > Math.Min(stepIndex, _solverOrder))
+            throw new ArgumentException(
+                $"'lower_order_nums' = {lowerOrderNums} is not reachable at step {stepIndex} with order {_solverOrder}.", nameof(state));
+        if (outputs.Count != lowerOrderNums)
+            throw new ArgumentException(
+                $"'model_outputs' has {outputs.Count} entries; the trajectory at step {stepIndex} needs {lowerOrderNums}.", nameof(state));
+        if (outputs.Select(output => output.Length).Distinct().Count() > 1)
+            throw new ArgumentException("'model_outputs' entries must have the same length.", nameof(state));
+
+        base.LoadState(state);
+        _sigmas = sigmas;
+        _stepIndex = stepIndex;
+        _lowerOrderNums = lowerOrderNums;
+        _modelOutputs.Clear();
+        _modelOutputs.AddRange(outputs);
     }
 }
 
