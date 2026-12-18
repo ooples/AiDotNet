@@ -233,7 +233,8 @@ public class PR3108ReviewGroupATests
     public void CvBatchStatisticsNorm_Float_CentresBothPassesOnTheSameMean()
     {
         float a = 1.0f;
-        float b = BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(1.0f) + 1);
+        // The next float above 1.0 (one ulp, 2^-23); net471 lacks BitConverter.Int32BitsToSingle.
+        float b = 1.0f + 1.0f / (1 << 23);
         var x = new Tensor<float>(new[] { a, b }, new[] { 1, 1, 1, 2 });
         var y = CvTensorOps<float>.BatchStatisticsNorm(x, 0.0).ToArray();
         Assert.True(y[0] < 0f, $"first output {y[0]} should be negative");
