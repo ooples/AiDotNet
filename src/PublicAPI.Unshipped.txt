@@ -28878,21 +28878,6 @@ override AiDotNet.ComputerVision.Segmentation.Medical.UMamba<T>.OutputAxesFor(in
 AiDotNet.Enums.UMambaVariant
 AiDotNet.Enums.UMambaVariant.Bot = 0 -> AiDotNet.Enums.UMambaVariant
 AiDotNet.Enums.UMambaVariant.Enc = 1 -> AiDotNet.Enums.UMambaVariant
-AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.TrainRecognition(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images, System.Collections.Generic.IReadOnlyList<string!>! transcriptions) -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.get -> double
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.set -> void
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, double initScale = 0.01, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.set -> void
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.get -> double
-*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.set -> void
-*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-*REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-*REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViMUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViMUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>
@@ -28917,6 +28902,21 @@ override AiDotNet.ComputerVision.Segmentation.Medical.UMamba<T>.RebindLayerAlias
 override AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt<T>.Supports2D.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Medical.NnUNet<T>.Supports2D.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Medical.UMamba<T>.Supports2D.get -> bool
+AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.TrainRecognition(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images, System.Collections.Generic.IReadOnlyList<string!>! transcriptions) -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, double initScale = 0.01, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.AttentionTemperature.set -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.get -> int?
