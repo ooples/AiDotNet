@@ -32,7 +32,10 @@ public class MedNeXtOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        SpatialDimensions = other.SpatialDimensions;
+        KernelSize = other.KernelSize;
     }
 
     /// <summary>
@@ -55,11 +58,44 @@ public class MedNeXtOptions : SegmentationModelOptions
     public MedNeXtModelSize ModelSize { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the network convolves images (2) or volumes (3).
+    /// Default: <c>3</c>, the paper's volumetric setting.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> With 2 the model segments images <c>[C, H, W]</c>; with 3 it segments volumes
+    /// <c>[C, D, H, W]</c> (CT or MRI scans) with 3D convolutions, the setting of the paper's experiments. The
+    /// reference implementation offers both. Every spatial side must be a multiple of 16.
+    /// </para>
+    /// </remarks>
+    public int SpatialDimensions { get; set; } = 3;
+
+    /// <summary>
+    /// Gets or sets the side of the depthwise convolution kernels.
+    /// Default: <c>3</c> (the paper's k3 models; its k5 models use 5).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Larger kernels let every block see a wider neighbourhood. The paper trains k3 models and
+    /// then initializes k5 models from them (UpKern).
+    /// </para>
+    /// </remarks>
+    public int KernelSize { get; set; } = 3;
+
+    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), when
+    /// <see cref="SpatialDimensions"/> is not 2 or 3, or when <see cref="KernelSize"/> is not a positive odd number.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (SpatialDimensions != 2 && SpatialDimensions != 3)
+            throw new ArgumentException($"SpatialDimensions must be 2 or 3 (was {SpatialDimensions}).", nameof(SpatialDimensions));
+        if (KernelSize <= 0 || KernelSize % 2 == 0)
+            throw new ArgumentException($"KernelSize must be a positive odd number (was {KernelSize}).", nameof(KernelSize));
+    }
 }

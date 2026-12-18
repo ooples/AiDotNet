@@ -16,7 +16,7 @@ public class NnUNetOptions : SegmentationModelOptions
     {
         NumClasses = 14;
         DropRate = 0;
-        ModelSize = NnUNetModelSize.UNet2D;
+        ModelSize = NnUNetModelSize.UNet3DFull;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -32,12 +32,13 @@ public class NnUNetOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
     }
 
     /// <summary>
     /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>NnUNetModelSize.UNet2D</c>.
+    /// Default: <c>NnUNetModelSize.UNet3DFull</c>, the configuration the paper reports for volumetric data.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -53,6 +54,10 @@ public class NnUNetOptions : SegmentationModelOptions
     /// </para>
     /// </remarks>
     public NnUNetModelSize ModelSize { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
