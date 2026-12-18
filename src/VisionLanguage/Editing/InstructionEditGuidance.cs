@@ -30,7 +30,12 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// </remarks>
 internal sealed class InstructionEditGuidance<T>
 {
-    private readonly ITokenizer _tokenizer;
+    /// <summary>The first id of the default byte vocabulary: byte b is id b + 1, so id 0 is never an instruction token.</summary>
+    internal const int ByteIdOffset = 1;
+
+    /// <summary>The vocabulary the default byte tokenizer needs: 256 byte ids after the offset.</summary>
+    internal const int ByteVocabularySize = 256 + ByteIdOffset;
+
     private readonly int _vocabSize;
     private readonly int _maxTokens;
     private readonly int _width;
@@ -45,7 +50,6 @@ internal sealed class InstructionEditGuidance<T>
         _vocabSize = vocabSize;
         _maxTokens = maxTokens;
         _width = width;
-        _tokenizer = LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.LLaMA, vocabSize: vocabSize);
         TokenEmbedding = new EmbeddingLayer<T>(vocabSize, width);
         PositionEmbedding = new EmbeddingLayer<T>(maxTokens, width);
         for (int i = 0; i < layers; i++)
@@ -60,6 +64,19 @@ internal sealed class InstructionEditGuidance<T>
         }
     }
 
+    /// <summary>
+    /// The tokenizer that matches <see cref="TokenEmbedding"/>, or null for the default: the instruction's UTF-8
+    /// bytes, byte b as id b + 1.
+    /// </summary>
+    /// <remarks>
+    /// The default is lossless (every character, digits included, keeps its own ids) and fixed, so it needs no
+    /// vocabulary file and a saved model reloads with the same ids. A model whose embeddings were trained with another
+    /// tokenizer sets that tokenizer here, after construction and again after loading. The development tokenizer this
+    /// replaced was trained on sixteen fixed sentences: every digit and most words were one unknown id, so "make the
+    /// digit 1" and "make the digit 2" were the same instruction.
+    /// </remarks>
+    public ITokenizer? Tokenizer { get; set; }
+
     public EmbeddingLayer<T> TokenEmbedding { get; }
 
     public EmbeddingLayer<T> PositionEmbedding { get; }
@@ -70,12 +87,49 @@ internal sealed class InstructionEditGuidance<T>
 
     public EmbeddingLayer<T>? TaskEmbedding { get; }
 
+    /// <summary>
+    /// Puts the instruction path in evaluation mode (no dropout) until the returned scope is disposed, then restores
+    /// each layer's previous mode. An edit runs inside it so identical edits are identical.
+    /// </summary>
+    public IDisposable EvaluationMode()
+    {
+        // Each layer is recorded on its own: these are independent components, not a sequential stack.
+        var modes = new List<(LayerBase<T> Layer, bool Training)>();
+        void Evaluate(LayerBase<T>? layer)
+        {
+            if (layer is null) return;
+            modes.Add((layer, layer.InTrainingMode));
+            layer.SetTrainingMode(false);
+        }
+
+        Evaluate(TokenEmbedding);
+        Evaluate(PositionEmbedding);
+        foreach (var block in Blocks) Evaluate(block);
+        Evaluate(TaskClassifier);
+        Evaluate(TaskEmbedding);
+        return new RestoreModes(modes);
+    }
+
+    private sealed class RestoreModes : IDisposable
+    {
+        private List<(LayerBase<T> Layer, bool Training)>? _modes;
+
+        public RestoreModes(List<(LayerBase<T> Layer, bool Training)> modes) => _modes = modes;
+
+        public void Dispose()
+        {
+            if (_modes is null) return;
+            foreach (var (layer, training) in _modes) layer.SetTrainingMode(training);
+            _modes = null;
+        }
+    }
+
     /// <summary>Token ids of the instruction, cut to the position table and checked against the vocabulary.</summary>
     public int[] Tokenize(string instruction)
     {
         if (string.IsNullOrWhiteSpace(instruction))
             throw new ArgumentException("An editing instruction cannot be empty.", nameof(instruction));
-        var ids = _tokenizer.Encode(instruction).TokenIds;
+        var ids = Tokenizer is { } tokenizer ? tokenizer.Encode(instruction).TokenIds : ByteIds(instruction);
         int count = Math.Min(ids.Count, _maxTokens);
         if (count == 0) throw new ArgumentException("The instruction produced no tokens.", nameof(instruction));
         var tokens = new int[count];
@@ -87,6 +141,18 @@ internal sealed class InstructionEditGuidance<T>
         }
 
         return tokens;
+    }
+
+    private IReadOnlyList<int> ByteIds(string instruction)
+    {
+        if (_vocabSize < ByteVocabularySize)
+            throw new InvalidOperationException(
+                $"The default byte tokenizer needs a vocabulary of at least {ByteVocabularySize} ids; VocabSize is " +
+                $"{_vocabSize}. Raise VocabSize or set the editor's InstructionTokenizer to the tokenizer the embeddings use.");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(instruction);
+        var ids = new int[bytes.Length];
+        for (int i = 0; i < bytes.Length; i++) ids[i] = bytes[i] + ByteIdOffset;
+        return ids;
     }
 
     /// <summary>
@@ -145,6 +211,45 @@ internal sealed class InstructionEditGuidance<T>
             ? batched
             : engine.Interpolate(batched, new[] { outputSize, outputSize }, InterpolateMode.Bilinear, alignCorners: false);
         return vae.Encode(resized, sampleMode: false);
+    }
+
+    /// <summary>
+    /// The edit-training noise prediction: the noisy target latent concatenated with the source latent, the instruction
+    /// encoded on the gradient tape, and the denoiser cross-attending to it, so a training step reaches the instruction
+    /// embeddings and blocks as well as the U-Net (InstructPix2Pix, Sec. 3.2).
+    /// </summary>
+    /// <param name="engine">The engine.</param>
+    /// <param name="unet">The denoiser.</param>
+    /// <param name="noisyTarget">The noised target latent, <c>[C,h,w]</c> or <c>[B,C,h,w]</c>.</param>
+    /// <param name="timesteps">One timestep, or one per batch element.</param>
+    /// <param name="sourceLatent">The source latent, <c>[1,C,h,w]</c> or <c>[B,C,h,w]</c>.</param>
+    /// <param name="instruction">The editing instruction.</param>
+    public Tensor<T> TrainingPrediction(IEngine engine, UNetNoisePredictor<T> unet, Tensor<T> noisyTarget,
+        int[] timesteps, Tensor<T> sourceLatent, string instruction)
+    {
+        var target = noisyTarget.Rank switch
+        {
+            3 => engine.Reshape(noisyTarget, new[] { 1, noisyTarget.Shape[0], noisyTarget.Shape[1], noisyTarget.Shape[2] }),
+            4 => noisyTarget,
+            _ => throw new ArgumentException("Expected a latent [C,h,w] or [B,C,h,w].", nameof(noisyTarget)),
+        };
+        int batch = target.Shape[0];
+        if (sourceLatent.Rank != 4 || sourceLatent.Shape[2] != target.Shape[2] || sourceLatent.Shape[3] != target.Shape[3]
+            || (sourceLatent.Shape[0] != batch && sourceLatent.Shape[0] != 1))
+            throw new ArgumentException(
+                $"The source latent [{string.Join(", ", sourceLatent.Shape)}] does not match the target latent " +
+                $"[{string.Join(", ", target.Shape)}]; the source and edited images must have the same size.", nameof(sourceLatent));
+        var source = sourceLatent.Shape[0] == batch
+            ? sourceLatent
+            : engine.TensorBroadcastTo(sourceLatent, new[] { batch, sourceLatent.Shape[1], target.Shape[2], target.Shape[3] });
+
+        var (guidance, _) = Encode(engine, instruction, batch);
+        var steps = new double[batch];
+        for (int b = 0; b < batch; b++) steps[b] = timesteps[timesteps.Length == batch ? b : 0];
+        var stepTensor = new Tensor<T>(new[] { batch }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(steps)));
+        var input = engine.TensorConcatenate(new[] { target, source }, axis: 1);
+        var prediction = unet.PredictNoiseWithEmbedding(input, unet.GetTimestepEmbedding(stepTensor), guidance);
+        return engine.Reshape(prediction, noisyTarget.Shape.ToArray());
     }
 
     /// <summary>

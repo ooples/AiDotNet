@@ -205,12 +205,15 @@ public class KnowledgeTripletHallucinationDetector<T> : TextSafetyModuleBase<T>
         // The object carries the fact: a reference that lacks the object's names and numbers does not support the
         // triplet, whatever the subject and wording share (RefChecker: an object absent from the reference is not
         // supported). Without this, (Eiffel Tower, is, located in Rome) scored 0.54 against a reference that says Paris.
-        var objectEntities = ClaimEntities.Extract(triplet.Object, skipFirstWord: false);
+        // The subject's names are required too: (Rome, is, the capital) is not supported by a reference about Paris.
+        // The subject opens the sentence, so a leading starter such as "The" or "It" is not taken as a name.
+        var requiredEntities = ClaimEntities.Extract(triplet.Subject, skipFirstWord: true);
+        requiredEntities.AddRange(ClaimEntities.Extract(triplet.Object, skipFirstWord: false));
 
         foreach (var doc in _referenceDocuments)
         {
             string docLower = doc.ToLowerInvariant();
-            if (!ClaimEntities.AllPresent(objectEntities, ClaimEntities.Words(doc))) continue;
+            if (!ClaimEntities.AllPresent(requiredEntities, ClaimEntities.Words(doc))) continue;
 
             // 1. Check if subject and object both appear in the document
             bool subjectPresent = docLower.Contains(triplet.Subject.ToLowerInvariant());

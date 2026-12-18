@@ -2340,13 +2340,16 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // Sinusoidal timestep embedding emitted as rank-2 [1, TimestepSinusoidDim].
         // DiffusionResBlock requires rank >= 2 to validate the timeEmbed contract
         // before its lazy time-MLP bakes the input feature dim from the last axis.
-        var halfDim = TimestepSinusoidDim / 2;
-        var embedding = new Tensor<T>(new[] { 1, TimestepSinusoidDim });
+        // An odd width carries one trailing zero (diffusers' get_timestep_embedding pads the same way), so the scalar
+        // and tensor overloads both emit exactly TimestepSinusoidDim features.
+        int width = TimestepSinusoidDim;
+        var halfDim = width / 2;
+        var embedding = new Tensor<T>(new[] { 1, width });
         var embSpan = embedding.AsWritableSpan();
 
-        var logScale = Math.Log(10000.0) / (halfDim - 1);
+        var logScale = TimestepLogScale(halfDim);
 
-        var values = new double[2 * halfDim];
+        var values = new double[width];
         for (int i = 0; i < halfDim; i++)
         {
             var freq = Math.Exp(-i * logScale);
@@ -2363,7 +2366,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     }
 
     /// <summary>
-    /// The sinusoidal timestep embedding of a <c>[B]</c> tensor of timesteps, <c>[B, TimeEmbeddingDim]</c>, built
+    /// The sinusoidal timestep embedding of a <c>[B]</c> tensor of timesteps, <c>[B, TimestepSinusoidDim]</c>, built
     /// from engine ops.
     /// </summary>
     /// <remarks>
@@ -2375,11 +2378,22 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         ThrowIfDisposed();
         int batch = timesteps.Length;
-        int halfDim = TimestepSinusoidDim / 2;
+        int width = TimestepSinusoidDim;
+        int halfDim = width / 2;
+        if (halfDim == 0)
+            return new Tensor<T>(new[] { batch, width });
         var angles = Engine.TensorMultiply(
             Engine.Reshape(timesteps, new[] { batch, 1 }), TimestepFrequencies(halfDim));      // [B, half]
-        return Engine.TensorConcatenate(new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }, 1);
+        var parts = width % 2 == 0
+            ? new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }
+            : new[] { Engine.TensorSin(angles), Engine.TensorCos(angles), new Tensor<T>(new[] { batch, 1 }) };
+        return Engine.TensorConcatenate(parts, 1);
     }
+
+    // ln(10000) / (half - 1), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
+    // the spacing is unused and zero rather than a division by zero.
+    private static double TimestepLogScale(int halfDim) =>
+        halfDim > 1 ? Math.Log(10000.0) / (halfDim - 1) : 0.0;
 
     [Scratch]
     private Tensor<T>? _timestepFrequencies;
@@ -2389,7 +2403,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         if (_timestepFrequencies is { } cached && cached.Length == halfDim)
             return cached;
-        var logScale = Math.Log(10000.0) / (halfDim - 1);
+        var logScale = TimestepLogScale(halfDim);
         var frequencies = new double[halfDim];
         for (int i = 0; i < halfDim; i++)
             frequencies[i] = Math.Exp(-i * logScale);

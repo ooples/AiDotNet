@@ -335,7 +335,8 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         _inputChannels = inputChannels;
         _latentChannels = latentChannels;
         _baseChannels = baseChannels;
-        _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
+        // Copied, so a caller that later edits its array cannot change the architecture this VAE reports and serializes.
+        _channelMultipliers = channelMultipliers is null ? new[] { 1, 2, 4, 4 } : (int[])channelMultipliers.Clone();
         _numResBlocksPerLevel = numResBlocksPerLevel;
         _latentScaleFactor = latentScaleFactor ?? SD_LATENT_SCALE;
 
@@ -542,7 +543,11 @@ public partial class StandardVAE<T> : VAEModelBase<T>
                 throw new ArgumentException(
                     $"Expected [batch, {_inputChannels}, height, width]; got [{string.Join(", ", image.Shape)}].", nameof(image));
             // The encoder's conv_out gives the posterior's mean and log-variance stacked on the channels, then quant_conv.
-            var moments = _klQuantConv.Forward(_klEncoder.Forward(image));
+            // The moments are one tensor, so repeated same-shape encodes replay the compiled plan (#1272); splitting
+            // and caching the posterior stay outside it. Under a gradient tape EncodeCompiled runs eagerly.
+            var encoder = _klEncoder;
+            var quantConv = _klQuantConv;
+            var moments = EncodeCompiled(image, () => quantConv.Forward(encoder.Forward(image)));
             var shape = moments.Shape;
             var klMean = Engine.TensorSlice(moments, new[] { 0, 0, 0, 0 }, new[] { shape[0], _latentChannels, shape[2], shape[3] });
             var klLogVar = Engine.TensorClamp(

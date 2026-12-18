@@ -77,4 +77,43 @@ public class InstructionEditConditioningTests
         Assert.True(MaxAbsDiff(a, b) > 0, "the instruction must change the edit");
         Assert.True(MaxAbsDiff(a, c) > 0, "the source image must change the edit");
     }
+
+    private static InstructionEditGuidance<double> Guidance(object model) =>
+        (InstructionEditGuidance<double>)(model.GetType()
+            .GetField("_guidance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(model) ?? throw new InvalidOperationException("_guidance"));
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task DefaultTokenizer_KeepsDigitsDistinct()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var guidance = Guidance(new SmartEdit<double>(options: SmartOptions(8), seed: 3));
+        Assert.NotEqual(guidance.Tokenize("make the digit 1"), guidance.Tokenize("make the digit 2"));
+        Assert.NotEqual(guidance.Tokenize("make the sky red"), guidance.Tokenize("make the sky blue"));
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task TrainEdit_TrainsTheInstructionPath(bool emu)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        object model = emu
+            ? new EmuEdit<double>(options: EmuOptions(8), seed: 3)
+            : new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        var guidance = Guidance(model);
+        var tokens = guidance.TokenEmbedding.GetParameters().ToArray();
+        var block = guidance.Blocks[0].GetParameters().ToArray();
+
+        // The U-Net's output convolution starts at zero, so the first step's gradient stops there; later steps reach
+        // the instruction path.
+        for (int step = 0; step < 3; step++)
+        {
+            if (emu) ((EmuEdit<double>)model).TrainEdit(Image(1), "make the sky red", Image(2));
+            else ((SmartEdit<double>)model).TrainEdit(Image(1), "make the sky red", Image(2));
+        }
+
+        Assert.NotEqual(tokens, guidance.TokenEmbedding.GetParameters().ToArray());
+        Assert.NotEqual(block, guidance.Blocks[0].GetParameters().ToArray());
+    }
 }

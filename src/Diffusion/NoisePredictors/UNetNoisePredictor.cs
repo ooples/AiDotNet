@@ -380,6 +380,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             _encoderBlocks.AddRange(customEncoderBlocks);
             _middleBlocks.AddRange(customMiddleBlocks);
             _decoderBlocks.AddRange(customDecoderBlocks);
+            // Caller-built decoders were written against the skip policy they were supplied under: one skip per
+            // encoder residual block. Only the default decoder consumes the full diffusers sequence.
+            _residualBlockSkipsOnly = true;
             _layersInitialized = true;
             return;
         }
@@ -1194,16 +1197,22 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             x = transformed;
         }
         var skips = new List<Tensor<T>>(_encoderBlocks.Count + 1);
-        // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged.
-        void AddSkip(Tensor<T> features) => skips.Add(skipResiduals is null
-            ? features
-            : AddResidual(features, skipResiduals[skips.Count], $"residual for skip connection {skips.Count}"));
+        // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged. Residuals are
+        // indexed by position in the full skip sequence (input convolution, then every encoder block), so a U-Net that
+        // keeps fewer skips ignores the residuals for the ones it drops.
+        void AddSkip(Tensor<T> features, int position, UNetBlock? encoderBlock)
+        {
+            if (!KeepsSkip(encoderBlock)) return;
+            skips.Add(skipResiduals is null
+                ? features
+                : AddResidual(features, skipResiduals[position], $"residual for skip connection {position}"));
+        }
 
-        AddSkip(x);
+        AddSkip(x, 0, null);
         for (int i = 0; i < _encoderBlocks.Count; i++)
         {
             x = ApplyEncoderBlock(_encoderBlocks[i], x, timeEmbed, conditioning);
-            AddSkip(x);
+            AddSkip(x, i + 1, _encoderBlocks[i]);
         }
 
         for (int i = 0; i < _middleBlocks.Count; i++)
@@ -1281,14 +1290,15 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         // Skip connections: the input convolution's output, then every encoder block's output (diffusers'
         // down_block_res_samples). Pre-allocate capacity to avoid List resizing.
-        var skips = new List<Tensor<T>>(_encoderBlocks.Count + 1) { x };
+        var skips = new List<Tensor<T>>(_encoderBlocks.Count + 1);
+        if (KeepsSkip(null)) skips.Add(x);
 
         // Encoder
         for (int i = 0; i < _encoderBlocks.Count; i++)
         {
             x = ApplyEncoderBlock(_encoderBlocks[i], x, timeEmbed, conditioning);
             Tick($"enc[{i}]");
-            skips.Add(x);
+            if (KeepsSkip(_encoderBlocks[i])) skips.Add(x);
         }
 
         // Middle
@@ -1329,6 +1339,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         return x;
     }
+
+    /// <summary>
+    /// Whether the decoder consumes the skip produced after <paramref name="encoderBlock"/> (null: the input
+    /// convolution's output). The default decoder consumes every one (diffusers' <c>down_block_res_samples</c>); a
+    /// caller-supplied decoder consumes only the encoder residual blocks' outputs, the policy it was built for.
+    /// </summary>
+    private bool KeepsSkip(UNetBlock? encoderBlock) =>
+        !_residualBlockSkipsOnly || (encoderBlock is not null && encoderBlock.Downsample is null);
+
+    // True when the decoder blocks were supplied by the caller (see KeepsSkip).
+    private bool _residualBlockSkipsOnly;
 
     /// <summary>An encoder block: its downsampler, or its residual block and attention.</summary>
     private Tensor<T> ApplyEncoderBlock(UNetBlock block, Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning) =>

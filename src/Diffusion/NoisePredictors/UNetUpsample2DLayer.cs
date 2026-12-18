@@ -51,11 +51,19 @@ internal sealed partial class UNetUpsample2DLayer<T> : LayerBase<T>, IShapeContr
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        if (input.Rank != 4)
-            throw new ArgumentException($"The upsampler takes [batch, channels, height, width]; got rank {input.Rank}.", nameof(input));
-        var output = _conv.Forward(Engine.Upsample(input, 2, 2));
-        ResolveShapes([_channels, input.Shape[2], input.Shape[3]], [_channels, output.Shape[2], output.Shape[3]]);
-        return output;
+        if (input.Rank is not (3 or 4))
+            throw new ArgumentException(
+                $"The upsampler takes [channels, height, width] or [batch, channels, height, width]; got rank {input.Rank}.",
+                nameof(input));
+
+        // An unbatched [C, H, W] input runs as a batch of one and returns unbatched, as the layout declares.
+        bool unbatched = input.Rank == 3;
+        var batched = unbatched ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] }) : input;
+        var output = _conv.Forward(Engine.Upsample(batched, 2, 2));
+        ResolveShapes([_channels, batched.Shape[2], batched.Shape[3]], [_channels, output.Shape[2], output.Shape[3]]);
+        return unbatched
+            ? Engine.Reshape(output, new[] { output.Shape[1], output.Shape[2], output.Shape[3] })
+            : output;
     }
 
     /// <inheritdoc />

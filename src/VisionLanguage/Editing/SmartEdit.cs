@@ -12,6 +12,7 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Editing;
@@ -213,6 +214,62 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         return EncodeToLatent(image);
     }
 
+    /// <summary>
+    /// The tokenizer that matches the instruction embeddings, or null for the default lossless UTF-8 byte tokenizer
+    /// (which needs <c>VocabSize</c> of at least 257). Set it after construction, and again after loading, when the
+    /// embeddings were trained with another tokenizer.
+    /// </summary>
+    public ITokenizer? InstructionTokenizer
+    {
+        get => _guidance.Tokenizer;
+        set => _guidance.Tokenizer = value;
+    }
+
+    // The source latent and instruction of the edit being trained; null outside TrainEdit.
+    private (Tensor<T> SourceLatent, string Instruction)? _editTraining;
+
+    /// <summary>
+    /// One training step on an edit example: <paramref name="editedImage"/> is noised and denoised conditioned on
+    /// <paramref name="sourceImage"/> (concatenated latent channels) and <paramref name="instruction"/>
+    /// (cross-attention), as InstructPix2Pix trains (Brooks et al. 2023, Sec. 3.2). The instruction tokens are
+    /// encoded on the gradient tape, so the step trains the instruction embeddings and blocks with the denoiser.
+    /// </summary>
+    /// <param name="sourceImage">The image before the edit, <c>[3,H,W]</c> or <c>[B,3,H,W]</c>.</param>
+    /// <param name="instruction">The editing instruction.</param>
+    /// <param name="editedImage">The image after the edit, <c>OutputImageSize</c> square, same layout.</param>
+    /// <remarks>
+    /// The source image is encoded with the VAE's distribution mode outside the tape; the VAE is not trained by
+    /// this step. Train(input, expectedOutput) on its own trains the unconditioned denoiser only.
+    /// </remarks>
+    public void TrainEdit(Tensor<T> sourceImage, string instruction, Tensor<T> editedImage)
+    {
+        if (sourceImage is null) throw new ArgumentNullException(nameof(sourceImage));
+        if (instruction is null) throw new ArgumentNullException(nameof(instruction));
+        if (editedImage is null) throw new ArgumentNullException(nameof(editedImage));
+        _guidance.Tokenize(instruction);
+
+        Tensor<T> sourceLatent;
+        using (new NoGradScope<T>())
+            sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, sourceImage, _editOptions.OutputImageSize);
+
+        _editTraining = (sourceLatent, instruction);
+        try
+        {
+            Train(editedImage, editedImage);
+        }
+        finally
+        {
+            _editTraining = null;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override Tensor<T> PredictTrainingNoise(
+        Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput) =>
+        _editTraining is { } edit
+            ? _guidance.TrainingPrediction(Engine, _unet, noisySample, timesteps, edit.SourceLatent, edit.Instruction)
+            : base.PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
+
     /// <summary>Edits <paramref name="image"/> according to <paramref name="instruction"/>.</summary>
     public Tensor<T> EditImage(Tensor<T> image, string instruction)
     {
@@ -225,6 +282,9 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         // noisy latent as the U-Net's extra input channels, and the denoiser cross-attends to the interaction-module output
         // computed from the instruction tokens. Previously the interaction-module output was discarded, the instruction was never
         // tokenized and sampling started from noise alone, so every image and instruction gave the same result.
+        // The whole edit, instruction encoding included, runs with dropout off; the previous modes come back even if
+        // encoding or sampling throws.
+        using var evaluation = _guidance.EvaluationMode();
         var sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, image, _editOptions.OutputImageSize);
         var (guidance, nullGuidance) = _guidance.Encode(Engine, instruction, sourceLatent.Shape[0]);
         var edited = GenerateConditioned(sourceLatent.Shape.ToArray(), _editOptions.NumDiffusionSteps, seed: null,
