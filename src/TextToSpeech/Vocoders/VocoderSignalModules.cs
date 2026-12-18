@@ -313,11 +313,14 @@ internal sealed class CenteredLogMel<T>
         var cos = new double[fftSize * bins];
         var sin = new double[fftSize * bins];
         double energy = 0;
-        for (int n = 0; n < windowSize; n++) energy += Math.Pow(0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize), 2);
+        // A one-sample Hann window is the unit window (torch.hann_window(1) == [1]); the periodic formula would give 0,
+        // and the normalized tables would then divide by a zero energy.
+        double Hann(int n) => windowSize == 1 ? 1.0 : 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
+        for (int n = 0; n < windowSize; n++) energy += Math.Pow(Hann(n), 2);
         double scale = normalizedWindow ? 1 / Math.Sqrt(energy) : 1.0;
         for (int n = 0; n < windowSize; n++)
         {
-            double w = scale * (0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize));
+            double w = scale * Hann(n);
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * (offset + n) * k / fftSize;
