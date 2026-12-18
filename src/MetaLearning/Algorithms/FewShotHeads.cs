@@ -830,7 +830,7 @@ internal sealed class FewShotHeadModel<T, TInput, TOutput> : IModel<TInput, TOut
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
     private readonly IFullModel<T, TInput, TOutput> _encoder;
-    private readonly Func<Tensor<T>, Tensor<T>> _embed;
+    private readonly Func<Tensor<T>, Tensor<T>>? _embed;
     private readonly Func<FewShotSupport<T>, Tensor<T>, Tensor<T>> _head;
     private readonly FewShotSupport<T> _support;
 
