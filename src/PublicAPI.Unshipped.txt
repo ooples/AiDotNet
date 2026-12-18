@@ -29011,13 +29011,6 @@ override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.RebindLayerAl
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true, AiDotNet.Diffusion.Audio.MelFilterNormalization normalization = AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney) -> void
-AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
-AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.set -> void
-AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.get -> int
-AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
-AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
-AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
-override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
 override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
