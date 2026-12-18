@@ -137,7 +137,7 @@ public sealed class FinanceRoundFiveRegressionTests
     }
 
     private static NeuralNetworkArchitecture<double> SeqArch(int length, int features) =>
-        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: length * features);
+        new(InputType.TwoDimensional, NeuralNetworkTaskType.Regression, inputHeight: length, inputWidth: features);
 
     private static Tensor<double> History(int length, int features)
     {
