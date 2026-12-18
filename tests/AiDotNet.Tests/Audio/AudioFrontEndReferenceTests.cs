@@ -97,9 +97,10 @@ public class AudioFrontEndReferenceTests
         var power = new MelSpectrogram<double>(16000, 40, 512, 160, 0, null, logMel: false).Forward(x).ToArray();
 
         // ln(sum_m power_m) of frame 10. The issue's 8.007 is this sum through the pre-#2891 floor-binned mel
-        // filterbank; with librosa's continuous-frequency triangles (no empty bands) it is 7.919.
+        // filterbank and unit-sum filters; with librosa's continuous triangles and Slaney area normalization
+        // (melspectrogram(htk=True, norm="slaney")) it is 4.4739.
         double expected = Math.Log(power.Skip(10 * 40).Take(40).Sum());
-        Assert.Equal(7.919, expected, 3);
+        Assert.Equal(4.47, expected, 2);
         Assert.Equal(expected, mfcc[13 * 10], 6);
     }
 
@@ -111,21 +112,18 @@ public class AudioFrontEndReferenceTests
         const int sr = 16000, nFft = 400, bins = nFft / 2 + 1;
         var fb = new MelSpectrogram<double>(sr, nMels, nFft, 160, 0, 8000, logMel: true).GetFilterbank().ToArray();
 
-        // librosa.filters.mel(htk=True, norm=None) / torchaudio melscale_fbanks: triangles at f_k = k sr / n_fft,
-        // each scaled here to unit sum (MelSpectrogram's normalisation). A band is empty exactly when no bin
+        // librosa.filters.mel(htk=True, norm="slaney") / torchaudio melscale_fbanks(norm="slaney"): triangles at
+        // f_k = k sr / n_fft, each scaled by 2 / (upper edge - lower edge) in Hz. A band is empty exactly when no bin
         // frequency lies strictly inside its outer edges.
         var htk = MelFilterbanks.Htk(sr, nFft, nMels, 0, 8000);
         double hi = MelFilterbanks.HtkHzToMel(8000);
         var empty = new List<int>();
         for (int m = 0; m < nMels; m++)
         {
-            double sum = 0;
-            for (int k = 0; k < bins; k++) sum += htk[m, k];
-            for (int k = 0; k < bins; k++)
-                Assert.Equal(sum > 1e-8 ? htk[m, k] / sum : htk[m, k], fb[m * bins + k], 12);
-
             double lo = MelFilterbanks.HtkMelToHz(hi * m / (nMels + 1));
             double top = MelFilterbanks.HtkMelToHz(hi * (m + 2) / (nMels + 1));
+            for (int k = 0; k < bins; k++)
+                Assert.Equal(htk[m, k] * 2.0 / (top - lo), fb[m * bins + k], 12);
             bool binInside = Enumerable.Range(0, bins).Any(k => k * (double)sr / nFft > lo && k * (double)sr / nFft < top);
             double rowMax = Enumerable.Range(0, bins).Max(k => fb[m * bins + k]);
             Assert.Equal(binInside, rowMax > 0);
