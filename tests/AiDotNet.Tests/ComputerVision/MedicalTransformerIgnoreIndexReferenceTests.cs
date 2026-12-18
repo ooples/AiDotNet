@@ -3,7 +3,6 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.ComputerVision.Segmentation.Common;
-using AiDotNet.ComputerVision.Segmentation.Mamba;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
@@ -15,13 +14,13 @@ using Xunit;
 namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
-/// <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/> against the references
-/// (tools/reference-data/segmentation_ignore_index_reference.py): every label loss with an ignored label, where the
-/// cross-entropy follows torch's <c>CrossEntropyLoss(ignore_index)</c> and the Dice terms MONAI's masked Dice, and nnU-Net's
-/// loss is nnU-Net v2's own <c>DC_and_CE_loss(ignore_label)</c>. Also checks the label check, the option's validation and
-/// its wiring into the default losses.
+/// <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/> for the medical transformers against the
+/// references (tools/reference-data/segmentation_ignore_index_reference.py): the TransUNet and Swin UNETR losses with an
+/// ignored label, where the cross-entropy follows torch's <c>CrossEntropyLoss(ignore_index)</c> and the Dice terms
+/// MONAI's masked Dice. Also checks the shared label check and loss wrapper, the option's validation and its wiring into
+/// the default loss.
 /// </summary>
-public class SegmentationIgnoreIndexReferenceTests
+public class MedicalTransformerIgnoreIndexReferenceTests
 {
     private const double Tolerance = 1e-10;
 
@@ -88,33 +87,6 @@ public class SegmentationIgnoreIndexReferenceTests
         AssertClose(data.GetProperty("loss").GetDouble(), loss.ComputeTapeLoss(logits, labels).ToArray()[0], name);
     }
 
-    [Theory]
-    [InlineData("Ignore255")]
-    [InlineData("IgnoreClass2")]
-    [InlineData("AllIgnored")]
-    public void NnUNetLoss_MatchesNnUNetIgnoreLabel(string name)
-    {
-        var data = Case("NnUNet", name);
-        var (logits, labels) = Inputs(data);
-        var loss = new NnUNetDiceCrossEntropyLoss<double>(2, logits.Shape[1], ignoreIndex: data.GetProperty("ignore_index").GetInt32());
-        double expected = data.GetProperty("loss").GetDouble();
-        AssertClose(expected, loss.ComputeTapeLoss(logits, WithChannelAxis(labels)).ToArray()[0], name);
-        // One output under deep supervision is the plain loss.
-        AssertClose(expected, loss.DeepSupervised(new[] { logits }, WithChannelAxis(labels)).ToArray()[0], name + " (deep supervision)");
-    }
-
-    [Theory]
-    [InlineData("Sum")]
-    [InlineData("Mean")]
-    public void ChannelwiseDiceLoss_MatchesTorchEmDiceUnderMonaiMask(string name)
-    {
-        var data = Case("ChannelwiseDice", name);
-        var (logits, labels) = Inputs(data);
-        var probabilities = new Tensor<double>(logits.ToArray().Select(v => 1.0 / (1.0 + Math.Exp(-v))).ToArray(), logits.Shape.ToArray());
-        var loss = new ChannelwiseDiceLoss<double>(averageChannels: data.GetProperty("reduce_channel").GetString() == "mean",
-            ignoreIndex: data.GetProperty("ignore_index").GetInt32());
-        AssertClose(data.GetProperty("loss").GetDouble(), loss.ComputeTapeLoss(probabilities, labels).ToArray()[0], name);
-    }
 
     [Fact]
     public void WithoutIgnoreIndex_TheLossesAreUnchanged()
@@ -157,7 +129,7 @@ public class SegmentationIgnoreIndexReferenceTests
         Assert.IsType<IgnoreIndexMaskedLoss<double>>(wrapped);
         AssertClose(expected, wrapped?.ComputeTapeLoss(logits, labels).ToArray()[0] ?? double.NaN, "custom loss");
         // A loss that already ignores the same label is not wrapped again; nothing to ignore leaves the loss as it is.
-        var aware = new ChannelwiseDiceLoss<double>(ignoreIndex: 255);
+        var aware = new TransUNetDiceCrossEntropyLoss<double>(classes, 255);
         Assert.Same(aware, IgnoreIndexMaskedLoss<double>.Apply(aware, 255, 2));
         Assert.Same(mse, IgnoreIndexMaskedLoss<double>.Apply(mse, null, 2));
         // Labels that name no class are still rejected.
@@ -200,12 +172,9 @@ public class SegmentationIgnoreIndexReferenceTests
         Assert.Null(new TransUNetOptions().IgnoreIndex);
         new TransUNetOptions { IgnoreIndex = 255 }.Validate();
         new SwinUNETROptions { IgnoreIndex = 255 }.Validate();
-        new NnUNetOptions { IgnoreIndex = 255 }.Validate();
-        new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }.Validate();
         // A single class has no labels to ignore; a model whose loss reads no labels cannot honour it.
         Assert.Throws<ArgumentException>(() => new TransUNetOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
         Assert.Throws<ArgumentException>(() => new SegFormerOptions { IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { IgnoreIndex = 255 }.Validate());
         // Copies keep it.
         Assert.Equal(255, new TransUNetOptions(new TransUNetOptions { IgnoreIndex = 255 }).IgnoreIndex);
     }

@@ -24,6 +24,11 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Upstream sources are downloaded into a directory private to this run (mkdtemp: owner-only, unpredictable name), so
+# no file another user pre-created in the shared temporary directory, and no partial download of an earlier run, is
+# ever imported.
+DOWNLOADS = tempfile.mkdtemp(prefix="aidotnet-universeg-")
 import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -66,7 +71,7 @@ def pattern(shape, a, b):
 
 
 def fetch(path):
-    cache = os.path.join(tempfile.gettempdir(), "aidotnet-universeg-" + COMMIT[:12])
+    cache = DOWNLOADS
     local = os.path.join(cache, *path.split("/"))
     os.makedirs(os.path.dirname(local), exist_ok=True)
     if not os.path.exists(local):

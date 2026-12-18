@@ -2,23 +2,21 @@ using System;
 using System.IO;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
-using AiDotNet.ComputerVision.Segmentation.Mamba;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
-using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.NeuralNetworks.Layers.SSM;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
-/// Regression tests for the paper-architecture segmentation models (#3064): training runs the network graph, targets
-/// are checked and normalized, restores keep the graph and the weights in step, and the numerical guards hold.
+/// Regression tests for the medical transformer segmentation models (#3064 stage 3): targets are checked and
+/// normalized, Swin UNETR keeps its construction-time settings, restores keep the graph and the weights in step, and
+/// the numerical guards hold.
 /// </summary>
-public class SegmentationArchitectureRegressionTests
+public class MedicalTransformerArchitectureRegressionTests
 {
     private static NeuralNetworkArchitecture<double> Architecture(int height, int width, int channels, int classes) =>
         new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
@@ -42,102 +40,9 @@ public class SegmentationArchitectureRegressionTests
         return new Tensor<double>(values, shape);
     }
 
-    private static void AssertFinite(Tensor<double> tensor, string what)
-    {
-        foreach (var v in tensor.ToArray())
-            Assert.True(!double.IsNaN(v) && !double.IsInfinity(v), $"{what} holds a non-finite value.");
-    }
-
-    // ---- training runs the graph, not the layer list in order ----
-
-    [Fact]
-    public void MedNeXt_TrainRunsTheGraph()
-    {
-        var model = new MedNeXt<double>(Architecture(32, 32, 1, 2),
-            options: new MedNeXtOptions { NumClasses = 2, ModelSize = MedNeXtModelSize.Small, SpatialDimensions = 2 });
-        var input = Pattern(1, 1, 32, 32);
-        var before = model.Predict(input).ToArray();
-        model.Train(input, SegmentationTargets.OneHot(Engine, new[] { 1, 2, 32, 32 }, Labels(new[] { 1, 32, 32 }, 2)));
-        Assert.NotEqual(before, model.Predict(input).ToArray());
-    }
-
-    [Theory]
-    [InlineData(UMambaVariant.Bot)]
-    [InlineData(UMambaVariant.Enc)]
-    public void UMamba_TrainRunsTheGraph(UMambaVariant variant)
-    {
-        var model = new UMamba<double>(Architecture(32, 32, 1, 2),
-            options: new UMambaOptions { NumClasses = 2, Variant = variant, SpatialDimensions = 2 });
-        var input = Pattern(1, 1, 32, 32);
-        var before = model.Predict(input).ToArray();
-        Assert.Equal(2 * 32 * 32, before.Length);
-        model.Train(input, SegmentationTargets.OneHot(Engine, new[] { 1, 2, 32, 32 }, Labels(new[] { 1, 32, 32 }, 2)));
-        Assert.NotEqual(before, model.Predict(input).ToArray());
-    }
-
-    [Fact]
-    public void NnUNet_TrainWithAnotherLossRunsTheGraph()
-    {
-        var model = new NnUNet<double>(Architecture(32, 32, 1, 2), lossFunction: new MeanSquaredErrorLoss<double>(),
-            options: new NnUNetOptions { NumClasses = 2, ModelSize = NnUNetModelSize.UNet2D });
-        var input = Pattern(1, 1, 32, 32);
-        var target = model.Predict(input);
-        model.Train(input, Engine.TensorMultiplyScalar(target, 0.5));
-        AssertFinite(model.Predict(input), "nnU-Net after a step");
-    }
-
     private static AiDotNet.Tensors.Engines.IEngine Engine => AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
 
-    // ---- U-Mamba's Mamba layer is the mixer alone ----
-
-    [Fact]
-    public void UMamba_MambaBlocksApplyNoResidual()
-    {
-        var model = new UMamba<double>(Architecture(32, 32, 1, 2),
-            options: new UMambaOptions { NumClasses = 2, Variant = UMambaVariant.Enc, SpatialDimensions = 2 });
-        model.Predict(Pattern(1, 1, 32, 32));
-        var blocks = model.Layers.OfType<MambaBlock<double>>().ToList();
-        Assert.NotEmpty(blocks);
-        Assert.All(blocks, b => Assert.False(((ISelfResidualLayer)b).AppliesOwnResidual));
-    }
-
-    [Fact]
-    public void UMambaOptions_RejectAnUndefinedVariant()
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new UMambaOptions { Variant = (UMambaVariant)42 }.Validate());
-        new UMambaOptions { Variant = UMambaVariant.Enc }.Validate();
-    }
-
-    [Fact]
-    public void NnUNetPlan_NeedsOneDownsampling()
-    {
-        Assert.Throws<ArgumentException>(() => PlainConvUNet<double>.Plan(2, new[] { 33, 33 }));
-        var (features, _, _, _) = PlainConvUNet<double>.Plan(2, new[] { 8, 8 });
-        Assert.Equal(2, features.Length);
-    }
-
-    [Fact]
-    public void PlainConvUNetWrite_BumpsTheTensorVersion()
-    {
-        var tensor = new Tensor<double>(new[] { 2, 2 });
-        int version = tensor.Version;
-        UNetLayerFactory<double>.Write(new[] { 1.0, 2.0, 3.0, 4.0 }, tensor);
-        Assert.True(tensor.Version > version, "Write did not bump the version.");
-        Assert.Equal(new[] { 1.0, 2.0, 3.0, 4.0 }, tensor.ToArray());
-    }
-
     // ---- target checks ----
-
-    [Fact]
-    public void NnUNet_RejectsLabelsThatNameNoClass()
-    {
-        foreach (double bad in new[] { 3.0, -1.0, 0.5, double.NaN })
-        {
-            var model = new NnUNet<double>(Architecture(32, 32, 1, 3),
-                options: new NnUNetOptions { NumClasses = 3, ModelSize = NnUNetModelSize.UNet2D });
-            Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 1, 32, 32), Labels(new[] { 1, 32, 32 }, 3, bad)));
-        }
-    }
 
     [Fact]
     public void TransUNet_RejectsLabelsThatNameNoClass()
@@ -158,16 +63,6 @@ public class SegmentationArchitectureRegressionTests
         var oneHot = SegmentationTargets.OneHot(Engine, new[] { 1, 3, 32, 32 }, Labels(new[] { 1, 32, 32 }, 3));
         model.Train(Pattern(1, 32, 32), oneHot);
         Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 1, 32, 32), Labels(new[] { 1, 32, 32 }, 3, 3.0)));
-    }
-
-    [Fact]
-    public void ViMUNet_TrainsOnClassIndexMasks_AndItsProbabilitiesAreTheSigmoidOutput()
-    {
-        var model = new ViMUNet<double>(Architecture(32, 32, 3, 2), options: new ViMUNetOptions { NumClasses = 2 });
-        var image = Pattern(3, 32, 32);
-        Assert.Equal(model.Predict(image).ToArray(), model.GetProbabilityMap(image).ToArray());
-        model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 2));
-        Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 2, 2.0)));
     }
 
     // ---- SwinUNETR's construction-time settings ----
@@ -267,5 +162,60 @@ public class SegmentationArchitectureRegressionTests
         // Uniform on [-b, b]: the mean square is b^2 / 3, far from a Xavier normal's 2 / (fan_in + fan_out).
         double meanSquare = weights.Average(v => v * v);
         Assert.InRange(meanSquare, bound * bound / 6, bound * bound / 2);
+    }
+
+    [Fact]
+    public void SwinUNETR_RejectsACheckpointOfTheOtherSpatialDimensions()
+    {
+        SwinUNETR<double> Build(int dims) => new(Architecture(32, 32, 1, 2),
+            options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = dims });
+        var saved = Build(2).Serialize();
+        Assert.Throws<InvalidDataException>(() => Build(3).Deserialize(saved));
+        var image = Pattern(1, 1, 32, 32);
+        var restored = Build(2);
+        restored.Deserialize(saved);
+        Assert.Equal(new[] { 1, 2, 32, 32 }, restored.Predict(image).Shape.ToArray());
+    }
+
+    [Fact]
+    public void Options_ReturnedByGetOptions_DoNotChangeTheModel()
+    {
+        var model = new SwinUNETR<double>(Architecture(32, 32, 1, 2),
+            options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
+        ((SwinUNETROptions)model.GetOptions()).SpatialDimensions = 3;
+        Assert.True(model.Supports2D);
+        Assert.Equal(new[] { 2, 32, 32 }, model.Predict(Pattern(1, 32, 32)).Shape.ToArray());
+    }
+
+    // ---- MedSegDiff-V2 ----
+
+    [Fact]
+    public void MedSegDiffV2_AttentionLevelsFollowThePaddedSide()
+    {
+        var options = new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionResolutions = new[] { 16 } };
+        // A 31-pixel side is zero-padded to 32, so attention runs on the 16-pixel level in both.
+        Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 32, 0.0).AttentionRates);
+        Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 31, 0.0).AttentionRates);
+    }
+
+    [Fact]
+    public void MedSegDiffV2_RejectsClassMapsThatNameNoClass_AndTooFewSteps()
+    {
+        var architecture = Architecture(32, 32, 3, 3);
+        var options = new MedSegDiffV2Options { NumClasses = 3, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 };
+        var model = new MedSegDiffV2<double>(architecture, options: options);
+        Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3, 3.0)));
+        Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3, 0.5)));
+        model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3));
+        // The linear schedule ends at beta = 20 / steps: 20 steps end at 1, which empties alphas_cumprod.
+        Assert.Throws<ArgumentException>(() => new MedSegDiffV2Options { DiffusionSteps = 20 }.Validate());
+    }
+
+    [Fact]
+    public void SpatialConvolution_DescribesItsVolumeAndTransposedOutputs()
+    {
+        Assert.Equal(5, new SpatialConvolutionLayer<double>(3, 2, 4, 3, padding: 1).OutputAxesFor(5)?.Count);
+        Assert.Equal(4, new SpatialConvolutionLayer<double>(2, 2, 4, 2, stride: 2, transposed: true).OutputAxesFor(4)?.Count);
+        Assert.Null(new SpatialConvolutionLayer<double>(2, 2, 4, 3).OutputAxesFor(5));
     }
 }

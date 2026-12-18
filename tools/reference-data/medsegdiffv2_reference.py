@@ -40,6 +40,11 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Upstream sources are downloaded into a directory private to this run (mkdtemp: owner-only, unpredictable name), so
+# no file another user pre-created in the shared temporary directory, and no partial download of an earlier run, is
+# ever imported.
+DOWNLOADS = tempfile.mkdtemp(prefix="aidotnet-medsegdiff-")
 import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -87,7 +92,7 @@ def pattern(shape, a, b, scale=0.5, offset=0.5):
 
 
 def load_guided_diffusion():
-    cache = os.path.join(tempfile.gettempdir(), "aidotnet-medsegdiff-" + COMMIT[:12], "guided_diffusion")
+    cache = os.path.join(DOWNLOADS, "guided_diffusion")
     os.makedirs(cache, exist_ok=True)
     for f in FILES:
         local = os.path.join(cache, f)
