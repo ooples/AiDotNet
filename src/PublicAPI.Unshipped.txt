@@ -28910,8 +28910,6 @@ override AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet<T>.GetProbabilityMap
 override AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Medical.UMamba<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Medical.NnUNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
-AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 override AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.NnUNet<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
