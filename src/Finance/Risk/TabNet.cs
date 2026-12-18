@@ -287,6 +287,15 @@ public partial class TabNet<T> : RiskModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
+    /// <summary>
+    /// Trains with the paper's optimizer (Adam with step decay, Arik &amp; Pfister 2019) or the one the caller passed.
+    /// </summary>
+    /// <remarks>
+    /// The constructors built this optimizer, but nothing handed it to the training step, so every <c>Train</c> call ran
+    /// on the base network's fallback optimizer and a caller's optimizer was silently ignored.
+    /// </remarks>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
 
