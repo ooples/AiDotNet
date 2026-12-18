@@ -215,7 +215,8 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
     /// <para>
     /// <b>For Beginners:</b> Label length determines how much of the historical
     /// sequence is fed to the decoder as context. This helps the decoder
-    /// understand the recent trend before making predictions.
+    /// understand the recent trend before making predictions. A label longer than the window uses the whole
+    /// window, as in the reference implementation.
     /// </para>
     /// </remarks>
     public int LabelLength { get; set; } = 48;
@@ -258,8 +259,9 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
             errors.Add("NumFeatures must be at least 1.");
         if (LabelLength < 0)
             errors.Add("LabelLength must be non-negative.");
-        if (LabelLength > SequenceLength)
-            errors.Add("LabelLength cannot exceed SequenceLength.");
+        // No upper bound: a label longer than the window feeds the decoder the whole window, as the reference
+        // does by slicing x_enc[:, -label_len:]. The paper's own settings (label 48 over a 96-step window) are
+        // just one case, and the default of 48 must not reject a shorter window.
 
         return errors;
     }
