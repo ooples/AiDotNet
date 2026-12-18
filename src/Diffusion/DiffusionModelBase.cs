@@ -1552,17 +1552,6 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     }
 
     /// <summary>
-    /// <see cref="ComputeTrainingTarget(Vector{T}, Vector{T}, int)"/> for a training batch whose element b (of
-    /// <c>timesteps.Length</c> equal slices) was noised at <c>timesteps[b]</c>.
-    /// </summary>
-    /// <summary>
-    /// The value a timestep tensor carries for integer training timestep <paramref name="timestep"/>: the timestep
-    /// itself, or the continuous model timestep the denoiser embeds when the model installs one (EDM's c_noise), so
-    /// the tensor path embeds what the integer path embeds.
-    /// </summary>
-    private protected virtual double TrainingModelTimestep(int timestep) => timestep;
-
-    /// <summary>
     /// Before a training forward: a scheduler with continuous model timesteps has the denoiser embed them, as
     /// inference does after <see cref="SetSchedulerTimesteps"/>, so training and sampling embed the same noise level.
     /// </summary>
@@ -1624,6 +1613,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         return (new Tensor<T>(shape, input), target);
     }
 
+    /// <summary>
+    /// <see cref="ComputeTrainingTarget(Vector{T}, Vector{T}, int)"/> for a training batch whose element b (of
+    /// <c>timesteps.Length</c> equal slices) was noised at <c>timesteps[b]</c>.
+    /// </summary>
     private Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
     {
         if (_scheduler is not INoiseSchedulerTrainingTarget<T>
