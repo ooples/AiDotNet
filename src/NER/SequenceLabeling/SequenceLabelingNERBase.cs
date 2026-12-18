@@ -253,6 +253,8 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
             int seqLen = emissionScores.Shape[1];
             int numLabels = emissionScores.Shape[2];
             var batchLabels = new Tensor<T>([batchSize, seqLen]);
+            var batchScores = ConversionsHelper.ToDoubles<T>(emissionScores.Data.Span);
+            var batchBest = new double[batchSize * seqLen];
 
             for (int b = 0; b < batchSize; b++)
             {
@@ -264,7 +266,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
 
                     for (int l = 0; l < numLabels; l++)
                     {
-                        double score = NumOps.ToDouble(emissionScores.Data.Span[baseIdx + l]);
+                        double score = batchScores[baseIdx + l];
                         if (score > bestScore)
                         {
                             bestScore = score;
@@ -272,10 +274,11 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
                         }
                     }
 
-                    batchLabels.Data.Span[b * seqLen + s] = NumOps.FromDouble(bestLabel);
+                    batchBest[b * seqLen + s] = bestLabel;
                 }
             }
 
+            ConversionsHelper.FromDoubles<T>(batchBest, batchLabels.Data.Span);
             return batchLabels;
         }
 
@@ -283,6 +286,8 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         int seq = emissionScores.Shape[0];
         int labels2d = emissionScores.Shape[1];
         var result = new Tensor<T>([seq]);
+        var scores = ConversionsHelper.ToDoubles<T>(emissionScores.Data.Span);
+        var best = new double[seq];
 
         for (int s = 0; s < seq; s++)
         {
@@ -291,7 +296,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
 
             for (int l = 0; l < labels2d; l++)
             {
-                double score = NumOps.ToDouble(emissionScores.Data.Span[s * labels2d + l]);
+                double score = scores[s * labels2d + l];
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -299,9 +304,10 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
                 }
             }
 
-            result.Data.Span[s] = NumOps.FromDouble(bestLabel);
+            best[s] = bestLabel;
         }
 
+        ConversionsHelper.FromDoubles<T>(best, result.Data.Span);
         return result;
     }
 
@@ -339,10 +345,11 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
 
         int seqLen = labelIndices.Shape[0];
         var result = new string[seqLen];
+        var indices = ConversionsHelper.ToDoubles<T>(labelIndices.Data.Span);
 
         for (int i = 0; i < seqLen; i++)
         {
-            int idx = (int)NumOps.ToDouble(labelIndices.Data.Span[i]);
+            int idx = (int)indices[i];
             result[i] = idx >= 0 && idx < LabelNames.Length ? LabelNames[idx] : "O";
         }
 
@@ -379,13 +386,14 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         int batchSize = batchLabelIndices.Shape[0];
         int seqLen = batchLabelIndices.Shape[1];
         var results = new List<string[]>(batchSize);
+        var indices = ConversionsHelper.ToDoubles<T>(batchLabelIndices.Data.Span);
 
         for (int b = 0; b < batchSize; b++)
         {
             var labels = new string[seqLen];
             for (int i = 0; i < seqLen; i++)
             {
-                int idx = (int)NumOps.ToDouble(batchLabelIndices.Data.Span[b * seqLen + i]);
+                int idx = (int)indices[b * seqLen + i];
                 labels[i] = idx >= 0 && idx < LabelNames.Length ? LabelNames[idx] : "O";
             }
             results.Add(labels);
@@ -450,11 +458,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         {
             int labelLen = labels.Shape[0];
             if (labelLen == targetSeqLen) return labels;
-            var padded = new Tensor<T>([targetSeqLen]);
-            int copyLen = Math.Min(labelLen, targetSeqLen);
-            for (int i = 0; i < copyLen; i++)
-                padded[i] = labels[i];
-            return padded;
+            return NERTensorOps.FitLabels(labels, targetSeqLen);
         }
 
         if (labels.Rank == 2)
@@ -464,12 +468,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
             int batch = labels.Shape[0];
             int labelLen = labels.Shape[1];
             if (labelLen == targetSeqLen) return labels;
-            var padded2 = new Tensor<T>([batch, targetSeqLen]);
-            int copyLen2 = Math.Min(labelLen, targetSeqLen);
-            for (int b = 0; b < batch; b++)
-                for (int t = 0; t < copyLen2; t++)
-                    padded2[b, t] = labels[b, t];
-            return padded2;
+            return NERTensorOps.FitLabels(labels, targetSeqLen);
         }
 
         throw new ArgumentException(

@@ -283,7 +283,9 @@ public class KVCache<T>
             EnsureInt8Scales(layerIndex, newKeys, newValues, batchSize, newSeqLen);
         }
 
-        // Append new entries
+        // Append new keys/values to cache, one head-dimension row at a time.
+        var keySource = newKeys.ToArray();
+        var valueSource = newValues.ToArray();
         for (int b = 0; b < batchSize; b++)
         {
             int currentLen = _sequenceLengths[layerIndex][b];
@@ -301,27 +303,8 @@ public class KVCache<T>
             {
                 for (int s = 0; s < newSeqLen; s++)
                 {
-                    int targetPos = currentLen + s;
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        if (_useInt8Storage)
-                        {
-                            var keyScale = KeyScaleInt8[layerIndex];
-                            var valueScale = ValueScaleInt8[layerIndex];
-                            KeyCacheInt8[layerIndex][new[] { b, h, targetPos, d }] = QuantizeToInt8(ToFloat(newKeys[new[] { b, h, s, d }]), keyScale);
-                            ValueCacheInt8[layerIndex][new[] { b, h, targetPos, d }] = QuantizeToInt8(ToFloat(newValues[new[] { b, h, s, d }]), valueScale);
-                        }
-                        else if (_useFp16Storage)
-                        {
-                            KeyCacheFp16[layerIndex][new[] { b, h, targetPos, d }] = ToHalf(newKeys[new[] { b, h, s, d }]);
-                            ValueCacheFp16[layerIndex][new[] { b, h, targetPos, d }] = ToHalf(newValues[new[] { b, h, s, d }]);
-                        }
-                        else
-                        {
-                            _keyCache[layerIndex][new[] { b, h, targetPos, d }] = newKeys[new[] { b, h, s, d }];
-                            _valueCache[layerIndex][new[] { b, h, targetPos, d }] = newValues[new[] { b, h, s, d }];
-                        }
-                    }
+                    StoreRow(layerIndex, CacheRowOffset(layerIndex, b, h, currentLen + s),
+                        keySource, valueSource, RowOffset(b, h, s, newSeqLen));
                 }
             }
 
@@ -369,6 +352,8 @@ public class KVCache<T>
         var values = new Tensor<T>(keyShape);
 
         // Copy cached values
+        var keyDestination = keys.AsWritableSpan();
+        var valueDestination = values.AsWritableSpan();
         for (int b = 0; b < batchSize; b++)
         {
             int seqLen = _sequenceLengths[layerIndex][b];
@@ -376,26 +361,8 @@ public class KVCache<T>
             {
                 for (int s = 0; s < seqLen; s++)
                 {
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        if (_useInt8Storage)
-                        {
-                            float keyScale = KeyScaleInt8[layerIndex];
-                            float valueScale = ValueScaleInt8[layerIndex];
-                            keys[new[] { b, h, s, d }] = FromFloat(DequantizeInt8(KeyCacheInt8[layerIndex][new[] { b, h, s, d }], keyScale));
-                            values[new[] { b, h, s, d }] = FromFloat(DequantizeInt8(ValueCacheInt8[layerIndex][new[] { b, h, s, d }], valueScale));
-                        }
-                        else if (_useFp16Storage)
-                        {
-                            keys[new[] { b, h, s, d }] = FromHalf(KeyCacheFp16[layerIndex][new[] { b, h, s, d }]);
-                            values[new[] { b, h, s, d }] = FromHalf(ValueCacheFp16[layerIndex][new[] { b, h, s, d }]);
-                        }
-                        else
-                        {
-                            keys[new[] { b, h, s, d }] = _keyCache[layerIndex][new[] { b, h, s, d }];
-                            values[new[] { b, h, s, d }] = _valueCache[layerIndex][new[] { b, h, s, d }];
-                        }
-                    }
+                    LoadRow(layerIndex, CacheRowOffset(layerIndex, b, h, s),
+                        keyDestination, valueDestination, RowOffset(b, h, s, maxLen));
                 }
             }
         }
@@ -424,6 +391,8 @@ public class KVCache<T>
             EnsureInt8Scales(layerIndex, keys, values, batchSize, numPositions);
         }
 
+        var keySource = keys.ToArray();
+        var valueSource = values.ToArray();
         for (int b = 0; b < batchSize; b++)
         {
             for (int p = 0; p < numPositions; p++)
@@ -437,26 +406,8 @@ public class KVCache<T>
 
                 for (int h = 0; h < _config.NumHeads; h++)
                 {
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        if (_useInt8Storage)
-                        {
-                            var keyScale = KeyScaleInt8[layerIndex];
-                            var valueScale = ValueScaleInt8[layerIndex];
-                            KeyCacheInt8[layerIndex][new[] { b, h, pos, d }] = QuantizeToInt8(ToFloat(keys[new[] { b, h, p, d }]), keyScale);
-                            ValueCacheInt8[layerIndex][new[] { b, h, pos, d }] = QuantizeToInt8(ToFloat(values[new[] { b, h, p, d }]), valueScale);
-                        }
-                        else if (_useFp16Storage)
-                        {
-                            KeyCacheFp16[layerIndex][new[] { b, h, pos, d }] = ToHalf(keys[new[] { b, h, p, d }]);
-                            ValueCacheFp16[layerIndex][new[] { b, h, pos, d }] = ToHalf(values[new[] { b, h, p, d }]);
-                        }
-                        else
-                        {
-                            _keyCache[layerIndex][new[] { b, h, pos, d }] = keys[new[] { b, h, p, d }];
-                            _valueCache[layerIndex][new[] { b, h, pos, d }] = values[new[] { b, h, p, d }];
-                        }
-                    }
+                    StoreRow(layerIndex, CacheRowOffset(layerIndex, b, h, pos),
+                        keySource, valueSource, RowOffset(b, h, p, keys.Shape[2]));
                 }
             }
         }
@@ -692,30 +643,7 @@ public class KVCache<T>
             {
                 for (int s = 0; s < seqLen; s++)
                 {
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        if (_useInt8Storage)
-                        {
-                            KeyCacheInt8[layer][new[] { destBatch, h, s, d }] =
-                                KeyCacheInt8[layer][new[] { sourceBatch, h, s, d }];
-                            ValueCacheInt8[layer][new[] { destBatch, h, s, d }] =
-                                ValueCacheInt8[layer][new[] { sourceBatch, h, s, d }];
-                        }
-                        else if (_useFp16Storage)
-                        {
-                            KeyCacheFp16[layer][new[] { destBatch, h, s, d }] =
-                                KeyCacheFp16[layer][new[] { sourceBatch, h, s, d }];
-                            ValueCacheFp16[layer][new[] { destBatch, h, s, d }] =
-                                ValueCacheFp16[layer][new[] { sourceBatch, h, s, d }];
-                        }
-                        else
-                        {
-                            _keyCache[layer][new[] { destBatch, h, s, d }] =
-                                _keyCache[layer][new[] { sourceBatch, h, s, d }];
-                            _valueCache[layer][new[] { destBatch, h, s, d }] =
-                                _valueCache[layer][new[] { sourceBatch, h, s, d }];
-                        }
-                    }
+                    CopyRow(layer, CacheRowOffset(layer, sourceBatch, h, s), CacheRowOffset(layer, destBatch, h, s));
                 }
             }
 
@@ -731,25 +659,24 @@ public class KVCache<T>
             return;
         }
 
+        // The largest |value| over the [batchSize, heads, newSeqLen, headDim] block of each input.
+        var toFloat = ToFloat;
+        var keys = newKeys.ToArray();
+        var values = newValues.ToArray();
+        int blockStride = newKeys.Shape[2] * _config.HeadDimension;
+        int count = newSeqLen * _config.HeadDimension;
         float maxAbsK = 0f;
         float maxAbsV = 0f;
 
-        for (int b = 0; b < batchSize; b++)
+        for (int bh = 0; bh < batchSize * _config.NumHeads; bh++)
         {
-            for (int h = 0; h < _config.NumHeads; h++)
+            int start = bh * blockStride;
+            for (int i = start; i < start + count; i++)
             {
-                for (int s = 0; s < newSeqLen; s++)
-                {
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        float k = ToFloat(newKeys[new[] { b, h, s, d }]);
-                        float v = ToFloat(newValues[new[] { b, h, s, d }]);
-                        float ak = Math.Abs(k);
-                        float av = Math.Abs(v);
-                        if (ak > maxAbsK) maxAbsK = ak;
-                        if (av > maxAbsV) maxAbsV = av;
-                    }
-                }
+                float ak = Math.Abs(toFloat(keys[i]));
+                float av = Math.Abs(toFloat(values[i]));
+                if (ak > maxAbsK) maxAbsK = ak;
+                if (av > maxAbsV) maxAbsV = av;
             }
         }
 
@@ -786,21 +713,19 @@ public class KVCache<T>
             return;
         }
 
-        var cache = isKey ? KeyCacheInt8[layerIndex] : ValueCacheInt8[layerIndex];
+        var cache = (isKey ? KeyCacheInt8[layerIndex] : ValueCacheInt8[layerIndex]).AsWritableSpan();
+        int headDim = _config.HeadDimension;
 
         for (int b = 0; b < _sequenceLengths[layerIndex].Length; b++)
         {
             int seqLen = _sequenceLengths[layerIndex][b];
             for (int h = 0; h < _config.NumHeads; h++)
             {
-                for (int s = 0; s < seqLen; s++)
+                // The stored rows of (b, h) are contiguous: re-encode them in place.
+                var rows = cache.Slice(CacheRowOffset(layerIndex, b, h, 0), seqLen * headDim);
+                for (int i = 0; i < rows.Length; i++)
                 {
-                    for (int d = 0; d < _config.HeadDimension; d++)
-                    {
-                        sbyte q = cache[new[] { b, h, s, d }];
-                        float value = q * oldScale;
-                        cache[new[] { b, h, s, d }] = QuantizeToInt8(value, newScale);
-                    }
+                    rows[i] = QuantizeToInt8(rows[i] * oldScale, newScale);
                 }
             }
         }
@@ -820,6 +745,113 @@ public class KVCache<T>
         if (scale <= 0f) scale = 1f;
         return value * scale;
     }
+
+    // Offset of row (b, h, s) in a contiguous [batch, heads, seqCapacity, headDim] buffer.
+    private int RowOffset(int b, int h, int s, int seqCapacity)
+        => ((b * _config.NumHeads + h) * seqCapacity + s) * _config.HeadDimension;
+
+    // Offset of row (b, h, s) in the layer's cache, whose sequence capacity is its third dimension.
+    private int CacheRowOffset(int layerIndex, int b, int h, int s)
+    {
+        int capacity = _useInt8Storage ? KeyCacheInt8[layerIndex].Shape[2]
+            : _useFp16Storage ? KeyCacheFp16[layerIndex].Shape[2]
+            : _keyCache[layerIndex].Shape[2];
+        return RowOffset(b, h, s, capacity);
+    }
+
+    // Writes one head-dimension row of keys and values into the layer's cache in its storage format.
+    private void StoreRow(int layerIndex, int destination, T[] keySource, T[] valueSource, int source)
+    {
+        int headDim = _config.HeadDimension;
+        if (_useInt8Storage)
+        {
+            var toFloat = ToFloat;
+            float keyScale = KeyScaleInt8[layerIndex];
+            float valueScale = ValueScaleInt8[layerIndex];
+            var keyCache = KeyCacheInt8[layerIndex].AsWritableSpan();
+            var valueCache = ValueCacheInt8[layerIndex].AsWritableSpan();
+            for (int d = 0; d < headDim; d++)
+            {
+                keyCache[destination + d] = QuantizeToInt8(toFloat(keySource[source + d]), keyScale);
+                valueCache[destination + d] = QuantizeToInt8(toFloat(valueSource[source + d]), valueScale);
+            }
+        }
+        else if (_useFp16Storage)
+        {
+            var toHalf = ToHalf;
+            var keyCache = KeyCacheFp16[layerIndex].AsWritableSpan();
+            var valueCache = ValueCacheFp16[layerIndex].AsWritableSpan();
+            for (int d = 0; d < headDim; d++)
+            {
+                keyCache[destination + d] = toHalf(keySource[source + d]);
+                valueCache[destination + d] = toHalf(valueSource[source + d]);
+            }
+        }
+        else
+        {
+            keySource.AsSpan(source, headDim).CopyTo(_keyCache[layerIndex].AsWritableSpan().Slice(destination, headDim));
+            valueSource.AsSpan(source, headDim).CopyTo(_valueCache[layerIndex].AsWritableSpan().Slice(destination, headDim));
+        }
+    }
+
+    // Reads one head-dimension row of keys and values from the layer's cache, decoded to T.
+    private void LoadRow(int layerIndex, int source, Span<T> keyDestination, Span<T> valueDestination, int destination)
+    {
+        int headDim = _config.HeadDimension;
+        if (_useInt8Storage)
+        {
+            var fromFloat = FromFloat;
+            float keyScale = KeyScaleInt8[layerIndex];
+            float valueScale = ValueScaleInt8[layerIndex];
+            var keyCache = KeyCacheInt8[layerIndex].AsSpan();
+            var valueCache = ValueCacheInt8[layerIndex].AsSpan();
+            for (int d = 0; d < headDim; d++)
+            {
+                keyDestination[destination + d] = fromFloat(DequantizeInt8(keyCache[source + d], keyScale));
+                valueDestination[destination + d] = fromFloat(DequantizeInt8(valueCache[source + d], valueScale));
+            }
+        }
+        else if (_useFp16Storage)
+        {
+            var fromHalf = FromHalf;
+            var keyCache = KeyCacheFp16[layerIndex].AsSpan();
+            var valueCache = ValueCacheFp16[layerIndex].AsSpan();
+            for (int d = 0; d < headDim; d++)
+            {
+                keyDestination[destination + d] = fromHalf(keyCache[source + d]);
+                valueDestination[destination + d] = fromHalf(valueCache[source + d]);
+            }
+        }
+        else
+        {
+            _keyCache[layerIndex].AsSpan().Slice(source, headDim).CopyTo(keyDestination.Slice(destination, headDim));
+            _valueCache[layerIndex].AsSpan().Slice(source, headDim).CopyTo(valueDestination.Slice(destination, headDim));
+        }
+    }
+
+    // Copies one head-dimension row of keys and values to another row of the same layer's cache.
+    private void CopyRow(int layerIndex, int source, int destination)
+    {
+        int headDim = _config.HeadDimension;
+        if (_useInt8Storage)
+        {
+            CopyWithin(KeyCacheInt8[layerIndex].AsWritableSpan(), source, destination, headDim);
+            CopyWithin(ValueCacheInt8[layerIndex].AsWritableSpan(), source, destination, headDim);
+        }
+        else if (_useFp16Storage)
+        {
+            CopyWithin(KeyCacheFp16[layerIndex].AsWritableSpan(), source, destination, headDim);
+            CopyWithin(ValueCacheFp16[layerIndex].AsWritableSpan(), source, destination, headDim);
+        }
+        else
+        {
+            CopyWithin(_keyCache[layerIndex].AsWritableSpan(), source, destination, headDim);
+            CopyWithin(_valueCache[layerIndex].AsWritableSpan(), source, destination, headDim);
+        }
+    }
+
+    private static void CopyWithin<TElement>(Span<TElement> buffer, int source, int destination, int length)
+        => buffer.Slice(source, length).CopyTo(buffer.Slice(destination, length));
 
     private void ValidateLayerIndex(int layerIndex)
     {
@@ -905,35 +937,12 @@ public class KVCache<T>
                 int keepCount = currentLen - evictCount;
                 if (keepCount > 0)
                 {
+                    // Shift the kept rows to the front, in increasing position order.
                     for (int h = 0; h < _config.NumHeads; h++)
                     {
                         for (int s = 0; s < keepCount; s++)
                         {
-                            int srcPos = evictCount + s;
-                            for (int d = 0; d < _config.HeadDimension; d++)
-                            {
-                                if (_useInt8Storage)
-                                {
-                                    KeyCacheInt8[layerIndex][new[] { b, h, s, d }] =
-                                        KeyCacheInt8[layerIndex][new[] { b, h, srcPos, d }];
-                                    ValueCacheInt8[layerIndex][new[] { b, h, s, d }] =
-                                        ValueCacheInt8[layerIndex][new[] { b, h, srcPos, d }];
-                                }
-                                else if (_useFp16Storage)
-                                {
-                                    KeyCacheFp16[layerIndex][new[] { b, h, s, d }] =
-                                        KeyCacheFp16[layerIndex][new[] { b, h, srcPos, d }];
-                                    ValueCacheFp16[layerIndex][new[] { b, h, s, d }] =
-                                        ValueCacheFp16[layerIndex][new[] { b, h, srcPos, d }];
-                                }
-                                else
-                                {
-                                    _keyCache[layerIndex][new[] { b, h, s, d }] =
-                                        _keyCache[layerIndex][new[] { b, h, srcPos, d }];
-                                    _valueCache[layerIndex][new[] { b, h, s, d }] =
-                                        _valueCache[layerIndex][new[] { b, h, srcPos, d }];
-                                }
-                            }
+                            CopyRow(layerIndex, CacheRowOffset(layerIndex, b, h, evictCount + s), CacheRowOffset(layerIndex, b, h, s));
                         }
                     }
                 }

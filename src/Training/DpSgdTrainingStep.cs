@@ -106,6 +106,7 @@ internal static class DpSgdTrainingStep<T>
         return meanLoss;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Per-example orchestration: the element work is engine ops; the loop reads one reduced scalar per parameter.")]
     private static Dictionary<Tensor<T>, Tensor<T>> EagerNoisedAverage(
         IReadOnlyList<Tensor<T>> parameters,
         int exampleCount,

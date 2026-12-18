@@ -240,6 +240,7 @@ internal static class TokenSequenceFederatedBenchmarkingHelper
         int unkId = tokenToId.TryGetValue(UnknownToken, out var unk) ? unk : 1;
 
         var matrix = new Matrix<T>(sequences.Count, sequenceLength);
+        var rowIds = new double[sequenceLength];
 
         for (int row = 0; row < sequences.Count; row++)
         {
@@ -263,8 +264,10 @@ internal static class TokenSequenceFederatedBenchmarkingHelper
                     }
                 }
 
-                matrix[row, col] = numOps.FromDouble(tokenId);
+                rowIds[col] = tokenId;
             }
+
+            ConversionsHelper.FromDoubles<T>(rowIds, matrix.AsWritableSpan().Slice(row * sequenceLength, sequenceLength));
         }
 
         return matrix;
@@ -281,7 +284,7 @@ internal static class TokenSequenceFederatedBenchmarkingHelper
         }
 
         int unkId = tokenToId.TryGetValue(UnknownToken, out var unk) ? unk : 1;
-        var vector = new Vector<T>(labels.Count);
+        var ids = new double[labels.Count];
 
         for (int i = 0; i < labels.Count; i++)
         {
@@ -291,10 +294,10 @@ internal static class TokenSequenceFederatedBenchmarkingHelper
                 id = unkId;
             }
 
-            vector[i] = numOps.FromDouble(id);
+            ids[i] = id;
         }
 
-        return vector;
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(ids));
     }
 
     private static void ValidateSequenceLength(IReadOnlyList<string[]> sequences, int expectedLength)

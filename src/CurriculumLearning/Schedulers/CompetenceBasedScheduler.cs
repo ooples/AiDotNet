@@ -246,7 +246,7 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
 
         if (_competenceHistory.Count > 0)
         {
-            stats["AverageCompetence"] = _competenceHistory.Average(c => NumOps.ToDouble(c));
+            stats["AverageCompetence"] = ConversionsHelper.ToDoubles<T>(_competenceHistory.ToArray()).Average();
         }
 
         return stats;
@@ -374,12 +374,7 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
             return NumOps.Zero;
         }
 
-        var sum = NumOps.Zero;
-        foreach (var component in components)
-        {
-            sum = NumOps.Add(sum, component);
-        }
-
+        var sum = AiDotNetEngine.Current.Sum(new Vector<T>(components.ToArray()));
         return NumOps.Divide(sum, NumOps.FromDouble(components.Count));
     }
 

@@ -418,12 +418,14 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         ThrowIfDisposed();
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var decoded = frames.Select(f =>
+        // Each chunk's volume scale is applied once per chunk: in T for the single-chunk result, and in the
+        // double overlap-add below otherwise (the overlap-add is linear, so scaling before or inside it agrees).
+        var decoded = frames.Select(f => DecodeLatent(Quantizer!.Decode(f.Codes))).ToList();
+        if (decoded.Count == 1)
         {
-            var y = DecodeLatent(Quantizer!.Decode(f.Codes));
-            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, NumOps.FromDouble(f.Scale));
-        }).ToList();
-        if (decoded.Count == 1) return decoded[0];
+            double only = frames[0].Scale;
+            return only == 1.0 ? decoded[0] : Engine.TensorMultiplyScalar(decoded[0], NumOps.FromDouble(only));
+        }
         int stride = Chunked ? ChunkGeometry().Stride : decoded[0].Shape[2];
         int channels = decoded[0].Shape[1];
         int totalLength = stride * (decoded.Count - 1) + decoded[^1].Shape[2];
@@ -432,6 +434,7 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         for (int f = 0; f < decoded.Count; f++)
         {
             int n = decoded[f].Shape[2], offset = f * stride;
+            double scale = frames[f].Scale;
             // decoded[f] is [1, channels, n]: channel c's samples start at c * n.
             var frame = ConversionsHelper.ToDoubles<T>(decoded[f].ToArray());
             for (int t = 0; t < n; t++)
@@ -440,7 +443,7 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
                 double u = (t + 1) / (double)(n + 1);
                 double w = 0.5 - Math.Abs(u - 0.5);
                 weightSum[offset + t] += w;
-                for (int c = 0; c < channels; c++) sum[c, offset + t] += w * frame[c * n + t];
+                for (int c = 0; c < channels; c++) sum[c, offset + t] += w * scale * frame[c * n + t];
             }
         }
         var values = new double[channels * totalLength];

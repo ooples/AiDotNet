@@ -171,10 +171,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
             var result = PerformReduction(allData, operation);
 
             // Copy result back to data
-            for (int i = 0; i < data.Length; i++)
-            {
-                data[i] = result[i];
-            }
+            DistributedVectorMath.CopyInto(data, result);
 
             // Send result back to all other ranks in group
             for (int i = 1; i < groupRanks.Count; i++)
@@ -192,10 +189,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
             var result = Config.CommunicationBackend.Receive(groupRoot, data.Length, tag: 0);
 
             // Copy result back to data
-            for (int i = 0; i < data.Length; i++)
-            {
-                data[i] = result[i];
-            }
+            DistributedVectorMath.CopyInto(data, result);
         }
     }
 
@@ -218,10 +212,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
         // Ranks outside the subgroup contribute zeros
         if (!inGroup)
         {
-            for (int i = 0; i < workingData.Length; i++)
-            {
-                workingData[i] = NumOps.FromDouble(0);
-            }
+            workingData.AsWritableSpan().Fill(NumOps.FromDouble(0));
         }
 
         // Perform global AllReduce with Sum operation
@@ -233,70 +224,18 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
         if (operation == ReductionOperation.Average)
         {
             var groupSize = NumOps.FromDouble(groupRanks.Count);
-            for (int i = 0; i < workingData.Length; i++)
-            {
-                workingData[i] = NumOps.Divide(workingData[i], groupSize);
-            }
+            workingData = AiDotNetEngine.Current.Divide(workingData, groupSize);
         }
 
         // Copy result back to data (all ranks get the result, but only subgroup members will use it)
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = workingData[i];
-        }
+        DistributedVectorMath.CopyInto(data, workingData);
     }
 
     /// <summary>
     /// Performs the actual reduction operation on a list of vectors.
     /// </summary>
     private Vector<T> PerformReduction(List<Vector<T>> vectors, ReductionOperation operation)
-    {
-        if (vectors.Count == 0)
-            throw new ArgumentException("Cannot reduce empty vector list");
-
-        int length = vectors[0].Length;
-        var result = new T[length];
-
-        for (int i = 0; i < length; i++)
-        {
-            T value = vectors[0][i];
-
-            for (int j = 1; j < vectors.Count; j++)
-            {
-                switch (operation)
-                {
-                    case ReductionOperation.Sum:
-                        value = NumOps.Add(value, vectors[j][i]);
-                        break;
-                    case ReductionOperation.Average:
-                        value = NumOps.Add(value, vectors[j][i]);
-                        break;
-                    case ReductionOperation.Max:
-                        if (NumOps.GreaterThan(vectors[j][i], value))
-                            value = vectors[j][i];
-                        break;
-                    case ReductionOperation.Min:
-                        if (NumOps.LessThan(vectors[j][i], value))
-                            value = vectors[j][i];
-                        break;
-                    case ReductionOperation.Product:
-                        value = NumOps.Multiply(value, vectors[j][i]);
-                        break;
-                }
-            }
-
-            // For Average, divide by count
-            if (operation == ReductionOperation.Average)
-            {
-                var count = NumOps.FromDouble(vectors.Count);
-                value = NumOps.Divide(value, count);
-            }
-
-            result[i] = value;
-        }
-
-        return new Vector<T>(result);
-    }
+        => DistributedVectorMath.Reduce(vectors, operation);
 
     /// <inheritdoc/>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
