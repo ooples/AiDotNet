@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Clustering.Base;
@@ -25,13 +27,30 @@ internal static class ClusteringTensorOps
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
+    /// <summary>
+    /// True when a paired-row kernel may write its result directly: the CPU engine is current with no graph
+    /// recording or gradient tape (either needs the engine operations), both operands are dense, contiguous,
+    /// host-resident float/double tensors, and both have the same [rows, cols] shape. Anything else takes the
+    /// engine path, which records the operation and rejects mismatched shapes.
+    /// </summary>
+    private static bool CanPairRowsDirectly<T>(Tensor<T> a, Tensor<T> b)
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && a is not SparseTensor<T> && b is not SparseTensor<T>
+            && a.IsContiguous && b.IsContiguous
+            && !a.HasPendingGpuData && !b.HasPendingGpuData
+            && a.Rank == 2 && b.Rank == 2
+            && a.Shape[0] == b.Shape[0] && a.Shape[1] == b.Shape[1];
+
     /// <summary>Copies a matrix into a rank-2 tensor.</summary>
     internal static Tensor<T> ToTensor<T>(Matrix<T> matrix) => Tensor<T>.FromMatrix(matrix);
 
     /// <summary>Squared Euclidean distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowSquaredEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
-        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        if (CanPairRowsDirectly(a, b))
         {
             int rows = a.Shape[0];
             int cols = a.Shape[1];
@@ -91,11 +110,10 @@ internal static class ClusteringTensorOps
         }
         if (scale == 0.0) return 0.0;
         if (double.IsInfinity(scale)) return double.PositiveInfinity;
-        double inv = 1.0 / scale;
         double sum = 0.0;
         for (int c = 0; c < cols; c++)
         {
-            double u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) * inv;
+            double u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) / scale;
             sum += u * u;
         }
         return scale * Math.Sqrt(sum);
@@ -113,11 +131,10 @@ internal static class ClusteringTensorOps
         }
         if (scale == 0.0f) return 0.0f;
         if (float.IsInfinity(scale)) return float.PositiveInfinity;
-        float inv = 1.0f / scale;
         double sum = 0.0;
         for (int c = 0; c < cols; c++)
         {
-            float u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) * inv;
+            float u = (Unsafe.Add(ref aRef, aOff + c) - Unsafe.Add(ref bRef, bOff + c)) / scale;
             sum += u * u;
         }
         return scale * (float)Math.Sqrt(sum);
@@ -131,7 +148,7 @@ internal static class ClusteringTensorOps
     /// </remarks>
     internal static Tensor<T> RowEuclidean<T>(Tensor<T> a, Tensor<T> b)
     {
-        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        if (CanPairRowsDirectly(a, b))
         {
             int p = a.Shape[0];
             int cols = a.Shape[1];
@@ -231,7 +248,7 @@ internal static class ClusteringTensorOps
     /// <summary>Manhattan (L1) distance between the paired rows of two [p, d] tensors, returned as [p].</summary>
     internal static Tensor<T> RowManhattan<T>(Tensor<T> a, Tensor<T> b)
     {
-        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        if (CanPairRowsDirectly(a, b))
         {
             int rows = a.Shape[0];
             int cols = a.Shape[1];
@@ -281,7 +298,7 @@ internal static class ClusteringTensorOps
             return Tensor<T>.CreateZeros(new[] { a.Shape[0] });
         }
 
-        if (a.IsContiguous && b.IsContiguous && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        if (CanPairRowsDirectly(a, b))
         {
             int rows = a.Shape[0];
             int cols = a.Shape[1];

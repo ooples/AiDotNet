@@ -187,8 +187,21 @@ public abstract class WeightedSamplerBase<T> : DataSamplerBase, IWeightedSampler
             {
                 throw new ArgumentException("Weights cannot be empty.", nameof(value));
             }
+            // Weights and the distribution change together: if the new weights are rejected (negative,
+            // or a zero total) both keep their previous values, so Length and draws never disagree.
+            var previousWeights = WeightsArray;
+            var previousCumulative = CumulativeProbabilities;
             WeightsArray = array;
-            ComputeCumulativeProbabilities();
+            try
+            {
+                ComputeCumulativeProbabilities();
+            }
+            catch
+            {
+                WeightsArray = previousWeights;
+                CumulativeProbabilities = previousCumulative;
+                throw;
+            }
         }
     }
 

@@ -180,9 +180,16 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         // Start producer task with bounded parallelism
         var producerTask = Task.Run(async () =>
         {
-            int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
+            // Rented inside the try: if renting or shuffling throws, the finally still completes the
+            // channel, so the consumer stops waiting and observes the failure through producerTask.
+            int[]? indices = null;
             try
             {
+                if (shuffle)
+                {
+                    indices = RentShuffledIndices(sampleCount, seed);
+                }
+
                 for (int b = 0; b < numBatches; b++)
                 {
                     producerToken.ThrowIfCancellationRequested();
@@ -388,9 +395,16 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
 
         var producerTask = Task.Run(async () =>
         {
-            int[]? indices = shuffle ? RentShuffledIndices(sampleCount, seed) : null;
+            // Rented inside the try: if renting or shuffling throws, the finally still completes the
+            // channel, so the consumer stops waiting and observes the failure through producerTask.
+            int[]? indices = null;
             try
             {
+                if (shuffle)
+                {
+                    indices = RentShuffledIndices(sampleCount, seed);
+                }
+
                 long cursor = initialCursor;
                 while (cursor < sampleCount)
                 {

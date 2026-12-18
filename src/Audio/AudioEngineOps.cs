@@ -269,12 +269,15 @@ internal static class AudioEngineOps
             }
             else
             {
-                float sum = 0.0f;
+                // Each square is rounded to float, but the running sum is double: a float accumulator
+                // drifts by over 1% across a million samples.
+                double acc = 0.0;
                 if (n > 0)
                 {
                     ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
-                    for (int i = 0; i < n; i++) { float v = Unsafe.Add(ref src, i); sum += v * v; }
+                    for (int i = 0; i < n; i++) { float v = Unsafe.Add(ref src, i); acc += v * v; }
                 }
+                float sum = (float)acc;
                 return Unsafe.As<float, T>(ref sum);
             }
         }
@@ -835,6 +838,8 @@ internal static class AudioEngineOps
             var scores = new double[starts];
             double[] qNorms = ArrayPool<double>.Shared.Rent(queryFrames);
             double[] rNorms = ArrayPool<double>.Shared.Rent(refFrames);
+            float[]? qNormsF = null;
+            float[]? rNormsF = null;
             try
             {
                 if (typeof(T) == typeof(double))
@@ -874,26 +879,36 @@ internal static class AudioEngineOps
                 }
                 else
                 {
+                    // The score is formed in double, but the 1e-8 cutoff is decided on the float
+                    // denominator the engine path forms (float squares, sums, square roots and product),
+                    // so both paths accept and reject the same near-zero denominators.
                     ref float pq = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(query.AsSpan()));
                     ref float pr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(reference.AsSpan()));
+                    qNormsF = ArrayPool<float>.Shared.Rent(queryFrames);
+                    rNormsF = ArrayPool<float>.Shared.Rent(refFrames);
                     for (int f = 0; f < queryFrames; f++)
                     {
                         int off = f * embDim;
                         double s = 0.0;
-                        for (int d = 0; d < embDim; d++) { double v = Unsafe.Add(ref pq, off + d); s += v * v; }
+                        float sf = 0.0f;
+                        for (int d = 0; d < embDim; d++) { float v = Unsafe.Add(ref pq, off + d); s += (double)v * v; sf += v * v; }
                         qNorms[f] = s;
+                        qNormsF[f] = sf;
                     }
                     for (int f = 0; f < refFrames; f++)
                     {
                         int off = f * embDim;
                         double s = 0.0;
-                        for (int d = 0; d < embDim; d++) { double v = Unsafe.Add(ref pr, off + d); s += v * v; }
+                        float sf = 0.0f;
+                        for (int d = 0; d < embDim; d++) { float v = Unsafe.Add(ref pr, off + d); s += (double)v * v; sf += v * v; }
                         rNorms[f] = s;
+                        rNormsF[f] = sf;
                     }
                     for (int st = 0; st < starts; st++)
                     {
                         int overlap = Math.Min(queryFrames, refFrames - st);
                         double sim = 0.0, nq = 0.0, nr = 0.0;
+                        float nqF = 0.0f, nrF = 0.0f;
                         for (int f = 0; f < overlap; f++)
                         {
                             int qo = f * embDim;
@@ -902,9 +917,12 @@ internal static class AudioEngineOps
                                 sim += (double)Unsafe.Add(ref pq, qo + d) * Unsafe.Add(ref pr, ro + d);
                             nq += qNorms[f];
                             nr += rNorms[st + f];
+                            nqF += qNormsF[f];
+                            nrF += rNormsF[st + f];
                         }
+                        float denomF = (float)Math.Sqrt(nqF) * (float)Math.Sqrt(nrF);
                         double denom = Math.Sqrt(nq) * Math.Sqrt(nr);
-                        scores[st] = denom > 1e-8 ? sim / denom : 0.0;
+                        scores[st] = denomF > 1e-8f && denom > 0.0 ? sim / denom : 0.0;
                     }
                 }
                 return scores;
@@ -913,6 +931,8 @@ internal static class AudioEngineOps
             {
                 ArrayPool<double>.Shared.Return(qNorms);
                 ArrayPool<double>.Shared.Return(rNorms);
+                if (qNormsF is not null) ArrayPool<float>.Shared.Return(qNormsF);
+                if (rNormsF is not null) ArrayPool<float>.Shared.Return(rNormsF);
             }
         }
 

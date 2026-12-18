@@ -56,7 +56,10 @@ internal static class MaskVectorOps
         int size = kernel._shape[0];
         int half = size / 2;
 
+        // The mask must hold exactly height x width values (a [1, 1, 2] mask does not): anything else takes
+        // the engine path, whose reshape rejects it.
         if (IsDirectCpu<T>() && IsDirectTensor(mask) && IsDirectTensor(kernel)
+            && (long)height * width == mask.Length
             && size > 0 && kernel.Length >= size * size
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
@@ -182,6 +185,7 @@ internal static class MaskVectorOps
         int half = size / 2;
 
         if (IsDirectCpu<T>() && IsDirectTensor(mask) && size > 0
+            && (long)height * width == mask.Length
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             var result = new Tensor<T>((int[])shape.Clone());

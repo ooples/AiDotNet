@@ -355,6 +355,12 @@ internal static class AnomalyTensorOps
         int n = x.Shape[0];
         int m = y.Shape[0];
         int d = x.Shape[1];
+        if (y.Shape[1] != d)
+        {
+            throw new ArgumentException(
+                $"Feature count mismatch: x has {d} columns but y has {y.Shape[1]}.", nameof(y));
+        }
+
         if (n == 0 || m == 0 || d == 0)
         {
             return Tensor<T>.CreateZeros(new[] { n, m });

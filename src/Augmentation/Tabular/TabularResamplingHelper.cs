@@ -395,11 +395,10 @@ internal static class TabularResamplingHelper<T>
 
         if (!(scale > 0.0)) return scale;
         if (double.IsInfinity(scale)) return scale;
-        double inv = 1.0 / scale;
         double sum = 0.0;
         for (int c = 0; c < dim; c++)
         {
-            double q = (Unsafe.Add(ref a, c) - Unsafe.Add(ref b, c)) * inv;
+            double q = (Unsafe.Add(ref a, c) - Unsafe.Add(ref b, c)) / scale;
             sum += q * q;
         }
 
@@ -417,11 +416,10 @@ internal static class TabularResamplingHelper<T>
 
         if (!(scale > 0.0f)) return scale;
         if (float.IsInfinity(scale)) return scale;
-        float inv = 1.0f / scale;
         float sum = 0.0f;
         for (int c = 0; c < dim; c++)
         {
-            float q = (Unsafe.Add(ref a, c) - Unsafe.Add(ref b, c)) * inv;
+            float q = (Unsafe.Add(ref a, c) - Unsafe.Add(ref b, c)) / scale;
             sum += q * q;
         }
 
