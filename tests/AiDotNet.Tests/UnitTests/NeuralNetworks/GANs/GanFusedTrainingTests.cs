@@ -430,9 +430,29 @@ public class GanFusedTrainingTests
 
     private static StyleGAN<double> MakeStyleGan(bool mixing, double r1Gamma)
     {
+        // The synthesis network injects per-pixel noise (Karras et al. 2019, Sec. 3.2) drawn from the model's random
+        // stream. A fixed fallback seed gives twins the same stream, so an eager model and its fused twin see the same
+        // noise at every step.
+        var previousFallback = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed;
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = 2019;
+        try
+        {
+            return BuildStyleGan(mixing, r1Gamma);
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = previousFallback;
+        }
+    }
+
+    private static StyleGAN<double> BuildStyleGan(bool mixing, double r1Gamma)
+    {
         var gan = new StyleGAN<double>(
             DenseNet(NeuralNetworkTaskType.Regression, 16, 16, 8, new IdentityActivation<double>()),
-            DenseNet(NeuralNetworkTaskType.Generative, 8, 16, 4, new TanhActivation<double>()),
+            // StyleGAN builds its own style-modulated synthesis network (Karras et al. 2019); its architecture
+            // only sets the output size.
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Generative, inputSize: 8, outputSize: 4),
             DenseNet(NeuralNetworkTaskType.Regression, 4, 16, 1, new IdentityActivation<double>()),
             latentSize: 16,
             intermediateLatentSize: 8,
@@ -441,8 +461,7 @@ public class GanFusedTrainingTests
             {
                 EnableStyleMixing = mixing, StyleMixingProbability = 1.0, R1Gamma = r1Gamma,
             });
-        gan.MappingNetwork.Predict(Data(16, 0));
-        gan.SynthesisNetwork.Predict(Data(8, 0));
+        gan.Generate(Data(16, 0)); // materializes the mapping and synthesis networks
         gan.Discriminator.Predict(Data(4, 0));
         return gan;
     }

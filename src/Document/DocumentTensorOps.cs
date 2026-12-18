@@ -866,8 +866,8 @@ internal static class DocumentTensorOps
 
     /// <summary>
     /// Per-image standardization (the Pix2Struct image processor, also used by MatCha): each image of the batch
-    /// becomes <c>(x - mean) / max(std, 1 / sqrt(N))</c> with its own mean and population std over all its
-    /// <c>N</c> values. The floor keeps a flat page finite (it maps to zeros).
+    /// becomes <c>(x - mean) / max(std, 1 / sqrt(N))</c> with its own mean and unbiased (Bessel-corrected, N - 1) std over all
+    /// its <c>N</c> values, as transformers' Pix2StructImageProcessor computes it (<c>torch.std</c>'s default). The floor keeps a flat page finite (it maps to zeros).
     /// </summary>
     internal static Tensor<T> StandardizePerImage<T>(IEngine engine, Tensor<T> batch)
     {
@@ -881,6 +881,7 @@ internal static class DocumentTensorOps
         {
             var result = new Tensor<T>(batch.Shape.ToArray());
             double invN = 1.0 / n;
+            double invVar = 1.0 / Math.Max(1, n - 1);
             double floor = 1.0 / Math.Sqrt(n);
             if (typeof(T) == typeof(double))
             {
@@ -904,7 +905,7 @@ internal static class DocumentTensorOps
                         varSum += d * d;
                     }
 
-                    double stdVal = Math.Max(Math.Sqrt(varSum * invN), floor);
+                    double stdVal = Math.Max(Math.Sqrt(varSum * invVar), floor);
                     double invStd = 1.0 / stdVal;
                     for (int i = 0; i < n; i++)
                         Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - meanVal) * invStd;
@@ -933,7 +934,7 @@ internal static class DocumentTensorOps
                     }
 
                     float meanF = (float)meanVal;
-                    float stdF = (float)Math.Max(Math.Sqrt(varSum * invN), floor);
+                    float stdF = (float)Math.Max(Math.Sqrt(varSum * invVar), floor);
                     float invStd = 1.0f / stdF;
                     for (int i = 0; i < n; i++)
                         Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - meanF) * invStd;
@@ -957,7 +958,9 @@ internal static class DocumentTensorOps
         mean = engine.TensorAdd(mean, correction);
         deviation = engine.TensorSubtract(deviation, engine.TensorBroadcastTo(correction, shape));
         var std = engine.TensorMax(
-            engine.TensorSqrt(engine.ReduceMean(engine.TensorMultiply(deviation, deviation), new[] { 1 }, keepDims: true)),
+            engine.TensorSqrt(engine.TensorMultiplyScalar(
+                engine.ReduceMean(engine.TensorMultiply(deviation, deviation), new[] { 1 }, keepDims: true),
+                n / (double)Math.Max(1, n - 1))),
             1.0 / Math.Sqrt(n));
         var centered = engine.TensorSubtract(flat, engine.TensorBroadcastTo(mean.Cast<T>(), shape));
         return engine.Reshape(engine.TensorDivide(centered, engine.TensorBroadcastTo(std.Cast<T>(), shape)), batch.Shape.ToArray());

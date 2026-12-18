@@ -65,11 +65,11 @@ public partial class PANNsModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>
-    /// Cached Hann window for the STFT preprocessing step. Built once on the
-    /// first <see cref="PreprocessAudio"/> call and reused across batches.
+    /// The torchlibrosa log-mel front end (Slaney mel filterbank), built once on the first
+    /// <see cref="PreprocessAudio"/> call from the options and reused across batches.
     /// </summary>
     [Scratch]
-    private Tensor<T>? _hannWindow;
+    private AiDotNet.Audio.Features.SlaneyLogMelFrontEnd<T>? _logMelFrontEnd;
 
     /// <inheritdoc/>
     public override double MaxGradNormValue
@@ -278,22 +278,15 @@ public partial class PANNsModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
             ? clips
             : Engine.TensorSlice(Engine.TensorTile(clips, [1, repeats]), [0, 0], [batchSize, tiledSamples]);
 
-        _hannWindow ??= BuildHannWindow(nFft);
-
-        var mel = Engine.MelSpectrogram(
-            input: waveform,
-            sampleRate: _options.SampleRate,
-            nFft: nFft,
-            hopLength: hop,
-            nMels: numMels,
-            fMin: NumOps.FromDouble(_options.MinFrequency),
-            fMax: NumOps.FromDouble(_options.MaxFrequency),
-            window: _hannWindow,
-            powerToDb: true);
+        // torchlibrosa's log-mel (Kong et al. 2020, Spectrogram + LogmelFilterBank): librosa's Slaney filterbank and
+        // 10 log10(max(x, 1e-10)), [batch, frames, mels]. The engine's fused MelSpectrogram is HTK with unit-area
+        // filters and returns [batch, mels, frames], which used to be reshaped (not permuted) into [batch, 1, frames, mels].
+        _logMelFrontEnd ??= new AiDotNet.Audio.Features.SlaneyLogMelFrontEnd<T>(
+            _options.SampleRate, nFft, hop, numMels, _options.MinFrequency, _options.MaxFrequency);
+        var mel = _logMelFrontEnd.LogMel(Engine, waveform);
 
         // CNN14 consumes a single-channel [batch, 1, time, mel] spectrogram image.
-        int numFrames = mel.Length / System.Math.Max(1, batchSize * numMels);
-        return Engine.Reshape(mel, [batchSize, 1, numFrames, numMels]);
+        return Engine.Reshape(mel, [batchSize, 1, mel.Shape[1], numMels]);
     }
 
     /// <summary>
@@ -334,19 +327,6 @@ public partial class PANNsModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
         // Logistic sigmoid of the logits, as a fresh (detached) tensor.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return Engine.Sigmoid(modelOutput);
-    }
-
-    /// <summary>
-    /// Builds a periodic Hann window of length <paramref name="windowSize"/>
-    /// as a <see cref="Tensor{T}"/>: <c>w[n] = 0.5·(1 − cos(2πn/N))</c>.
-    /// Generic in <typeparamref name="T"/> via the inherited NumOps.
-    /// </summary>
-    private Tensor<T> BuildHannWindow(int windowSize)
-    {
-        // Periodic Hann: 0.5 * (1 - cos(2 pi n / N))
-        if (windowSize < 0) throw new OverflowException("Window size must be non-negative.");
-        if (windowSize == 0) return new Tensor<T>([0]);
-        return Engine.TensorHannWindow<T>(windowSize, periodic: true);
     }
 
     #endregion

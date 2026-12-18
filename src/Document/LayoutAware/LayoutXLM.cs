@@ -494,6 +494,9 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Per Xu et al. ACL 2022 §3.1, LayoutXLM (and its LayoutLMv2 backbone) admits two
     /// paper-explicit operating modes:
@@ -525,12 +528,13 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
             return RunOnnxInference(preprocessed);
         }
 
-        // Text-only path: rank-1 [seq] or rank-2 [batch, seq] token-id tensors enter at
+        // Text-only path: rank-1 [seq] or rank-2 [batch, seq] token-id tensors (or packed
+        // [seq, 5] / [batch, seq, 5] layout rows) enter at
         // the XLM-RoBERTa embedding layer; the upstream Conv visual backbone is bypassed
         // since there is no image to encode (paper §3.1, §4.2).
-        if (input.Rank <= 2)
+        if (IsTokenSequenceInput(input))
         {
-            return RunMultimodal(input, null);
+            return RunMultimodal(AsTokenGrid(input), null);
         }
 
         // Image-only path: normalize the image and run the real visual stream (backbone -> visual
@@ -703,9 +707,9 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (input is null)
             throw new ArgumentNullException(nameof(input));
 
-        if (_useNativeMode && input.Rank <= 2)
+        if (_useNativeMode && IsTokenSequenceInput(input))
         {
-            return RunMultimodal(input, null);
+            return RunMultimodal(AsTokenGrid(input), null);
         }
         // Image-only training input: run the real visual stream, not the base linear chain.
         return _useNativeMode ? RunMultimodal(null, input) : base.ForwardForTraining(input);
@@ -735,8 +739,8 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         var activations = new Dictionary<string, Tensor<T>>();
         void Record(ILayer<T> layer, Tensor<T> layerOutput) =>
             activations[$"Layer_{Layers.IndexOf(layer)}_{layer.GetType().Name}"] = layerOutput.Clone();
-        if (input.Rank <= 2)
-            RunMultimodal(input, null, Record);
+        if (IsTokenSequenceInput(input))
+            RunMultimodal(AsTokenGrid(input), null, Record);
         else
             RunMultimodal(null, input, Record);
         return activations;
