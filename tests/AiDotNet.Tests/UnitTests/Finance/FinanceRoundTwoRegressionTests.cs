@@ -306,7 +306,10 @@ public sealed class FinanceRoundTwoRegressionTests
         for (int h = 0; h < 24; h++)
         {
             // Variable 0's input is unchanged; only the mixing through attention may move it, not variable 3's scale.
-            Assert.Equal(single[0, h, 0], scaled[0, h, 0], 6);
+            // An absolute bound, not rounding to 6 places: two values 1e-7 apart can round to different 6th decimals.
+            // Variable 3's own normalization (std = sqrt(var + 1e-5)) moves by ~7e-7 relative when it is scaled, and
+            // that reaches variable 0 through the input projection.
+            Assert.Equal(single[0, h, 0], scaled[0, h, 0], 5e-7);
         }
 
         var both = model.Forecast(Variables(2, 1.0));

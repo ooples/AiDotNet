@@ -1,4 +1,10 @@
-﻿namespace AiDotNet.Helpers;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+
+namespace AiDotNet.Helpers;
 
 /// <summary>
 /// Provides tape-differentiable policy distribution computations for reinforcement learning.
@@ -26,6 +32,16 @@
 public static class PolicyDistributionHelper<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private const double GaussianLogConst = -0.91893853320467274178; // -0.5 * ln(2 * pi)
+    private const double GaussianEntropyConst = 1.41893853320467274178; // 0.5 * (1 + ln(2 * pi))
+
+    private static bool CanUseCpuFastPath(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null;
+
+    private static bool IsDenseHost(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
+    private static bool IsFiniteDouble(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
     /// <summary>
     /// Computes log-probabilities for discrete actions from logits using engine ops.
@@ -59,6 +75,35 @@ public static class PolicyDistributionHelper<T>
             throw new ArgumentException(
                 $"actionIndices length ({batchSize}) must match logits batch size ({logitsBatch}).",
                 nameof(actionIndices));
+        }
+
+        if (CanUseCpuFastPath(engine) && IsDenseHost(logits) && numActions > 0 && logits.Shape.Length <= 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            for (int i = 0; i < batchSize; i++)
+            {
+                int idx = actionIndices[i];
+                if ((uint)idx >= (uint)numActions)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(actionIndices),
+                        $"Action index {idx} at sample {i} is outside [0, {numActions - 1}].");
+                }
+            }
+
+            var fastLogits2D = logits.Shape.Length == 1 ? engine.Reshape(logits, new[] { 1, numActions }) : logits;
+            var fastLogProbs = engine.TensorLogSoftmax(fastLogits2D, axis: 1);
+            if (IsDenseHost(fastLogProbs))
+            {
+                var gathered = new Tensor<T>(new[] { batchSize });
+                ref T srcRef = ref MemoryMarshal.GetReference(fastLogProbs.AsSpan());
+                ref T dstRef = ref MemoryMarshal.GetReference(gathered.AsWritableSpan());
+                for (int b = 0; b < batchSize; b++)
+                {
+                    Unsafe.Add(ref dstRef, b) = Unsafe.Add(ref srcRef, b * numActions + actionIndices[b]);
+                }
+                return gathered;
+            }
         }
 
         var maskData = new T[batchSize * numActions];
@@ -120,6 +165,15 @@ public static class PolicyDistributionHelper<T>
         if (logits is null) throw new ArgumentNullException(nameof(logits));
 
         int actionAxis = logits.Shape.Length > 1 ? 1 : 0;
+        if (CanUseCpuFastPath(engine) && IsDenseHost(logits) && logits.Shape.Length == 2
+            && logits._shape[1] > 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (TryComputeDiscreteEntropyCpu(logits, logits._shape[0], logits._shape[1], out var fastEnt))
+            {
+                return fastEnt;
+            }
+        }
+
         var logProbs = engine.TensorLogSoftmax(logits, axis: actionAxis);
         return ComputeDiscreteEntropyFromLogProbs(engine, logProbs);
     }
@@ -133,6 +187,12 @@ public static class PolicyDistributionHelper<T>
     {
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (logProbs is null) throw new ArgumentNullException(nameof(logProbs));
+
+        if (CanUseCpuFastPath(engine) && IsDenseHost(logProbs) && logProbs.Shape.Length == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ComputeDiscreteEntropyFromLogProbsCpu(logProbs, logProbs._shape[0], logProbs._shape[1]);
+        }
 
         var finiteMask = TensorFiniteness.FiniteMask(engine, logProbs);
         var zeros = engine.TensorZerosLike(logProbs);
@@ -176,6 +236,15 @@ public static class PolicyDistributionHelper<T>
     public static Tensor<T> ComputeGaussianLogProb(IEngine engine, Tensor<T> means, Tensor<T> logStds, Tensor<T> actions)
     {
         // log_prob = -0.5 * ((action - mean) / std)^2 - log_std - 0.5 * log(2π)
+        if (CanUseCpuFastPath(engine) && IsDenseHost(means) && IsDenseHost(logStds) && IsDenseHost(actions)
+            && means._shape.Length == 2 && logStds._shape.Length == 2 && actions._shape.Length == 2
+            && means._shape[0] == logStds._shape[0] && means._shape[0] == actions._shape[0]
+            && means._shape[1] == logStds._shape[1] && means._shape[1] == actions._shape[1]
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ComputeGaussianLogProbCpu(means, logStds, actions, means._shape[0], means._shape[1], 0.0, squashed: false);
+        }
+
         var stds = engine.TensorExp(logStds);
         var safeStds = engine.TensorAddScalar(stds, NumOps.FromDouble(1e-8));
         var diff = engine.TensorSubtract(actions, means);
@@ -215,6 +284,46 @@ public static class PolicyDistributionHelper<T>
     public static Tensor<T> ComputeGaussianEntropy(IEngine engine, Tensor<T> logStds)
     {
         // H = 0.5 * log(2πe) + log_std = 0.5 * (1 + log(2π)) + log_std
+        if (CanUseCpuFastPath(engine) && IsDenseHost(logStds) && logStds._shape.Length == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int batch = logStds._shape[0];
+            int actionSize = logStds._shape[1];
+            var result = new Tensor<T>(new[] { batch });
+            double baseEnt = actionSize * GaussianEntropyConst;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logStds.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int b = 0; b < batch; b++)
+                {
+                    int row = b * actionSize;
+                    double sum = baseEnt;
+                    for (int j = 0; j < actionSize; j++)
+                    {
+                        sum += Unsafe.Add(ref src, row + j);
+                    }
+                    Unsafe.Add(ref dst, b) = sum;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logStds.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int b = 0; b < batch; b++)
+                {
+                    int row = b * actionSize;
+                    double sum = baseEnt;
+                    for (int j = 0; j < actionSize; j++)
+                    {
+                        sum += Unsafe.Add(ref src, row + j);
+                    }
+                    Unsafe.Add(ref dst, b) = (float)sum;
+                }
+            }
+            return result;
+        }
+
         var halfLogTwoPiE = NumOps.FromDouble(0.5 * (1.0 + Math.Log(2.0 * Math.PI)));
         var perElement = engine.TensorAddScalar(logStds, halfLogTwoPiE);
 
@@ -275,14 +384,28 @@ public static class PolicyDistributionHelper<T>
     {
         ValidateActionScale(scale);
 
+        if (CanUseCpuFastPath(engine) && IsDenseHost(means) && IsDenseHost(logStds) && IsDenseHost(preSquashActions)
+            && means._shape.Length == 2 && logStds._shape.Length == 2 && preSquashActions._shape.Length == 2
+            && means._shape[0] == logStds._shape[0] && means._shape[0] == preSquashActions._shape[0]
+            && means._shape[1] == logStds._shape[1] && means._shape[1] == preSquashActions._shape[1]
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            double scaleTerm = -preSquashActions._shape[1] * Math.Log(scale);
+            return ComputeGaussianLogProbCpu(means, logStds, preSquashActions, means._shape[0], means._shape[1], scaleTerm, squashed: true);
+        }
+
         var gaussianLogProb = ComputeGaussianLogProb(engine, means, logStds, preSquashActions);
 
         // -sum_i log(1 - tanh^2(u_i)). The epsilon keeps a saturated tanh from producing log(0).
-        var squashed = engine.TensorTanh(preSquashActions);
-        var oneMinusSquared = engine.TensorAddScalar(
-            engine.TensorNegate(engine.TensorSquare(squashed)), NumOps.One);
+        // 1 - tanh^2(u) is evaluated as sech^2(u) = 4e / (1 + e)^2 with e = exp(-2|u|): no cancellation, so a
+        // float tensor gets it to float accuracy even where tanh rounds to 1 (|u| >~ 9), and the eager CPU path
+        // (SquashJacobianTerm) gives the same value. e lies in (0, 1], so neither pass overflows.
+        var e = engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorAbs(preSquashActions), NumOps.FromDouble(-2.0)));
+        var onePlusE = engine.TensorAddScalar(e, NumOps.One);
+        var sechSquared = engine.TensorDivide(
+            engine.TensorMultiplyScalar(e, NumOps.FromDouble(4.0)), engine.TensorSquare(onePlusE));
         var logJacobian = engine.TensorLog(
-            engine.TensorAddScalar(oneMinusSquared, NumOps.FromDouble(1e-6)));
+            engine.TensorAddScalar(sechSquared, NumOps.FromDouble(1e-6)));
 
         var summedJacobian = logJacobian.Shape.Length > 1
             ? engine.ReduceSum(logJacobian, [1], keepDims: false)
@@ -368,5 +491,187 @@ public static class PolicyDistributionHelper<T>
                 "Action scale must be a finite positive value; it divides the squashed density once "
                 + "per action dimension, so zero or a non-finite scale yields an undefined log-probability.");
         }
+    }
+
+    private static bool TryComputeDiscreteEntropyCpu(Tensor<T> logits, int batchSize, int numActions, out Tensor<T> result)
+    {
+        result = new Tensor<T>(new[] { batchSize });
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int row = b * numActions;
+                double max = Unsafe.Add(ref src, row);
+                for (int j = 1; j < numActions; j++)
+                {
+                    double v = Unsafe.Add(ref src, row + j);
+                    if (v > max || double.IsNaN(v)) max = v;
+                }
+                if (!IsFiniteDouble(max)) return false;
+
+                double sumExp = 0.0;
+                double sumExpShift = 0.0;
+                for (int j = 0; j < numActions; j++)
+                {
+                    double shift = Unsafe.Add(ref src, row + j) - max;
+                    if (IsFiniteDouble(shift))
+                    {
+                        double e = Math.Exp(shift);
+                        sumExp += e;
+                        sumExpShift += e * shift;
+                    }
+                }
+                Unsafe.Add(ref dst, b) = Math.Log(sumExp) - sumExpShift / sumExp;
+            }
+            return true;
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int row = b * numActions;
+                double max = Unsafe.Add(ref src, row);
+                for (int j = 1; j < numActions; j++)
+                {
+                    double v = Unsafe.Add(ref src, row + j);
+                    if (v > max || double.IsNaN(v)) max = v;
+                }
+                if (!IsFiniteDouble(max)) return false;
+
+                double sumExp = 0.0;
+                double sumExpShift = 0.0;
+                for (int j = 0; j < numActions; j++)
+                {
+                    double shift = Unsafe.Add(ref src, row + j) - max;
+                    if (IsFiniteDouble(shift))
+                    {
+                        double e = Math.Exp(shift);
+                        sumExp += e;
+                        sumExpShift += e * shift;
+                    }
+                }
+                Unsafe.Add(ref dst, b) = (float)(Math.Log(sumExp) - sumExpShift / sumExp);
+            }
+            return true;
+        }
+    }
+
+    private static Tensor<T> ComputeDiscreteEntropyFromLogProbsCpu(Tensor<T> logProbs, int batchSize, int numActions)
+    {
+        var result = new Tensor<T>(new[] { batchSize });
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logProbs.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int row = b * numActions;
+                double ent = 0.0;
+                for (int j = 0; j < numActions; j++)
+                {
+                    double lp = Unsafe.Add(ref src, row + j);
+                    if (IsFiniteDouble(lp))
+                    {
+                        ent -= Math.Exp(lp) * lp;
+                    }
+                }
+                Unsafe.Add(ref dst, b) = ent;
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logProbs.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int row = b * numActions;
+                double ent = 0.0;
+                for (int j = 0; j < numActions; j++)
+                {
+                    double lp = Unsafe.Add(ref src, row + j);
+                    if (IsFiniteDouble(lp))
+                    {
+                        ent -= Math.Exp(lp) * lp;
+                    }
+                }
+                Unsafe.Add(ref dst, b) = (float)ent;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// log(1 - tanh^2(u) + 1e-6), with 1 - tanh^2(u) taken as sech^2(u) = 4e / (1 + e)^2, e = exp(-2|u|):
+    /// the same cancellation-free form the engine path uses.
+    /// </summary>
+    private static double SquashJacobianTerm(double u)
+    {
+        double e = Math.Exp(-2.0 * Math.Abs(u));
+        double onePlusE = 1.0 + e;
+        return Math.Log(4.0 * e / (onePlusE * onePlusE) + 1e-6);
+    }
+
+    private static Tensor<T> ComputeGaussianLogProbCpu(
+        Tensor<T> means, Tensor<T> logStds, Tensor<T> actions, int batch, int actionSize, double scaleTerm, bool squashed)
+    {
+        var result = new Tensor<T>(new[] { batch });
+        double rowConst = actionSize * GaussianLogConst + scaleTerm;
+        if (typeof(T) == typeof(double))
+        {
+            ref double rm = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(means.AsSpan()));
+            ref double rl = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logStds.AsSpan()));
+            ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actions.AsSpan()));
+            ref double rd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batch; b++)
+            {
+                int row = b * actionSize;
+                double sum = rowConst;
+                for (int j = 0; j < actionSize; j++)
+                {
+                    int idx = row + j;
+                    double ls = Unsafe.Add(ref rl, idx);
+                    double a = Unsafe.Add(ref ra, idx);
+                    double std = Math.Exp(ls) + 1e-8;
+                    double z = (a - Unsafe.Add(ref rm, idx)) / std;
+                    sum += -0.5 * z * z - ls;
+                    if (squashed)
+                    {
+                        sum -= SquashJacobianTerm(a);
+                    }
+                }
+                Unsafe.Add(ref rd, b) = sum;
+            }
+        }
+        else
+        {
+            ref float rm = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(means.AsSpan()));
+            ref float rl = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logStds.AsSpan()));
+            ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actions.AsSpan()));
+            ref float rd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int b = 0; b < batch; b++)
+            {
+                int row = b * actionSize;
+                double sum = rowConst;
+                for (int j = 0; j < actionSize; j++)
+                {
+                    int idx = row + j;
+                    double ls = Unsafe.Add(ref rl, idx);
+                    double a = Unsafe.Add(ref ra, idx);
+                    double std = Math.Exp(ls) + 1e-8;
+                    double z = (a - Unsafe.Add(ref rm, idx)) / std;
+                    sum += -0.5 * z * z - ls;
+                    if (squashed)
+                    {
+                        sum -= SquashJacobianTerm(a);
+                    }
+                }
+                Unsafe.Add(ref rd, b) = (float)sum;
+            }
+        }
+        return result;
     }
 }

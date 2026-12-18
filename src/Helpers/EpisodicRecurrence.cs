@@ -1,3 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -34,6 +40,49 @@ internal static class EpisodicRecurrence<T>
         if (n == 0)
         {
             return drive;
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && dones.Length == n && terminal.Length == 1
+            && drive is not SparseTensor<T> && dones is not SparseTensor<T> && terminal is not SparseTensor<T>
+            && drive.IsContiguous && dones.IsContiguous && terminal.IsContiguous
+            && !drive.HasPendingGpuData && !dones.HasPendingGpuData && !terminal.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref double driveRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(drive.AsSpan()));
+                ref double doneRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dones.AsSpan()));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double d = Unsafe.As<T, double>(ref decay);
+                double s = Unsafe.As<T, double>(ref MemoryMarshal.GetReference(terminal.AsSpan()));
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    double drv = Unsafe.Add(ref driveRef, t);
+                    s = Unsafe.Add(ref doneRef, t) == 0.0 ? drv + d * s : drv;
+                    Unsafe.Add(ref dstRef, t) = s;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref float driveRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(drive.AsSpan()));
+                ref float doneRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dones.AsSpan()));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float d = Unsafe.As<T, float>(ref decay);
+                float s = Unsafe.As<T, float>(ref MemoryMarshal.GetReference(terminal.AsSpan()));
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    float drv = Unsafe.Add(ref driveRef, t);
+                    s = Unsafe.Add(ref doneRef, t) == 0.0f ? drv + d * s : drv;
+                    Unsafe.Add(ref dstRef, t) = s;
+                }
+
+                return result;
+            }
         }
 
         var flatDrive = engine.Reshape(drive, new[] { n });

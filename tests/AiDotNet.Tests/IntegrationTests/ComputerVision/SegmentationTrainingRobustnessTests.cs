@@ -397,7 +397,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedNeXt_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small });
+        using var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = MedNeXtModelSize.Small, SpatialDimensions = 2 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -1036,7 +1036,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task UMamba_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new UMamba<float>(Arch(), options: new UMambaOptions { NumClasses = 5 });
+        using var model = new UMamba<float>(Arch(), options: new UMambaOptions { NumClasses = 5, SpatialDimensions = 2 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -1068,7 +1068,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task FastSAM_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { NumClasses = 1 });
+        using var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

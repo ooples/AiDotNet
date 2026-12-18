@@ -181,6 +181,21 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             }
         }
 
+        bool recording = !AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed
+            && (AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.IsRecording<T>()
+                || AiDotNet.Tensors.Engines.Compilation.GraphMode.Current is not null);
+
+        if (!recording)
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                var stuMat = ToBatchMatrix2D(studentBatchOutput, rows, cols);
+                var teaMat = ToBatchMatrix2D(teacherBatchOutput, rows, cols);
+                T lossValue = ComputeLoss(stuMat, teaMat, labelsMat);
+                return new Tensor<T>(Array.Empty<int>(), new Vector<T>(new[] { lossValue }));
+            }
+        }
+
         // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
         Matrix<T> grad;
         T scalarLoss;
@@ -192,10 +207,13 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             grad = ComputeGradient(stuMat, teaMat, labelsMat);
         }
 
-        var gConst = Engine.Reshape(Tensor<T>.FromMatrix(grad), studentBatchOutput.Shape.ToArray());
+        var gradTensor = Tensor<T>.FromMatrix(grad);
+        var gConst = studentBatchOutput.Rank == 2 && studentBatchOutput.Shape[0] == rows && studentBatchOutput.Shape[1] == cols
+            ? gradTensor
+            : Engine.Reshape(gradTensor, studentBatchOutput.Shape.ToArray());
         var surrogate = Engine.ReduceSum(
             Engine.TensorMultiply(gConst, studentBatchOutput),
-            System.Linq.Enumerable.Range(0, studentBatchOutput.Rank).ToArray(),
+            GetAllAxes(studentBatchOutput.Rank),
             keepDims: false);
         Tensor<T> detachedNegSurrogate;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -208,19 +226,47 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         return Engine.TensorAddScalar(Engine.TensorAdd(surrogate, detachedNegSurrogate), scalarLoss);
     }
 
+    private static readonly int[][] s_allAxesCache = CreateAllAxesCache();
+
+    private static int[][] CreateAllAxesCache()
+    {
+        var cache = new int[9][];
+        for (int rank = 0; rank < cache.Length; rank++)
+        {
+            var axes = new int[rank];
+            for (int i = 0; i < rank; i++) axes[i] = i;
+            cache[rank] = axes;
+        }
+        return cache;
+    }
+
+    private static int[] GetAllAxes(int rank)
+    {
+        if ((uint)rank < (uint)s_allAxesCache.Length)
+            return s_allAxesCache[rank];
+        var axes = new int[rank];
+        for (int i = 0; i < rank; i++) axes[i] = i;
+        return axes;
+    }
+
     private static Matrix<T> OneHotLabels(Tensor<int> classIndices, int rows, int cols)
     {
         var span = (classIndices.IsContiguous ? classIndices : classIndices.Contiguous()).AsSpan();
+        var one = MathHelper.GetNumericOperations<T>().One;
+        var result = new Matrix<T>(rows, cols);
+        var dst = result.AsWritableSpan();
         for (int r = 0; r < rows; r++)
         {
-            if ((uint)span[r] >= (uint)cols)
+            int cls = span[r];
+            if ((uint)cls >= (uint)cols)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(classIndices), $"Label index {span[r]} at row {r} is outside [0, {cols}).");
+                    nameof(classIndices), $"Label index {cls} at row {r} is outside [0, {cols}).");
             }
+            dst[r * cols + cls] = one;
         }
 
-        return Engine.TensorOneHot<T>(classIndices, cols).ToMatrix();
+        return result;
     }
 
     private static Matrix<T> ToBatchMatrix2D(Tensor<T> tensor, int rows, int cols)

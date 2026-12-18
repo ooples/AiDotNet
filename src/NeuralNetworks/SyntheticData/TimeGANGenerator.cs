@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -781,7 +781,9 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             current = ApplyPointwise(layer, current);
             current = Engine.Sigmoid(current);
         }
-        if (_recoveryOutput is not null) current = ApplyPointwise(_recoveryOutput, current);
+        // The reference recovery ends in a sigmoid, so its output lies in the min-max scaled range the data were fit
+        // on and DecodeFromUnit maps it back inside [min, max].
+        if (_recoveryOutput is not null) current = Engine.Sigmoid(ApplyPointwise(_recoveryOutput, current));
         return current;
     }
 
