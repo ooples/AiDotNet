@@ -297,6 +297,10 @@ internal sealed class CenteredLogMel<T>
         _logarithm = logarithm;
         _constantPadding = constantPadding;
         _exactMagnitude = exactMagnitude;
+        if (fftSize < 1) throw new ArgumentOutOfRangeException(nameof(fftSize));
+        if (hopSize < 1) throw new ArgumentOutOfRangeException(nameof(hopSize));
+        // The window is centred inside one FFT frame; a longer window has no frame to sit in.
+        if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
         if (spectrumPower <= 0) throw new ArgumentOutOfRangeException(nameof(spectrumPower));
         _spectrumPower = spectrumPower;
         _naturalLog = naturalLog;
