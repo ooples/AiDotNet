@@ -68,6 +68,13 @@ public partial class RepConvNBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>RepConv</c> (3x3 <c>conv1</c>, 1x1 <c>conv2</c>; no identity batch norm).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _conv3.LoadTorchWeights(source, prefix + ".conv1");
+        _conv1.LoadTorchWeights(source, prefix + ".conv2");
+    }
 }
 /// <summary>YOLOv9's RepNBottleneck: RepConvN then a 3x3 Conv, with the input added back when <c>shortcut</c> is set.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -127,6 +134,13 @@ public partial class RepBottleneckBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>RepBottleneck</c> (<c>cv1</c> a RepConv, <c>cv2</c> a Conv).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 /// <summary>YOLOv9's RepNCSP: a CSP (C3) block of <c>depth</c> RepN bottlenecks over half the width, concatenated with a 1x1 bypass.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -194,6 +208,15 @@ public partial class RepCSPBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>RepCSP</c> (a C3: <c>cv1</c>, <c>cv2</c>, <c>cv3</c>, <c>m.i</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+        _cv3.LoadTorchWeights(source, prefix + ".cv3");
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}");
+    }
 }
 /// <summary>YOLOv9's RepNCSPELAN4 (GELAN): a 1x1 Conv split in two, two RepNCSP + 3x3 Conv stages chained on the second half, and a 1x1 Conv over all four maps. The reference splits one c3-wide 1x1 Conv; two c3/2-wide Convs over the same channel partition compute the same function.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -270,6 +293,22 @@ public partial class RepNCSPELAN4Block<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>
+    /// Loads an ultralytics <c>RepNCSPELAN4</c>: one <c>cv1</c> chunked into two halves,
+    /// <c>cv2 = Sequential(RepCSP, Conv)</c>, <c>cv3</c> likewise, and <c>cv4</c>.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int half = _cv1a.OutChannels;
+        _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * half, YoloTorchWeights.Range(0, half));
+        _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * half, YoloTorchWeights.Range(half, half));
+        _csp2.LoadTorchWeights(source, prefix + ".cv2.0");
+        _conv2.LoadTorchWeights(source, prefix + ".cv2.1");
+        _csp3.LoadTorchWeights(source, prefix + ".cv3.0");
+        _conv3.LoadTorchWeights(source, prefix + ".cv3.1");
+        _cv4.LoadTorchWeights(source, prefix + ".cv4");
+    }
 }
 /// <summary>YOLOv9's ELAN1 (GELAN-t/s stage 2): RepNCSPELAN4's layout with plain 3x3 Convs in place of the RepNCSP stages.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -448,6 +487,13 @@ public partial class ADownBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>ADown</c> (<c>cv1</c> the strided 3x3, <c>cv2</c> the 1x1).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 /// <summary>YOLOv9's SPPELAN: a 1x1 Conv, three chained 5x5 stride-1 max pools, and a 1x1 Conv over the four concatenated maps.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -510,4 +556,11 @@ public partial class SPPELANBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>SPPELAN</c> (<c>cv1</c>, <c>cv5</c>; <c>cv2</c>-<c>cv4</c> are pools).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv5.LoadTorchWeights(source, prefix + ".cv5");
+    }
 }

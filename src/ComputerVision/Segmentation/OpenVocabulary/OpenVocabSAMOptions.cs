@@ -32,6 +32,7 @@ public class OpenVocabSAMOptions : TextQueriedSegmentationOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ChannelDimensions = (int[])other.ChannelDimensions.Clone();
         StageDepths = (int[])other.StageDepths.Clone();
         NeckEmbeddingDimension = other.NeckEmbeddingDimension;

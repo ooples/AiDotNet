@@ -32,6 +32,7 @@ public class SANOptions : TextQueriedSegmentationOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
     }
 
     /// <summary>
