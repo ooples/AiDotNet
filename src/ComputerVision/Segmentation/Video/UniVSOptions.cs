@@ -32,6 +32,7 @@ public class UniVSOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         NumPromptPoints = other.NumPromptPoints;
         PromptMemoryLength = other.PromptMemoryLength;
