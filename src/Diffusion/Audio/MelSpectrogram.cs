@@ -267,8 +267,7 @@ public partial class MelSpectrogram<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> signal)
     {
-        if (signal is null)
-            throw new ArgumentNullException(nameof(signal));
+        Guard.NotNull(signal);
         // Uncentered framing needs one whole nFft frame (librosa stft(center=False) raises otherwise); the STFT would
         // otherwise reflect-fill the missing samples and return coefficients for a frame that does not exist.
         if (!_center && signal.Shape[signal.Rank - 1] < _nFft)
