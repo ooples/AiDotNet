@@ -65,6 +65,7 @@ public class GSM8KBenchmark<T> : IBenchmark<T>
     public int TotalProblems => 10; // Sample set size (full GSM8K test set: 1319)
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Per-problem orchestration: awaits the evaluator once per problem; the numeric work is one scalar per problem or category.")]
     public async Task<BenchmarkResult<T>> EvaluateAsync(
         Func<string, Task<string>> evaluateFunction,
         int? sampleSize = null,

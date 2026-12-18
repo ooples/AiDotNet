@@ -33,6 +33,7 @@ internal sealed class StreamingLamb8Bit<T> : BlockQuantizedStreamingOptimizer<T>
         _useBiasCorrection = useBiasCorrection;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Memory-bounded trust-ratio pass that reads the block-coded moments per element without an O(n) staging buffer.")]
     protected override void PrepareParameter(Tensor<T> param, Tensor<T> grad, QuantizedState state, int length)
     {
         double paramNormSq = 0.0;
