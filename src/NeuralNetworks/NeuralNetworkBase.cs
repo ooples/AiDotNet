@@ -9264,8 +9264,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (_externalStepOptimizer is not null)
             return _externalStepOptimizer;
-        if (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null)
-            return _baseTrainOptimizer;
+        if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred)
+            return preferred;
         if (optimizerOverride is not null)
             return optimizerOverride;
 
@@ -9838,7 +9838,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (_distributedCoordinator is not { } distCoord) return;
 
         var configuredOptimizer = _externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
@@ -17853,7 +17853,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
         => NoteSteppingNetwork(_externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer());
@@ -18201,7 +18201,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // ignored on all of them; the PyTorch parity MLP asked for AdamW and trained FeedForwardNeuralNetwork's
         // AMSGrad-Adam default instead (a step-1 check cannot tell them apart).
         var configuredOptimizer = _externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
@@ -21915,6 +21915,28 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Installs <paramref name="optimizer"/> as this network's train optimizer in place of a constructor default, for
+    /// an owner that builds the network and documents its optimizer (a GAN's generator and discriminator). Unlike
+    /// <see cref="AdoptConfiguredOptimizer"/> it overrides an optimizer the network adopted for itself; unlike
+    /// <see cref="SetBaseTrainOptimizer"/> it keeps the optimizer defaulted (an out-of-memory retry may still rebuild it)
+    /// and never replaces one a caller configured explicitly.
+    /// </summary>
+    internal void ReplaceDefaultedOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is null) throw new ArgumentNullException(nameof(optimizer));
+        if (_baseTrainOptimizerExplicitlyConfigured)
+            return;
+        if (!IsSameInstance(_baseTrainOptimizer, optimizer))
+        {
+            Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+            RestartFusedSessions(disabled: FusedTrainingDisabledByConfiguration);
+        }
+        _baseTrainOptimizer = optimizer;
+        _ownerInstalledOptimizer = optimizer;
+        _baseTrainOptimizerLearningRate = null;
+    }
+
+    /// <summary>
     /// The optimizer the next tape training step will use when the model's Train override passes its own
     /// (<see cref="TrainingOptimizer"/>): the same precedence as the training step itself, so a caller that adjusts
     /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
@@ -21922,13 +21944,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer =>
         _externalStepOptimizer
-        ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+        ?? (BaseTrainOptimizerTakesPrecedence
             ? _baseTrainOptimizer
             : TrainingOptimizer ?? _baseTrainOptimizer);
 
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
-        if (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null) return _baseTrainOptimizer;
+        if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
         if (TrainingOptimizer is { } own) return own;
         if (_baseTrainOptimizer is not null) return _baseTrainOptimizer;
 
@@ -22663,6 +22685,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// optimizer (AdamW / attached LR scheduler / AMSGrad) with the default 8-bit Adam.
     /// </summary>
     private bool _baseTrainOptimizerExplicitlyConfigured;
+
+    /// <summary>
+    /// The optimizer an owner installed through <see cref="ReplaceDefaultedOptimizer"/> (a GAN's generator and
+    /// discriminator). While it is still the base train optimizer it takes precedence over the network's own
+    /// <see cref="TrainingOptimizer"/>, as an explicitly configured one does; a rebuilt default (an out-of-memory retry
+    /// or a learning-rate change) is a different instance and does not.
+    /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _ownerInstalledOptimizer;
+
+    /// <summary>
+    /// Whether the base train optimizer wins over the step's own optimizer: configured explicitly, or installed by the
+    /// network's owner and not replaced since.
+    /// </summary>
+    private bool BaseTrainOptimizerTakesPrecedence =>
+        _baseTrainOptimizer is not null
+        && (_baseTrainOptimizerExplicitlyConfigured || IsSameInstance(_baseTrainOptimizer, _ownerInstalledOptimizer));
 
     /// <summary>
     /// Contiguous parameter buffer for zero-copy flat parameter access.
