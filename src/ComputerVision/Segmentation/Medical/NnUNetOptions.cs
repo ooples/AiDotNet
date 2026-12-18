@@ -16,7 +16,7 @@ public class NnUNetOptions : SegmentationModelOptions
     {
         NumClasses = 14;
         DropRate = 0;
-        ModelSize = NnUNetModelSize.UNet2D;
+        ModelSize = NnUNetModelSize.UNet3DFull;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -32,12 +32,13 @@ public class NnUNetOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
     }
 
     /// <summary>
     /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>NnUNetModelSize.UNet2D</c>.
+    /// Default: <c>NnUNetModelSize.UNet3DFull</c>, the configuration the paper reports for volumetric data.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -54,12 +55,21 @@ public class NnUNetOptions : SegmentationModelOptions
     /// </remarks>
     public NnUNetModelSize ModelSize { get; set; }
 
+    /// <inheritdoc/>
+    /// <remarks>The default loss reads class labels, so <see cref="SegmentationModelOptions.IgnoreIndex"/> applies.</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0: nnU-Net's planned <c>PlainConvUNet</c> has no dropout.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException($"nnU-Net has no dropout (its planned PlainConvUNet sets no dropout_op), so DropRate must be 0 (was {DropRate}).", nameof(DropRate));
+    }
 }
