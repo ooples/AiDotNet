@@ -52,6 +52,11 @@ public class DiffusionModelOptions<T> : ModelOptions
         BetaSchedule = other.BetaSchedule;
         PredictionType = other.PredictionType;
         ClipSample = other.ClipSample;
+        RescaleBetasZeroSnr = other.RescaleBetasZeroSnr;
+        TimestepSpacing = other.TimestepSpacing;
+        StepsOffset = other.StepsOffset;
+        SetAlphaToOne = other.SetAlphaToOne;
+        SnrShiftScale = other.SnrShiftScale;
         DefaultInferenceSteps = other.DefaultInferenceSteps;
         LossFunction = other.LossFunction;
         UseGpuExecutionGraph = other.UseGpuExecutionGraph;
@@ -266,6 +271,34 @@ public class DiffusionModelOptions<T> : ModelOptions
     public bool ClipSample { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether the noise schedule is rescaled to zero terminal SNR (diffusers' <c>rescale_betas_zero_snr</c>).
+    /// Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.RescaleBetasZeroSnr"/>.
+    /// </summary>
+    public bool RescaleBetasZeroSnr { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets how inference timesteps are spread over the training timesteps (diffusers' <c>timestep_spacing</c>).
+    /// Default <see cref="TimestepSpacing.Trailing"/>.
+    /// </summary>
+    public TimestepSpacing TimestepSpacing { get; set; } = TimestepSpacing.Trailing;
+
+    /// <summary>
+    /// Gets or sets the offset added to every leading-spaced timestep (diffusers' <c>steps_offset</c>). Default 0.
+    /// </summary>
+    public int StepsOffset { get; set; } = 0;
+
+    /// <summary>
+    /// Gets or sets whether DDIM and PNDM end on alpha_cumprod = 1 after the last timestep (diffusers'
+    /// <c>set_alpha_to_one</c>). Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.SetAlphaToOne"/>.
+    /// </summary>
+    public bool SetAlphaToOne { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets CogVideoX's SNR shift scale (diffusers' <c>snr_shift_scale</c>). Default 1 (no shift).
+    /// </summary>
+    public double SnrShiftScale { get; set; } = 1.0;
+
+    /// <summary>
     /// Gets or sets the default number of inference steps for generation.
     /// </summary>
     /// <value>The number of inference steps, defaulting to 10.</value>
@@ -330,4 +363,28 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// do a whole denoising step as one batched job instead of hundreds of tiny ones.</para>
     /// </remarks>
     public bool UseGpuExecutionGraph { get; set; } = false;
+
+    /// <summary>
+    /// The noise process these options describe (training timesteps, beta schedule and range, sample clipping and
+    /// prediction type) as a scheduler configuration, so a model's default scheduler samples the same process its
+    /// options train.
+    /// </summary>
+    internal AiDotNet.Diffusion.Schedulers.SchedulerConfig<T> CreateSchedulerConfig()
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        return new AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>(
+            trainTimesteps: TrainTimesteps,
+            betaStart: ops.FromDouble(BetaStart),
+            betaEnd: ops.FromDouble(BetaEnd),
+            betaSchedule: BetaSchedule,
+            clipSample: ClipSample,
+            predictionType: PredictionType)
+        {
+            RescaleBetasZeroSnr = RescaleBetasZeroSnr,
+            TimestepSpacing = TimestepSpacing,
+            StepsOffset = StepsOffset,
+            SetAlphaToOne = SetAlphaToOne,
+            SnrShiftScale = SnrShiftScale,
+        };
+    }
 }
