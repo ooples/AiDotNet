@@ -81,15 +81,54 @@ export interface Aidn2Claims {
 /** Mints a signed aidn2 token. Field order mirrors LicenseClaims for readability (verification is
  *  order-agnostic — the signature is over the exact bytes emitted here). */
 export async function signAidn2Token(c: Aidn2Claims): Promise<string> {
-  const kid = getSigningKeyId();
   validateExpDays(c.expDays);
   const now = Math.floor(Date.now() / 1000);
+  return await signClaims(c, now, now + c.expDays * 86400);
+}
+
+/** Upper bound on an offline license file's lifetime: one year. Enterprise offline files are renewed
+ *  annually (see /enterprise), so nothing longer is ever minted. */
+export const OFFLINE_LICENSE_MAX_DAYS = 365;
+
+export interface OfflineLicenseClaims {
+  sub: string;
+  tier: string;
+  seats: number;
+  caps: string[];
+  /** Token id — the revocation target (the offline_license_issuances row id). */
+  jti: string;
+  /** Absolute expiry, unix seconds. Must be in the future and at most OFFLINE_LICENSE_MAX_DAYS away. */
+  exp: number;
+  /** Optional machine-binding hash (node-lock). Omitted only for a deliberately unbound file. */
+  mach?: string;
+}
+
+/** Mints the long-lived (≤ 1 year) aidn2 token inside an enterprise offline license file. Same grammar,
+ *  key and claims as signAidn2Token; only the lifetime bound differs. Callers MUST record the issuance
+ *  (jti) before releasing the token so it can be revoked through the CRL. */
+export async function signOfflineLicenseToken(c: OfflineLicenseClaims, nowSeconds?: number): Promise<string> {
+  const now = nowSeconds ?? Math.floor(Date.now() / 1000);
+  validateOfflineExp(c.exp, now);
+  return await signClaims(c, now, c.exp);
+}
+
+/** Validates an absolute offline-license expiry against [now + 1 day, now + OFFLINE_LICENSE_MAX_DAYS]. */
+export function validateOfflineExp(exp: number, now: number): void {
+  if (!Number.isSafeInteger(exp) || exp < now + 86400 || exp > now + OFFLINE_LICENSE_MAX_DAYS * 86400) {
+    throw new Error(
+      `Offline license expiry must be between 1 and ${OFFLINE_LICENSE_MAX_DAYS} days from now; got ${exp}.`,
+    );
+  }
+}
+
+async function signClaims(c: Omit<Aidn2Claims, "expDays">, iat: number, exp: number): Promise<string> {
+  const kid = getSigningKeyId();
   const claims: Record<string, unknown> = {
     sub: c.sub,
     tier: c.tier,
     seats: c.seats,
-    iat: now,
-    exp: now + c.expDays * 86400,
+    iat,
+    exp,
     kid,
     alg: "EdDSA",
     jti: c.jti,
