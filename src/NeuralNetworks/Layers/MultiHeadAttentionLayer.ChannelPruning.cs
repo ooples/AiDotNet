@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Pruning;
 
 namespace AiDotNet.NeuralNetworks.Layers;
@@ -122,5 +123,17 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
         if (_ropeLayer is null)
             throw new InvalidOperationException("Rotation pairs were saved for an attention layer without rotary positions.");
         _ropeLayer.KeepPairs(pairs);
+    }
+
+    /// <summary>
+    /// Gives <paramref name="clone"/> (rebuilt from this layer's constructor arguments) this layer's positional encoding
+    /// and, for rotary positions, the rotation pairs structured pruning kept, so the clone rotates the same way.
+    /// </summary>
+    internal void CopyPositionalEncodingTo(MultiHeadAttentionLayer<T> clone)
+    {
+        if (clone is null) throw new ArgumentNullException(nameof(clone));
+        if (PositionalEncoding == PositionalEncodingType.None && clone.PositionalEncoding == PositionalEncodingType.None) return;
+        clone.ConfigurePositionalEncoding(PositionalEncoding, _ropeTheta, _positionalMaxSequenceLength);
+        if (_ropeLayer?.KeptPairs is { } kept) clone.RestoreRotaryKeptPairs(kept);
     }
 }

@@ -267,6 +267,15 @@ public class StructuredPruningCompressionTests
         var slimmed = layer.Forward(x).ToArray();
         Assert.Equal(zeroed.Length, slimmed.Length);
         for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+
+        // A clone keeps the rotary encoding and the pair it kept, so it rotates and computes the same way.
+        var clone = Assert.IsType<MultiHeadAttentionLayer<float>>(layer.Clone());
+        Assert.Equal(PositionalEncodingType.Rotary, clone.PositionalEncoding);
+        Assert.Equal(layer.RopeTheta, clone.RopeTheta);
+        clone.SetTrainingMode(false);
+        var cloned = clone.Forward(x).ToArray();
+        Assert.Equal(slimmed.Length, cloned.Length);
+        for (int i = 0; i < slimmed.Length; i++) Assert.Equal(slimmed[i], cloned[i], 5);
         return Task.CompletedTask;
     });
 
