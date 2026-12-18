@@ -108,7 +108,7 @@ internal static class DimensionalityReductionOps
         if (CanUseDirectCpuReal<T>() && IsDense(a) && a.Rank == 2 && a.Shape[0] == a.Shape[1])
         {
             int n = a.Shape[0];
-            var outArr = new T[n * n];
+            var outArr = new T[checked(n * n)];
             if (typeof(T) == typeof(double))
             {
                 ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
@@ -176,7 +176,7 @@ internal static class DimensionalityReductionOps
         {
             int m = columns.Shape[0];
             int n = columns.Shape[1];
-            var outArr = new T[m * n];
+            var outArr = new T[checked(m * n)];
             if (typeof(T) == typeof(double))
             {
                 ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(columns.AsSpan()));
@@ -317,7 +317,16 @@ internal static class DimensionalityReductionOps
         int take = Math.Min(k, n - 1);
         if (CanUseDirectCpuReal<T>() && IsDense(distances) && distances.Rank == 2 && distances.Shape[1] == n && take > 0)
         {
-            var outArr = new int[n * take];
+            var outArr = new int[checked(n * take)];
+            if (take > NearestNeighborsInsertionLimit)
+            {
+                // Insertion into the sorted top-take list shifts up to take entries per candidate, O(n^2 * take)
+                // over the matrix (k = n - 1 on 2,000 ascending points is over a billion shifts); sort each row.
+                if (NearestNeighborsBySort(distances, n, take, outArr))
+                    return new Tensor<int>(outArr, new[] { n, take });
+                goto Fallback;
+            }
+
             if (typeof(T) == typeof(double))
             {
                 double[] bestVals = ArrayPool<double>.Shared.Rent(take);
@@ -445,6 +454,63 @@ internal static class DimensionalityReductionOps
         return take == n ? order : engine.TensorNarrow(order, 1, 0, take).Contiguous();
     }
 
+    /// <summary>Above this many neighbours <see cref="NearestNeighbors{T}"/> sorts each row instead of inserting.</summary>
+    private const int NearestNeighborsInsertionLimit = 32;
+
+    /// <summary>
+    /// The sorted form of <see cref="NearestNeighbors{T}"/> for float or double: each row's off-diagonal entries
+    /// are sorted by (distance, index) and the first <paramref name="take"/> indices written to
+    /// <paramref name="outArr"/>. Float distances widen to double exactly, so order and ties are unchanged.
+    /// Returns false on a NaN distance so the caller takes the engine path.
+    /// </summary>
+    private static bool NearestNeighborsBySort<T>(Tensor<T> distances, int n, int take, int[] outArr)
+    {
+        int cand = n - 1;
+        double[] keys = ArrayPool<double>.Shared.Rent(cand);
+        int[] idx = ArrayPool<int>.Shared.Rent(cand);
+        try
+        {
+            ref T sRef = ref MemoryMarshal.GetReference(distances.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * n;
+                int c = 0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i) continue;
+                    ref T cell = ref Unsafe.Add(ref sRef, rowOff + j);
+                    double d = typeof(T) == typeof(double) ? Unsafe.As<T, double>(ref cell) : Unsafe.As<T, float>(ref cell);
+                    if (double.IsNaN(d)) return false;
+                    keys[c] = d;
+                    idx[c] = j;
+                    c++;
+                }
+
+                Array.Sort(keys, idx, 0, cand);
+
+                // Array.Sort is not stable: restore index order inside every run of equal distances that reaches
+                // into the first take positions.
+                int start = 0;
+                while (start < take)
+                {
+                    int end = start + 1;
+                    while (end < cand && keys[end] == keys[start]) end++;
+                    if (end - start > 1) Array.Sort(idx, start, end - start);
+                    start = end;
+                }
+
+                Array.Copy(idx, 0, outArr, i * take, take);
+            }
+
+            return true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<int>.Shared.Return(idx);
+        }
+    }
+
     /// <summary>Gathers source[i, indices[i, j]] for a [n, k] index matrix: row i takes its own columns.</summary>
     internal static Tensor<T> TakeRows<T>(Tensor<T> source, Tensor<int> indices) => Engine.TensorTakeAlongDim(source, indices, 1);
 
@@ -460,7 +526,7 @@ internal static class DimensionalityReductionOps
         {
             int rows = indices.Shape[0];
             int k = indices.Shape[1];
-            var outArr = new T[rows * n];
+            var outArr = new T[checked(rows * n)];
             outArr.AsSpan().Fill(fill);
             var iSpan = indices.AsSpan();
             var vSpan = values.AsSpan();
@@ -501,7 +567,7 @@ internal static class DimensionalityReductionOps
     {
         if (CanUseDirectCpuReal<T>() && rows >= 0 && columns >= 0)
         {
-            int total = rows * columns;
+            int total = checked(rows * columns);
             var outArr = new T[total];
             if (typeof(T) == typeof(double))
             {
@@ -529,7 +595,7 @@ internal static class DimensionalityReductionOps
     {
         if (CanUseDirectCpuReal<T>() && count >= 0 && length >= 0)
         {
-            int total = count * length;
+            int total = checked(count * length);
             var outArr = new T[total];
             if (typeof(T) == typeof(double))
             {
@@ -557,7 +623,7 @@ internal static class DimensionalityReductionOps
     {
         if (CanUseDirectCpuReal<T>() && count >= 0 && length >= 0)
         {
-            var outArr = new T[count * length];
+            var outArr = new T[checked(count * length)];
             if (typeof(T) == typeof(double))
             {
                 ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
@@ -601,7 +667,7 @@ internal static class DimensionalityReductionOps
         {
             int m = vectors.Shape[0];
             int n = vectors.Shape[1];
-            var outArr = new T[m * n];
+            var outArr = new T[checked(m * n)];
             bool[] flip = ArrayPool<bool>.Shared.Rent(count);
             try
             {
@@ -692,7 +758,7 @@ internal static class DimensionalityReductionOps
     {
         if (CanUseDirectCpuReal<T>() && rows >= 0 && columns >= 0)
         {
-            int total = rows * columns;
+            int total = checked(rows * columns);
             var outArr = new T[total];
             const double twoPi = 2.0 * Math.PI;
             if (typeof(T) == typeof(double))
@@ -830,7 +896,7 @@ internal static class DimensionalityReductionOps
         {
             int rows = squaredDistances.Shape[0];
             int cols = squaredDistances.Shape[1];
-            var outArr = new T[rows * cols];
+            var outArr = new T[checked(rows * cols)];
             if (typeof(T) == typeof(double))
             {
                 double[] rMeans = ArrayPool<double>.Shared.Rent(rows);
@@ -964,7 +1030,7 @@ internal static class DimensionalityReductionOps
         {
             int m = a.Shape[0];
             int nCols = a.Shape[1];
-            var outArr = new T[m * nCols];
+            var outArr = new T[checked(m * nCols)];
             if (typeof(T) == typeof(double))
             {
                 // Work column-major in pooled [nCols, m] for contiguous inner loops.
@@ -1160,7 +1226,7 @@ internal static class DimensionalityReductionOps
         {
             int m = x.Shape[0];
             int n = x.Shape[1];
-            var outArr = new T[m * n];
+            var outArr = new T[checked(m * n)];
             if (typeof(T) == typeof(double))
             {
                 ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
@@ -1218,7 +1284,7 @@ internal static class DimensionalityReductionOps
         {
             int m = x.Shape[0];
             int n = x.Shape[1];
-            var outArr = new T[m * n];
+            var outArr = new T[checked(m * n)];
             if (typeof(T) == typeof(double))
             {
                 double[] ss = ArrayPool<double>.Shared.Rent(n);
@@ -1353,7 +1419,7 @@ internal static class DimensionalityReductionOps
         {
             int mRows = matrix.Shape[0];
             int nCols = matrix.Shape[1];
-            var outArr = new T[mRows * nCols];
+            var outArr = new T[checked(mRows * nCols)];
             matrix.AsSpan().CopyTo(outArr);
             values.AsSpan().CopyTo(outArr.AsSpan(row * nCols, nCols));
             return new Tensor<T>(outArr, new[] { mRows, nCols });
@@ -1376,7 +1442,7 @@ internal static class DimensionalityReductionOps
         {
             int mRows = matrix.Shape[0];
             int nCols = matrix.Shape[1];
-            var outArr = new T[mRows * nCols];
+            var outArr = new T[checked(mRows * nCols)];
             matrix.AsSpan().CopyTo(outArr);
             var vSpan = values.AsSpan();
             for (int i = 0; i < mRows; i++) outArr[i * nCols + column] = vSpan[i];
@@ -1421,7 +1487,7 @@ internal static class DimensionalityReductionOps
             && x.Rank == 2 && neighbors.Rank == 2 && x.Shape[0] >= n)
         {
             int xRows = x.Shape[0];
-            var outArr = new T[n * k * p];
+            var outArr = new T[checked(n * k * p)];
             ref int nbRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
             if (typeof(T) == typeof(double))
             {
@@ -1484,7 +1550,7 @@ internal static class DimensionalityReductionOps
         if (CanUseDirectCpu<T>() && IsDense(x) && IsDense(neighbors) && x.Rank == 2 && neighbors.Rank == 2)
         {
             int xRows = x.Shape[0];
-            var outArr = new T[n * k * p];
+            var outArr = new T[checked(n * k * p)];
             var xSpan = x.AsSpan();
             var nbSpan = neighbors.AsSpan();
             var dSpan = outArr.AsSpan();
@@ -1600,7 +1666,7 @@ internal static class DimensionalityReductionOps
             && neighbors.Rank == 2 && blocks.Rank == 3
             && blocks.Shape[0] == m && blocks.Shape[1] == k && blocks.Shape[2] == k)
         {
-            var outArr = new T[n * n];
+            var outArr = new T[checked(n * n)];
             ref int nbRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
             if (typeof(T) == typeof(double))
             {
@@ -1675,7 +1741,7 @@ internal static class DimensionalityReductionOps
         if (CanUseDirectCpuReal<T>() && IsDense(a) && a.Rank == 3)
         {
             int nBatch = a.Shape[0];
-            var outArr = new T[nBatch * k * count];
+            var outArr = new T[checked(nBatch * k * count)];
             if (typeof(T) == typeof(double))
             {
                 double[] q = ArrayPool<double>.Shared.Rent(count * k);
