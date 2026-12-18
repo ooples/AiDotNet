@@ -314,6 +314,8 @@ internal static class TabularEngineOps<T>
         if (IsDirectCpu() && IsDirectTensor(distances) && distances.Shape.Length == 2
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
+            // Distances are ordered by CompareTo (NaN before every number), the same total order as
+            // StableOrder's direct comparer, so insertion and replacement never disagree on NaN.
             int cols = distances.Shape[1];
             int takeCount = Math.Min(k, rows - 1);
             var nearestRes = new int[takeCount];
@@ -332,7 +334,7 @@ internal static class TabularEngineOps<T>
                         if (filled < takeCount)
                         {
                             int pos = filled;
-                            while (pos > 0 && bestVals[pos - 1] > v)
+                            while (pos > 0 && bestVals[pos - 1].CompareTo(v) > 0)
                             {
                                 bestVals[pos] = bestVals[pos - 1];
                                 nearestRes[pos] = nearestRes[pos - 1];
@@ -343,10 +345,10 @@ internal static class TabularEngineOps<T>
                             nearestRes[pos] = i;
                             filled++;
                         }
-                        else if (v < bestVals[takeCount - 1])
+                        else if (v.CompareTo(bestVals[takeCount - 1]) < 0)
                         {
                             int pos = takeCount - 1;
-                            while (pos > 0 && bestVals[pos - 1] > v)
+                            while (pos > 0 && bestVals[pos - 1].CompareTo(v) > 0)
                             {
                                 bestVals[pos] = bestVals[pos - 1];
                                 nearestRes[pos] = nearestRes[pos - 1];
@@ -377,7 +379,7 @@ internal static class TabularEngineOps<T>
                         if (filled < takeCount)
                         {
                             int pos = filled;
-                            while (pos > 0 && bestVals[pos - 1] > v)
+                            while (pos > 0 && bestVals[pos - 1].CompareTo(v) > 0)
                             {
                                 bestVals[pos] = bestVals[pos - 1];
                                 nearestRes[pos] = nearestRes[pos - 1];
@@ -388,10 +390,10 @@ internal static class TabularEngineOps<T>
                             nearestRes[pos] = i;
                             filled++;
                         }
-                        else if (v < bestVals[takeCount - 1])
+                        else if (v.CompareTo(bestVals[takeCount - 1]) < 0)
                         {
                             int pos = takeCount - 1;
-                            while (pos > 0 && bestVals[pos - 1] > v)
+                            while (pos > 0 && bestVals[pos - 1].CompareTo(v) > 0)
                             {
                                 bestVals[pos] = bestVals[pos - 1];
                                 nearestRes[pos] = nearestRes[pos - 1];
