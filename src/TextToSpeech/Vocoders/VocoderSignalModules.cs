@@ -128,12 +128,15 @@ internal sealed class MultiResolutionStftLoss<T>
         _engine = engine;
         for (int r = 0; r < fftSizes.Length; r++)
         {
+            if (fftSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(fftSizes));
+            if (hopSizes[r] < 1) throw new ArgumentOutOfRangeException(nameof(hopSizes));
+            if (windowSizes[r] < 1 || windowSizes[r] > fftSizes[r]) throw new ArgumentOutOfRangeException(nameof(windowSizes));
             int fft = fftSizes[r], win = windowSizes[r], bins = fft / 2 + 1, offset = (fft - win) / 2;
             var cos = new double[fft * bins];
             var sin = new double[fft * bins];
             for (int n = 0; n < win; n++)
             {
-                double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / win);
+                double w = PeriodicHann.Coefficient(n, win);
                 for (int k = 0; k < bins; k++)
                 {
                     double a = 2 * Math.PI * (offset + n) * k / fft;
@@ -297,11 +300,12 @@ internal sealed class CenteredLogMel<T>
         _logarithm = logarithm;
         _constantPadding = constantPadding;
         _exactMagnitude = exactMagnitude;
+        if (spectrumPower <= 0) throw new ArgumentOutOfRangeException(nameof(spectrumPower));
+        // The window is centred inside the FFT frame, so it must fit in it; a flat-array write past the frame would
+        // otherwise surface as an IndexOutOfRangeException instead of naming the bad option.
         if (fftSize < 1) throw new ArgumentOutOfRangeException(nameof(fftSize));
         if (hopSize < 1) throw new ArgumentOutOfRangeException(nameof(hopSize));
-        // The window is centred inside one FFT frame; a longer window has no frame to sit in.
         if (windowSize < 1 || windowSize > fftSize) throw new ArgumentOutOfRangeException(nameof(windowSize));
-        if (spectrumPower <= 0) throw new ArgumentOutOfRangeException(nameof(spectrumPower));
         _spectrumPower = spectrumPower;
         _naturalLog = naturalLog;
         _engine = engine;
@@ -313,14 +317,11 @@ internal sealed class CenteredLogMel<T>
         var cos = new double[fftSize * bins];
         var sin = new double[fftSize * bins];
         double energy = 0;
-        // A one-sample Hann window is the unit window (torch.hann_window(1) == [1]); the periodic formula would give 0,
-        // and the normalized tables would then divide by a zero energy.
-        double Hann(int n) => windowSize == 1 ? 1.0 : 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
-        for (int n = 0; n < windowSize; n++) energy += Math.Pow(Hann(n), 2);
+        for (int n = 0; n < windowSize; n++) energy += Math.Pow(PeriodicHann.Coefficient(n, windowSize), 2);
         double scale = normalizedWindow ? 1 / Math.Sqrt(energy) : 1.0;
         for (int n = 0; n < windowSize; n++)
         {
-            double w = scale * Hann(n);
+            double w = scale * PeriodicHann.Coefficient(n, windowSize);
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * (offset + n) * k / fftSize;
@@ -431,7 +432,7 @@ internal sealed class InverseStft<T>
         _hop = hopSize;
         _windowSize = windowSize;
         var hann = new double[windowSize];
-        for (int n = 0; n < windowSize; n++) hann[n] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
+        for (int n = 0; n < windowSize; n++) hann[n] = PeriodicHann.Coefficient(n, windowSize);
         _window = FrameWindow(hann);
         _windowTensor = WindowTensor();
     }
@@ -518,4 +519,15 @@ internal sealed class InverseStft<T>
         var normalized = _engine.TensorMultiply(summed, envelope);
         return _engine.TensorSlice(normalized, new[] { start }, new[] { outLength });
     }
+}
+
+/// <summary>
+/// The periodic Hann window of <c>torch.hann_window</c> and <c>scipy.signal.get_window("hann", n)</c>, including their
+/// one-sample case, which is <c>[1]</c> rather than the formula's <c>[0]</c> (a zero window would leave every frame silent
+/// and the normalised window's scale infinite).
+/// </summary>
+internal static class PeriodicHann
+{
+    public static double Coefficient(int n, int length)
+        => length == 1 ? 1.0 : 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / length);
 }
