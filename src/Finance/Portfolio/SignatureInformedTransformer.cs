@@ -157,23 +157,34 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
-            return;
+        }
+        else
+        {
+            Layers.AddRange(LayerHelper<T>.CreateDefaultSignatureInformedTransformerLayers(
+                NumFeatures,
+                _options.ModelDimension,
+                _options.NumHeads,
+                _options.NumAssets,
+                _options.LookbackWindow,
+                _options.DropoutRate));
         }
 
-        Layers.AddRange(LayerHelper<T>.CreateDefaultSignatureInformedTransformerLayers(
-            NumFeatures,
-            _options.ModelDimension,
-            _options.NumHeads,
-            _options.NumAssets,
-            _options.LookbackWindow,
-            _options.DropoutRate));
+        // A stack without attention (custom stacks may have none) has nowhere to put the bias.
+        _dynamicQueryProjector.Clear();
+        _relationalProjector.Clear();
+        _gammaLogit = null;
+        var attentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
+        if (attentionLayers.Count == 0)
+            return;
+        if (attentionLayers.Any(layer => layer.HeadCount != _options.NumHeads))
+            throw new ArgumentException(
+                $"The signature-augmented bias is built for {_options.NumHeads} heads (NumHeads); every attention layer " +
+                "of the stack must use that head count.");
 
         // The signature-augmented bias of the trunk's attention: MLP_q reads each asset's token, MLP_beta each pair's
         // signed area, both into heads x dBeta; the gate starts at Attention.GammaLogit (softplus(0) = ln 2).
         int heads = _options.NumHeads;
         int dBeta = Math.Max(1, _options.ModelDimension / heads);
-        _dynamicQueryProjector.Clear();
-        _relationalProjector.Clear();
         _dynamicQueryProjector.Add(new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null));
         _relationalProjector.Add(new DenseLayer<T>(outputSize: _options.RelationalHiddenDimension,
             activationFunction: new AiDotNet.ActivationFunctions.ReLUActivation<T>()));

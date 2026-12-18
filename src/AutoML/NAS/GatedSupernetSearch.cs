@@ -113,6 +113,23 @@ namespace AiDotNet.AutoML.NAS
             if (validationTargets is null) throw new ArgumentNullException(nameof(validationTargets));
             if (sampleGates is null) throw new ArgumentNullException(nameof(sampleGates));
 
+            // The time limit covers the whole search, setup included.
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            // SuperNet reads a rank-one input as one feature vector, so it is one sample here too (with its target),
+            // not a column of samples to shuffle and batch. Rank-one targets of a rank-two batch stay per-sample.
+            if (inputs.Rank == 1)
+            {
+                inputs = AsSampleRow(inputs);
+                targets = AsSampleRow(targets);
+            }
+
+            if (validationInputs.Rank == 1)
+            {
+                validationInputs = AsSampleRow(validationInputs);
+                validationTargets = AsSampleRow(validationTargets);
+            }
+
             int trainCount = SampleCount(inputs, targets, nameof(targets));
             int validationCount = SampleCount(validationInputs, validationTargets, nameof(validationTargets));
             if (_settings.Epochs <= 0 || trainCount == 0 || validationCount == 0)
@@ -144,7 +161,6 @@ namespace AiDotNet.AutoML.NAS
             int batchSize = Math.Max(1, _settings.BatchSize);
             int trainBatches = (trainCount + batchSize - 1) / batchSize;
             int validationBatches = (validationCount + batchSize - 1) / batchSize;
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             int architectureSteps = 0;
 
             for (int epoch = 0; epoch < _settings.Epochs; epoch++)
@@ -167,6 +183,11 @@ namespace AiDotNet.AutoML.NAS
                         views, momentum, velocity, sampleGates, architectureLoss, progress,
                         archLr, archBeta1, archBeta2, archEps, archDecay, architectureSteps);
 
+                    // The architecture step may have used the rest of the budget: do not start the weight step then.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
+                        return architectureSteps;
+
                     var trainRows = BatchIndices(trainOrder, step, batchSize);
                     WeightStep(supernet, Rows(inputs, trainRows), Rows(targets, trainRows), views, sampleGates, progress,
                         weightSources, weightVectors, weightBuffers, learningRate, weightMomentum, weightDecay, clipNorm);
@@ -175,6 +196,10 @@ namespace AiDotNet.AutoML.NAS
 
             return architectureSteps;
         }
+
+        /// <summary>A tensor as a single sample: a leading axis of one in front of its shape.</summary>
+        private static Tensor<T> AsSampleRow(Tensor<T> tensor)
+            => AiDotNetEngine.Current.Reshape(tensor, new[] { 1 }.Concat(tensor.Shape.ToArray()).ToArray());
 
         private void ArchitectureStep(SuperNet<T> supernet, Tensor<T> input, Tensor<T> target, List<Tensor<T>> views,
             List<Vector<T>> momentum, List<Vector<T>> velocity,

@@ -401,7 +401,17 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
         var current = assetTokens(window);
         foreach (var layer in Layers)
             current = layer.Forward(current);
-        return Engine.Reshape(current, new[] { current.Length });
+
+        // The stack reads one token per asset and must emit one score per asset ([assets] or [assets, 1]): a custom
+        // head with several channels would otherwise be flattened and its channels read as other assets' scores.
+        int assets = window.Shape[1];
+        bool perAssetScore = current.Shape[0] == assets
+            && (current.Rank == 1 || (current.Rank == 2 && current.Shape[1] == 1));
+        if (!perAssetScore)
+            throw new InvalidOperationException(
+                $"The layer stack must map {assets} asset tokens to one score per asset ([{assets}] or [{assets}, 1]); " +
+                $"got [{string.Join(", ", current.Shape.ToArray())}].");
+        return Engine.Reshape(current, new[] { assets });
     }
 
     /// <summary>

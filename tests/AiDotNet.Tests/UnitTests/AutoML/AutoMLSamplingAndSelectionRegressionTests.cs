@@ -229,6 +229,19 @@ public class AutoMLSamplingAndSelectionRegressionTests
     }
 
     [Fact]
+    public void BinaryEnsemble_KeepsAveragedProbabilitiesForRanking()
+    {
+        // Linear members score 0.1 + 0.1 x. Members that emit positive-class probabilities keep their averaged scores, so AUC still ranks them:
+        // thresholding turned [0.1, 0.2, 0.3, 0.4] into all zeros.
+        var x = new Matrix<double>(new double[,] { { 0.0 }, { 1.0 }, { 2.0 }, { 3.0 } });
+        var ensemble = new AutoMLEnsembleModel<double>(
+            new[] { Labels(0.1, 0.2), Labels(0.1, 0.2) }, PredictionType.BinaryClassification);
+
+        var scores = ensemble.Predict(x).ToArray();
+        Assert.Equal(new[] { 0.1, 0.2, 0.3, 0.4 }, scores.Select(s => Math.Round(s, 12)).ToArray());
+    }
+
+    [Fact]
     public async Task DiffusionAutoML_GuidanceScaleHonorsItsStep()
     {
         var automl = new DiffusionAutoML<double>(seed: 5);

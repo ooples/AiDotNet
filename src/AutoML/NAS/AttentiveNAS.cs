@@ -535,6 +535,10 @@ namespace AiDotNet.AutoML.NAS
             foreach (var config in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // One deadline covers training and ranking: training may have used it up, so once one candidate is
+                // scored (the reserved evaluation) no further evaluation starts after the time limit.
+                if (ranking.Count > 0 && timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
+                    break;
                 ranking.Add((config, supernet.Loss(validationRows, validationTargetRows, ToSubnet(config))));
             }
 

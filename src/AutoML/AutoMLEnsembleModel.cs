@@ -164,13 +164,31 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
         return PredictionType switch
         {
             PredictionType.MultiClass => Vote(predictions),
-            PredictionType.BinaryClassification => ThresholdBinary(WeightedAverage(predictions)),
+            PredictionType.BinaryClassification => predictions.All(IsHardLabels)
+                ? ThresholdBinary(WeightedAverage(predictions))
+                : WeightedAverage(predictions),
             _ => WeightedAverage(predictions)
         };
     }
 
     /// <summary>
-    /// Turns the weighted average of the members' 0/1 labels (or positive-class probabilities) into a
+    /// True when every value is a 0/1 class label. Members that emit labels vote; members that emit positive-class
+    /// probabilities (logistic regression's Predict) are averaged and the average stays a probability, so the
+    /// ensemble keeps the score ranking ROC/PR AUC evaluates, as a single probabilistic member does.
+    /// </summary>
+    private bool IsHardLabels(Vector<T> prediction)
+    {
+        for (int i = 0; i < prediction.Length; i++)
+        {
+            if (!NumOps.Equals(prediction[i], NumOps.Zero) && !NumOps.Equals(prediction[i], NumOps.One))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Turns the weighted average of the members' 0/1 labels into a
     /// class label: 1 where the weighted positive vote exceeds 0.5, else 0 (a tie goes to class 0,
     /// like the multi-class vote's smallest-label tie-break).
     /// </summary>
