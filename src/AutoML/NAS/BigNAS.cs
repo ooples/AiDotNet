@@ -513,6 +513,7 @@ namespace AiDotNet.AutoML.NAS
 
             FineRanking = fine;
             SelectedSubnet = best;
+            SearchedModel = supernet.Extract(best, targets);
             return SubnetToArchitecture(best);
         }
 

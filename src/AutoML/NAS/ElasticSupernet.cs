@@ -213,28 +213,8 @@ namespace AiDotNet.AutoML.NAS
             var x = rows;
             for (int layer = 0; layer < depth; layer++)
             {
-                int hidden = Math.Max(1, Math.Min(subnet.HiddenAt(layer), _maxHidden));
-                int kernel = ResolveKernel(subnet.KernelAt(layer));
-                var taps = KernelTaps(layer, kernel);
-                var convInput = engine.Reshape(x, new[] { batch, 1, _features });
-                // Symmetric (k - 1) / 2 padding keeps an odd kernel's width; an even kernel needs one more zero, on
-                // the right as PyTorch's padding='same' places it, so the residual still sees _features positions.
-                if (kernel % 2 == 0)
-                    convInput = engine.TensorConcatenate(new[] { convInput, new Tensor<T>(new[] { batch, 1, 1 }) }, axis: 2);
-                var convolved = engine.Reshape(engine.Conv1D(convInput,
-                    engine.Reshape(taps, new[] { 1, 1, kernel }), stride: 1, padding: (kernel - 1) / 2),
-                    new[] { batch, _features });
-                var w1 = engine.TensorSlice(_views[InKey(layer)], new[] { 0, 0 }, new[] { _features, hidden });
-                var w2 = engine.TensorSlice(_views[OutKey(layer)], new[] { 0, 0 }, new[] { hidden, _features });
-                var h = engine.ReLU(engine.TensorMatMul(convolved, w1));
-                var branch = engine.TensorMatMul(h, w2);
-                if (_residualScale)
-                {
-                    branch = engine.TensorMultiply(branch,
-                        engine.TensorTile(engine.Reshape(_views[ScaleKey(layer)], new[] { 1, _features }), new[] { batch, 1 }));
-                }
-
-                x = engine.TensorAdd(x, branch);
+                var (taps, w1, w2, scale) = BlockWeights(layer, subnet);
+                x = Block(x, taps, w1, w2, scale);
             }
 
             if (dropout is { } drop && drop.Rate > 0)
@@ -250,8 +230,94 @@ namespace AiDotNet.AutoML.NAS
                 x = engine.TensorMultiply(x, mask);
             }
 
-            var bias = engine.TensorTile(engine.Reshape(_views["head_bias"], new[] { 1, _outputs }), new[] { batch, 1 });
-            return engine.TensorAdd(engine.TensorMatMul(x, _views["head"]), bias);
+            return Head(x, _views["head"], _views["head_bias"]);
+        }
+
+        /// <summary>
+        /// Block <paramref name="layer"/>'s weights as sub-network <paramref name="subnet"/> uses them: its kernel taps
+        /// (after the kernel transforms), the leading columns of W1 and rows of W2, and its residual scale (null
+        /// without one).
+        /// </summary>
+        private (Tensor<T> Taps, Tensor<T> W1, Tensor<T> W2, Tensor<T>? Scale) BlockWeights(int layer, ElasticSubnet subnet)
+        {
+            var engine = AiDotNetEngine.Current;
+            int hidden = Math.Max(1, Math.Min(subnet.HiddenAt(layer), _maxHidden));
+            int kernel = ResolveKernel(subnet.KernelAt(layer));
+            var w1 = engine.TensorSlice(_views[InKey(layer)], new[] { 0, 0 }, new[] { _features, hidden });
+            var w2 = engine.TensorSlice(_views[OutKey(layer)], new[] { 0, 0 }, new[] { hidden, _features });
+            return (KernelTaps(layer, kernel), w1, w2, _residualScale ? _views[ScaleKey(layer)] : null);
+        }
+
+        /// <summary>
+        /// One residual block on [batch, features] rows: x + scale * W2 relu(W1 conv_k(x)), with the k taps in
+        /// <paramref name="taps"/>, W1 [features, h], W2 [h, features] and an optional per-feature scale.
+        /// </summary>
+        internal static Tensor<T> Block(Tensor<T> x, Tensor<T> taps, Tensor<T> w1, Tensor<T> w2, Tensor<T>? scale)
+        {
+            var engine = AiDotNetEngine.Current;
+            int batch = x.Shape[0];
+            int features = x.Shape[1];
+            int kernel = taps.Length;
+            var convInput = engine.Reshape(x, new[] { batch, 1, features });
+            // Symmetric (k - 1) / 2 padding keeps an odd kernel's width; an even kernel needs one more zero, on
+            // the right as PyTorch's padding='same' places it, so the residual still sees every feature position.
+            if (kernel % 2 == 0)
+                convInput = engine.TensorConcatenate(new[] { convInput, new Tensor<T>(new[] { batch, 1, 1 }) }, axis: 2);
+            var convolved = engine.Reshape(engine.Conv1D(convInput,
+                engine.Reshape(taps, new[] { 1, 1, kernel }), stride: 1, padding: (kernel - 1) / 2),
+                new[] { batch, features });
+            var h = engine.ReLU(engine.TensorMatMul(convolved, w1));
+            var branch = engine.TensorMatMul(h, w2);
+            if (scale is not null)
+            {
+                branch = engine.TensorMultiply(branch,
+                    engine.TensorTile(engine.Reshape(scale, new[] { 1, features }), new[] { batch, 1 }));
+            }
+
+            return engine.TensorAdd(x, branch);
+        }
+
+        /// <summary>The linear head on [batch, features] rows: x head + bias.</summary>
+        internal static Tensor<T> Head(Tensor<T> x, Tensor<T> head, Tensor<T> bias)
+        {
+            var engine = AiDotNetEngine.Current;
+            int batch = x.Shape[0];
+            int outputs = head.Shape[1];
+            var tiled = engine.TensorTile(engine.Reshape(bias, new[] { 1, outputs }), new[] { batch, 1 });
+            return engine.TensorAdd(engine.TensorMatMul(x, head), tiled);
+        }
+
+        /// <summary>
+        /// The trained sub-network <paramref name="subnet"/> as a model of its own: the shared weights it uses,
+        /// copied and sliced to it (the first d blocks, their leading hidden units and their kernel taps), whose
+        /// prediction is this supernet's <see cref="Forward(Tensor{T}, ElasticSubnet)"/> for the sub-network.
+        /// Predictions take the per-sample shape of <paramref name="targets"/>.
+        /// </summary>
+        internal ElasticSubnetModel<T> Extract(ElasticSubnet subnet, Tensor<T> targets)
+        {
+            var engine = AiDotNetEngine.Current;
+            int depth = Math.Max(1, Math.Min(subnet.Depth, _maxDepth));
+            var sampleShape = targets.Shape.ToArray().Skip(1).ToArray();
+            var hidden = new int[depth];
+            var kernels = new int[depth];
+            var pieces = new List<Tensor<T>>();
+            for (int layer = 0; layer < depth; layer++)
+            {
+                var (taps, w1, w2, scale) = BlockWeights(layer, subnet);
+                hidden[layer] = w1.Shape[1];
+                kernels[layer] = taps.Length;
+                pieces.Add(taps);
+                pieces.Add(w1);
+                pieces.Add(w2);
+                if (scale is not null)
+                    pieces.Add(scale);
+            }
+
+            pieces.Add(_views["head"]);
+            pieces.Add(_views["head_bias"]);
+            var flat = engine.TensorConcatenate(pieces.Select(piece => engine.Reshape(piece, new[] { piece.Length })).ToArray(), axis: 0);
+            var layout = ElasticSubnetModel<T>.Layout(_features, _outputs, _residualScale, sampleShape, hidden, kernels);
+            return new ElasticSubnetModel<T>(layout, Vector<T>.FromSpan(flat.AsSpan()));
         }
 
         /// <summary>The mean squared error of a sub-network on [batch, features] rows and [batch, outputs] targets.</summary>

@@ -462,6 +462,7 @@ namespace AiDotNet.AutoML.NAS
             ranking = ranking.Where(r => !double.IsNaN(r.ValidationLoss)).OrderBy(r => r.ValidationLoss).ToList();
             Ranking = ranking;
             SelectedConfig = ranking.Count > 0 ? ranking[0].Config : largest;
+            SearchedModel = supernet.Extract(ToSubnet(SelectedConfig), targets);
             return ConfigToArchitecture(SelectedConfig);
         }
     }

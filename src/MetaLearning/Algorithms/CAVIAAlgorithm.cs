@@ -12,6 +12,8 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Validation;
 using AiDotNet.Data.Structures;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Training;
 
 namespace AiDotNet.MetaLearning.Algorithms;
 
@@ -201,7 +203,7 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         {
             // Step 1-2: fresh context, adapted on the support set; every context on the way is kept for the
             // second-order backward pass.
-            var contexts = AdaptContextTrajectory(CreateInitialContext(), task.SupportInput, task.SupportOutput);
+            var (contexts, supportDraws) = AdaptContextTrajectory(CreateInitialContext(), task.SupportInput, task.SupportOutput);
             var context = contexts[contexts.Count - 1];
 
             // Step 3: Compute meta-loss on query set with adapted context
@@ -212,10 +214,19 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
             // Step 4: Gradient w.r.t. body parameters. First order treats the adapted context as a constant;
             // second order (Zintgraf et al. 2019, Alg. 1) adds the path through the context updates.
-            var bodyGradients = ComputeGradients(MetaModel, augmentedQueryInput, task.QueryOutput);
+            // The query gradient is taken of the training objective (dropout on); its draw is kept so the context
+            // adjoint of the second-order path differentiates the same objective.
+            Vector<T> bodyGradients;
+            CompiledStepRandom<T>.CaptureScope queryDraw;
+            using (var capture = CompiledStepRandom<T>.CaptureDraws())
+            {
+                bodyGradients = InTrainingMode(() => ComputeGradients(MetaModel, augmentedQueryInput, task.QueryOutput));
+                queryDraw = capture.Detached();
+            }
+
             if (!_caviaOptions.UseFirstOrder)
             {
-                bodyGradients = Engine.Add(bodyGradients, ContextPathGradient(contexts, task));
+                bodyGradients = Engine.Add(bodyGradients, ContextPathGradient(contexts, supportDraws, queryDraw, task));
             }
 
             // Accumulate body gradients
@@ -362,34 +373,117 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// </remarks>
     private Vector<T> AdaptContext(Vector<T> context, TInput supportInput, TOutput supportOutput)
     {
-        var trajectory = AdaptContextTrajectory(context, supportInput, supportOutput);
+        var (trajectory, _) = AdaptContextTrajectory(context, supportInput, supportOutput);
         return trajectory[trajectory.Count - 1];
     }
 
     /// <summary>
-    /// Runs the context inner loop and returns every context on the way: φ₀, φ₁, …, φ_K.
+    /// Runs the context inner loop and returns every context on the way, φ₀, φ₁, …, φ_K, with the random draw
+    /// (dropout masks) of each step's support objective.
     /// </summary>
-    private List<Vector<T>> AdaptContextTrajectory(Vector<T> context, TInput supportInput, TOutput supportOutput)
+    /// <remarks>
+    /// Step k descends the training objective of the support set (the forward <c>ComputeGradients</c>
+    /// differentiates, dropout included) under one draw: every finite-difference probe of its context gradient
+    /// replays that draw, so the difference measures the context and not two different masks. The second-order
+    /// backward pass replays the same draw for step k's mixed derivative.
+    /// </remarks>
+    private (List<Vector<T>> Contexts, List<CompiledStepRandom<T>.CaptureScope> Draws) AdaptContextTrajectory(
+        Vector<T> context, TInput supportInput, TOutput supportOutput)
     {
         var trajectory = new List<Vector<T>>(_caviaOptions.AdaptationSteps + 1) { context };
+        var draws = new List<CompiledStepRandom<T>.CaptureScope>(_caviaOptions.AdaptationSteps);
         for (int step = 0; step < _caviaOptions.AdaptationSteps; step++)
         {
-            var contextGradients = SupportContextGradient(context, supportInput, supportOutput);
+            var draw = DrawObjectiveRandomness(AugmentInput(supportInput, context), supportOutput);
+            draws.Add(draw);
+            var contextGradients = SupportContextGradient(context, supportInput, supportOutput, draw);
 
             // Update context: psi = psi - alpha * grad (or the supplied inner optimizer's step)
             context = ApplyInnerGradients(context, contextGradients, _caviaOptions.InnerLearningRate, step == 0);
             trajectory.Add(context);
         }
 
-        return trajectory;
+        return (trajectory, draws);
     }
 
     /// <summary>
-    /// The gradient the inner loop steps along: ∇_φ L_support(θ, φ), plus the L2 context penalty when enabled.
+    /// Runs one evaluation of the training objective on <paramref name="input"/> and returns its random draw (the
+    /// dropout masks' step counters and any per-step samples), for later evaluations to replay.
     /// </summary>
-    private Vector<T> SupportContextGradient(Vector<T> context, TInput supportInput, TOutput supportOutput)
+    private CompiledStepRandom<T>.CaptureScope DrawObjectiveRandomness(TInput input, TOutput expectedOutput)
     {
-        var gradients = ComputeContextGradients(context, supportInput, supportOutput);
+        EnsureStochasticLayersSeeded();
+        using var capture = CompiledStepRandom<T>.CaptureDraws();
+        _ = TrainingObjectiveLoss(input, expectedOutput);
+        return capture.Detached();
+    }
+
+    /// <summary>
+    /// Gives every unseeded stochastic layer of a neural-network body a seed from this learner's generator. An
+    /// unseeded dropout layer draws its mask from a process-wide source, which a replayed step counter cannot
+    /// reproduce; seeded, its mask is a function of the seed and the counter, and replaying the counter replays it.
+    /// </summary>
+    private void EnsureStochasticLayersSeeded()
+    {
+        if (MetaModel is not NeuralNetworkBase<T> network)
+        {
+            return;
+        }
+
+        foreach (var layer in network.CollectStochasticLayers())
+        {
+            if (layer.RandomSeed is null && layer.StochasticFallbackSeed is null)
+            {
+                layer.StochasticFallbackSeed = RandomGenerator.Next(1, int.MaxValue);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="evaluate"/> with a neural-network body in training mode (dropout on), the mode its
+    /// <c>ComputeGradients</c> differentiates, and restores the body's mode afterwards.
+    /// </summary>
+    private TResult InTrainingMode<TResult>(Func<TResult> evaluate)
+    {
+        if (MetaModel is not NeuralNetworkBase<T> network)
+        {
+            return evaluate();
+        }
+
+        bool wasTraining = network.IsTrainingMode;
+        if (!wasTraining) network.SetTrainingMode(true);
+        try
+        {
+            return evaluate();
+        }
+        finally
+        {
+            if (network.IsTrainingMode != wasTraining) network.SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>
+    /// The objective <c>ComputeGradients</c> differentiates, as a number: for a neural-network body its training
+    /// objective (training forward, dropout on); for any other model the loss of its prediction.
+    /// </summary>
+    private double TrainingObjectiveLoss(TInput input, TOutput expectedOutput)
+    {
+        if (MetaModel is NeuralNetworkBase<T> network && input is Tensor<T> inputTensor && expectedOutput is Tensor<T> target)
+        {
+            return InTrainingMode(() => NumOps.ToDouble(network.EvaluateTrainingObjective(inputTensor, target, LossFunction)));
+        }
+
+        return NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(input), expectedOutput));
+    }
+
+    /// <summary>
+    /// The gradient the inner loop steps along: ∇_φ L_support(θ, φ) under <paramref name="draw"/>, plus the L2
+    /// context penalty when enabled.
+    /// </summary>
+    private Vector<T> SupportContextGradient(Vector<T> context, TInput supportInput, TOutput supportOutput,
+        CompiledStepRandom<T>.CaptureScope draw)
+    {
+        var gradients = ComputeContextGradients(context, supportInput, supportOutput, draw);
         if (_caviaOptions.UseContextRegularization)
         {
             gradients = Engine.Add(gradients, ScaleVector(context, _caviaOptions.ContextRegularizationStrength));
@@ -408,15 +502,18 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// Reverse-mode accumulation with the context adjoint μ = ∂L/∂φ_{k+1}: each step contributes
     /// −α (∂²L_support/∂θ∂φ) μ to the body gradient and maps μ to (I − α ∂G/∂φ) μ. Both mixed products are central
     /// differences of the support gradients along μ: the body part of the model's analytic gradient and the
-    /// context gradient. This is what autograd with <c>create_graph=True</c> computes.
+    /// context gradient. This is what autograd with <c>create_graph=True</c> computes. Step k's probes replay the
+    /// draw (dropout masks) step k adapted under, so the plus and minus probes of each difference, and the context
+    /// gradient they differentiate, are one training objective; the adjoint replays the query gradient's draw.
     /// </remarks>
-    private Vector<T> ContextPathGradient(List<Vector<T>> contexts, IMetaLearningTask<T, TInput, TOutput> task)
+    private Vector<T> ContextPathGradient(List<Vector<T>> contexts, List<CompiledStepRandom<T>.CaptureScope> supportDraws,
+        CompiledStepRandom<T>.CaptureScope queryDraw, IMetaLearningTask<T, TInput, TOutput> task)
     {
         int steps = contexts.Count - 1;
         double alpha = _caviaOptions.InnerLearningRate;
         double relative = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
         var correction = new Vector<T>(checked((int)ParamModel.ParameterCount));
-        var adjoint = ComputeContextGradients(contexts[steps], task.QueryInput, task.QueryOutput);
+        var adjoint = ComputeContextGradients(contexts[steps], task.QueryInput, task.QueryOutput, queryDraw);
 
         for (int k = steps - 1; k >= 0; k--)
         {
@@ -431,21 +528,29 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             var plus = Engine.Add(contexts[k], offset);
             var minus = Engine.Subtract(contexts[k], offset);
 
-            var bodyPlus = ComputeGradients(MetaModel, AugmentInput(task.SupportInput, plus), task.SupportOutput);
-            var bodyMinus = ComputeGradients(MetaModel, AugmentInput(task.SupportInput, minus), task.SupportOutput);
+            var draw = supportDraws[k];
+            var bodyPlus = BodyGradient(AugmentInput(task.SupportInput, plus), task.SupportOutput, draw);
+            var bodyMinus = BodyGradient(AugmentInput(task.SupportInput, minus), task.SupportOutput, draw);
             correction = Engine.Subtract(
                 correction, ScaleVector(Engine.Subtract(bodyPlus, bodyMinus), alpha / (2.0 * epsilon)));
 
             if (k > 0)
             {
-                var contextPlus = SupportContextGradient(plus, task.SupportInput, task.SupportOutput);
-                var contextMinus = SupportContextGradient(minus, task.SupportInput, task.SupportOutput);
+                var contextPlus = SupportContextGradient(plus, task.SupportInput, task.SupportOutput, draw);
+                var contextMinus = SupportContextGradient(minus, task.SupportInput, task.SupportOutput, draw);
                 var curvature = ScaleVector(Engine.Subtract(contextPlus, contextMinus), 1.0 / (2.0 * epsilon));
                 adjoint = Engine.Subtract(adjoint, ScaleVector(curvature, alpha));
             }
         }
 
         return correction;
+    }
+
+    /// <summary>The body gradient of the training objective under <paramref name="draw"/>.</summary>
+    private Vector<T> BodyGradient(TInput input, TOutput expectedOutput, CompiledStepRandom<T>.CaptureScope draw)
+    {
+        using var replay = CompiledStepRandom<T>.ReplayDraws(draw);
+        return InTrainingMode(() => ComputeGradients(MetaModel, input, expectedOutput));
     }
 
     /// <summary>
@@ -483,7 +588,8 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// to see which way makes things better.
     /// </para>
     /// </remarks>
-    private Vector<T> ComputeContextGradients(Vector<T> context, TInput input, TOutput expectedOutput)
+    private Vector<T> ComputeContextGradients(Vector<T> context, TInput input, TOutput expectedOutput,
+        CompiledStepRandom<T>.CaptureScope draw)
     {
         double epsilon = typeof(T) == typeof(double) ? 1e-5 : 1e-3;
         double[] values = Array.ConvertAll(context.ToArray(), NumOps.ToDouble);
@@ -494,9 +600,9 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         {
             double original = values[i];
             values[i] = original + epsilon;
-            double lossPlus = ContextLoss(values, input, expectedOutput);
+            double lossPlus = ContextLoss(values, input, expectedOutput, draw);
             values[i] = original - epsilon;
-            double lossMinus = ContextLoss(values, input, expectedOutput);
+            double lossMinus = ContextLoss(values, input, expectedOutput, draw);
             values[i] = original;
             gradients[i] = (lossPlus - lossMinus) / (2.0 * epsilon);
         }
@@ -504,11 +610,15 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         return new Vector<T>(Array.ConvertAll(gradients, NumOps.FromDouble));
     }
 
-    /// <summary>The loss of the body model on <paramref name="input"/> augmented with <paramref name="context"/>.</summary>
-    private double ContextLoss(double[] context, TInput input, TOutput expectedOutput)
+    /// <summary>
+    /// The training objective of the body model on <paramref name="input"/> augmented with <paramref name="context"/>,
+    /// under <paramref name="draw"/>'s dropout masks.
+    /// </summary>
+    private double ContextLoss(double[] context, TInput input, TOutput expectedOutput, CompiledStepRandom<T>.CaptureScope draw)
     {
         var contextVector = new Vector<T>(Array.ConvertAll(context, NumOps.FromDouble));
-        return NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(AugmentInput(input, contextVector)), expectedOutput));
+        using var replay = CompiledStepRandom<T>.ReplayDraws(draw);
+        return TrainingObjectiveLoss(AugmentInput(input, contextVector), expectedOutput);
     }
 
     /// <summary>
