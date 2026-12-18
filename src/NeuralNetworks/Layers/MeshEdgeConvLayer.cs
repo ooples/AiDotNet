@@ -32,11 +32,17 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <para>
 /// Reference: "MeshCNN: A Network with an Edge" by Hanocka et al., SIGGRAPH 2019
 /// </para>
+/// <para>
+/// <b>Breaking change:</b> the convolution now acts on MeshCNN's order-invariant neighbour features
+/// (<c>e, a + c, b + d, |a - c|, |b - d|</c>). The weight shape is unchanged, so a checkpoint saved by the earlier
+/// layer (which convolved the raw neighbour features) still loads but computes a different operation. Such
+/// checkpoints are not supported and must be retrained.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 [LayerCategory(LayerCategory.Graph)]
 [LayerTask(LayerTask.GraphProcessing)]
-[LayerProperty(ApiShape = LayerApiShape.GraphWithSetup, IsTrainable = true, ChangesShape = true, TestInputShape = "8, 3", TestConstructorArgs = "3, 6, 3, (AiDotNet.Interfaces.IActivationFunction<double>?)null", TestSetupCode = "var e = new int[8, 3]; for (int i = 0; i < 8; i++) for (int j = 0; j < 3; j++) e[i, j] = (i * 3 + j + 1) % 8; ((AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<double>)layer).SetEdgeAdjacency(e);")]
+[LayerProperty(ApiShape = LayerApiShape.GraphWithSetup, IsTrainable = true, ChangesShape = true, TestInputShape = "8, 3", TestConstructorArgs = "3, 6, 4, (AiDotNet.Interfaces.IActivationFunction<double>?)null", TestSetupCode = "var e = new int[8, 4]; for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) e[i, j] = (i * 3 + j + 1) % 8; ((AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<double>)layer).SetEdgeAdjacency(e);")]
 // Rank 2 ONLY, and the layer says so itself: ForwardTraced opens with
 // `if (input.Rank != 2 || input.Shape[1] != InputChannels) throw`, quoting the expected shape as
 // [numEdges, InputChannels]. No other rank is reachable.
@@ -114,8 +120,10 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     /// <remarks>
     /// <para>
-    /// In MeshCNN, each edge has 4 neighboring edges (2 from each adjacent face).
-    /// The convolution aggregates features from these neighbors to capture local structure.
+    /// In MeshCNN, each edge has 4 neighboring edges (2 from each adjacent face), stored as
+    /// <c>(a, b, c, d)</c> with <c>(a, b)</c> from the first face and <c>(c, d)</c> from the second.
+    /// The count must be even: neighbor <c>i</c> is paired with neighbor <c>i + NumNeighbors / 2</c>
+    /// in the order-invariant symmetric features <c>a + c</c> and <c>|a - c|</c>.
     /// </para>
     /// </remarks>
     public int NumNeighbors { get; private set; }
@@ -258,8 +266,10 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
             throw new ArgumentOutOfRangeException(nameof(inputChannels), "Input channels must be positive.");
         if (outputChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(outputChannels), "Output channels must be positive.");
-        if (numNeighbors <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numNeighbors), "Number of neighbors must be positive.");
+        if (numNeighbors <= 0 || numNeighbors % 2 != 0)
+            throw new ArgumentOutOfRangeException(nameof(numNeighbors),
+                "Number of neighbors must be a positive even number: MeshCNN pairs neighbor i of the first face " +
+                "with neighbor i + NumNeighbors / 2 of the second face (4 for a triangle mesh).");
     }
 
     #endregion
@@ -333,9 +343,7 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
         }
 
         int numEdges = input.Shape[0];
-        int aggregatedFeatures = InputChannels * (1 + NumNeighbors);
-
-        var aggregatedInput = AggregateEdgeFeatures(input, _lastEdgeAdjacency, numEdges, aggregatedFeatures);
+        var aggregatedInput = AggregateEdgeFeatures(input, _lastEdgeAdjacency, numEdges);
 
         // Forward: output = aggregatedInput @ weights.T + biases
         var weightsTransposed = Engine.TensorTranspose(_weights);
@@ -380,37 +388,33 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Aggregates features from each edge and its neighbors using vectorized operations.
+    /// Builds MeshCNN's order-invariant neighborhood features for every edge.
     /// </summary>
     /// <param name="input">Input edge features [numEdges, InputChannels].</param>
-    /// <param name="adjacency">Edge adjacency [numEdges, NumNeighbors].</param>
+    /// <param name="adjacency">Edge adjacency [numEdges, NumNeighbors] in MeshCNN order.</param>
     /// <param name="numEdges">Number of edges.</param>
-    /// <param name="aggregatedSize">Size of aggregated feature vector.</param>
-    /// <returns>Aggregated features [numEdges, aggregatedSize].</returns>
+    /// <returns>Aggregated features [numEdges, InputChannels * (1 + NumNeighbors)].</returns>
     /// <remarks>
     /// <para>
-    /// This method uses vectorized gather operations to efficiently collect neighbor features.
-    /// The aggregated output concatenates self-features with neighbor features:
-    /// [self_features | neighbor_1_features | neighbor_2_features | ... | neighbor_N_features]
+    /// MeshCNN (Hanocka et al. 2019, eq. 2) orders an edge's one-ring <c>(a, b, c, d)</c> only up to the
+    /// swap <c>(a, b, c, d) &lt;-&gt; (c, d, a, b)</c> of its two faces. The convolution is applied to the
+    /// symmetric features <c>[e, a + c, b + d, |a - c|, |b - d|]</c>, which are identical under that swap,
+    /// exactly as the reference <c>MeshConv.create_GeMM</c>. For a general even <c>NumNeighbors = 2k</c>
+    /// neighbor <c>i</c> of the first face is paired with neighbor <c>i + k</c> of the second face, giving
+    /// <c>[e, n_0 + n_k, ..., n_(k-1) + n_(2k-1), |n_0 - n_k|, ..., |n_(k-1) - n_(2k-1)|]</c>.
+    /// A missing neighbor (index -1 or out of range) contributes a zero row, as the reference's zero padding.
     /// </para>
     /// </remarks>
-    private Tensor<T> AggregateEdgeFeatures(Tensor<T> input, int[,] adjacency, int numEdges, int aggregatedSize)
+    private Tensor<T> AggregateEdgeFeatures(Tensor<T> input, int[,] adjacency, int numEdges)
     {
-        // Build [self | neighbor_1 | ... | neighbor_N] by CONCATENATING along the feature
-        // axis rather than mutating a rented buffer via `result = TensorSetSlice(result,
-        // ...)` in a loop. The mutating SetSlice pattern does not compose with GraphMode /
-        // compiled-plan LAZY recording (active during tape/compiled training): each op
-        // records a lazy node and the reassign-a-buffer loop realizes to garbage/~0, which
-        // detonates downstream normalization into Inf/NaN — the same root cause fixed in
-        // SpiralNet's gather. Concat is one graph-clean op that realizes correctly under
-        // both eager and lazy execution.
-        var parts = new Tensor<T>[1 + NumNeighbors];
-        parts[0] = input; // self-features [numEdges, InputChannels]
-
+        // The parts are joined with one Concat rather than written into a rented buffer with
+        // TensorSetSlice in a loop: the mutating pattern does not compose with GraphMode /
+        // compiled-plan lazy recording, while Concat realizes correctly in eager and lazy mode.
+        var neighbors = new Tensor<T>[NumNeighbors];
         for (int n = 0; n < NumNeighbors; n++)
         {
-            // Per-edge neighbor index at this neighbor position + a validity mask that
-            // zeros out out-of-range neighbors (clamped to index 0, masked to 0 below).
+            // Per-edge neighbor index at this position + a validity mask that zeros out
+            // missing neighbors (clamped to index 0, masked to 0 below).
             var neighborIndices = new int[numEdges];
             var maskData = new T[numEdges];
             for (int e = 0; e < numEdges; e++)
@@ -424,11 +428,19 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
             var indicesTensor = new Tensor<int>(neighborIndices, [numEdges]);
             var gathered = Engine.TensorGather(input, indicesTensor, axis: 0);          // [E, C]
             var mask = new Tensor<T>(maskData, [numEdges, 1]);
-            parts[1 + n] = Engine.TensorMultiply(gathered, Engine.TensorTile(mask, [1, InputChannels]));
+            neighbors[n] = Engine.TensorMultiply(gathered, Engine.TensorTile(mask, [1, InputChannels]));
         }
 
-        // Concatenate the self + N neighbor slices → [numEdges, InputChannels*(1+NumNeighbors)].
-        return NumNeighbors == 0 ? parts[0] : Engine.Concat(parts, 1);
+        int half = NumNeighbors / 2;
+        var parts = new Tensor<T>[1 + NumNeighbors];
+        parts[0] = input; // self-features [numEdges, InputChannels]
+        for (int i = 0; i < half; i++)
+        {
+            parts[1 + i] = Engine.TensorAdd(neighbors[i], neighbors[i + half]);
+            parts[1 + half + i] = Engine.TensorAbs(Engine.TensorSubtract(neighbors[i], neighbors[i + half]));
+        }
+
+        return Engine.Concat(parts, 1);
     }
 
     /// <summary>
@@ -441,89 +453,6 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
         int numEdges = convOutput.Shape[0];
         var biasExpanded = Engine.Reshape(_biases, new[] { 1, OutputChannels });
         return Engine.TensorAdd(convOutput, biasExpanded);
-    }
-
-    #endregion
-
-    #region Backward Pass
-
-    /// <summary>
-    /// Computes the bias gradient by summing gradients over edges using vectorized reduction.
-    /// </summary>
-    /// <param name="delta">The gradient tensor [numEdges, OutputChannels].</param>
-    /// <returns>Bias gradient tensor [OutputChannels].</returns>
-    /// <remarks>
-    /// <para>
-    /// Uses Engine.ReduceSum for vectorized summation along the edge dimension (axis 0).
-    /// This provides significant speedup on both CPU (via SIMD) and GPU.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeBiasGradient(Tensor<T> delta)
-    {
-        // Use vectorized reduce sum along axis 0 (sum over all edges)
-        return Engine.ReduceSum(delta, [0], keepDims: false);
-    }
-
-    /// <summary>
-    /// Scatters gradients from aggregated features back to original edges using vectorized operations.
-    /// </summary>
-    /// <param name="aggregatedGrad">Gradient of aggregated features [numEdges, aggregatedFeatures].</param>
-    /// <param name="adjacency">Edge adjacency [numEdges, NumNeighbors].</param>
-    /// <param name="numEdges">Number of edges.</param>
-    /// <returns>Input gradient tensor [numEdges, InputChannels].</returns>
-    /// <remarks>
-    /// <para>
-    /// This method scatters gradients back using vectorized operations:
-    /// 1. Self-gradients: Direct slice copy from first InputChannels columns
-    /// 2. Neighbor gradients: Use TensorScatterAdd for each neighbor position
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ScatterGradients(Tensor<T> aggregatedGrad, int[,] adjacency, int numEdges)
-    {
-        // Initialize input gradient tensor
-        var inputGrad = TensorAllocator.Rent<T>([numEdges, InputChannels]);
-
-        // Step 1: Add self-gradients (first InputChannels columns)
-        var selfGrad = Engine.TensorSlice(aggregatedGrad, [0, 0], [numEdges, InputChannels]);
-        inputGrad = Engine.TensorAdd(inputGrad, selfGrad);
-
-        // Step 2: Scatter neighbor gradients for each neighbor position
-        for (int n = 0; n < NumNeighbors; n++)
-        {
-            int featureOffset = InputChannels * (1 + n);
-
-            // Extract gradient slice for this neighbor position
-            var neighborGrad = Engine.TensorSlice(aggregatedGrad, [0, featureOffset], [numEdges, InputChannels]);
-
-            // Create indices tensor for scatter
-            var neighborIndices = new int[numEdges];
-            var validMask = new T[numEdges];
-            for (int e = 0; e < numEdges; e++)
-            {
-                int idx = adjacency[e, n];
-                if (idx >= 0 && idx < numEdges)
-                {
-                    neighborIndices[e] = idx;
-                    validMask[e] = NumOps.One;
-                }
-                else
-                {
-                    neighborIndices[e] = 0; // Won't matter since mask is zero
-                    validMask[e] = NumOps.Zero;
-                }
-            }
-
-            var indicesTensor = new Tensor<int>(neighborIndices, [numEdges]);
-
-            // Mask the gradients to zero out invalid neighbors
-            var mask = new Tensor<T>(validMask, [numEdges, 1]);
-            var maskedGrad = Engine.TensorMultiply(neighborGrad, Engine.TensorTile(mask, [1, InputChannels]));
-
-            // Scatter-add the gradients back to their original positions
-            inputGrad = Engine.TensorScatterAdd(inputGrad, indicesTensor, maskedGrad, axis: 0);
-        }
-
-        return inputGrad;
     }
 
     #endregion

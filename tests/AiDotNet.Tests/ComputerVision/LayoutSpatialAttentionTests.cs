@@ -132,7 +132,7 @@ public class LayoutSpatialAttentionTests
         using var model = SmallV3();
         foreach (var table in model.Layers.OfType<EmbeddingLayer<double>>()
                      .Where(t => t.ParameterCount == 32 * 2 || t.ParameterCount == 64 * 2))
-            table.SetParameters(new Vector<double>(Enumerable.Range(0, table.ParameterCount).Select(i => 0.05 * (i % 7) - 0.15).ToArray()));
+            table.SetParameters(new Vector<double>(Enumerable.Range(0, (int)table.ParameterCount).Select(i => 0.05 * (i % 7) - 0.15).ToArray()));
         var rows = new Tensor<double>(new double[] { 5, 10, 10, 50, 30, 7, 600, 10, 650, 40, 1, 0, 0, 0, 0 }, new[] { 3, 5 });
 
         var predicted = model.Predict(rows).ToArray();
