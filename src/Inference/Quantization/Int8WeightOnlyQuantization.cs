@@ -28,36 +28,12 @@ public static class Int8WeightOnlyQuantization
         int rows = weights.Shape[0];
         int cols = weights.Shape[1];
 
-        var q = new sbyte[rows * cols];
-        var scales = new float[rows];
+        // An empty matrix has nothing to encode (the span overload rejects zero dimensions).
+        if (rows == 0 || cols == 0)
+            return new QuantizedWeights(new sbyte[0], new float[rows], rows, cols);
 
-        for (int r = 0; r < rows; r++)
-        {
-            float maxAbs = 0f;
-            int baseIdx = r * cols;
-            for (int c = 0; c < cols; c++)
-            {
-                float v = weights[r, c];
-                float av = MathF.Abs(v);
-                if (av > maxAbs)
-                    maxAbs = av;
-            }
-
-            float scale = maxAbs > 0f ? (maxAbs / 127f) : 1f;
-            scales[r] = scale;
-
-            float inv = 1f / scale;
-            for (int c = 0; c < cols; c++)
-            {
-                float v = weights[r, c] * inv;
-                int qi = (int)MathF.Round(v);
-                if (qi > 127) qi = 127;
-                if (qi < -127) qi = -127;
-                q[baseIdx + c] = (sbyte)qi;
-            }
-        }
-
-        return new QuantizedWeights(q, scales, rows, cols);
+        // The row-major values, read once, through the span overload.
+        return QuantizePerRow(weights.ToArray(), rows, cols);
     }
 
     public static QuantizedWeights QuantizePerRow(ReadOnlySpan<float> weights, int rows, int cols)

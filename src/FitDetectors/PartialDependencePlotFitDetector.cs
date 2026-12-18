@@ -105,8 +105,7 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
     private FitType DetermineFitType(Dictionary<string, Vector<T>> pdpResults)
     {
         var nonlinearityScores = CalculateNonlinearityScores(pdpResults);
-        var sumNonlinearity = nonlinearityScores.Aggregate(NumOps.Zero, (acc, score) => NumOps.Add(acc, score));
-        var averageNonlinearity = NumOps.Divide(sumNonlinearity, NumOps.FromDouble(nonlinearityScores.Count));
+        var averageNonlinearity = AverageOf(nonlinearityScores);
 
         if (NumOps.GreaterThan(averageNonlinearity, NumOps.FromDouble(_options.OverfitThreshold)))
         {
@@ -139,8 +138,7 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
     {
         var pdpResults = CalculatePartialDependencePlots(evaluationData);
         var nonlinearityScores = CalculateNonlinearityScores(pdpResults);
-        var sumNonlinearity = nonlinearityScores.Aggregate(NumOps.Zero, (acc, score) => NumOps.Add(acc, score));
-        var averageNonlinearity = NumOps.Divide(sumNonlinearity, NumOps.FromDouble(nonlinearityScores.Count));
+        var averageNonlinearity = AverageOf(nonlinearityScores);
 
         // Normalize confidence level to be between 0 and 1
         return NumOps.Subtract(NumOps.One,
@@ -206,7 +204,7 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
     private Vector<T> CalculatePartialDependencePlot(ModelEvaluationData<T, TInput, TOutput> evaluationData, string feature, Vector<T> featureValues)
     {
         var uniqueValues = featureValues.Distinct().OrderBy(v => v).ToList();
-        var pdp = new Vector<T>(uniqueValues.Count);
+        var pdp = new T[uniqueValues.Count];
 
         for (int i = 0; i < uniqueValues.Count; i++)
         {
@@ -228,7 +226,7 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
             pdp[i] = predictions.Average();
         }
 
-        return pdp;
+        return new Vector<T>(pdp);
     }
 
     /// <summary>
@@ -253,10 +251,7 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
         var modifiedData = ConversionsHelper.ConvertToMatrix<T, TInput>(evaluationData.ModelStats.Features).Clone();
         var featureIndex = evaluationData.ModelStats.FeatureNames.IndexOf(feature);
 
-        for (int i = 0; i < modifiedData.Rows; i++)
-        {
-            modifiedData[i, featureIndex] = value;
-        }
+        modifiedData.SetColumn(featureIndex, Vector<T>.CreateDefault(modifiedData.Rows, value));
 
         return modifiedData;
     }
@@ -309,13 +304,21 @@ public class PartialDependencePlotFitDetector<T, TInput, TOutput> : FitDetectorB
     /// </remarks>
     private T CalculateNonlinearity(Vector<T> pdp)
     {
-        var differences = new Vector<T>(pdp.Length - 1);
-        for (int i = 0; i < pdp.Length - 1; i++)
-        {
-            differences[i] = NumOps.Abs(NumOps.Subtract(pdp[i + 1], pdp[i]));
-        }
+        // |pdp[i+1] − pdp[i]| for every step, as one engine subtract and abs over the shifted views.
+        var values = pdp.AsSpan();
+        var engine = AiDotNetEngine.Current;
+        var next = new Vector<T>(values.Slice(1).ToArray());
+        var previous = new Vector<T>(values.Slice(0, values.Length - 1).ToArray());
+        var differences = engine.Abs(engine.Subtract(next, previous));
 
         return StatisticsHelper<T>.CalculateStandardDeviation(differences);
+    }
+
+    // The mean of the scores, summed by the engine (0/0 for an empty list, as before).
+    private T AverageOf(List<T> scores)
+    {
+        var sum = scores.Count == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(new Vector<T>(scores.ToArray()));
+        return NumOps.Divide(sum, NumOps.FromDouble(scores.Count));
     }
 
     /// <summary>

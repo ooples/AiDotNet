@@ -215,17 +215,12 @@ public class MPICommunicationBackend<T> : CommunicationBackendBase<T>
                     // Handle average operation
                     if (operation == ReductionOperation.Average)
                     {
-                        for (int i = 0; i < result.Length; i++)
-                        {
-                            result[i] = NumOps.Divide(result[i], NumOps.FromDouble(_worldSize));
-                        }
+                        DistributedVectorMath.DivideInPlace<T>(result, _worldSize);
                     }
 
                     // Copy result back to data
-                    for (int i = 0; i < data.Length; i++)
-                    {
-                        data[i] = result[i];
-                    }
+                    result.AsSpan(0, data.Length).CopyTo(data.AsWritableSpan());
+                    data.NotifyWrittenThroughLease();
                 }
             }
             else
@@ -410,10 +405,7 @@ public class MPICommunicationBackend<T> : CommunicationBackendBase<T>
                     // Handle average operation
                     if (operation == ReductionOperation.Average)
                     {
-                        for (int i = 0; i < result.Length; i++)
-                        {
-                            result[i] = NumOps.Divide(result[i], NumOps.FromDouble(_worldSize));
-                        }
+                        DistributedVectorMath.DivideInPlace<T>(result, _worldSize);
                     }
 
                     return new Vector<T>(result);
