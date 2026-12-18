@@ -282,10 +282,12 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             _random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
         }
 
-        // Build vocabulary and tokenization, then the transformer for this vocabulary.
-        BuildTokenization(data, columns);
+        // Build vocabulary and tokenization, then the transformer for this vocabulary. Both read the prepared
+        // columns: a categorical column given without its categories gets them from the data there, and the
+        // caller's metadata would size it at two tokens and fold every later category into the last one.
+        BuildTokenization(data, _columns);
         BuildSeeded("TabLLMGen.Network", RebuildAuxiliaryLayers);
-        var tokenized = TokenizeData(data, columns);
+        var tokenized = TokenizeData(data, _columns);
 
         int rows = data.Rows;
         int length = _seqLength + 1;
