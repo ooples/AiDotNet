@@ -130,8 +130,11 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     [Scratch]
     private readonly List<(Tensor<T> Backcast, Tensor<T> Forecast)?> _blockBases = [];
 
-    /// <summary>The harmonics of the seasonality basis: the reference interpretable configuration's 1.</summary>
-    private const int SeasonalityHarmonics = 1;
+    /// <summary>
+    /// The harmonics of the seasonality basis (<see cref="NBEATSModelOptions{T}.Harmonics"/>; the reference M4
+    /// interpretable configuration uses 1).
+    /// </summary>
+    private int _harmonics;
 
     #endregion
 
@@ -268,6 +271,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         _hiddenSize = options.HiddenLayerSize;
         _numHiddenLayers = options.NumHiddenLayers;
         _polynomialDegree = options.PolynomialDegree;
+        _harmonics = options.Harmonics;
         _useInterpretableBasis = options.UseInterpretableBasis;
         _shareWeightsInStack = options.ShareWeightsInStack;
     }
@@ -314,6 +318,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         _hiddenSize = options.HiddenLayerSize;
         _numHiddenLayers = options.NumHiddenLayers;
         _polynomialDegree = options.PolynomialDegree;
+        _harmonics = options.Harmonics;
         _useInterpretableBasis = options.UseInterpretableBasis;
         _shareWeightsInStack = options.ShareWeightsInStack;
 
@@ -475,7 +480,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// <summary>The seasonality basis frequencies: 0, then arange(h, h / 2 * horizon) / h (the reference SeasonalityBasis).</summary>
     private double[] SeasonalityFrequencies()
     {
-        double h = SeasonalityHarmonics;
+        double h = _harmonics;
         double stop = h / 2.0 * _forecastHorizon;
         var frequencies = new List<double> { 0.0 };
         for (double value = h; value < stop; value += 1.0)
@@ -632,6 +637,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             errors.Add("NumHiddenLayers must be at least 1.");
         if (options.UseInterpretableBasis && options.PolynomialDegree < 0)
             errors.Add("PolynomialDegree must be at least 0 when UseInterpretableBasis is true.");
+        if (options.UseInterpretableBasis && options.Harmonics < 1)
+            errors.Add("Harmonics must be at least 1 when UseInterpretableBasis is true.");
 
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid options: {string.Join(", ", errors)}");
