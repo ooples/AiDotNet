@@ -325,10 +325,12 @@ public class DeclaredStateOwnershipTests
         AssertNoComponentWeightsWritten(source);
 
         // The payload carries each weight once: through the parameter registry, not again as declared state
-        // (the GRNs) or in the model's own section (every trainable tensor).
+        // (the GRNs and the attention layers, which hold the query projection since #3041 made the stack NumLayers deep)
+        // or in the model's own section (every trainable tensor).
         byte[] payload = source.Serialize();
         Assert.Equal(1, Occurrences(payload, LeadingValues((IParameterSource<double>)GetField(source, "_vsnFeatureGrn"))));
-        Assert.Equal(1, Occurrences(payload, LeadingValues((Tensor<double>)GetField(source, "_queryWeight"))));
+        Assert.Equal(1, Occurrences(payload, LeadingValues(
+            (IParameterSource<double>)((System.Collections.IList)GetField(source, "_attentionLayers"))[0]!)));
 
         var loaded = SmallTft(99);
         loaded.Deserialize(source.Serialize());
