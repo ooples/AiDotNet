@@ -503,7 +503,8 @@ public static class SegmentationTensorOps
         if (features.Rank < 3 || features.Rank > 4)
             throw new ArgumentException("features must be rank 3 [C, H, W] or rank 4 [B, C, H, W].", nameof(features));
 
-        if (IsDirectCpu<T>() && IsDirectTensor(features)
+        // An empty tensor (a zero batch, say) has no element to read: it takes the engine path.
+        if (IsDirectCpu<T>() && IsDirectTensor(features) && features.Length > 0
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             int cc = features.Rank == 4 ? features.Shape[1] : features.Shape[0];
@@ -627,6 +628,7 @@ public static class SegmentationTensorOps
             throw new ArgumentException("features2 must have the same rank as features1.", nameof(features2));
 
         if (IsDirectCpu<T>() && IsDirectTensor(features1) && IsDirectTensor(features2)
+            && features1.Length > 0 && features2.Length > 0
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             int c1 = features1.Rank == 4 ? features1.Shape[1] : features1.Shape[0];
@@ -721,8 +723,10 @@ public static class SegmentationTensorOps
                         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
                         for (int p = 0; p < hw; p++)
                         {
+                            // Finite float features cannot overflow these double norms, so an infinite
+                            // denominator means an infinite feature; like the scaled path, it scores 0.
                             double d = Math.Sqrt(n1Buf[p]) * Math.Sqrt(n2Buf[p]);
-                            Unsafe.Add(ref dst, p) = d > 1e-8 ? (float)(dotBuf[p] / d) : 0.0f;
+                            Unsafe.Add(ref dst, p) = d > 1e-8 && !double.IsInfinity(d) ? (float)(dotBuf[p] / d) : 0.0f;
                         }
                         return result;
                     }
