@@ -232,7 +232,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task FastSAM_Construction_Succeeds()
     {
-        var model = new FastSAM<double>(Arch());
+        var model = new FastSAM<double>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -240,7 +240,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task FastSAM_Predict_ReturnsOutput()
     {
-        var model = new FastSAM<double>(Arch());
+        var model = new FastSAM<double>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -249,7 +249,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task FastSAM_Dispose_DoesNotThrow()
     {
-        var model = new FastSAM<double>(Arch());
+        var model = new FastSAM<double>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

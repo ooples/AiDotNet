@@ -68,7 +68,7 @@ public class YoloSegmentationReferenceTests
     private static readonly Regex BoxOutputBias = new(@"\.(one2one_)?cv2\.\d\.2\.bias$", RegexOptions.CultureInvariant);
     private static readonly Regex ClassOutputBias = new(@"\.(one2one_)?cv3\.\d\.2\.bias$", RegexOptions.CultureInvariant);
 
-    private static double[] Weights(string name, int[] shape, double gain, bool loss = false)
+    internal static double[] Weights(string name, int[] shape, double gain, bool loss = false)
     {
         double? offset = !loss ? null : BoxOutputBias.IsMatch(name) ? 2.0 : ClassOutputBias.IsMatch(name) ? -4.0 : null;
         int count = shape.Aggregate(1, (a, b) => a * b);
@@ -89,7 +89,7 @@ public class YoloSegmentationReferenceTests
         return values;
     }
 
-    private static Tensor<double> Image(int size)
+    internal static Tensor<double> Image(int size)
     {
         var image = new Tensor<double>(new[] { 1, 3, size, size });
         for (int i = 0; i < image.Length; i++) image[i] = 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3);

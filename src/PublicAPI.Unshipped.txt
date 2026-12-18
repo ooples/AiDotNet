@@ -28864,6 +28864,30 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateYOLOv12SegDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateYOLO26SegEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateYOLO26SegDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateFastSAMEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateFastSAMDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ChannelDims.get -> int[]?
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ChannelDims.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.Depths.get -> int[]?
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.Depths.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.DecoderDim.get -> int?
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.DecoderDim.set -> void
+AiDotNet.Enums.FastSAMModelSize
+AiDotNet.Enums.FastSAMModelSize.S = 0 -> AiDotNet.Enums.FastSAMModelSize
+AiDotNet.Enums.FastSAMModelSize.X = 1 -> AiDotNet.Enums.FastSAMModelSize
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ModelSize.get -> AiDotNet.Enums.FastSAMModelSize
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ModelSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ConfidenceThreshold.get -> double
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.ConfidenceThreshold.set -> void
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.IouThreshold.get -> double
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.IouThreshold.set -> void
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.MaxDetections.get -> int
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.MaxDetections.set -> void
+AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
+override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.Segment(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.SupportsMaskPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv8Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
