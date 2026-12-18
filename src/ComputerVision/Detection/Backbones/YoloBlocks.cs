@@ -87,6 +87,26 @@ public partial class YoloConv<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>The number of output channels.</summary>
+    internal int OutChannels => _outChannels;
+
+    /// <summary>Loads an ultralytics <c>Conv</c>: <c>prefix.conv.weight</c> and the four <c>prefix.bn</c> tensors.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        YoloTorchWeights.Copy(source, prefix + ".conv.weight", _conv.GetFilters());
+        YoloTorchWeights.BatchNorm(source, _norm, prefix + ".bn");
+    }
+
+    /// <summary>
+    /// Loads the output channels <paramref name="rows"/> of a stored <c>Conv</c> with <paramref name="storedRows"/>
+    /// outputs: the reference computes several of these layers as one convolution and splits its output.
+    /// </summary>
+    internal void LoadTorchWeightRows(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, int storedRows, IReadOnlyList<int> rows)
+    {
+        YoloTorchWeights.CopyRows(source, prefix + ".conv.weight", _conv.GetFilters(), storedRows, rows);
+        YoloTorchWeights.BatchNorm(source, _norm, prefix + ".bn", storedRows, rows);
+    }
 }
 
 /// <summary>YOLO's Bottleneck: two 3x3 Convs, with the input added back when <c>shortcut</c> and widths match.</summary>
@@ -153,6 +173,13 @@ public partial class YoloBottleneck<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { _cv1.ResetState(); _cv2.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>Bottleneck</c> (<c>cv1</c>, <c>cv2</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 
 /// <summary>
@@ -232,6 +259,16 @@ public partial class C2fBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>C2f</c>: its one <c>cv1</c> is this block's two halves.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int hidden = _cv1a.OutChannels;
+        _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(0, hidden));
+        _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(hidden, hidden));
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 
 /// <summary>
@@ -251,16 +288,31 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
     private readonly YoloConv<T> _cv1;
     private readonly YoloConv<T> _cv2;
     private readonly int _poolSize;
+    private readonly bool _activateReduction;
+    private readonly bool _shortcut;
 
     /// <summary>Creates an SPPF from <paramref name="inChannels"/> to <paramref name="outChannels"/>.</summary>
     public SPPFLayer([LayerState] int inChannels, [LayerState] int outChannels, [LayerState] int poolSize = 5)
+        : this(inChannels, outChannels, poolSize, activateReduction: true, shortcut: false)
+    {
+    }
+
+    /// <summary>
+    /// The YOLO26 SPPF (<c>SPPF(c1, c2, k, n=3, shortcut=True)</c>): its 1x1 reduction has no activation and the
+    /// block adds its input back when the widths agree. Every earlier YOLO activates the reduction and has no shortcut.
+    /// </summary>
+    /// <remarks>Its parameters are the saved construction state, so a clone rebuilds a YOLO26 block as one.</remarks>
+    internal SPPFLayer([LayerState] int inChannels, [LayerState] int outChannels, [LayerState] int poolSize,
+        [LayerState] bool activateReduction, [LayerState] bool shortcut)
         : base(new[] { inChannels, -1, -1 }, new[] { outChannels, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         _inChannels = inChannels;
         _outChannels = outChannels;
-        _cv1 = new YoloConv<T>(Math.Max(1, inChannels / 2));
+        _cv1 = new YoloConv<T>(Math.Max(1, inChannels / 2), act: activateReduction);
         _cv2 = new YoloConv<T>(outChannels);
         _poolSize = poolSize;
+        _activateReduction = activateReduction;
+        _shortcut = shortcut && inChannels == outChannels;
     }
 
     /// <inheritdoc/>
@@ -287,7 +339,8 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
         var y1 = CvTensorOps<T>.MaxPoolPadded(x, _poolSize, 1, _poolSize / 2);
         var y2 = CvTensorOps<T>.MaxPoolPadded(y1, _poolSize, 1, _poolSize / 2);
         var y3 = CvTensorOps<T>.MaxPoolPadded(y2, _poolSize, 1, _poolSize / 2);
-        return _cv2.Forward(AiDotNetEngine.Current.TensorConcatenate(new[] { x, y1, y2, y3 }, axis: 1));
+        var y = _cv2.Forward(AiDotNetEngine.Current.TensorConcatenate(new[] { x, y1, y2, y3 }, axis: 1));
+        return _shortcut ? BackboneOps<T>.AddResidual(y, input) : y;
     }
 
     /// <inheritdoc/>
@@ -298,4 +351,11 @@ public partial class SPPFLayer<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { _cv1.ResetState(); _cv2.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>SPPF</c> (<c>cv1</c>, <c>cv2</c>; the pools have no weights).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }

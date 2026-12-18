@@ -677,6 +677,8 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1::StepsPerEpoch", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1::TrainingEpochs", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
