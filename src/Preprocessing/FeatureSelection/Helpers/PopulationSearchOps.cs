@@ -351,9 +351,12 @@ internal static class PopulationSearchOps
     {
         if (!(largest > 0.0) || double.IsInfinity(largest)) return 1.0;
 
-        // Math.Log rounds: near double.MaxValue it returns exactly 1024, whose power of two is infinite.
-        double scale = Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0)));
+        // Math.Log rounds either way: near double.MaxValue it returns exactly 1024, whose power of two is infinite
+        // (and halving infinity never terminates), so clamp the exponent to the largest finite one and correct
+        // the rounding in both directions.
+        double scale = Math.Pow(2.0, Math.Min(1023.0, Math.Floor(Math.Log(largest, 2.0))));
         while (scale > largest) scale *= 0.5;
+        while (scale * 2.0 <= largest) scale *= 2.0;
         return scale;
     }
 
