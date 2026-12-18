@@ -152,9 +152,9 @@ public class ModelTypeRegistryTests
     [Fact(Timeout = 60000)]
     public async Task CreateInstance_ModelWithoutAParameterlessConstructor_DeserializesAndPredicts()
     {
-        // RidgeRegression has no parameterless constructor, so the registry creates it uninitialized (no
-        // constructor runs for a type named in a file header). Its field initializers never ran; Deserialize
-        // must still restore a working model (it threw on a null state registry).
+        // RidgeRegression has no parameterless constructor, only (options = null, regularization = null). The
+        // registry must run that constructor: an uninitialized instance has no state registry, numeric ops or
+        // options, and Deserialize threw on them.
         await Task.Yield();
         var trained = new AiDotNet.Regression.RidgeRegression<double>();
         var x = new AiDotNet.Tensors.LinearAlgebra.Matrix<double>(6, 1);

@@ -166,7 +166,10 @@ public class OnlineLicenseServicesTests
 
         fast.Response = """{"valid":true}""";
         Assert.Equal(LicenseKeyStatus.Active, (await other.ValidateAsync()).Status);
-        Assert.Equal(LicenseKeyStatus.Active, cachedOffline());
+        // Re-activation clears the durable revocation. The revoked cached token was discarded, so there is no
+        // cached grant until the next background refresh mints one; what matters is that nothing stays revoked.
+        Assert.False(OnlineLicenseServices.HasRecordedRevocation(ServerKey));
+        Assert.NotEqual(LicenseKeyStatus.Revoked, cachedOffline());
     }
 
     [Theory(Timeout = 60000)]
