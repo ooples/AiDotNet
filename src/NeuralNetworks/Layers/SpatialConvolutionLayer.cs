@@ -108,13 +108,24 @@ internal sealed partial class SpatialConvolutionLayer<T> : LayerBase<T>, IShapeC
     protected internal override ShapeRelationKind OutputShapeRelation => ShapeRelationKind.Convolutional;
 
     /// <inheritdoc/>
-    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank != 4 || _spatialDimensions != 2 || _transposed ? null : new[]
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
-        new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
-        new OutputAxisContract(TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, _kernelSize, _stride, _padding)),
-        new OutputAxisContract(TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, _kernelSize, _stride, _padding)),
-    };
+        if (inputRank != _spatialDimensions + 2) return null;
+        var spatial = _spatialDimensions == 3
+            ? new[] { TensorAxis.Depth, TensorAxis.Height, TensorAxis.Width }
+            : new[] { TensorAxis.Height, TensorAxis.Width };
+        var axes = new List<OutputAxisContract>
+        {
+            new(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
+        };
+        // A convolution slides its window; the transposed one (no output padding) gives (n - 1) · stride - 2 · padding + kernel.
+        foreach (var axis in spatial)
+            axes.Add(new OutputAxisContract(axis, _transposed
+                ? AxisRelation.Affine(axis, _stride, 1, _kernelSize - _stride - 2 * _padding)
+                : AxisRelation.Window(axis, _kernelSize, _stride, _padding)));
+        return axes;
+    }
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)

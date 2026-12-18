@@ -163,4 +163,59 @@ public class MedicalTransformerArchitectureRegressionTests
         double meanSquare = weights.Average(v => v * v);
         Assert.InRange(meanSquare, bound * bound / 6, bound * bound / 2);
     }
+
+    [Fact]
+    public void SwinUNETR_RejectsACheckpointOfTheOtherSpatialDimensions()
+    {
+        SwinUNETR<double> Build(int dims) => new(Architecture(32, 32, 1, 2),
+            options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = dims });
+        var saved = Build(2).Serialize();
+        Assert.Throws<InvalidDataException>(() => Build(3).Deserialize(saved));
+        var image = Pattern(1, 1, 32, 32);
+        var restored = Build(2);
+        restored.Deserialize(saved);
+        Assert.Equal(new[] { 1, 2, 32, 32 }, restored.Predict(image).Shape.ToArray());
+    }
+
+    [Fact]
+    public void Options_ReturnedByGetOptions_DoNotChangeTheModel()
+    {
+        var model = new SwinUNETR<double>(Architecture(32, 32, 1, 2),
+            options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
+        ((SwinUNETROptions)model.GetOptions()).SpatialDimensions = 3;
+        Assert.True(model.Supports2D);
+        Assert.Equal(new[] { 2, 32, 32 }, model.Predict(Pattern(1, 32, 32)).Shape.ToArray());
+    }
+
+    // ---- MedSegDiff-V2 ----
+
+    [Fact]
+    public void MedSegDiffV2_AttentionLevelsFollowThePaddedSide()
+    {
+        var options = new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionResolutions = new[] { 16 } };
+        // A 31-pixel side is zero-padded to 32, so attention runs on the 16-pixel level in both.
+        Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 32, 0.0).AttentionRates);
+        Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 31, 0.0).AttentionRates);
+    }
+
+    [Fact]
+    public void MedSegDiffV2_RejectsClassMapsThatNameNoClass_AndTooFewSteps()
+    {
+        var architecture = Architecture(32, 32, 3, 3);
+        var options = new MedSegDiffV2Options { NumClasses = 3, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 };
+        var model = new MedSegDiffV2<double>(architecture, options: options);
+        Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3, 3.0)));
+        Assert.Throws<ArgumentException>(() => model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3, 0.5)));
+        model.Train(Pattern(1, 3, 32, 32), Labels(new[] { 1, 32, 32 }, 3));
+        // The linear schedule ends at beta = 20 / steps: 20 steps end at 1, which empties alphas_cumprod.
+        Assert.Throws<ArgumentException>(() => new MedSegDiffV2Options { DiffusionSteps = 20 }.Validate());
+    }
+
+    [Fact]
+    public void SpatialConvolution_DescribesItsVolumeAndTransposedOutputs()
+    {
+        Assert.Equal(5, new SpatialConvolutionLayer<double>(3, 2, 4, 3, padding: 1).OutputAxesFor(5)?.Count);
+        Assert.Equal(4, new SpatialConvolutionLayer<double>(2, 2, 4, 2, stride: 2, transposed: true).OutputAxesFor(4)?.Count);
+        Assert.Null(new SpatialConvolutionLayer<double>(2, 2, 4, 3).OutputAxesFor(5));
+    }
 }

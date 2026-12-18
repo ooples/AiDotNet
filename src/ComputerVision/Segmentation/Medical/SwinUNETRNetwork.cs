@@ -65,9 +65,26 @@ internal sealed class SwinUNETRNetwork<T> : ILayerAliasOwner<T>
 {
     /// <inheritdoc />
     /// <remarks>A restore or clone that replaces the model's layers repoints this graph at them, so prediction runs the
-    /// restored weights; a saved model of another configuration (another layer count) is rejected.</remarks>
+    /// restored weights; a saved model of another configuration (another layer count, or a layer of another kind or size,
+    /// as a 2D model's against a 3D one) is rejected.</remarks>
     public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
-        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "SwinUNETR");
+    {
+        if (previousLayers is null) throw new ArgumentNullException(nameof(previousLayers));
+        if (replacementLayers is null) throw new ArgumentNullException(nameof(replacementLayers));
+        if (previousLayers.Count == replacementLayers.Count)
+        {
+            for (int i = 0; i < previousLayers.Count; i++)
+            {
+                AiDotNet.Interfaces.ILayer<T> have = previousLayers[i], saved = replacementLayers[i];
+                if (have.GetType() != saved.GetType() || have.ParameterCount != saved.ParameterCount)
+                    throw new System.IO.InvalidDataException(
+                        $"The saved SwinUNETR's layer {i} ({saved.GetType().Name}, {saved.ParameterCount} parameters) does not match this " +
+                        $"network's ({have.GetType().Name}, {have.ParameterCount}); build the model with the options it was saved with " +
+                        "(SpatialDimensions, ModelSize, NumClasses) before loading it.");
+            }
+        }
+        LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "SwinUNETR");
+    }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
