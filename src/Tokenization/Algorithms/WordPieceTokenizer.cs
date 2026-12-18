@@ -19,6 +19,12 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly bool _lowercase;
         private readonly bool _stripAccents;
 
+        // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
+        internal string ContinuingSubwordPrefix => _continuingSubwordPrefix;
+        internal int MaxInputCharsPerWord => _maxInputCharsPerWord;
+        internal bool Lowercase => _lowercase;
+        internal bool StripAccents => _stripAccents;
+
         private const string BertBaseUncasedResource = "AiDotNet.Tokenization.bert-base-uncased-vocab.txt.gz";
         private const string BertBaseChineseResource = "AiDotNet.Tokenization.bert-base-chinese-vocab.txt.gz";
         private const string BertBaseMultilingualUncasedResource = "AiDotNet.Tokenization.bert-base-multilingual-uncased-vocab.txt.gz";

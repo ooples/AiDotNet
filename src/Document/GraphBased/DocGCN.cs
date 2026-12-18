@@ -1,4 +1,5 @@
 using AiDotNet.LearningRateSchedulers;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
@@ -495,15 +496,16 @@ public partial class DocGCN<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T
 
         _nodeOrderEmbedding = new EmbeddingLayer<T>(Math.Max(1, _maxNodes), _edgeDim);
 
-        // A * X * W per Kipf and Welling, which is what Doc-GCN's semantic and syntactic branches
-        // are built on. implicitIdentityWhenUnset stays false: a GCN with no adjacency is a Dense
-        // layer wearing a different name, and silently becoming one is the confusion this whole
-        // change exists to remove.
+        // ReLU(A * X * W) per Kipf and Welling, which is what Doc-GCN's semantic and syntactic branches
+        // are built on (Luo et al. 2022 apply ReLU to the graph convolutions; the default stack below
+        // documents the same). Without it the whole graph path was one linear map of the features.
+        // implicitIdentityWhenUnset stays false: a GCN with no adjacency is a Dense layer wearing a
+        // different name, and silently becoming one is the confusion this whole change exists to remove.
         int inFeatures = _nodeDim;
         for (int i = 0; i < Math.Max(1, _gcnLayers); i++)
         {
             _graphConvolutions.Add(new GraphConvolutionalLayer<T>(
-                inFeatures, _edgeDim, (IActivationFunction<T>?)null));
+                inFeatures, _edgeDim, (IActivationFunction<T>)new ReLUActivation<T>()));
             inFeatures = _edgeDim;
         }
     }
@@ -566,13 +568,31 @@ public partial class DocGCN<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T
         }
 
         // Classifier head: the tail of the declared stack, reused so the graph path and the default
-        // path end in the same trained classifier rather than two that drift apart.
-        for (int i = Layers.Count - 2; i < Layers.Count; i++)
+        // path end in the same trained classifier rather than two that drift apart. On the default
+        // stack that is the paper's two-layer MLP classifier: the tanh hidden layer, dropout, then the
+        // logits layer. A custom stack keeps its last two layers as the head.
+        for (int i = GraphHeadStart(); i < Layers.Count; i++)
         {
             if (i >= 0) hidden = Layers[i].Forward(hidden);
         }
 
         return hidden;
+    }
+
+    /// <summary>
+    /// Index of the first classifier-head layer the graph path runs: the tanh hidden layer of the default
+    /// stack's MLP classifier (Dense(tanh), Dropout, Dense), or the last two layers of a custom stack.
+    /// </summary>
+    private int GraphHeadStart()
+    {
+        int n = Layers.Count;
+        if (n >= 3 && Layers[n - 3] is DenseLayer<T> hiddenLayer && Layers[n - 2] is DropoutLayer<T>
+            && hiddenLayer.ScalarActivation is TanhActivation<T>)
+        {
+            return n - 3;
+        }
+
+        return n - 2;
     }
 
     #endregion

@@ -12,11 +12,14 @@ namespace AiDotNet.Tests.UnitTests.Diffusion.Models;
 /// </summary>
 public class SDXLAddEmbeddingTests
 {
-    private static UNetNoisePredictor<double> SmallUNet() => new UNetNoisePredictor<double>(
+    // The add-embedding reads the pooled text (12 wide here, or 512 for the x4-upscaler CLIP) plus six 24-wide
+    // Fourier embeddings of the micro-conditions (one fifth of the 128-wide time embedding).
+    private static UNetNoisePredictor<double> SmallUNet(int pooledWidth = 12) => new UNetNoisePredictor<double>(
         inputChannels: 4, outputChannels: 4,
         baseChannels: 32, channelMultipliers: [1, 2],
         numResBlocks: 1, attentionResolutions: [1],
-        contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3);
+        contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3,
+        addEmbeddingInputDim: pooledWidth + (6 * SDXLModel<double>.AdditionTimeEmbedDim(128)));
 
     private static SDXLModel<double> SmallModel(UNetNoisePredictor<double> unet) => new SDXLModel<double>(
         unet: unet,
@@ -99,8 +102,8 @@ public class SDXLAddEmbeddingTests
             text[i] = Math.Sin(i * 0.37);
         var before = text.ToArray();
 
-        var square = model.ComputeAddedTimeEmbedding(text, model.CreateMicroCondition(512, 512, 0, 0, 512, 512));
-        var cropped = model.ComputeAddedTimeEmbedding(text, model.CreateMicroCondition(512, 512, 64, 0, 512, 512));
+        var square = unet.ProjectAddConditions(model.ComputeAddConditions(text, model.CreateMicroCondition(512, 512, 0, 0, 512, 512)));
+        var cropped = unet.ProjectAddConditions(model.ComputeAddConditions(text, model.CreateMicroCondition(512, 512, 64, 0, 512, 512)));
 
         Assert.Equal(before, text.ToArray());
         Assert.Equal(unet.TimeEmbeddingDim, square.Length);
@@ -187,7 +190,7 @@ public class SDXLAddEmbeddingTests
             {
                 Variant = AiDotNet.Enums.CLIPVariant.StableDiffusionX4Upscaler
             });
-        var unet = SmallUNet();
+        var unet = SmallUNet(pooledWidth: 512);
         var model = new SDXLModel<double>(
             unet: unet,
             vae: new StandardVAE<double>(
@@ -205,7 +208,7 @@ public class SDXLAddEmbeddingTests
         var pooled = model.PoolTextEmbedding(text);
         Assert.Equal(new[] { 1, 512 }, pooled.Shape.ToArray());
 
-        var added = model.ComputeAddedTimeEmbedding(text, model.CreateMicroCondition(512, 512, 0, 0, 512, 512));
+        var added = unet.ProjectAddConditions(model.ComputeAddConditions(text, model.CreateMicroCondition(512, 512, 0, 0, 512, 512)));
         Assert.Equal(unet.TimeEmbeddingDim, added.Length);
     }
 }

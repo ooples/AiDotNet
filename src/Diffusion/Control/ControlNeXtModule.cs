@@ -57,11 +57,7 @@ internal sealed class ControlNeXtModule<T> : ControlLayerSet<T>
     /// <summary>Encodes the control image to [batch, U-Net base width, latent height, latent width].</summary>
     internal Tensor<T> Encode(Tensor<T> controlImage)
     {
-        if (controlImage is null) throw new ArgumentNullException(nameof(controlImage));
-        if (controlImage.Shape.Length != 4 || controlImage.Shape[1] != HintChannels)
-            throw new ArgumentException(
-                $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
-                nameof(controlImage));
+        controlImage = ControlResiduals.AsHintImage(controlImage, HintChannels);
         return ControlResiduals.InInferenceMode(_layers, () =>
         {
             var x = controlImage;
