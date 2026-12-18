@@ -98,6 +98,15 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 continue;
             }
 
+            // A module that is not a model but streams its own chunks (a ControlNet copying a
+            // foundation-scale transformer can exceed int.MaxValue parameters) keeps the long path.
+            if (component is IStreamingParameterSource<T> streaming)
+            {
+                foreach (var chunk in streaming.GetParameterChunks())
+                    yield return chunk;
+                continue;
+            }
+
             // A component that owns parameters without implementing the chunked API still belongs
             // in the stream; it travels as one chunk rather than being skipped.
             var flat = component.GetParameters();
@@ -143,8 +152,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 continue;
             }
 
-            // The single-chunk counterpart of the read side's flat fallback.
             long width = component.ParameterCount;
+            if (component is IStreamingParameterSource<T> streaming)
+            {
+                if (width > 0) streaming.SetParameterChunks(TakeFrom(e, width));
+                continue;
+            }
+
+            // The single-chunk counterpart of the read side's flat fallback.
             if (width <= 0) continue;
             if (!e.MoveNext() || e.Current is null)
                 throw new ArgumentException(
