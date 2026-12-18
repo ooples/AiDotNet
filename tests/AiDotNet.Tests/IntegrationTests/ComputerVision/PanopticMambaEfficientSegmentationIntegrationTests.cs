@@ -186,8 +186,9 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     {
         var model = new ViMUNet<double>(Arch());
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.NotNull(output);
-        Assert.True(output.Length > 0);
+        // One sigmoid channel per class at the image's resolution, as torch_em's ViM-UNet.
+        Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.InRange(v, 0.0, 1.0));
     }
 
     [Fact(Timeout = 120000)]
