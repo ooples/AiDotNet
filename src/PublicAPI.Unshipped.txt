@@ -28869,6 +28869,91 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.Neura
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.ANPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.TETNPAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.TransformerLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.TransformerLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.AttentionHeads.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.MlpSize.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.MlpSize.set -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSwinUNETREncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSwinUNETRDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETROptions.SpatialDimensions.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETROptions.SpatialDimensions.set -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETR<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETR<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETR<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniverSegEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniverSegDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETR<T>.Supports2D.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMedSegDiffV2EncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMedSegDiffV2DecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMedSegDiffV2SegmentationEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMedSegDiffV2SegmentationDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ModelChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ModelChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ChannelMultipliers.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ResBlocksPerLevel.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.ResBlocksPerLevel.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.AttentionResolutions.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.AttentionResolutions.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.AttentionHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.UseScaleShiftNorm.get -> bool
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.UseScaleShiftNorm.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.DiffusionSteps.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.DiffusionSteps.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.EnsembleSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.EnsembleSize.set -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ModelChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ModelChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ChannelMultipliers.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ResBlocksPerLevel.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.ResBlocksPerLevel.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.AttentionResolutions.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.AttentionResolutions.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.AttentionHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.UseScaleShiftNorm.get -> bool
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.UseScaleShiftNorm.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.DiffusionSteps.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.DiffusionSteps.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.EnsembleSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.EnsembleSize.set -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.SwinUNETR<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
+override AiDotNet.MetaLearning.Algorithms.SNAILAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.GloVe<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV5Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.RWKV6Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.REaLTabFormerGenerator<T>.Dispose(bool disposing) -> void
+override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
+AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
+AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 *REMOVED*AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null) -> void
 AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true) -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
