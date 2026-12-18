@@ -131,7 +131,7 @@ public class FeatureDistillationTests
             _ = await builder.BuildAsync(x, y);
     }
 
-    private const string HiddenLayer = "Layer_0_DenseLayer";
+    private const string HiddenLayer = "Layer_0_DenseLayer`1";
 
     [Theory(Timeout = 120000)]
     [InlineData(false)]
@@ -239,7 +239,11 @@ public class FeatureDistillationTests
         return (x, new Tensor<float>(new[] { images, 1, 32, 32 }, new Vector<float>(y)));
     }
 
-    /// <summary>How far the student's box-prompted mask logits are from the teacher's, over the images.</summary>
+    /// <summary>
+    /// How far the student's box-prompted masks are from the teacher's, over the images: the binary cross-entropy of the
+    /// student's low-resolution mask logits against the teacher's thresholded mask (logit &gt; 0), the target EdgeSAM's
+    /// prompt-in-the-loop loss trains toward by default (USE_TEACHER_LOGITS off).
+    /// </summary>
     private static double BoxDisagreement(EdgeSAM<float> student, SAM<float> teacher, Tensor<float> x, int images)
     {
         double total = 0;
@@ -249,7 +253,15 @@ public class FeatureDistillationTests
             var image = AiDotNetEngine.Current.TensorSlice(x, new[] { b, 0, 0, 0 }, new[] { 1, 3, 32, 32 });
             student.SetImage(image);
             teacher.SetImage(image);
-            total += Mse(student.SegmentFromBox(box).LowResLogits, teacher.SegmentFromBox(box).LowResLogits);
+            var z = student.SegmentFromBox(box).LowResLogits.ToArray();
+            var t = teacher.SegmentFromBox(box).LowResLogits.ToArray();
+            double bce = 0;
+            for (int i = 0; i < z.Length; i++)
+            {
+                double logit = z[i], target = t[i] > 0 ? 1.0 : 0.0;
+                bce += Math.Max(logit, 0) - logit * target + Math.Log(1 + Math.Exp(-Math.Abs(logit)));
+            }
+            total += bce / z.Length;
         }
         return total / images;
     }
