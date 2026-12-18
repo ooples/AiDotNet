@@ -147,28 +147,10 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
-        var result = new Matrix<T>(data.Rows, data.Columns);
 
+        // Step 1: L1 soft thresholding; step 2: L2 shrinkage of the L1 result. Both as engine ops.
         var l2ShrinkageFactor = ShrinkTowardZero(NumOps.Multiply(regularizationStrength, l2Ratio));
-
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++)
-            {
-                var value = data[i, j];
-                // Step 1: L1 soft thresholding
-                var subPart = NumOps.Subtract(NumOps.Abs(value), NumOps.Multiply(regularizationStrength, l1Ratio));
-                var l1Result = NumOps.Multiply(
-                    NumOps.SignOrZero(value),
-                    NumOps.GreaterThan(subPart, NumOps.Zero) ? subPart : NumOps.Zero
-                );
-
-                // Step 2: L2 shrinkage applied to the L1 result
-                result[i, j] = NumOps.Multiply(l1Result, l2ShrinkageFactor);
-            }
-        }
-
-        return result;
+        return RegularizationMath.SoftThreshold(data, NumOps.Multiply(regularizationStrength, l1Ratio), l2ShrinkageFactor);
     }
 
     /// <summary>
@@ -188,24 +170,15 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
-        var result = new Vector<T>(data.Length);
 
+        // Step 1: L1 soft thresholding; step 2: L2 shrinkage of the L1 result. Both as engine ops.
         var l2ShrinkageFactor = ShrinkTowardZero(NumOps.Multiply(regularizationStrength, l2Ratio));
-
-        for (int i = 0; i < data.Length; i++)
+        if (data.Length == 0)
         {
-            var value = data[i];
-            // Step 1: L1 soft thresholding
-            var subPart = NumOps.Subtract(NumOps.Abs(value), NumOps.Multiply(regularizationStrength, l1Ratio));
-            var l1Result = NumOps.Multiply(
-                NumOps.SignOrZero(value),
-                NumOps.GreaterThan(subPart, NumOps.Zero) ? subPart : NumOps.Zero
-            );
-
-            // Step 2: L2 shrinkage applied to the L1 result
-            result[i] = NumOps.Multiply(l1Result, l2ShrinkageFactor);
+            return new Vector<T>(0);
         }
 
-        return result;
+        var l1Result = RegularizationMath.SoftThreshold(data, NumOps.Multiply(regularizationStrength, l1Ratio));
+        return AiDotNetEngine.Current.Multiply(l1Result, l2ShrinkageFactor);
     }
 }

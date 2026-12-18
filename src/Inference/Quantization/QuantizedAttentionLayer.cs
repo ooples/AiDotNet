@@ -309,12 +309,8 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
         var params1 = source.GetParameters();
         int embDim = source.GetInputShape()[^1];
         int biasStart = params1.Length - embDim;
-        var bias = new float[embDim];
-        for (int i = 0; i < embDim; i++)
-        {
-            bias[i] = params1[biasStart + i];
-        }
-        return bias;
+        // The trailing embDim parameters are the output bias.
+        return params1.AsSpan().Slice(biasStart, embDim).ToArray();
     }
 
     private static float[] ExtractBiasFromGQA(GroupedQueryAttentionLayer<float> source)
@@ -322,12 +318,8 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
         var params1 = source.GetParameters();
         int embDim = source.GetInputShape()[^1];
         int biasStart = params1.Length - embDim;
-        var bias = new float[embDim];
-        for (int i = 0; i < embDim; i++)
-        {
-            bias[i] = params1[biasStart + i];
-        }
-        return bias;
+        // The trailing embDim parameters are the output bias.
+        return params1.AsSpan().Slice(biasStart, embDim).ToArray();
     }
 
     private static (RotaryPositionalEncodingLayer<float>?, ALiBiPositionalBiasLayer<float>?) CreatePositionalEncodingLayers(

@@ -37,8 +37,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly int _groupSize;
@@ -137,7 +135,8 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     private Vector<T> QuantizeWithQuIPSharp(Vector<T> parameters)
     {
         int n = parameters.Length;
-        var result = new T[n];
+        var result = new double[n];
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Process in groups
         int numGroups = (n + _groupSize - 1) / _groupSize;
@@ -152,7 +151,7 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
             var group = new double[groupLen];
             for (int i = 0; i < groupLen; i++)
             {
-                group[i] = Convert.ToDouble(parameters[start + i]);
+                group[i] = sourceValues[start + i];
             }
 
             // Step 1: Apply Hadamard transform for incoherence
@@ -188,11 +187,12 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
             // Store results
             for (int i = 0; i < groupLen; i++)
             {
-                result[start + i] = NumOps.FromDouble(dequantized[i]);
+                result[start + i] = dequantized[i];
             }
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
@@ -231,10 +231,11 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// </summary>
     private void ComputeScaleFactors(Vector<T> parameters)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         double maxAbs = 0;
         for (int i = 0; i < parameters.Length; i++)
         {
-            maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(parameters[i])));
+            maxAbs = Math.Max(maxAbs, Math.Abs(sourceValues[i]));
         }
 
         _scaleFactors["global"] = maxAbs > 0 ? maxAbs : 1.0;
