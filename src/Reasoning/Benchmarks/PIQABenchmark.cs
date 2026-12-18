@@ -111,6 +111,7 @@ public class PIQABenchmark<T> : IBenchmark<T>
     public int TotalProblems => 16000;
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Per-problem orchestration: awaits the evaluator once per problem; the numeric work is one scalar per problem or category.")]
     public async Task<BenchmarkResult<T>> EvaluateAsync(
         Func<string, Task<string>> evaluateFunction,
         int? sampleSize = null,

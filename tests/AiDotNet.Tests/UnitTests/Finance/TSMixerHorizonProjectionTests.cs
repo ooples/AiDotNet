@@ -36,7 +36,7 @@ public class TSMixerHorizonProjectionTests
         model.Train(Fill(new[] { 8, 96, 7 }, 0.0), Fill(new[] { 8, 24, 7 }, 96.0));
         var after = model.Predict(x);
         Assert.Equal(new[] { 2, 24, 7 }, after.Shape.ToArray());
-        Assert.All(after.ToArray(), v => Assert.True(double.IsFinite(v)));
+        Assert.All(after.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
     private static Tensor<double> Fill(int[] shape, double start)

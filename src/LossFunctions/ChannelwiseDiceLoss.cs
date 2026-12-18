@@ -109,6 +109,11 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVisi
         }
         if (predicted.Rank < 2)
             throw new ArgumentException("The prediction and the target must have the same shape.", nameof(target));
+        // Each label must name a channel or be the ignored label; one-hot encoding would turn any other value into an
+        // all-zero target. The check only rejects, it feeds nothing into the sums.
+        int channels = predicted.Shape[1];
+        if (AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.IsClassLabels(target, predicted.Rank - 2, channels))
+            AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.ValidateClassLabels(target, channels, nameof(target), _ignoreIndex);
         var (oneHot, valid) = AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.MaskedOneHot(
             Engine, predicted.Shape.ToArray(), target, _ignoreIndex);
         return (AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.MaskPixels(Engine, predicted, valid), oneHot);

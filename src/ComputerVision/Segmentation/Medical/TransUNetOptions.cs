@@ -57,6 +57,8 @@ public class TransUNetOptions : SegmentationModelOptions
     /// declare.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Base and Large (R50-ViT-B_16 / R50-ViT-L_16) differ only in the transformer's width, depth, heads and MLP size, "
+        + "which the test fixture fixes through HiddenSize, TransformerLayers, AttentionHeads and MlpSize to keep the model small; the ResNetV2 stem and decoder are the same.")]
     public TransUNetModelSize ModelSize { get; set; }
 
     /// <summary>

@@ -2125,41 +2125,43 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // Measure the plateau over the CURRENT window only. Without ReduceLROnPlateau the floor is 0, so this is
         // the whole history (byte-for-byte the historical behavior); after a plateau LR reduction the floor
         // advances so the lowered LR is judged on its own fresh window, not against the pre-reduction best.
-        int floor = Math.Min(_earlyStopHistoryFloor, IterationHistoryList.Count);
-        var window = IterationHistoryList.Skip(floor).ToList();
-        if (window.Count < Options.EarlyStoppingPatience)
+        int totalCount = IterationHistoryList.Count;
+        int floor = Math.Min(_earlyStopHistoryFloor, totalCount);
+        int windowCount = totalCount - floor;
+        if (windowCount < Options.EarlyStoppingPatience)
         {
             return false;
         }
 
-        var recentIterations = window.Skip(Math.Max(0, window.Count - Options.EarlyStoppingPatience)).ToList();
+        int recentStart = floor + Math.Max(0, windowCount - Options.EarlyStoppingPatience);
 
         // Find the best fitness score (within the current window)
-        T bestFitness = window[0].Fitness;
-        foreach (var iteration in window)
+        T bestFitness = IterationHistoryList[floor].Fitness;
+        for (int i = floor + 1; i < totalCount; i++)
         {
-            if (FitnessCalculator.IsBetterFitness(iteration.Fitness, bestFitness))
+            T candidate = IterationHistoryList[i].Fitness;
+            if (FitnessCalculator.IsBetterFitness(candidate, bestFitness))
             {
-                bestFitness = iteration.Fitness;
+                bestFitness = candidate;
             }
         }
 
         // Check for improvement in recent iterations
         bool noImprovement = true;
-        foreach (var iteration in recentIterations)
+        for (int i = recentStart; i < totalCount; i++)
         {
-            if (FitnessCalculator.IsBetterFitness(iteration.Fitness, bestFitness))
+            if (FitnessCalculator.IsBetterFitness(IterationHistoryList[i].Fitness, bestFitness))
             {
                 noImprovement = false;
                 break;
             }
         }
 
-        // Check for consecutive bad fits
+        // Check for consecutive bad fits (reverse order over recent window)
         int consecutiveBadFits = 0;
-        foreach (var iteration in recentIterations.Reverse<OptimizationIterationInfo<T>>())
+        for (int i = totalCount - 1; i >= recentStart; i--)
         {
-            if (iteration.FitDetectionResult.FitType != FitType.GoodFit)
+            if (IterationHistoryList[i].FitDetectionResult.FitType != FitType.GoodFit)
             {
                 consecutiveBadFits++;
             }

@@ -82,6 +82,10 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Commo
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
         var (logits, batchedTarget) = Batched(predicted, target);
+        // Scoring a mask directly: its class labels are checked as training checks them, so a label that names no class
+        // is rejected rather than scored as an all-zero target. Training runs the deep-supervised objective, which checks
+        // its targets before the step, so a compiled plan never replays this check.
+        ValidateLabels(batchedTarget);
         var (oneHot, valid) = OneHot(logits, batchedTarget);
         return Compute(logits, oneHot, valid);
     }
@@ -121,6 +125,13 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Commo
         double sum = weights.Sum();
         for (int i = 0; i < outputs; i++) weights[i] /= sum;
         return weights;
+    }
+
+    /// <summary>Rejects a batched class-label target with a label that names no class and is not the ignored one.</summary>
+    internal void ValidateLabels(Tensor<T> batchedTarget)
+    {
+        if (Common.SegmentationTargets.IsClassLabels(batchedTarget, SpatialDims, NumClasses))
+            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, NumClasses, "target", IgnoreIndex);
     }
 
     // Adds the batch axis to an unbatched prediction and its target.
@@ -183,5 +194,83 @@ internal sealed class NnUNetDiceCrossEntropyLoss<T> : LossFunctionBase<T>, Commo
             Engine.ReduceSum(dice, Enumerable.Range(0, dice.Rank).ToArray(), keepDims: false),
             NumOps.FromDouble(-1.0 / dice.Length));
         return Engine.TensorAdd(crossEntropy, meanDice);
+    }
+}
+
+/// <summary>
+/// The training wiring of the models trained in the nnU-Net framework (nnU-Net, MedNeXt and U-Mamba, whose trainers
+/// all build <c>DC_and_CE_loss</c> under deep supervision): the default loss, and the deep-supervised objective a
+/// training step minimizes.
+/// </summary>
+/// <typeparam name="T">The numeric type.</typeparam>
+internal static class NnUNetTraining<T>
+{
+    /// <summary>
+    /// nnU-Net's Dice + cross-entropy, which needs a foreground class; null leaves the family default (binary
+    /// cross-entropy) for a single class. Batch Dice is the planner's setting for 2D and for 3D full resolution.
+    /// </summary>
+    internal static ILossFunction<T>? DefaultLoss(int spatialDims, int numClasses, int? ignoreIndex)
+        => numClasses >= 2 ? new NnUNetDiceCrossEntropyLoss<T>(spatialDims, numClasses, ignoreIndex: ignoreIndex) : null;
+
+    /// <summary>
+    /// The deep-supervised objective of one (input, target) pair. Class-index targets are checked here, on the host,
+    /// before the objective runs: each must name a class (<c>[0, classes)</c>) or be the ignored label, since the loss
+    /// one-hots them and any other value would become an all-zero target.
+    /// </summary>
+    internal static IReadOnlyList<AiDotNet.Training.TrainingObjective<T>> Objectives(NnUNetDiceCrossEntropyLoss<T> loss,
+        Tensor<T> input, Tensor<T> expectedOutput, Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forwardDeepSupervision)
+    {
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
+        if (forwardDeepSupervision is null) throw new ArgumentNullException(nameof(forwardDeepSupervision));
+        ValidateTarget(loss, input, expectedOutput);
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput },
+                data => Loss(loss, data[0], data[1], forwardDeepSupervision)),
+        };
+    }
+
+    /// <summary>
+    /// The deep-supervised loss of one (input, target) pair evaluated directly (not as a training step), after the
+    /// same host check of its class labels that <see cref="Objectives"/> makes.
+    /// </summary>
+    internal static T Evaluate(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target,
+        Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forwardDeepSupervision)
+    {
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        ValidateTarget(loss, input, target);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Loss(loss, input, target, forwardDeepSupervision).ToArray()[0];
+    }
+
+    // Each class label of the target (batched to match the input) must name a class or be the ignored label.
+    private static void ValidateTarget(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        loss.ValidateLabels(input.Rank == loss.SpatialDims + 1
+            ? engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray())
+            : target);
+    }
+
+    /// <summary>The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.</summary>
+    internal static Tensor<T> Loss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target,
+        Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forwardDeepSupervision)
+    {
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (forwardDeepSupervision is null) throw new ArgumentNullException(nameof(forwardDeepSupervision));
+        if (input.Rank == loss.SpatialDims + 1)
+        {
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            input = engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray());
+            target = engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
+        }
+
+        return loss.DeepSupervised(forwardDeepSupervision(input), target);
     }
 }

@@ -207,7 +207,41 @@ def record(output):
             "samples": [float(v) for v in flat[::SAMPLE_STRIDE]]}
 
 
+RELATIVE_TOLERANCE = 1e-9  # float64 recomputation; other builds of the libraries differ in the last few ulps
+
+
+def compare(comparison, label, committed, recomputed):
+    """Compares a recomputed fixture with the committed one, recursively; the torch version and generator are not data."""
+    if isinstance(committed, dict) and isinstance(recomputed, dict):
+        keys = [k for k in committed if k not in ("torch", "generator")]
+        comparison.exact(f"{label} keys", sorted(keys), sorted(k for k in recomputed if k not in ("torch", "generator")))
+        for key in keys:
+            if key in recomputed:
+                compare(comparison, f"{label}.{key}", committed[key], recomputed[key])
+    elif isinstance(committed, list) and committed and all(isinstance(v, list) or isinstance(v, dict) for v in committed):
+        if not isinstance(recomputed, list) or len(recomputed) != len(committed):
+            comparison.exact(label, committed, recomputed)
+            return
+        for i, (a, b) in enumerate(zip(committed, recomputed)):
+            compare(comparison, f"{label}[{i}]", a, b)
+    elif isinstance(committed, (int, float, list)) and not isinstance(committed, bool) and isinstance(recomputed, (int, float, list)):
+        comparison.floats(label, committed, recomputed, RELATIVE_TOLERANCE, np.float64)
+    else:
+        comparison.exact(label, committed, recomputed)
+
+
+def finish(args, relative, data, write):
+    """--write rewrites the fixture; by default the recomputed values are compared with it, which is left unchanged."""
+    if args.write:
+        write()
+        return
+    comparison = _fixture.Comparison(os.path.basename(relative))
+    compare(comparison, "fixture", _fixture.load(relative), json.loads(json.dumps(data)))
+    comparison.report(exact=False)
+
+
 def main():
+    args = _fixture.parse_args(__doc__.splitlines()[0])
     torch.set_grad_enabled(False)
     torch.set_default_dtype(torch.float64)
     data = {"generator": "tools/reference-data/medical_unet_reference.py", "torch": torch.__version__,
@@ -241,7 +275,8 @@ def main():
             print(name, "loss", entry["training_loss"])
         data["models"][name] = entry
         print(name, entry["output"]["shape"], entry["output"]["abs_sum"], entry["parameter_count"])
-    _fixture.write_json(OUT, data)
+    finish(args, "tests/AiDotNet.Tests/ComputerVision/ReferenceData/medical_unet_reference.json", data,
+           lambda: _fixture.write_json(OUT, data))
 
 
 if __name__ == "__main__":

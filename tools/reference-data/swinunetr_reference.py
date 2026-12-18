@@ -73,8 +73,11 @@ def record(output):
 def loss_cases():
     """DiceCELoss on logits 2 sin(0.37 i + 0.1) and labels floor(j * 7 / 5) mod C over the flat voxel index j."""
     from monai.losses import DiceCELoss
+    from monai.networks import one_hot
 
-    loss = DiceCELoss(to_onehot_y=True, softmax=True, squared_pred=True, smooth_nr=0.0, smooth_dr=1e-6)
+    # The BTCV script's DiceCELoss(to_onehot_y=True, ...), with the one-hot target built here in float64: MONAI's own
+    # to_onehot_y makes a float32 one-hot, and its squared-norm Dice terms then carry float32 rounding (~1e-8).
+    loss = DiceCELoss(softmax=True, squared_pred=True, smooth_nr=0.0, smooth_dr=1e-6)
     cases = {}
     for name, shape in (("Image2Classes3", [2, 3, 4, 5]), ("Volume1Classes4", [1, 4, 3, 4, 5])):
         i = torch.arange(math.prod(shape), dtype=torch.float64)
@@ -82,7 +85,7 @@ def loss_cases():
         spatial = shape[2:]
         j = torch.arange(shape[0] * math.prod(spatial))
         labels = ((j * 7) // 5 % shape[1]).reshape([shape[0], 1] + spatial).double()
-        cases[name] = {"shape": shape, "loss": float(loss(logits, labels))}
+        cases[name] = {"shape": shape, "loss": float(loss(logits, one_hot(labels, shape[1], dtype=torch.float64)))}
         print(name, cases[name]["loss"])
     return cases
 

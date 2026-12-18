@@ -23,6 +23,7 @@ Run with torch, numpy and monai==1.5.1 (installed with --no-deps) available:
 python tools/reference-data/segmentation_ignore_index_reference.py
 """
 import importlib.util
+import json
 import math
 import os
 import sys
@@ -30,9 +31,15 @@ import tempfile
 import types
 import urllib.request
 
+import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Upstream sources are downloaded into a directory private to this run (mkdtemp: owner-only, unpredictable name), so
+# no file another user pre-created in the shared temporary directory, and no partial download of an earlier run, is
+# ever imported.
+DOWNLOADS = tempfile.mkdtemp(prefix="aidotnet-torch-em-")
 import _fixture  # noqa: E402
 
 OUT = _fixture.fixture_path("tests/AiDotNet.Tests/ComputerVision/ReferenceData/segmentation_ignore_index_reference.json")
@@ -93,7 +100,7 @@ def nnunet(logits, labels, ignore):
 
 
 def load_torch_em_dice():
-    directory = os.path.join(tempfile.gettempdir(), "aidotnet-torch-em-" + TORCH_EM_COMMIT[:12])
+    directory = DOWNLOADS
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, "dice.py")
     if not os.path.exists(path):
@@ -119,7 +126,41 @@ CASES = {
 }
 
 
+RELATIVE_TOLERANCE = 1e-9  # float64 recomputation; other builds of the libraries differ in the last few ulps
+
+
+def compare(comparison, label, committed, recomputed):
+    """Compares a recomputed fixture with the committed one, recursively; the torch version and generator are not data."""
+    if isinstance(committed, dict) and isinstance(recomputed, dict):
+        keys = [k for k in committed if k not in ("torch", "generator")]
+        comparison.exact(f"{label} keys", sorted(keys), sorted(k for k in recomputed if k not in ("torch", "generator")))
+        for key in keys:
+            if key in recomputed:
+                compare(comparison, f"{label}.{key}", committed[key], recomputed[key])
+    elif isinstance(committed, list) and committed and all(isinstance(v, list) or isinstance(v, dict) for v in committed):
+        if not isinstance(recomputed, list) or len(recomputed) != len(committed):
+            comparison.exact(label, committed, recomputed)
+            return
+        for i, (a, b) in enumerate(zip(committed, recomputed)):
+            compare(comparison, f"{label}[{i}]", a, b)
+    elif isinstance(committed, (int, float, list)) and not isinstance(committed, bool) and isinstance(recomputed, (int, float, list)):
+        comparison.floats(label, committed, recomputed, RELATIVE_TOLERANCE, np.float64)
+    else:
+        comparison.exact(label, committed, recomputed)
+
+
+def finish(args, relative, data, write):
+    """--write rewrites the fixture; by default the recomputed values are compared with it, which is left unchanged."""
+    if args.write:
+        write()
+        return
+    comparison = _fixture.Comparison(os.path.basename(relative))
+    compare(comparison, "fixture", _fixture.load(relative), json.loads(json.dumps(data)))
+    comparison.report(exact=False)
+
+
 def main():
+    args = _fixture.parse_args(__doc__.splitlines()[0])
     torch.set_default_dtype(torch.float64)
     data = {"losses": {}}
     for loss_name, (compute, cases) in CASES.items():
@@ -137,8 +178,8 @@ def main():
         data["losses"]["ChannelwiseDice"][name] = {"shape": [2, 3, 4, 5], "ignore_index": 255, "all_ignored": False,
                                                    "reduce_channel": reduce, "loss": value}
         print("ChannelwiseDice", name, value)
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/segmentation_ignore_index_reference.json", data,
-                  __file__)
+    relative = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/segmentation_ignore_index_reference.json"
+    finish(args, relative, data, lambda: _fixture.save(relative, data, __file__))
 
 
 if __name__ == "__main__":

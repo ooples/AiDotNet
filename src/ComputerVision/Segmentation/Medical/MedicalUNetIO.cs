@@ -23,18 +23,27 @@ internal static class MedicalUNetIO<T>
     }
 
     /// <summary>
+    /// The spatial dimensionality a model runs with: an ONNX export's declared input rank decides it (rank 4, a batch of
+    /// images, gives 2; rank 5, a batch of volumes, gives 3), since the export was traced for one of them whatever the
+    /// options say. <paramref name="configured"/> applies to the native network and to an export that declares neither.
+    /// </summary>
+    internal static int SpatialDims(Microsoft.ML.OnnxRuntime.InferenceSession? session, int configured)
+    {
+        int rank = session?.InputMetadata.Values.FirstOrDefault()?.Dimensions.Length ?? 0;
+        return rank == 4 || rank == 5 ? rank - 2 : configured;
+    }
+
+    /// <summary>
     /// Runs an ONNX export on an image or volume, batched or not. The export's declared input rank decides where the
-    /// batch axis is (4 for 2D images, 5 for 3D volumes), so a 2D export and a 3D export each receive their batched
-    /// form whatever the options say; <paramref name="fallbackSpatialDims"/> applies when the export declares no rank.
+    /// batch axis is (4 for 2D images, 5 for 3D volumes; see <see cref="SpatialDims"/>), so a 2D export and a 3D export
+    /// each receive their batched form; <paramref name="fallbackSpatialDims"/> applies when the export declares neither.
     /// </summary>
     internal static Tensor<T> RunOnnx(Microsoft.ML.OnnxRuntime.InferenceSession session, Tensor<T> input, int fallbackSpatialDims)
     {
         if (session is null) throw new ArgumentNullException(nameof(session));
         if (input is null) throw new ArgumentNullException(nameof(input));
-        var declared = session.InputMetadata.Values.FirstOrDefault();
-        int rank = declared is not null && declared.Dimensions.Length >= 3 ? declared.Dimensions.Length : fallbackSpatialDims + 2;
         string inputName = session.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        return RunBatched(input, rank - 2, batched =>
+        return RunBatched(input, SpatialDims(session, fallbackSpatialDims), batched =>
         {
             var inputs = new List<Microsoft.ML.OnnxRuntime.NamedOnnxValue>
             {
@@ -60,15 +69,33 @@ internal static class MedicalUNetIO<T>
                 new OutputAxisContract(TensorAxis.Width, AxisRelation.Same(TensorAxis.Width)),
             };
 
-    /// <summary>Class map, class probabilities and per-structure statistics of volume logits <c>[classes, D, H, W]</c>.</summary>
+    /// <summary>
+    /// Class map, class probabilities and per-structure statistics of one volume's logits <c>[classes, D, H, W]</c>. A
+    /// single logit per voxel (one class, trained with binary cross-entropy) is a binary mask: the foreground
+    /// probability is its sigmoid, the probabilities hold the background and foreground planes, and a voxel is labeled
+    /// 1 where the foreground is the more probable.
+    /// </summary>
     internal static MedicalSegmentationResult<T> VolumeResult(Tensor<T> logits)
     {
         if (logits is null) throw new ArgumentNullException(nameof(logits));
+        if (logits.Rank != 4)
+            throw new ArgumentException($"Expected one volume's logits [classes, D, H, W], got rank {logits.Rank}.", nameof(logits));
         var engine = AiDotNetEngine.Current;
-        int classes = logits.Shape[0];
-        var labels = engine.Reshape(CvTensorOps<T>.IndicesAsValues(engine.TensorArgMax(logits, 0), classes),
+        Tensor<T> probabilities;
+        if (logits.Shape[0] == 1)
+        {
+            var foreground = engine.Sigmoid(logits);
+            var background = engine.ScalarMinusTensor(MathHelper.GetNumericOperations<T>().One, foreground);
+            probabilities = engine.TensorConcatenate(new[] { background, foreground }, 0);
+        }
+        else
+        {
+            probabilities = engine.Softmax(logits, 0);
+        }
+
+        int classes = probabilities.Shape[0];
+        var labels = engine.Reshape(CvTensorOps<T>.IndicesAsValues(engine.TensorArgMax(probabilities, 0), classes),
             logits.Shape.ToArray().Skip(1).ToArray());
-        var probabilities = engine.Softmax(logits, 0);
         return new MedicalSegmentationResult<T>
         {
             Labels = labels,

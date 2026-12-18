@@ -64,7 +64,12 @@ public class NnUNetOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0: nnU-Net's planned <c>PlainConvUNet</c> has no dropout.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException($"nnU-Net has no dropout (its planned PlainConvUNet sets no dropout_op), so DropRate must be 0 (was {DropRate}).", nameof(DropRate));
+    }
 }

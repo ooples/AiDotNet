@@ -1,3 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -19,6 +23,8 @@ namespace AiDotNet.Helpers;
 public static class WeightFunctionHelper<T>
 {
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+
+    private static bool IsCpuEngine() => AiDotNetEngine.Current.GetType() == typeof(CpuEngine);
 
     /// <summary>
     /// Calculates weights for data points based on their residuals using the specified weight function.
@@ -68,6 +74,40 @@ public static class WeightFunctionHelper<T>
     /// </remarks>
     private static Vector<T> CalculateHuberWeights(Vector<T> residuals, double tuningConstant)
     {
+        if (IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = residuals.Length;
+            var result = new Vector<T>(n);
+            if (n == 0)
+            {
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref src, i));
+                    Unsafe.Add(ref dst, i) = a <= tuningConstant ? 1.0 : tuningConstant / a;
+                }
+            }
+            else
+            {
+                float kF = (float)tuningConstant;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float a = Math.Abs(Unsafe.Add(ref src, i));
+                    Unsafe.Add(ref dst, i) = a <= kF ? 1.0f : kF / a;
+                }
+            }
+
+            return result;
+        }
+
         T k = _numOps.FromDouble(tuningConstant);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
@@ -98,6 +138,58 @@ public static class WeightFunctionHelper<T>
     /// </remarks>
     private static Vector<T> CalculateBisquareWeights(Vector<T> residuals, double tuningConstant)
     {
+        if (IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = residuals.Length;
+            var result = new Vector<T>(n);
+            if (n == 0)
+            {
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double rVal = Unsafe.Add(ref src, i);
+                    if (Math.Abs(rVal) <= tuningConstant)
+                    {
+                        double uVal = rVal / tuningConstant;
+                        double wVal = 1.0 - uVal * uVal;
+                        Unsafe.Add(ref dst, i) = wVal * wVal;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, i) = 0.0;
+                    }
+                }
+            }
+            else
+            {
+                float kF = (float)tuningConstant;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float rVal = Unsafe.Add(ref src, i);
+                    if (Math.Abs(rVal) <= kF)
+                    {
+                        float uVal = rVal / kF;
+                        float wVal = 1.0f - uVal * uVal;
+                        Unsafe.Add(ref dst, i) = wVal * wVal;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, i) = 0.0f;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         T k = _numOps.FromDouble(tuningConstant);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
@@ -128,20 +220,79 @@ public static class WeightFunctionHelper<T>
     /// </remarks>
     private static Vector<T> CalculateAndrewsWeights(Vector<T> residuals, double tuningConstant)
     {
+        if (IsCpuEngine() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = residuals.Length;
+            var result = new Vector<T>(n);
+            if (n == 0)
+            {
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                double limit = tuningConstant * Math.PI;
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double rVal = Unsafe.Add(ref src, i);
+                    if (Math.Abs(rVal) <= limit)
+                    {
+                        double uVal = rVal / tuningConstant;
+                        // sin(u)/u -> 1 as u -> 0: a zero residual keeps its full weight.
+                        Unsafe.Add(ref dst, i) = uVal == 0 ? 1.0 : Math.Sin(uVal) / uVal;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, i) = 0.0;
+                    }
+                }
+            }
+            else
+            {
+                float kF = (float)tuningConstant;
+                float limit = kF * (float)Math.PI;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(residuals.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float rVal = Unsafe.Add(ref src, i);
+                    if (Math.Abs(rVal) <= limit)
+                    {
+                        float uVal = rVal / kF;
+                        // sin(u)/u -> 1 as u -> 0: a zero residual keeps its full weight.
+                        Unsafe.Add(ref dst, i) = uVal == 0 ? 1.0f : (float)Math.Sin(uVal) / uVal;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, i) = 0.0f;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         T k = _numOps.FromDouble(tuningConstant);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         var r = Tensor<T>.FromVector(residuals);
         var absRes = engine.TensorAbs(r);
 
-        // sin(u)/u with u = r/k inside |r| <= k*pi, 0 outside.
+        // sin(u)/u with u = r/k inside |r| <= k*pi, 0 outside; its limit 1 where u is zero. Zero divisors are
+        // replaced by one before dividing, so no NaN is produced and then selected away.
         var u = engine.TensorDivideScalar(r, k);
+        var ones = Filled(r._shape, _numOps.One);
+        var isZero = engine.TensorEquals(u, _numOps.Zero);
+        var ratio = engine.TensorDivide(engine.TensorSin(u), engine.TensorWhere(isZero, ones, u));
+        var sinc = engine.TensorWhere(isZero, ones, ratio);
         var inside = engine.TensorLessEqual(absRes, Filled(r._shape, _numOps.Multiply(k, MathHelper.Pi<T>())));
-        return engine.TensorWhere(inside, engine.TensorDivide(engine.TensorSin(u), u), new Tensor<T>(r._shape))
+        return engine.TensorWhere(inside, sinc, new Tensor<T>(r._shape))
             .ToVector();
     }
 
     /// <summary>A tensor of the given shape with every element equal to <paramref name="value"/>.</summary>
     private static Tensor<T> Filled(int[] shape, T value)
-        => AiDotNetEngine.Current.TensorAddScalar(new Tensor<T>(shape), value);
+        => Tensor<T>.CreateDefault(shape, value);
 }

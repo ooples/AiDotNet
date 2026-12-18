@@ -108,7 +108,11 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
         => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
 
     // 2 for the 2D configuration, 3 for the 3D ones.
-    private int SpatialDims => _modelSize == NnUNetModelSize.UNet2D ? 2 : 3;
+    private int SpatialDims => MedicalUNetIO<T>.SpatialDims(_useNativeMode ? null : _onnxSession, _modelSize == NnUNetModelSize.UNet2D ? 2 : 3);
+
+    /// <inheritdoc />
+    /// <remarks>Only a 2D network (or a 2D ONNX export) segments single slices; a 3D one segments volumes.</remarks>
+    public override bool Supports2D => SpatialDims == 2;
 
     /// <inheritdoc />
     /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
@@ -126,7 +130,7 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     /// Initializes NnUNet in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: nnU-Net's SGD recipe).</param>
     /// <param name="lossFunction">
     /// Loss function (default: nnU-Net's Dice + cross-entropy loss, applied to every decoder output with nnU-Net's
     /// deep-supervision weights; binary cross-entropy for a single class).
@@ -141,8 +145,8 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         NnUNetOptions? options = null)
-        // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
-        // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
+        // `optimizer` is passed straight through - INCLUDING null. The base resolves the paper's
+        // optimizer lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
         : base(architecture, optimizer, Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new NnUNetOptions()).IgnoreIndex,
                 options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3) ?? DefaultTrainingLoss(options),
             (options ??= new NnUNetOptions()).NumClasses, ModalitiesSupported)
@@ -175,14 +179,20 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
         NnUNetOptions? options = null)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new NnUNetOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new NnUNetOptions()), ModalitiesSupported)
     {
-        options.Validate();
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         _modelSize = _options.ModelSize;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(NnUNetOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 
@@ -202,46 +212,23 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     #endregion
 
     #region Private Methods
-    // nnU-Net's Dice + cross-entropy, which needs a foreground class; null leaves the family default (binary
-    // cross-entropy) for a single class. Batch Dice is the planner's setting for 2D and for 3D full resolution.
     private static ILossFunction<T>? DefaultTrainingLoss(NnUNetOptions options)
-        => options.NumClasses >= 2
-            ? new NnUNetDiceCrossEntropyLoss<T>(options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3, options.NumClasses,
-                ignoreIndex: options.IgnoreIndex)
-            : null;
+        => NnUNetTraining<T>.DefaultLoss(options.ModelSize == NnUNetModelSize.UNet2D ? 2 : 3, options.NumClasses, options.IgnoreIndex);
 
     /// <summary>
     /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
     /// full-resolution logits.
     /// </summary>
-    /// <remarks>Class-index targets are checked here, on the host, before the objective runs: each must name a class
-    /// (<c>[0, classes)</c>), since the loss one-hots them and any other value would become an all-zero target.</remarks>
+    /// <remarks>Class-index targets are checked on the host before the objective runs: each must name a class
+    /// (<c>[0, classes)</c>) or be the ignored label, since the loss one-hots them.</remarks>
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss)) return null;
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
-        var batchedTarget = input.Rank == SpatialDims + 1
-            ? Engine.Reshape(expectedOutput, new[] { 1 }.Concat(expectedOutput.Shape.ToArray()).ToArray())
-            : expectedOutput;
-        if (Common.SegmentationTargets.IsClassLabels(batchedTarget, SpatialDims, _numClasses))
-            Common.SegmentationTargets.ValidateClassLabels(batchedTarget, _numClasses, nameof(expectedOutput), loss.IgnoreIndex);
-        return new[] { new AiDotNet.Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => DeepSupervisionLoss(loss, data[0], data[1])) };
-    }
+        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
+            ? NnUNetTraining<T>.Objectives(loss, input, expectedOutput, x => Network.ForwardDeepSupervision(x))
+            : null;
 
     // The deep-supervised loss of one (input, target) pair; an unbatched input and its target gain a batch axis.
     internal Tensor<T> DeepSupervisionLoss(NnUNetDiceCrossEntropyLoss<T> loss, Tensor<T> input, Tensor<T> target)
-    {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        if (input.Rank == SpatialDims + 1)
-        {
-            input = Engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray());
-            target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
-        }
-
-        return loss.DeepSupervised(Network.ForwardDeepSupervision(input), target);
-    }
+        => NnUNetTraining<T>.Loss(loss, input, target, x => Network.ForwardDeepSupervision(x));
 
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
@@ -253,8 +240,7 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     {
         if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
             return EvaluateTrainingObjective(input, target);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return DeepSupervisionLoss(loss, input, target).ToArray()[0];
+        return NnUNetTraining<T>.Evaluate(loss, input, target, x => Network.ForwardDeepSupervision(x));
     }
 
     /// <summary>Loads a <c>PlainConvUNet.state_dict()</c> (an nnU-Net checkpoint's <c>network_weights</c>).</summary>
@@ -349,8 +335,14 @@ public partial class NnUNet<T> : Common.MedicalSegmentationBase<T>, ITrainingObj
     /// </summary>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
-        // [C, D, H, W] through the 3D network at once.
-        if (SpatialDims == 3) return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        if (volume is null) throw new ArgumentNullException(nameof(volume));
+        // One [C, D, H, W] volume through the 3D network at once; a batch of volumes goes through Predict.
+        if (SpatialDims == 3)
+        {
+            if (volume.Rank != 4)
+                throw new ArgumentException($"SegmentVolume takes one volume [C, D, H, W], got rank {volume.Rank}.", nameof(volume));
+            return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        }
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int inChannels = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

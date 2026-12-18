@@ -298,7 +298,9 @@ internal sealed class MedSegDiffV2Network<T>
     /// <param name="input">[image, noisy mask] <c>[B, image + mask channels, H, W]</c>, sides multiples of
     /// <see cref="MedSegDiffV2Configuration.Divisor"/>.</param>
     /// <param name="timestepEmbedding">The sinusoidal timestep embedding <c>[B, model channels]</c>.</param>
-    internal (Tensor<T> Output, Tensor<T> Calibration) Forward(Tensor<T> input, Tensor<T> timestepEmbedding)
+    /// <param name="anchor">The highway's anchor of the input's image (<see cref="Anchor"/>), or null to run the highway.
+    /// The highway reads only the image, so a reverse diffusion computes it once; the calibration is then null.</param>
+    internal (Tensor<T> Output, Tensor<T>? Calibration) Forward(Tensor<T> input, Tensor<T> timestepEmbedding, Tensor<T>? anchor = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (timestepEmbedding is null) throw new ArgumentNullException(nameof(timestepEmbedding));
@@ -311,7 +313,8 @@ internal sealed class MedSegDiffV2Network<T>
 
         var emb = TimeEmbed2.Forward(_engine.Swish(TimeEmbed1.Forward(timestepEmbedding)));
         var image = _engine.TensorSlice(input, new int[4], new[] { batch, c.ImageChannels, height, width });
-        var (anchor, calibration) = Highway(image);
+        Tensor<T>? calibration = null;
+        if (anchor is null) (anchor, calibration) = Highway(image);
 
         var skips = new Stack<Tensor<T>>();
         var h = _engine.TensorAdd(InputConv.Forward(input), _engine.StopGradient(anchor));
@@ -375,6 +378,10 @@ internal sealed class MedSegDiffV2Network<T>
     }
 
     // Generic_UNet.forward with anchor_out: the calibration map and cat(anch[0], anch[0], anch[1]).
+    /// <summary>The highway's anchor of <paramref name="image"/> <c>[B, image channels, H, W]</c>, which
+    /// <see cref="Forward"/> adds to the first block whatever the timestep and noisy mask.</summary>
+    internal Tensor<T> Anchor(Tensor<T> image) => Highway(image).Anchor;
+
     private (Tensor<T> Anchor, Tensor<T> Calibration) Highway(Tensor<T> image)
     {
         var skips = new List<Tensor<T>>();

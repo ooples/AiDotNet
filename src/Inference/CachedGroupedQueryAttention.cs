@@ -313,24 +313,13 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
 
     private void InitializeMatrix(Tensor<T> matrix, T scale)
     {
-        for (int i = 0; i < matrix.Shape[0]; i++)
-        {
-            for (int j = 0; j < matrix.Shape[1]; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
-    }
-
-    private void InitializeMatrix(Matrix<T> matrix, T scale)
-    {
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
+        // Uniform(−0.5, 0.5)·scale, drawn row by row in the same order as before.
+        int count = matrix.Shape[0] * matrix.Shape[1];
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = Random.NextDouble() - 0.5;
+        var scaled = Engine.Multiply(new Vector<T>(ConversionsHelper.FromDoubles<T>(draws)), scale);
+        scaled.AsSpan().CopyTo(matrix.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(matrix);
     }
 
     /// <inheritdoc />
@@ -476,95 +465,28 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         if (_numKVHeads == _numHeads)
             return kv;
 
-        var expanded = new Tensor<T>(new[] { batchSize, _numHeads, seqLen, _headDimension });
+        // Each KV head's [seqLen, headDim] block is repeated for the query heads of its group.
+        var source = kv.ToArray();
+        int block = seqLen * _headDimension;
+        int kvStride = kv.Shape[2] * _headDimension;
+        var expanded = new T[batchSize * _numHeads * block];
         for (int b = 0; b < batchSize; b++)
         {
             for (int kvh = 0; kvh < _numKVHeads; kvh++)
             {
+                var kvBlock = source.AsSpan((b * _numKVHeads + kvh) * kvStride, block);
                 for (int g = 0; g < _headsPerGroup; g++)
                 {
                     int qh = kvh * _headsPerGroup + g;
-                    for (int s = 0; s < seqLen; s++)
-                    {
-                        for (int d = 0; d < _headDimension; d++)
-                        {
-                            expanded[new[] { b, qh, s, d }] = kv[new[] { b, kvh, s, d }];
-                        }
-                    }
+                    kvBlock.CopyTo(expanded.AsSpan((b * _numHeads + qh) * block, block));
                 }
             }
         }
-        return expanded;
+        return new Tensor<T>(expanded, new[] { batchSize, _numHeads, seqLen, _headDimension });
     }
 
     private Tensor<T> StandardAttention(Tensor<T> query, Tensor<T> key, Tensor<T> value, bool useCausalMask)
-    {
-        int batchSize = query.Shape[0];
-        int numHeads = query.Shape[1];
-        int seqLenQ = query.Shape[2];
-        int seqLenKV = key.Shape[2];
-        int headDim = query.Shape[3];
-
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(headDim));
-        T negInf = NumOps.FromDouble(double.NegativeInfinity);
-
-        var output = new Tensor<T>(new[] { batchSize, numHeads, seqLenQ, headDim });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int h = 0; h < numHeads; h++)
-            {
-                for (int i = 0; i < seqLenQ; i++)
-                {
-                    int queryPos = seqLenKV - seqLenQ + i;
-
-                    var scores = new T[seqLenKV];
-                    T maxScore = negInf;
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        if (useCausalMask && j > queryPos)
-                        {
-                            scores[j] = negInf;
-                            continue;
-                        }
-
-                        T dot = NumOps.Zero;
-                        for (int d = 0; d < headDim; d++)
-                        {
-                            dot = NumOps.Add(dot, NumOps.Multiply(
-                                query[new[] { b, h, i, d }],
-                                key[new[] { b, h, j, d }]));
-                        }
-                        scores[j] = NumOps.Multiply(dot, scale);
-                        if (NumOps.GreaterThan(scores[j], maxScore))
-                            maxScore = scores[j];
-                    }
-
-                    T sumExp = NumOps.Zero;
-                    var weights = new T[seqLenKV];
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        weights[j] = NumOps.Exp(NumOps.Subtract(scores[j], maxScore));
-                        sumExp = NumOps.Add(sumExp, weights[j]);
-                    }
-
-                    for (int d = 0; d < headDim; d++)
-                    {
-                        T sum = NumOps.Zero;
-                        for (int j = 0; j < seqLenKV; j++)
-                        {
-                            T w = NumericalStabilityHelper.SafeDiv(weights[j], sumExp);
-                            sum = NumOps.Add(sum, NumOps.Multiply(w,
-                                value[new[] { b, h, j, d }]));
-                        }
-                        output[new[] { b, h, i, d }] = sum;
-                    }
-                }
-            }
-        }
-
-        return output;
-    }
+        => StandardAttentionMath.Compute(query, key, value, useCausalMask);
 
     /// <inheritdoc />
     public override void ResetState()

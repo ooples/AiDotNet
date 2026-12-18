@@ -32,6 +32,12 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int CoefficientCount = 7;
+
+    /// <summary>
+    /// The fewest steps the linear schedule allows: <c>get_named_beta_schedule("linear", n)</c> ends at beta = 20 / n, and
+    /// a final beta of 1 empties <c>alphas_cumprod</c>, so the x0 prediction divides by zero: the last beta must stay below 1.
+    /// </summary>
+    internal const int MinimumSteps = 21;
     private readonly IEngine _engine;
     private readonly double[] _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod, _sqrtRecip, _sqrtRecipMinusOne;
     private readonly double[] _posteriorCoef1, _posteriorCoef2, _posteriorLogVarianceClipped, _logBetas;
@@ -39,7 +45,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// <summary>Creates the diffusion over <paramref name="network"/>.</summary>
     internal MedSegDiffV2Diffusion(IEngine engine, MedSegDiffV2Network<T> network, int steps)
     {
-        if (steps < 2) throw new ArgumentOutOfRangeException(nameof(steps), "The diffusion needs at least two steps.");
+        if (steps < MinimumSteps)
+            throw new ArgumentOutOfRangeException(nameof(steps), $"The linear schedule needs at least {MinimumSteps} steps (its last beta is 20 / steps).");
         _engine = engine;
         Network = network ?? throw new ArgumentNullException(nameof(network));
         Steps = steps;
@@ -105,12 +112,13 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// </summary>
     /// <param name="input">[image, mask at step t] <c>[B, image + mask channels, H, W]</c>.</param>
     /// <param name="timestep">The step t, the same for every sample.</param>
-    internal (Tensor<T> Mean, Tensor<T> LogVariance) Posterior(Tensor<T> input, int timestep)
+    /// <param name="anchor">The highway's anchor of the image, computed once per reverse diffusion, or null.</param>
+    internal (Tensor<T> Mean, Tensor<T> LogVariance) Posterior(Tensor<T> input, int timestep, Tensor<T>? anchor = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (timestep < 0 || timestep >= Steps) throw new ArgumentOutOfRangeException(nameof(timestep));
         int batch = input.Shape[0];
-        var (output, _) = Network.Forward(input, Embedding(Enumerable.Repeat(timestep, batch).ToArray()));
+        var (output, _) = Network.Forward(input, Embedding(Enumerable.Repeat(timestep, batch).ToArray()), anchor);
         var (eps, interpolation) = Split(output);
         var mask = MaskOf(input);
         var start = _engine.TensorClamp(
@@ -135,13 +143,15 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         if (ensemble <= 0) throw new ArgumentOutOfRangeException(nameof(ensemble));
         if (random is null) throw new ArgumentNullException(nameof(random));
         var shape = new[] { image.Shape[0], MaskChannels, image.Shape[2], image.Shape[3] };
+        // The highway reads only the image, which every step and ensemble member shares.
+        var anchor = Network.Anchor(image);
         Tensor<T>? sum = null;
         for (int e = 0; e < ensemble; e++)
         {
             var mask = Gaussian(shape, random);
             for (int t = Steps - 1; t >= 0; t--)
             {
-                var (mean, logVariance) = Posterior(_engine.TensorConcatenate(new[] { image, mask }, 1), t);
+                var (mean, logVariance) = Posterior(_engine.TensorConcatenate(new[] { image, mask }, 1), t, anchor);
                 mask = t == 0
                     ? mean
                     : _engine.TensorAdd(mean, _engine.TensorMultiply(
@@ -201,7 +211,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         if (data is null || data.Count != 5) throw new ArgumentException("Expected the five tensors of TrainingData.", nameof(data));
         if (noiseLoss is null) throw new ArgumentNullException(nameof(noiseLoss));
         var (noise, mask, coefficients) = (data[2], data[3], data[4]);
-        var (output, calibration) = Network.Forward(data[0], data[1]);
+        var (output, ranHighway) = Network.Forward(data[0], data[1]);
+        var calibration = ranHighway ?? throw new InvalidOperationException("The training forward runs the highway, which gives the calibration map.");
         var (eps, interpolation) = Split(output);
         var noisyMask = MaskOf(data[0]);
         var shape = mask.Shape.ToArray();
@@ -351,8 +362,8 @@ internal static class MedSegDiffV2Settings
             throw new ArgumentException($"{owner}.AttentionResolutions must be a list of positive sides.", "options");
         if (settings.AttentionHeads <= 0)
             throw new ArgumentException($"{owner}.AttentionHeads must be positive; got {settings.AttentionHeads}.", "options");
-        if (settings.DiffusionSteps < 2)
-            throw new ArgumentException($"{owner}.DiffusionSteps must be at least 2; got {settings.DiffusionSteps}.", "options");
+        if (settings.DiffusionSteps < MedSegDiffV2Diffusion<double>.MinimumSteps)
+            throw new ArgumentException($"{owner}.DiffusionSteps must be at least {MedSegDiffV2Diffusion<double>.MinimumSteps} (the linear schedule's last beta is 20 / steps, which must stay below 1); got {settings.DiffusionSteps}.", "options");
         if (settings.EnsembleSize <= 0)
             throw new ArgumentException($"{owner}.EnsembleSize must be positive; got {settings.EnsembleSize}.", "options");
     }
@@ -364,19 +375,20 @@ internal static class MedSegDiffV2Settings
         if (settings is null) throw new ArgumentNullException(nameof(settings));
         var multipliers = settings.ChannelMultipliers ?? (height >= 256 ? new[] { 1, 1, 2, 2, 4, 4 }
             : height >= 128 ? new[] { 1, 1, 2, 3, 4 } : new[] { 1, 2, 3, 4 });
-        return new MedSegDiffV2Configuration
+        var configuration = new MedSegDiffV2Configuration
         {
             ImageChannels = imageChannels,
             MaskChannels = maskChannels,
             ModelChannels = settings.ModelChannels,
             ChannelMultipliers = (int[])multipliers.Clone(),
             ResBlocks = settings.ResBlocksPerLevel,
-            // attention_ds = image_size // res.
-            AttentionRates = settings.AttentionResolutions.Where(r => r <= height).Select(r => height / r).ToArray(),
             Heads = settings.AttentionHeads,
             UseScaleShiftNorm = settings.UseScaleShiftNorm,
             Dropout = dropout,
         };
+        // attention_ds = image_size // res, on the side the network sees: inputs are zero-padded to the divisor.
+        int divisor = configuration.Divisor, side = (Math.Max(height, 1) + divisor - 1) / divisor * divisor;
+        return configuration with { AttentionRates = settings.AttentionResolutions.Where(r => r <= side).Select(r => side / r).ToArray() };
     }
 }
 
@@ -452,8 +464,11 @@ internal static class MedSegDiffV2Runtime<T>
                         mask[b * plane + p] = v > 0 ? 1.0 : 0.0;
                         continue;
                     }
-                    int label = (int)Math.Round(v);
-                    if (label >= 0 && label < k) mask[(b * k + label) * plane + p] = 1.0;
+                    // A class-index map names one of the k classes at every pixel; anything else is not a label.
+                    if (double.IsNaN(v) || v != Math.Floor(v) || v < 0 || v >= k)
+                        throw new ArgumentException(
+                            $"Class-index masks must hold integer labels in [0, {k}); found {v.ToString(System.Globalization.CultureInfo.InvariantCulture)}.", nameof(target));
+                    mask[(b * k + (int)v) * plane + p] = 1.0;
                 }
         }
         var maskTensor = new Tensor<double>(mask, new[] { batch, k, height, width }).Cast<T>();
@@ -461,13 +476,16 @@ internal static class MedSegDiffV2Runtime<T>
     }
 
     /// <summary>A slice's result: one channel is the foreground probability (foreground where it exceeds 0.5); several
-    /// are per-class maps labelled by their largest.</summary>
-    internal static MedicalSegmentationResult<T> SliceResult(IEngine engine, Tensor<T> output)
+    /// are per-class maps labelled by their largest. The native sampler already returns probabilities; an ONNX export
+    /// returns logits (<paramref name="logits"/>), which take the sigmoid (one channel) or the softmax over classes.</summary>
+    internal static MedicalSegmentationResult<T> SliceResult(IEngine engine, Tensor<T> output, bool logits)
     {
         if (output is null) throw new ArgumentNullException(nameof(output));
         if (output.Rank == 4 && output.Shape[0] == 1)
             output = engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray());
         int classes = output.Shape[0];
+        if (logits)
+            output = classes == 1 ? engine.Sigmoid(output) : engine.Softmax(output, 0);
         var spatial = output.Shape.ToArray().Skip(1).ToArray();
         // One channel is the foreground probability p; the result lists background (1 - p) and foreground.
         var probabilities = classes == 1

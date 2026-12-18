@@ -168,8 +168,9 @@ internal static class MambaWeights<T>
 /// Mamba layer on the bottleneck; <c>U-Mamba_Enc</c> runs one after every other encoder stage (always the last),
 /// using channel tokens where a stage has no more positions than channels. The encoder is a residual stem and, per
 /// stage, a strided <see cref="UMambaResBlock{T}"/> then <see cref="ResidualBasicBlock{T}"/>s (one block in the
-/// deeper half); the decoder upsamples (nearest, then 1x1 convolution), concatenates the skip (except at full
-/// resolution, as the reference does), runs the same blocks and has a segmentation convolution per stage.
+/// deeper half); the decoder upsamples (nearest, then 1x1 convolution), concatenates the skip (in 2D except at full
+/// resolution, as the reference's _2d networks do; its _3d networks concatenate it there too), runs the same blocks
+/// and has a segmentation convolution per stage.
 /// </summary>
 internal sealed class UMambaNetwork<T> : ILayerAliasOwner<T>
 {
@@ -294,7 +295,8 @@ internal sealed class UMambaNetwork<T> : ILayerAliasOwner<T>
         for (int d = 0; d < _upsample.Length; d++)
         {
             x = _upsample[d].Forward(UNetResampling<T>.NearestUpsample(below, SpatialDims, Strides[Strides.Length - 1 - d]));
-            if (d < _upsample.Length - 1) x = engine.TensorConcatenate(new[] { x, skips[skips.Length - 2 - d] }, axis: 1);
+            // UMamba{Bot,Enc}_2d leave the full-resolution skip out; UMamba{Bot,Enc}_3d concatenate it too.
+            if (d < _upsample.Length - 1 || SpatialDims == 3) x = engine.TensorConcatenate(new[] { x, skips[skips.Length - 2 - d] }, axis: 1);
             x = _decoderHeads[d].Forward(x);
             foreach (var block in _decoderBlocks[d]) x = block.Forward(x);
             if (deepSupervision || d == _upsample.Length - 1) outputs.Add(_segmentation[d].Forward(x));

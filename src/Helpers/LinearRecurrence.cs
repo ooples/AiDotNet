@@ -1,3 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -26,6 +32,44 @@ internal static class LinearRecurrence<T>
         if (n == 0)
         {
             return drive;
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && drive is not SparseTensor<T> && drive.IsContiguous && !drive.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(drive.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double d = Unsafe.As<T, double>(ref decay);
+                double s = Unsafe.As<T, double>(ref initial);
+                for (int t = 0; t < n; t++)
+                {
+                    s = Unsafe.Add(ref src, t) + d * s;
+                    Unsafe.Add(ref dst, t) = s;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(drive.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                // The running state stays in double and is rounded only when written: rounding it each step
+                // would drop every small drive term once the state is large (1f + 1e8f == 1e8f).
+                double d = Unsafe.As<T, float>(ref decay);
+                double s = Unsafe.As<T, float>(ref initial);
+                for (int t = 0; t < n; t++)
+                {
+                    s = Unsafe.Add(ref src, t) + d * s;
+                    Unsafe.Add(ref dst, t) = (float)s;
+                }
+
+                return result;
+            }
         }
 
         int block = Math.Min(Block, Math.Max(1, n));
@@ -68,9 +112,47 @@ internal static class LinearRecurrence<T>
     internal static Tensor<T> DiscountedReturns(Tensor<T> rewards, T gamma)
     {
         var engine = AiDotNetEngine.Current;
-        if (rewards.Length == 0)
+        int n = rewards.Length;
+        if (n == 0)
         {
             return rewards;
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && rewards is not SparseTensor<T> && rewards.IsContiguous && !rewards.HasPendingGpuData)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                double running = 0.0;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    running = Unsafe.Add(ref src, t) + g * running;
+                    Unsafe.Add(ref dst, t) = running;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Tensor<T>(new[] { n });
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                // Accumulated in double, rounded only when written (see Solve).
+                double g = Unsafe.As<T, float>(ref gamma);
+                double running = 0.0;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    running = Unsafe.Add(ref src, t) + g * running;
+                    Unsafe.Add(ref dst, t) = (float)running;
+                }
+
+                return result;
+            }
         }
 
         var reversed = engine.TensorFlip(rewards, new[] { 0 });
