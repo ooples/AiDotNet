@@ -350,13 +350,18 @@ public sealed class FinanceRoundTwoRegressionTests
         // normalized series. tau = exp(MLP(sigma, x)) and Delta = MLP(mu, x) put the lost statistics back into
         // every attention layer, so the de-stationary model is NOT equivariant. tau and Delta were parameters that
         // nothing read.
-        static double MaxEquivarianceGap(bool deStationary)
+        static double MaxEquivarianceGap(bool deStationary, double magnitude)
         {
             var model = new NonStationaryTransformer<double>(Arch(7, 7), new NonStationaryTransformerOptions<double>
             {
                 Seed = 42, Dropout = 0.0, UseDeStationaryAttention = deStationary,
             });
+            // The paper's z = (x - mean) / sqrt(var + 1e-5) is equivariant only up to its epsilon: scaling by a turns z
+            // into a d / sqrt(a^2 var + 1e-5), off by 1e-5 (1 - 1 / a^2) / (2 var) relative (9e-6 for variable 0 of
+            // Variables, var 0.5). A 1000x series puts that at 1e-11, so the check is of the equivariance itself. The
+            // de-stationary check keeps the unit series: its tau = exp(MLP(raw x, sigma)) saturates on a 1000x one.
             var x = Variables(1, 1.0);
+            for (int i = 0; i < x.Length; i++) x[i] = magnitude * x.GetFlat(i);
             var shifted = new Tensor<double>(x.Shape.ToArray());
             for (int i = 0; i < x.Length; i++) shifted[i] = 3.0 * x.GetFlat(i) + 20.0;
             var plain = model.Forecast(x);
@@ -367,8 +372,8 @@ public sealed class FinanceRoundTwoRegressionTests
             return gap;
         }
 
-        Assert.True(MaxEquivarianceGap(false) < 1e-6, "Normalization alone must be scale/offset equivariant.");
-        Assert.True(MaxEquivarianceGap(true) > 1e-6, "De-stationary attention must see the series statistics.");
+        Assert.True(MaxEquivarianceGap(false, 1000.0) < 1e-6, "Normalization alone must be scale/offset equivariant.");
+        Assert.True(MaxEquivarianceGap(true, 1.0) > 1e-6, "De-stationary attention must see the series statistics.");
     }
 
     [Fact]
