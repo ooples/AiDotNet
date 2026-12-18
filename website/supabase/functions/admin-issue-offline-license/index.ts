@@ -269,8 +269,9 @@ serve(async (req: Request) => {
       return json({
         success: false,
         error: code,
-        message: "This license already has as many live offline files as it has activations. "
-          + "Revoke one (action: revoke, with the Issuance id from the file header) or raise max_activations.",
+        message: "Every seat on this license is in use: online activations and live offline files share "
+          + "max_activations. Revoke a file (action: revoke, with the Issuance id from the file header), "
+          + "deactivate a machine, or raise max_activations.",
       }, 409);
     }
     if (/^(license_not_(found|aidotnet|enterprise|active)|offline_expiry_(out_of_range|after_license))$/.test(code)) {
