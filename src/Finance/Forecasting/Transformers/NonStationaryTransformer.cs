@@ -1,4 +1,3 @@
-using AiDotNet.ActivationFunctions;
 using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
@@ -96,47 +95,18 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     
     #region Native Mode Fields
 
-    /// <summary>
-    /// Encoder layers for processing input sequence.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Encoder layers extract patterns from the historical data.
-    /// Each layer contains attention and feedforward components.
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _encoderLayers = [];
-
-    /// <summary>
-    /// Decoder layers for generating predictions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Decoder layers use the encoded representation to generate
-    /// future predictions with cross-attention to the encoder output.
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _decoderLayers = [];
-
-    /// <summary>
-    /// Input projection layer.
-    /// </summary>
-    private ILayer<T>? _inputProjection;
-
-    /// <summary>
-    /// De-stationarization projection layer.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This layer learns to capture the statistical properties
-    /// of the original data so they can be restored after attention processing.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _deStatProjection;
-
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
+    // The default topology (LayerHelper.CreateDefaultNonStationaryTransformerLayers), resolved by
+    // ExtractLayerReferences; null when the layers are a custom list, which then runs as a plain chain.
+    private ILayer<T>? _encoderTokenEmbedding;
+    private ILayer<T>? _positionalEncoding;
+    private ILayer<T>? _embeddingDropout;
+    private ILayer<T>? _decoderTokenEmbedding;
+    private DeStationaryProjectorLayer<T>? _tauLearner;
+    private DeStationaryProjectorLayer<T>? _deltaLearner;
+    private readonly List<(DeStationaryAttentionLayer<T> Attention, ILayer<T> Norm1, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm2)> _encoderBlocks = [];
+    private ILayer<T>? _encoderNorm;
+    private readonly List<(DeStationaryAttentionLayer<T> SelfAttention, ILayer<T> Norm1, DeStationaryAttentionLayer<T> CrossAttention, ILayer<T> Norm2, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm3)> _decoderBlocks = [];
+    private ILayer<T>? _decoderNorm;
     private ILayer<T>? _outputProjection;
 
     /// <summary>
@@ -162,24 +132,6 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     [Scratch]
     private Tensor<T>? _instanceStd;
-
-    /// <summary>
-    /// The projector that learns log tau of De-stationary Attention from the raw series and its standard deviation.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Liu et al. (2022, Sec. 3.2): log tau = MLP(sigma_x, x) and Delta = MLP(mu_x, x), as the reference Projector
-    /// builds them: a projection of each variable's raw series over time, concatenated with the statistic, then an
-    /// MLP. The reference projects the series with a kernel-3 circular convolution across variables; here each
-    /// variable is projected on its own (kernel 1). tau and Delta rescale every attention layer's logits
-    /// (<see cref="MultiHeadAttentionLayer{T}.DeStationaryTau"/>), restoring the dependencies the normalized input
-    /// lost. They replace two [heads, headDim] tensors that were initialised to 1 and 0 and never read (#2999).
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _tauProjector = new List<ILayer<T>>();
-
-    /// <summary>The projector that learns Delta from the raw series and its mean; see <see cref="_tauProjector"/>.</summary>
-    private readonly List<ILayer<T>> _deltaProjector = new List<ILayer<T>>();
 
     #endregion
 
@@ -468,114 +420,53 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
                 _projectionDim,
                 _dropout));
             ExtractLayerReferences();
-            InitializeDeStationaryParameters();
         }
     }
 
     /// <summary>
-    /// Extracts references to specific layers for the Non-stationary Transformer architecture.
+    /// Resolves the layers of the default topology. A custom layer list leaves every reference null and runs as a
+    /// plain chain.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After creating all layers, we need to identify which layer
-    /// serves which purpose (input, attention, output, etc.) so we can use them correctly
-    /// during forward and backward passes.
-    /// </para>
-    /// </remarks>
     private void ExtractLayerReferences()
     {
-        // Idempotent: runs in the ctor AND after deserialize; clear the encoder/
-        // decoder lists first so the second call rebinds rather than appending a
-        // doubled stack (which makes a clone diverge from the original).
-        _encoderLayers.Clear();
-        _decoderLayers.Clear();
+        _encoderBlocks.Clear();
+        _decoderBlocks.Clear();
+        _encoderTokenEmbedding = _positionalEncoding = _embeddingDropout = _decoderTokenEmbedding = null;
+        _encoderNorm = _decoderNorm = _outputProjection = null;
+        _tauLearner = _deltaLearner = null;
 
-        int layerIndex = 0;
-
-        // Input projection (first dense layer)
-        if (layerIndex < Layers.Count && Layers[layerIndex] is DenseLayer<T>)
-        {
-            _inputProjection = Layers[layerIndex++];
-        }
-
-        // De-stationarization projection (second dense layer)
-        if (layerIndex < Layers.Count && Layers[layerIndex] is DenseLayer<T>)
-        {
-            _deStatProjection = Layers[layerIndex++];
-        }
-
-        // Extract encoder layers
-        int encoderLayersPerBlock = 6; // Attention, LayerNorm, Dense, Dense, Dropout, LayerNorm
-        for (int i = 0; i < _numEncoderLayers && layerIndex + encoderLayersPerBlock <= Layers.Count; i++)
-        {
-            for (int j = 0; j < encoderLayersPerBlock; j++)
-            {
-                _encoderLayers.Add(Layers[layerIndex++]);
-            }
-        }
-
-        // Extract decoder layers
-        int decoderLayersPerBlock = 8; // Self-Attn, LN, Cross-Attn, LN, Dense, Dense, Dropout, LN
-        for (int i = 0; i < _numDecoderLayers && layerIndex + decoderLayersPerBlock <= Layers.Count; i++)
-        {
-            for (int j = 0; j < decoderLayersPerBlock; j++)
-            {
-                _decoderLayers.Add(Layers[layerIndex++]);
-            }
-        }
-
-        // Output projection (last dense layer)
-        if (layerIndex < Layers.Count)
-        {
-            _outputProjection = Layers[layerIndex];
-        }
-    }
-
-    /// <summary>
-    /// Initializes the learnable de-stationarization parameters (tau and delta).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The De-stationary Attention mechanism uses learnable parameters
-    /// tau (scaling) and delta (bias) to adjust attention weights based on data statistics.
-    /// These are initialized here and updated during training.
-    /// </para>
-    /// </remarks>
-    private void InitializeDeStationaryParameters()
-    {
-        _tauProjector.Clear();
-        _deltaProjector.Clear();
-        if (!_useDeStationaryAttention)
+        const int Embeddings = 6, EncoderBlock = 5, DecoderBlock = 7;
+        if (Layers.Count != Embeddings + _numEncoderLayers * EncoderBlock + 1 + _numDecoderLayers * DecoderBlock + 2
+            || Layers[4] is not DeStationaryProjectorLayer<T> tau || Layers[5] is not DeStationaryProjectorLayer<T> delta)
             return;
 
-        BuildDeStationaryProjector(_tauProjector, 1);
-        BuildDeStationaryProjector(_deltaProjector, _sequenceLength);
-    }
-
-    // The reference Projector: series projection, then hidden layers of projection width with ReLU, then a linear
-    // output (tau: one value per series, Delta: one per key position).
-    private void BuildDeStationaryProjector(List<ILayer<T>> projector, int outputs)
-    {
-        projector.Add(new DenseLayer<T>(outputSize: 1, activationFunction: (IActivationFunction<T>?)null));
-        projector.Add(new DenseLayer<T>(outputSize: _projectionDim, activationFunction: new ReLUActivation<T>()));
-        projector.Add(new DenseLayer<T>(outputSize: _projectionDim, activationFunction: new ReLUActivation<T>()));
-        projector.Add(new DenseLayer<T>(outputSize: outputs, activationFunction: (IActivationFunction<T>?)null));
-    }
-
-    // Runs a projector on the raw series [batch, steps, features] and a statistic [batch, 1, features]:
-    // [batch, outputs].
-    private Tensor<T> ProjectDeStationaryFactor(List<ILayer<T>> projector, Tensor<T> rawSeries, Tensor<T> statistic)
-    {
-        int batch = rawSeries.Shape[0];
-        var series = projector[0].Forward(Engine.TensorPermute(rawSeries, new[] { 0, 2, 1 }));   // [batch, features, 1]
-        var current = Engine.TensorConcatenate(new[]
+        int i = Embeddings;
+        var encoder = new List<(DeStationaryAttentionLayer<T>, ILayer<T>, ILayer<T>, ILayer<T>, ILayer<T>)>();
+        for (int block = 0; block < _numEncoderLayers; block++, i += EncoderBlock)
         {
-            Engine.Reshape(series, new[] { batch, _numFeatures }),
-            Engine.Reshape(statistic, new[] { batch, _numFeatures }),
-        }, 1);
-        for (int i = 1; i < projector.Count; i++)
-            current = projector[i].Forward(current);
-        return current;
+            if (Layers[i] is not DeStationaryAttentionLayer<T> attention) return;
+            encoder.Add((attention, Layers[i + 1], Layers[i + 2], Layers[i + 3], Layers[i + 4]));
+        }
+
+        var encoderNorm = Layers[i++];
+        var decoder = new List<(DeStationaryAttentionLayer<T>, ILayer<T>, DeStationaryAttentionLayer<T>, ILayer<T>, ILayer<T>, ILayer<T>, ILayer<T>)>();
+        for (int block = 0; block < _numDecoderLayers; block++, i += DecoderBlock)
+        {
+            if (Layers[i] is not DeStationaryAttentionLayer<T> self || Layers[i + 2] is not DeStationaryAttentionLayer<T> cross) return;
+            decoder.Add((self, Layers[i + 1], cross, Layers[i + 3], Layers[i + 4], Layers[i + 5], Layers[i + 6]));
+        }
+
+        _encoderTokenEmbedding = Layers[0];
+        _positionalEncoding = Layers[1];
+        _embeddingDropout = Layers[2];
+        _decoderTokenEmbedding = Layers[3];
+        _tauLearner = tau;
+        _deltaLearner = delta;
+        _encoderBlocks.AddRange(encoder);
+        _encoderNorm = encoderNorm;
+        _decoderBlocks.AddRange(decoder);
+        _decoderNorm = Layers[i++];
+        _outputProjection = Layers[i];
     }
 
     /// <summary>
@@ -867,122 +758,139 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     #region Forward/Backward Pass
 
     /// <summary>
-    /// Performs the forward pass through the network.
+    /// The Non-stationary Transformer forward (Liu et al. 2022; the reference <c>ns_Transformer.Model</c>).
     /// </summary>
-    /// <param name="input">Input tensor with shape [batch, sequence, features].</param>
-    /// <returns>Output tensor with predictions.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The forward pass processes input data through all layers
-    /// to produce predictions. For Non-stationary Transformer, this includes:
-    /// 1. Series Stationarization (normalize input)
-    /// 2. Encoder processing (extract patterns)
-    /// 3. Decoder processing (generate predictions)
-    /// 4. De-stationarization (restore original statistics)
+    /// Series Stationarization normalizes every variable of every window over its own time axis. The projectors learn
+    /// the de-stationary factors from the raw window, tau = exp(MLP(raw, sigma)) and delta = MLP(raw, mu), and every
+    /// attention computes <c>Softmax((tau Q K^T + 1 delta^T) / sqrt(d_k)) V</c> (Eq. 5; decoder self-attention takes
+    /// tau only). The encoder and decoder layers are the reference post-norm residual blocks,
+    /// <c>x = LN(x + Dropout(Attention(x)))</c> and <c>x = LN(x + FFN(x))</c>. The decoder reads the last
+    /// <c>LabelLength</c> normalized steps followed by zeros for the horizon, and its projected output is
+    /// de-normalized and cut to the horizon.
+    /// </para>
+    /// <para>
+    /// The default topology used to run the layers one after another with no residual connections, so every time
+    /// step collapsed to the same vector, and tau and delta were allocated but never read (#3099).
     /// </para>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
-        // A [steps, features] window or a [batch, steps, features] batch: Series Stationarization (Liu et al. 2022,
-        // Sec. 3.1) normalizes each row and each variable over its own time axis, and the forecast is the output
-        // head's prediction at the last input step, [batch, horizon, features]. The statistics used to be pooled over
-        // the whole batch and every variable (scaling one variable moved the others' forecasts), and the forecast
-        // copied the first values of the per-step output, i.e. the prediction made at the FIRST step, for row 0 only.
+        if (_tauLearner is null || _deltaLearner is null)
+            return ForwardChain(input);
+
+        Tensor<T> x;
+        if (input.Rank == 3) x = input;
+        else if (input.Rank == 2 && input.Shape[1] == _numFeatures) x = Engine.Reshape(input, new[] { 1, input.Shape[0], _numFeatures });
+        else if (input.Length % _numFeatures == 0) x = Engine.Reshape(input, new[] { 1, input.Length / _numFeatures, _numFeatures });
+        else
+            throw new ArgumentException($"The input holds {input.Length} values, not whole steps of {_numFeatures} features.", nameof(input));
+
+        int batch = x.Shape[0], steps = x.Shape[1];
+        if (steps != _sequenceLength)
+            throw new ArgumentException(
+                $"The Non-stationary Transformer's projectors read windows of {_sequenceLength} steps; got {steps}.", nameof(input));
+
+        var normalized = NormalizePerInstanceFeatureOnTape(x, _numFeatures, DefaultRevInEpsilon, out var mean, out var std);
+        var series = _useSeriesStationarization ? normalized : x;
+
+        Tensor<T>? tau = null;
+        Tensor<T>? delta = null;
+        if (_useDeStationaryAttention)
+        {
+            tau = Engine.Reshape(Engine.TensorExp(_tauLearner.Forward(Engine.TensorConcatenate(new[] { x, std }, 1))), new[] { batch });
+            delta = _deltaLearner.Forward(Engine.TensorConcatenate(new[] { x, mean }, 1));       // [batch, steps]
+        }
+
+        // Encoder.
+        var encoded = Embed(series, _encoderTokenEmbedding);
+        foreach (var (attention, norm1, feedForward1, feedForward2, norm2) in _encoderBlocks)
+        {
+            encoded = norm1.Forward(Engine.TensorAdd(encoded, Dropout(attention.Attend(encoded, encoded, tau, delta))));
+            encoded = norm2.Forward(Engine.TensorAdd(encoded, FeedForward(encoded, feedForward1, feedForward2)));
+        }
+
+        encoded = (_encoderNorm ?? throw new InvalidOperationException("The encoder norm is missing.")).Forward(encoded);
+
+        // Decoder: the last LabelLength normalized steps, then zeros for the horizon.
+        int label = Math.Max(0, Math.Min(_labelLength, steps));
+        var horizonZeros = new Tensor<T>(new[] { batch, _predictionHorizon, _numFeatures });
+        var decoderInput = label > 0
+            ? Engine.TensorConcatenate(new[] { Engine.TensorNarrow(series, 1, steps - label, label), horizonZeros }, 1)
+            : horizonZeros;
+        var decoded = Embed(decoderInput, _decoderTokenEmbedding);
+        foreach (var (selfAttention, norm1, crossAttention, norm2, feedForward1, feedForward2, norm3) in _decoderBlocks)
+        {
+            decoded = norm1.Forward(Engine.TensorAdd(decoded, Dropout(selfAttention.Attend(decoded, decoded, tau, null))));
+            decoded = norm2.Forward(Engine.TensorAdd(decoded, Dropout(crossAttention.Attend(decoded, encoded, tau, delta))));
+            decoded = norm3.Forward(Engine.TensorAdd(decoded, FeedForward(decoded, feedForward1, feedForward2)));
+        }
+
+        decoded = (_decoderNorm ?? throw new InvalidOperationException("The decoder norm is missing.")).Forward(decoded);
+        var output = (_outputProjection ?? throw new InvalidOperationException("The output projection is missing.")).Forward(decoded);
+        if (_useSeriesStationarization)
+            output = Engine.TensorAdd(Engine.TensorMultiply(output, std), mean);
+
+        return Engine.TensorNarrow(output, 1, output.Shape[1] - _predictionHorizon, _predictionHorizon);
+    }
+
+    // DataEmbedding without time features: a circular kernel-3 token convolution (a linear map of the steps t-1, t and
+    // t+1, with wrap-around), plus the fixed sinusoidal position embedding, then dropout.
+    private Tensor<T> Embed(Tensor<T> series, ILayer<T>? tokenEmbedding)
+    {
+        int steps = series.Shape[1];
+        Tensor<T> Roll(int shift)
+        {
+            int start = ((shift % steps) + steps) % steps;
+            if (start == 0) return series;
+            return Engine.TensorConcatenate(new[]
+            {
+                Engine.TensorNarrow(series, 1, start, steps - start),
+                Engine.TensorNarrow(series, 1, 0, start),
+            }, 1);
+        }
+
+        var unfolded = Engine.TensorConcatenate(new[] { Roll(-1), series, Roll(1) }, 2);   // [B, L, 3E]: x[t-1], x[t], x[t+1]
+        var tokens = (tokenEmbedding ?? throw new InvalidOperationException("The token embedding is missing.")).Forward(unfolded);
+        tokens = (_positionalEncoding ?? throw new InvalidOperationException("The positional encoding is missing.")).Forward(tokens);
+        return Dropout(tokens);
+    }
+
+    private Tensor<T> Dropout(Tensor<T> x) => _embeddingDropout?.Forward(x) ?? x;
+
+    // The reference position-wise feed-forward: Dropout(Conv1x1(Dropout(GELU(Conv1x1(x))))), GELU exact (erf).
+    private Tensor<T> FeedForward(Tensor<T> x, ILayer<T> first, ILayer<T> second)
+    {
+        var hidden = first.Forward(x);
+        hidden = Engine.TensorMultiply(
+            Engine.TensorMultiplyScalar(hidden, NumOps.FromDouble(0.5)),
+            Engine.TensorAddScalar(Engine.TensorErf(Engine.TensorMultiplyScalar(hidden, NumOps.FromDouble(1.0 / Math.Sqrt(2.0)))), NumOps.One));
+        return Dropout(second.Forward(Dropout(hidden)));
+    }
+
+    // A custom layer list: the layers in order, between Series Stationarization and its inverse.
+    private Tensor<T> ForwardChain(Tensor<T> input)
+    {
         bool sequence = input.Rank == 3 || (input.Rank == 2 && input.Shape[1] == _numFeatures);
         if (!sequence)
         {
-            return ForwardFlat(input);
+            var flat = _useSeriesStationarization ? ApplySeriesStationarization(input, normalize: true) : input;
+            foreach (var layer in Layers) flat = layer.Forward(flat);
+            return _useSeriesStationarization ? ApplySeriesStationarization(flat, normalize: false) : flat;
         }
 
         var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
         Tensor<T>? mean = null;
         Tensor<T>? std = null;
-        // De-stationary attention reads the series' raw statistics even when the input itself is not normalized,
-        // so the statistics are computed whenever either feature is on.
-        var normalized = _useSeriesStationarization || _useDeStationaryAttention
+        var current = _useSeriesStationarization
             ? NormalizePerInstanceFeatureOnTape(x, _numFeatures, DefaultRevInEpsilon, out mean, out std)
             : x;
-        var current = _useSeriesStationarization ? normalized : x;
+        foreach (var layer in Layers) current = layer.Forward(current);
 
-        current = _inputProjection?.Forward(current) ?? current;
-
-        // De-stationary Attention (Liu et al. 2022, eq. 6): every attention layer computes
-        // softmax((tau Q K^T + 1 Delta^T) / sqrt(d_k)) V with log tau = MLP(sigma, x) and Delta = MLP(mu, x).
-        var attentionLayers = new List<MultiHeadAttentionLayer<T>>();
-        if (mean is not null && std is not null && _tauProjector.Count > 0 && _deltaProjector.Count > 0
-            && x.Shape[1] == _sequenceLength)
-        {
-            var tau = Engine.Reshape(Engine.TensorExp(ProjectDeStationaryFactor(_tauProjector, x, std)), new[] { x.Shape[0] });
-            var delta = ProjectDeStationaryFactor(_deltaProjector, x, mean);                       // [batch, steps]
-            foreach (var layer in _encoderLayers.Concat(_decoderLayers))
-            {
-                if (layer is MultiHeadAttentionLayer<T> attention)
-                {
-                    attention.DeStationaryTau = tau;
-                    attention.DeStationaryDelta = delta;
-                    attentionLayers.Add(attention);
-                }
-            }
-        }
-
-        try
-        {
-            foreach (var layer in _encoderLayers)
-            {
-                current = layer.Forward(current);
-            }
-
-            foreach (var layer in _decoderLayers)
-            {
-                current = layer.Forward(current);
-            }
-        }
-        finally
-        {
-            foreach (var attention in attentionLayers)
-            {
-                attention.DeStationaryTau = null;
-                attention.DeStationaryDelta = null;
-            }
-        }
-
-        var output = _outputProjection?.Forward(current) ?? current;
-        int width = _predictionHorizon * _numFeatures;
-        if (output.Rank == 3 && output.Shape[2] == width)
-        {
-            var last = Engine.TensorSliceAxis(output, 1, output.Shape[1] - 1);           // [batch, horizon * features]
-            output = Engine.Reshape(last, new[] { x.Shape[0], _predictionHorizon, _numFeatures });
-        }
-
-        if (_useSeriesStationarization && mean is not null && std is not null && output.Length % (x.Shape[0] * _numFeatures) == 0)
-        {
-            output = DenormalizePerInstanceFeature(output, mean, std);
-        }
-
-        return output;
-    }
-
-    // Inputs that are not laid out as [steps, features] (a flat vector): the stack runs on them as given, normalized
-    // with whole-input statistics.
-    private Tensor<T> ForwardFlat(Tensor<T> input)
-    {
-        var normalized = _useSeriesStationarization
-            ? ApplySeriesStationarization(input, normalize: true)
-            : input;
-
-        var current = _inputProjection?.Forward(normalized) ?? normalized;
-        foreach (var layer in _encoderLayers)
-        {
-            current = layer.Forward(current);
-        }
-
-        foreach (var layer in _decoderLayers)
-        {
-            current = layer.Forward(current);
-        }
-
-        var output = _outputProjection?.Forward(current) ?? current;
-        return _useSeriesStationarization ? ApplySeriesStationarization(output, normalize: false) : output;
+        if (mean is not null && std is not null && current.Length % (x.Shape[0] * _numFeatures) == 0)
+            current = DenormalizePerInstanceFeature(current, mean, std);
+        return current;
     }
 
     private Tensor<T> ForecastNative(Tensor<T> historicalData, int horizon)

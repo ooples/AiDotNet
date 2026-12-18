@@ -48989,8 +48989,6 @@ AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.CheckpointFrequenc
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.Clone() -> AiDotNet.Interfaces.IMetaLearnerOptions<T>!
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.DataLoader.get -> AiDotNet.Interfaces.IEpisodicDataLoader<T, TInput, TOutput>?
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.DataLoader.set -> void
-AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
-AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EnableCheckpointing.get -> bool
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EnableCheckpointing.set -> void
 AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EvaluationFrequency.get -> int
@@ -111417,7 +111415,6 @@ override AiDotNet.MetaLearning.Algorithms.MPTSAlgorithm<T, TInput, TOutput>.Algo
 override AiDotNet.MetaLearning.Algorithms.MPTSAlgorithm<T, TInput, TOutput>.MetaTrain(AiDotNet.Data.Structures.TaskBatch<T, TInput, TOutput>! taskBatch) -> T
 override AiDotNet.MetaLearning.Algorithms.MPTSAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.MetaLearning.Algorithms.MPTSAlgorithm<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.Predict(TInput input) -> TOutput
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterComponents() -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
