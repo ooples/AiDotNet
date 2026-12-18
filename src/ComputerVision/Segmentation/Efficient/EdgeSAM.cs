@@ -1,5 +1,6 @@
-﻿using System.IO;
+using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
@@ -11,170 +12,229 @@ using Microsoft.ML.OnnxRuntime;
 namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 
 /// <summary>
-/// EdgeSAM: Prompt-in-the-Loop Distillation for SAM on edge devices.
+/// EdgeSAM: SAM with EdgeSAM's RepViT image encoder, distilled with prompts in the loop.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Edge-device segment anything. On-device interactive segmentation.
-///
-/// Common use cases:
-/// - Edge-device segment anything
-/// - On-device interactive segmentation
-/// - Mobile and IoT segmentation
-/// - Real-time promptable segmentation
+/// <b>For Beginners:</b> EdgeSAM segments any object you point at, like SAM, with a purely convolutional image encoder (RepViT) that runs in real time on a phone. The prompt encoder and mask decoder are SAM's own.
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - RepViT encoder for edge-optimized inference
-/// - Prompt-in-the-loop distillation from SAM ViT-H
-/// - End-to-end encoder + decoder distillation
-/// - Runs on iPhone 14 at interactive speeds
+/// <b>Technical Details:</b> the official network (chongzhou96/EdgeSAM), checked against the official code:
+/// - RepViT-M1 image encoder (<c>rep_vit_m1</c> with <c>fuse=True</c>): a stem of two stride-2 convolutions, 26 RepViT
+///   blocks (depthwise token mixers with squeeze-and-excitation on alternate blocks, GELU channel mixers), and the
+///   stride-16 and bicubically upsampled stride-32 stages fused by 1×1 convolutions before SAM's 256-channel neck
+/// - SAM's prompt encoder and two-way mask decoder, unchanged
+/// - SetImage encodes once; prompts then only run the decoder
+/// - SegmentEverything is SAM's automatic mask generator; Train is SAM's interactive training simulation (focal, dice
+///   and IoU losses), the recipe the paper fine-tunes with (the paper distills the encoder and decoder from SAM ViT-H with prompts in the loop)
 /// </para>
 /// <para>
-/// <b>Reference:</b> Zhou et al., "EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", arXiv 2024.
-/// </para>
-/// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. In native mode, prompts re-weight the encoder features before the shared convolutional
-/// decoder; in ONNX mode no decoder layers run, so the prompt re-weights the model's output instead. There is no
-/// prompt encoder or two-way mask decoder.
+/// <b>Reference:</b> Zhou et al., "EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", arXiv 2023.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create an EdgeSAM model for edge-device interactive segmentation
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.ImageSegmentation,
+///     taskType: NeuralNetworkTaskType.BinaryClassification,
 ///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 1);
 /// var model = new EdgeSAM&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
-/// var custom = new EdgeSAM&lt;double&gt;(architecture,
-///     options: new EdgeSAMOptions { NumClasses = 1, DropRate = 0 });
-///
-/// // Or load a pre-trained ONNX model for mobile deployment
-/// var onnxModel = new EdgeSAM&lt;double&gt;(architecture, "edgesam_model.onnx");
+/// model.SetImage(image);                                   // [3, H, W], pixel values 0..255
+/// var result = model.SegmentFromBox(box);                  // [x0, y0, x1, y1] in the image's pixels
+/// // Every tunable is set through the options object; these are the defaults:
+/// var custom = new EdgeSAM&lt;double&gt;(architecture, options: new EdgeSAMOptions { MaskFocalWeight = 20.0, MaskDiceWeight = 1.0 });
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.ConvolutionalNetwork)]
+[ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Segmentation)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", "https://arxiv.org/abs/2312.06660", Year = 2024, Authors = "Chong Zhou, Xiangtai Li, Chen Change Loy, Bo Dai")]
-public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "EdgeSAM replaces SAM's image encoder with RepViT and keeps SAM's prompt encoder and mask decoder, so it runs SAM's network with its own encoder.")]
+public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly EdgeSAMOptions _options;
+    private SamNetwork<T>? _network;
+    private SamPredictor<T>? _predictor;
 
-    #region Fields
-    // Only EdgeSAM's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed, _encoderLayerEnd and
-    // _imageEmbedding all come from PromptableSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-    #endregion
+    /// <summary>Draws the prompts SAM's interactive training simulates.</summary>
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
-    #region Properties
-    /// <summary>
-    /// Gets whether using native mode (trainable) or ONNX mode (inference only).
-    /// </summary>
     internal bool UseNativeMode => _useNativeMode;
-    #endregion
 
-    #region Constructors
-    /// <summary>
-    /// Initializes EdgeSAM in native (trainable) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable EdgeSAM model.
-    /// </para>
-    /// </remarks>
+    /// <summary>The network (image encoder, prompt encoder and mask decoder).</summary>
+    internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+
+    /// <summary>The promptable inference over the network.</summary>
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
+
+    /// <summary>Creates a trainable EdgeSAM.</summary>
+    /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by
+    /// default).</param>
+    /// <param name="optimizer">The optimizer.</param>
+    /// <param name="lossFunction">Reported by the base; training minimizes SAM's focal, dice and IoU losses.</param>
+    /// <param name="options">Model options.</param>
     public EdgeSAM(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         EdgeSAMOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new EdgeSAMOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(options ??= new EdgeSAMOptions()), 1)
     {
-        _options = options; Options = _options;
-        ApplySamDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [48, 96, 192, 384];
-        _depths = [1, 1, 3, 1];
-        _decoderDim = 256;
+        _options = options ?? new EdgeSAMOptions(); Options = _options;
+        _options.Validate();
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Initializes EdgeSAM in ONNX (inference-only) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained EdgeSAM from ONNX for inference.
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates an inference-only EdgeSAM from an ONNX model.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="onnxModelPath">Path to the ONNX model.</param>
+    /// <param name="options">Model options.</param>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public EdgeSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         EdgeSAMOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new EdgeSAMOptions()).NumClasses)
+        : base(architecture, onnxModelPath, 1)
     {
-        _options = options; Options = _options;
-        ApplySamDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [48, 96, 192, 384];
-        _depths = [1, 1, 3, 1];
-        _decoderDim = 256;
-        InitializeLayers();
+        _options = options ?? new EdgeSAMOptions(); Options = _options;
+        _options.Validate();
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
     }
+
+    /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
+    private static ILossFunction<T> MaskLoss(EdgeSAMOptions options) => new CompositeLossWithLogits<T>(
+        (new FocalLoss<T>(gamma: options.FocalGamma, alpha: options.FocalAlpha), options.MaskFocalWeight),
+        (new DiceLoss<T>(), options.MaskDiceWeight));
 
     /// <summary>
-    /// Restores EdgeSAM's own 1024x1024 fallback for unspecified input geometry.
+    /// The network's configuration: RepViT-M1 and SAM's prompt encoder and mask decoder, its encoder square sized to the architecture's longer side (rounded up to
+    /// 32 pixels).
     /// </summary>
-    /// <remarks>
-    /// SegmentationModelBase falls back to 512x512 when the architecture leaves the input size
-    /// unset; every SAM variant has always fallen back to SAM's native 1024x1024 instead, so that
-    /// stays the model's own rule rather than becoming the shared default.
-    /// </remarks>
-    private void ApplySamDefaultGeometry(NeuralNetworkArchitecture<T> architecture)
+    private SamConfiguration Configuration()
     {
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
+        int longer = Math.Max(_height, _width);
+        int imageSize = (longer + 31) / 32 * 32;
+        var o = _options;
+        return new SamConfiguration
+        {
+            ImageSize = imageSize,
+            Channels = _channels,
+            Encoder = SamEncoderKind.RepViT,
+        };
     }
-    #endregion
 
-    #region Public Methods
-    #endregion
+    /// <inheritdoc/>
+    protected override void InitializeLayers()
+    {
+        if (_options is null || _network is not null) return;
+        if (!_useNativeMode) { ClearLayers(); return; }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("EdgeSAM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new SamNetwork<T>(Engine, layers, Configuration());
+        int seed = _options.Seed ?? 42;
+        _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
+    }
 
-    #region Private Methods
+    /// <summary>Loads an official EdgeSAM checkpoint's state dict (<c>image_encoder.</c>, <c>prompt_encoder.</c> and
+    /// <c>mask_decoder.</c>).</summary>
+    internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);
+
+    /// <summary>The same, straight from <paramref name="source"/> into the layers.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
+    // ------------------------------------------------------------------ image setting and prompts
+
+    /// <summary>The embedding of an image (pixel values in 0..255) brought to the encoder square.</summary>
+    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predictor.Encode(image);
+
     /// <inheritdoc />
+    public override void SetImage(Tensor<T> image)
+    {
+        _imageEmbedding = Predictor.SetImage(image);
+        _imageSet = true;
+    }
+
+    /// <summary>The three ambiguity-aware masks for points <c>[k, 2]</c> (x, y in the image) with labels <c>[k]</c>
+    /// (1 foreground, 0 background).</summary>
+    public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
+    {
+        EnsureImageSet();
+        return Predictor.SegmentFromPoints(points, labels);
+    }
+
+    /// <summary>The mask for a box <c>[4]</c> (x0, y0, x1, y1 in the image): a single unambiguous mask.</summary>
+    public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
+    {
+        EnsureImageSet();
+        return Predictor.SegmentFromBox(box);
+    }
+
+    /// <summary>The mask for a mask prompt of logits: low-resolution logits <c>[4·g, 4·g]</c> (a previous result's low-resolution plane) or a map of the image's size <c>[H, W]</c>.</summary>
+    public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
+    {
+        EnsureImageSet();
+        return Predictor.SegmentFromMask(mask);
+    }
+
+    /// <summary>SAM's automatic mask generator with its default settings (a 32×32 point grid, predicted IoU above 0.88,
+    /// stability at least 0.95, box non-maximum suppression at IoU 0.7).</summary>
+    public override List<PromptedSegmentationResult<T>> SegmentEverything()
+    {
+        EnsureImageSet();
+        return Predictor.SegmentEverything();
+    }
+
+    // ------------------------------------------------------------------ inference without prompts, and training
+
+    /// <summary>The single-mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images with no prompt.</summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        bool hasBatch = input.Rank == 4;
+        if (!hasBatch) input = AddBatchDimension(input);
+        var logits = Predictor.Forward(input);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
+    /// (<c>H·W</c> values).
+    /// </summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
+        var image = SamPredictor<T>.Batched(Engine, input);
+        var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
+        var objective = training.Objective(image, expectedOutput, _trainingRandom);
+        TrainWithCustomObjective(image, expectedOutput, (_, _) => objective(), Optimizer);
+        return true;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -187,123 +247,21 @@ public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>
         using var results = _onnxSession.Run(inputs);
         var outputTensor = results.First().AsTensor<float>();
         var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        if (!hasBatch) result = RemoveBatchDimension(result);
+        return result;
     }
 
-    // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase.
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the encoder and decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateEdgeSAMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateEdgeSAMDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "EdgeSAM" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "EdgeSAM" },
+            { "InputHeight", _height },
+            { "InputWidth", _width },
+            { "UseNativeMode", _useNativeMode },
+            { "NumLayers", Layers.Count },
+        },
         ModelDataProvider = () => SerializeForMetadata()
     };
-
-    // Dispose of the ONNX session and the _disposed latch are handled by SegmentationModelBase.
-    #endregion
-
-    #region IPromptableSegmentation Implementation
-    // NumClasses / InputHeight / InputWidth / IsOnnxMode / Segment and the four Supports*Prompts
-    // flags all arrive from PromptableSegmentationBase with identical values.
-    [Scratch]
-    private Tensor<T>? _imageProbabilities;
-
-    /// <inheritdoc />
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predict(image);
-
-    /// <inheritdoc />
-    public override void SetImage(Tensor<T> image)
-    {
-        // Cleared first, so a SetImage that fails leaves no probabilities of the previous image beside the new
-        // embedding.
-        _imageProbabilities = null;
-        base.SetImage(image);
-        var embedding = _imageEmbedding;
-        if (embedding is not null)
-        {
-            _imageProbabilities = Common.SegmentationTensorOps.SoftmaxAlongClassDim(embedding);
-        }
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        var attention = Common.SegmentationPostProcessing.PointAttention(
-            points, labels, h, w, sigma: Math.Max(h, w) / 10.0);
-        var sigAtt = Common.SegmentationTensorOps.Sigmoid(attention);
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(features, sigAtt);
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        int bx1 = (int)NumOps.ToDouble(box[0]), by1 = (int)NumOps.ToDouble(box[1]);
-        int bx2 = (int)NumOps.ToDouble(box[2]), by2 = (int)NumOps.ToDouble(box[3]);
-        var boxMask = Common.SegmentationTensorOps.BoxMask<T>(h, w, bx1, by1, bx2, by2);
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(features, boxMask);
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(
-            features, Common.SegmentationPostProcessing.PositiveMaskGate(mask, h, w));
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override List<PromptedSegmentationResult<T>> SegmentEverything()
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        var probs = _imageProbabilities ?? Common.SegmentationTensorOps.SoftmaxAlongClassDim(features);
-        return Common.SegmentationPostProcessing.SegmentEveryClass(features, probs);
-    }
-
-    private PromptedSegmentationResult<T> BuildPromptMaskResult(Tensor<T> scoreMap, int h, int w)
-        => Common.SegmentationPostProcessing.PromptMasksFromScores(scoreMap, h, w);
-    #endregion
 }

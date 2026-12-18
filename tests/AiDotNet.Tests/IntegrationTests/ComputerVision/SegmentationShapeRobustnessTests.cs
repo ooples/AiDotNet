@@ -310,7 +310,7 @@ public class SegmentationShapeRobustnessTests : IDisposable
     [InlineData(new[] { 1, 3, 32, 32 })]
     public void MedSAM_Predict_DifferentRanks_ReturnsOutput(int[] shape)
     {
-        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 5, ModelSize = MedSAMModelSize.ViTBase });
+        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 1, ModelSize = MedSAMModelSize.ViTBase });
         var output = model.Predict(Rand(shape));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -576,7 +576,7 @@ public class SegmentationShapeRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedSAM_Predict_SingleChannel_ReturnsOutput()
     {
-        var model = new MedSAM<float>(Arch(32, 32, 1), options: new MedSAMOptions { NumClasses = 5, ModelSize = MedSAMModelSize.ViTBase });
+        var model = new MedSAM<float>(Arch(32, 32, 1), options: new MedSAMOptions { NumClasses = 1, ModelSize = MedSAMModelSize.ViTBase });
         var output = model.Predict(Rand(1, 1, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);

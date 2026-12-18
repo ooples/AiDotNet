@@ -125,7 +125,7 @@ public class SamPromptReplayTests : IDisposable
         var objective = training.Objective(Image(0.3), Mask(false), random);
         int drawsAfterConstruction = random.Draws;
         var parameters = TapeTrainingStep<double>.CollectParameters(fixture.Layers).ToArray();
-        var encoderWeight = fixture.Network.PatchProjection.GetTrainableParameters().Single(p => p.Rank == 4);
+        var encoderWeight = ((SamViTImageEncoder<double>)fixture.Network.ImageEncoder).PatchProjection.GetTrainableParameters().Single(p => p.Rank == 4);
         int encoderIndex = Array.IndexOf(parameters, encoderWeight);
         Assert.True(encoderIndex >= 0);
         CompiledTrainingPlan<double> plan;

@@ -26547,20 +26547,43 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using (var trace = new Graph.LayerForwardObserver<T>())
         {
             Predict(input);
+            foreach (var activation in KeyLayerCalls(trace.Calls, wanted: null, copy: true))
+                activations[activation.Key] = activation.Value;
+        }
 
-            var calls = trace.Calls;
-            var seen = new Dictionary<string, int>();
-            for (int i = 0; i < calls.Count; i++)
+        return activations;
+    }
+
+    /// <summary>
+    /// The outputs of recorded layer calls keyed as <see cref="GetNamedLayerActivations"/> keys them:
+    /// <c>Layer_{i}_{Type}</c>, with i the layer's position in <see cref="Layers"/> (or its call order when it is not a
+    /// top-level layer) and a <c>#n</c> suffix on a layer's later calls.
+    /// </summary>
+    /// <param name="calls">The calls an observer recorded.</param>
+    /// <param name="wanted">Which keys to keep, or null for all.</param>
+    /// <param name="copy">Whether to keep copies (the calls' tensors may be released) rather than the recorded tensors.</param>
+    /// <param name="latestCall">Whether a layer called more than once keeps only its latest call under the plain key
+    /// (a training step whose first forward warmed up lazily sized layers off the tape), rather than suffixed keys.</param>
+    internal Dictionary<string, Tensor<T>> KeyLayerCalls(
+        IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls, Func<string, bool>? wanted, bool copy,
+        bool latestCall = false)
+    {
+        var activations = new Dictionary<string, Tensor<T>>();
+        var seen = new Dictionary<string, int>();
+        for (int i = 0; i < calls.Count; i++)
+        {
+            var (layer, _, output) = calls[i];
+            if (output is null) continue;
+
+            // Position in Layers when the layer is one of them, so keys stay comparable with the
+            // old behaviour for ordinary chains; call order otherwise, which is the only index a
+            // sub-layer or a second tower has. A layer invoked more than once (weight sharing,
+            // a recurrent step) gets a suffix rather than overwriting its earlier activation.
+            int declared = IndexInLayers(layer);
+            string key = $"Layer_{(declared >= 0 ? declared : i)}_{layer.GetType().Name}";
+            // With latestCall, a later call of the layer overwrites the earlier ones under the plain key.
+            if (!latestCall)
             {
-                var (layer, _, output) = calls[i];
-                if (output is null) continue;
-
-                // Position in Layers when the layer is one of them, so keys stay comparable with the
-                // old behaviour for ordinary chains; call order otherwise, which is the only index a
-                // sub-layer or a second tower has. A layer invoked more than once (weight sharing,
-                // a recurrent step) gets a suffix rather than overwriting its earlier activation.
-                int declared = IndexInLayers(layer);
-                string key = $"Layer_{(declared >= 0 ? declared : i)}_{layer.GetType().Name}";
                 if (seen.TryGetValue(key, out int n))
                 {
                     seen[key] = n + 1;
@@ -26570,9 +26593,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 {
                     seen[key] = 0;
                 }
-
-                activations[key] = output.Clone();
             }
+
+            if (wanted is null || wanted(key))
+                activations[key] = copy ? output.Clone() : output;
         }
 
         return activations;

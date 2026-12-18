@@ -24,11 +24,17 @@ internal sealed class SamTraining<T>
     private readonly IEngine _engine;
     private readonly SamNetwork<T> _network;
     private readonly double _focalWeight, _diceWeight, _gamma, _alpha;
+    private readonly SamPredictor<T>? _predictor;
 
-    public SamTraining(IEngine engine, SamNetwork<T> network, double focalWeight, double diceWeight, double gamma, double alpha)
+    /// <summary>The objective for <paramref name="network"/>; <paramref name="predictor"/>, when given, brings images to the
+    /// encoder and masks back the model's way (SAM's preprocessing and postprocessing otherwise). A prompt encoder without
+    /// mask prompts (EfficientSAM's) does not receive the previous round's logits.</summary>
+    public SamTraining(IEngine engine, SamNetwork<T> network, double focalWeight, double diceWeight, double gamma, double alpha,
+        SamPredictor<T>? predictor = null)
     {
         _engine = engine;
         _network = network;
+        _predictor = predictor;
         _focalWeight = focalWeight;
         _diceWeight = diceWeight;
         _gamma = gamma;
@@ -73,7 +79,7 @@ internal sealed class SamTraining<T>
         Tensor<T>? box, int noPromptRound, Tensor<T>[] draws, int h, int w)
     {
         var net = _network;
-        var embedding = net.EncodeImage(net.Preprocess(image));
+        var embedding = net.EncodeImage(_predictor is null ? net.Preprocess(image) : _predictor.PrepareTraining(image));
         var positional = net.DensePositional();
         Tensor<T>? previous = null;
         Tensor<T>? total = null;
@@ -81,7 +87,7 @@ internal sealed class SamTraining<T>
         {
             if (round > 0 && round != noPromptRound && round != 10)
             {
-                var predicted = _engine.TensorGreaterThan(net.Postprocess(previous!, h, w, h, w), NumOps.Zero);
+                var predicted = _engine.TensorGreaterThan(Postprocess(previous ?? throw new InvalidOperationException("The previous round has no prediction."), h, w), NumOps.Zero);
                 var error = _engine.Reshape(_engine.TensorSubtract(truth, predicted), new[] { h * w });
                 var sampled = SampleErrorPoint(_engine, error, draws[round], w);
                 var point = _engine.TensorSlice(sampled, new[] { 0, 0, 0 }, new[] { 1, 1, 2 });
@@ -89,11 +95,11 @@ internal sealed class SamTraining<T>
                 points = points is null ? point : _engine.TensorConcatenate(new[] { points, point }, 1);
                 labels = labels is null ? label : _engine.TensorConcatenate(new[] { labels, label }, 1);
             }
-            var (sparse, dense) = net.EncodePrompts(points, labels, box, previous);
+            var (sparse, dense) = net.EncodePrompts(points, labels, box, net.AcceptsMaskPrompts ? previous : null);
             bool ambiguous = round == 0 && box is null;
             var (low, iou) = net.DecodeMasks(embedding, positional, sparse, dense, multimask: ambiguous,
                 sparseValidity: net.SparsePromptValidity(labels, box is not null));
-            var full = net.Postprocess(low, h, w, h, w);
+            var full = Postprocess(low, h, w);
             Tensor<T>? best = null, chosen = null;
             for (int m = 0; m < low.Shape[1]; m++)
             {
@@ -118,6 +124,9 @@ internal sealed class SamTraining<T>
         return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / 11));
     }
 
+
+    private Tensor<T> Postprocess(Tensor<T> logits, int h, int w)
+        => _predictor is null ? _network.Postprocess(logits, h, w, h, w) : _predictor.PostprocessTraining(logits, h, w);
 
     /// <summary>focalWeight·focal + diceWeight·dice on mask logits <c>[1, 1, H, W]</c>, the focal loss averaged over
     /// pixels and the dice loss smoothed by 1.</summary>

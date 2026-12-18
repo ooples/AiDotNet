@@ -31,7 +31,7 @@ namespace AiDotNet.KnowledgeDistillation;
 /// detached afterwards unless they are kept for export.
 /// </para>
 /// </remarks>
-internal sealed class MultiTokenPredictionObjective<T>
+internal sealed class MultiTokenPredictionObjective<T> : IDistillationAuxiliaryObjective<T>
 {
     private readonly NeuralNetworkBase<T> _student;
     private readonly ILayer<T> _embedding;
@@ -99,7 +99,17 @@ internal sealed class MultiTokenPredictionObjective<T>
     }
 
     /// <summary>Sets the token-id input of the next training step.</summary>
-    internal void BeginStep(Tensor<T> tokenIds)
+    /// <inheritdoc />
+    public double MainLossWeight => 1.0;
+
+    /// <inheritdoc />
+    public void EndStep()
+    {
+        _tappedEmbedding = null;
+        _tappedTrunk = null;
+    }
+
+    public void BeginStep(Tensor<T> tokenIds, Tensor<T>? labels)
     {
         _currentTokens = tokenIds ?? throw new ArgumentNullException(nameof(tokenIds));
         _tappedEmbedding = null;
@@ -117,7 +127,7 @@ internal sealed class MultiTokenPredictionObjective<T>
     /// <c>null</c> when no step input is set.
     /// </summary>
     /// <param name="mainPrediction">The student's main-head prediction of this step, used to confirm it covers the step input.</param>
-    internal Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction)
+    public Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction)
     {
         var tokens = _currentTokens;
         if (tokens is null) return null;
