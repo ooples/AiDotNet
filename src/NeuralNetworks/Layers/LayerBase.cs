@@ -4105,6 +4105,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// requires a batch even though their published shape omits it.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Moves an already-resolved layer to a different concrete input shape whose parameters it can keep,
+    /// updating the output shape with it.
+    /// </summary>
+    /// <param name="inputShape">The concrete input shape the restored payload was resolved at.</param>
+    /// <returns><see langword="true"/> when both shapes now describe <paramref name="inputShape"/>;
+    /// <see langword="false"/> when the layer cannot rebind, in which case only the input shape is updated.</returns>
+    /// <remarks>
+    /// Deserialize uses this when a payload was resolved at a different shape than the layer it is read
+    /// into. Updating only the input shape leaves the output shape at the old resolution, so a layer whose
+    /// output geometry follows its input (a convolution's spatial extent) restores as a mixed-shape node.
+    /// A clone is the common case: the fresh copy resolves against a small shape probe, the source against
+    /// the real input, and the copy-on-write clone rejected the mismatch and fell back to an eager copy.
+    /// </remarks>
+    internal virtual bool TryRebindResolvedInputShape(int[] inputShape) => false;
+
     internal void ResolveFromPublishedShape(int[] publishedShape)
     {
         if (publishedShape is null) throw new ArgumentNullException(nameof(publishedShape));
@@ -7066,7 +7082,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 // path (ActivationLayer after a runtime-rank change is the minimal reproducer).
                 ResolveShapes((int[])savedShape.Clone(), (int[])savedShape.Clone());
             }
-            else
+            else if (!TryRebindResolvedInputShape((int[])savedShape.Clone()))
             {
                 UpdateInputShape((int[])savedShape.Clone());
             }

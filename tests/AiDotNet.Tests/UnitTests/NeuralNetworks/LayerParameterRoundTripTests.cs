@@ -1,6 +1,7 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -53,6 +54,31 @@ public sealed class LayerParameterRoundTripTests
         Assert.Equal(expectedInputShape, restored.GetInputShape());
         Assert.Equal(expectedOutputShape, restored.GetOutputShape());
         Assert.Equal(stream.Length, stream.Position);
+    }
+
+    // A clone's fresh copy resolves its convolution against a small shape probe while the source resolved
+    // against the real input. Restoring the source into it must move the output extent with the input, or
+    // the copy is a mixed-shape node and the copy-on-write clone rejects it.
+    [Fact]
+    public void Convolution_DeserializedAtADifferentResolution_TakesTheSourcesInputAndOutputShapes()
+    {
+        var identity = (IActivationFunction<double>)new IdentityActivation<double>();
+        var source = new ConvolutionalLayer<double>(4, 3, 2, 1, identity);
+        source.RandomSeed = 11;
+        var input = Tensor<double>.CreateRandom(1, 3, 20, 24);
+        var expected = source.Forward(input);
+
+        var restored = new ConvolutionalLayer<double>(4, 3, 2, 1, identity);
+        restored.RandomSeed = 29;
+        restored.Forward(Tensor<double>.CreateRandom(1, 3, 8, 8));
+        Assert.NotEqual(source.GetOutputShape(), restored.GetOutputShape());
+
+        Deserialize(restored, Serialize(source));
+
+        Assert.Equal(source.GetInputShape(), restored.GetInputShape());
+        Assert.Equal(source.GetOutputShape(), restored.GetOutputShape());
+        Assert.Equal(source.GetParameters().ToArray(), restored.GetParameters().ToArray());
+        Assert.Equal(expected.ToArray(), restored.Forward(input).ToArray());
     }
 
     [Fact]
