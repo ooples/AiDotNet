@@ -289,13 +289,8 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         _options.NoiseVariance = optimizedHyperparameters.NoiseVariance;
 
         // Calculate kernel matrix with optimized hyperparameters
-        var K = CalculateKernelMatrix(X, X);
-
         // Add noise to the diagonal for numerical stability
-        for (int i = 0; i < K.Rows; i++)
-        {
-            K[i, i] = NumOps.Add(K[i, i], NumOps.FromDouble(_options.NoiseVariance));
-        }
+        var K = AddToDiagonal(CalculateKernelMatrix(X, X), _options.NoiseVariance);
 
         // Perform Cholesky decomposition
         var choleskyDecomposition = new CholeskyDecomposition<T>(K);
@@ -311,13 +306,18 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         var meanPrediction = KStar.Transpose().Multiply(alpha);
 
         // Calculate variance predictions
-        var variancePrediction = new Vector<T>(XStar.Rows);
+        var kStarStar = new T[XStar.Rows];
+        var explained = new T[XStar.Rows];
         for (int i = 0; i < XStar.Rows; i++)
         {
-            var kStarStar = CalculateRBFKernel(XStar.GetRow(i), XStar.GetRow(i));
+            var row = XStar.GetRow(i);
+            kStarStar[i] = CalculateRBFKernel(row, row);
             var v = choleskyDecomposition.Solve(KStar.GetColumn(i));
-            variancePrediction[i] = NumOps.Subtract(kStarStar, v.DotProduct(v));
+            explained[i] = v.DotProduct(v);
         }
+
+        // Var = k(x*, x*) − vᵀv for every point at once.
+        var variancePrediction = AiDotNetEngine.Current.Subtract(new Vector<T>(kStarStar), new Vector<T>(explained));
 
         return (meanPrediction, variancePrediction);
     }
@@ -350,11 +350,14 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
         // Implement a simple grid search for hyperparameter optimization
         double bestLengthScale = 1.0;
         double bestNoiseVariance = 0.1;
-        T bestLogLikelihood = NumOps.MinValue;
 
         var lengthScales = new[] { 0.1, 0.5, 1.0, 2.0, 5.0 };
         var noiseVariances = new[] { 0.01, 0.1, 0.5, 1.0 };
 
+        // Score every grid point first, then pick the first strictly best one in grid order. The comparison runs
+        // in double, which orders float and double values exactly as T does (NaN never wins).
+        var logLikelihoods = new T[lengthScales.Length * noiseVariances.Length];
+        int index = 0;
         foreach (var ls in lengthScales)
         {
             foreach (var nv in noiseVariances)
@@ -362,20 +365,20 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
                 _options.LengthScale = ls;
                 _options.NoiseVariance = nv;
 
-                var K = CalculateKernelMatrix(X, X);
-                for (int i = 0; i < K.Rows; i++)
-                {
-                    K[i, i] = NumOps.Add(K[i, i], NumOps.FromDouble(nv));
-                }
+                var K = AddToDiagonal(CalculateKernelMatrix(X, X), nv);
+                logLikelihoods[index++] = CalculateLogLikelihood(K, y);
+            }
+        }
 
-                var logLikelihood = CalculateLogLikelihood(K, y);
-
-                if (NumOps.GreaterThan(logLikelihood, bestLogLikelihood))
-                {
-                    bestLogLikelihood = logLikelihood;
-                    bestLengthScale = ls;
-                    bestNoiseVariance = nv;
-                }
+        var scores = ConversionsHelper.ToDoubles<T>(logLikelihoods);
+        double bestLogLikelihood = NumOps.ToDouble(NumOps.MinValue);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            if (scores[i] > bestLogLikelihood)
+            {
+                bestLogLikelihood = scores[i];
+                bestLengthScale = lengthScales[i / noiseVariances.Length];
+                bestNoiseVariance = noiseVariances[i % noiseVariances.Length];
             }
         }
 
@@ -443,15 +446,32 @@ public partial class GaussianProcessFitDetector<T, TInput, TOutput> : FitDetecto
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var values = K.AsWritableSpan();
+        var rows2 = new Vector<T>[X2.Rows];
+        for (int j = 0; j < X2.Rows; j++) rows2[j] = X2.GetRow(j);
         for (int i = 0; i < X1.Rows; i++)
         {
+            var row1 = X1.GetRow(i);
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = CalculateRBFKernel(X1.GetRow(i), X2.GetRow(j));
+                values[i * X2.Rows + j] = CalculateRBFKernel(row1, rows2[j]);
             }
         }
 
         return K;
+    }
+
+    // K + noise·I in place: only the min(rows, columns) diagonal entries change, so the cost stays linear in that
+    // length rather than allocating and adding a full noise matrix.
+    [AiDotNet.Attributes.ScalarKernel("Diagonal-only update: one add per diagonal entry of the kernel matrix, strided by columns + 1.")]
+    private Matrix<T> AddToDiagonal(Matrix<T> kernel, double noise)
+    {
+        var values = kernel.AsWritableSpan();
+        T noiseValue = NumOps.FromDouble(noise);
+        int stride = kernel.Columns + 1;
+        int count = Math.Min(kernel.Rows, kernel.Columns);
+        for (int i = 0; i < count; i++) values[i * stride] = NumOps.Add(values[i * stride], noiseValue);
+        return kernel;
     }
 
     /// <summary>

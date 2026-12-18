@@ -195,13 +195,15 @@ public class EnsembleFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TInput
     protected override T CalculateConfidenceLevel(ModelEvaluationData<T, TInput, TOutput> evaluationData)
     {
         double totalWeight = 0.0;
-        var weightedConfidences = _detectors.Select((d, i) =>
+        var confidences = new T[_detectors.Count];
+        var weights = new double[_detectors.Count];
+        for (int i = 0; i < _detectors.Count; i++)
         {
-            var result = d.DetectFit(evaluationData);
-            var weight = i < _options.DetectorWeights.Count ? _options.DetectorWeights[i] : 1.0;
-            totalWeight += weight;
-            return NumOps.Multiply(result.ConfidenceLevel ?? NumOps.Zero, NumOps.FromDouble(weight));
-        }).ToList();
+            var result = _detectors[i].DetectFit(evaluationData);
+            weights[i] = i < _options.DetectorWeights.Count ? _options.DetectorWeights[i] : 1.0;
+            totalWeight += weights[i];
+            confidences[i] = result.ConfidenceLevel ?? NumOps.Zero;
+        }
 
         // Guard against division by zero if no detectors or all weights are zero
         if (totalWeight <= 0.0)
@@ -209,7 +211,9 @@ public class EnsembleFitDetector<T, TInput, TOutput> : FitDetectorBase<T, TInput
             return NumOps.FromDouble(0.5); // Return neutral confidence
         }
 
-        var sumConfidence = weightedConfidences.Aggregate(NumOps.Zero, NumOps.Add);
+        // Σ wᵢ·cᵢ as one engine dot product.
+        var sumConfidence = AiDotNetEngine.Current.DotProduct(
+            new Vector<T>(confidences), new Vector<T>(ConversionsHelper.FromDoubles<T>(weights)));
         var avgConfidence = NumOps.Divide(sumConfidence, NumOps.FromDouble(totalWeight));
 
         // Clamp confidence to [0, 1] range

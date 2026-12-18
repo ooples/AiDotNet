@@ -1339,27 +1339,23 @@ internal class InferenceOptimizer<T>
         var numOps = MathHelper.GetNumericOperations<T>();
 
         // MultiHead params: Q, K, V, O, bias
-        var combined = new Vector<T>((4 * projSize) + embDim);
-        int idx = 0;
+        var combined = new T[(4 * projSize) + embDim];
+        var source = selfParams.AsSpan();
 
         // Copy Q/K/V (3 * projSize)
-        for (int i = 0; i < 3 * projSize; i++)
-            combined[idx++] = selfParams[i];
+        source.Slice(0, 3 * projSize).CopyTo(combined.AsSpan(0, 3 * projSize));
 
         // Output weights: identity matrix (embDim x embDim) flattened row-major
+        var outputWeights = combined.AsSpan(3 * projSize, projSize);
+        outputWeights.Fill(numOps.Zero);
+        T one = numOps.One;
         for (int r = 0; r < embDim; r++)
-        {
-            for (int c = 0; c < embDim; c++)
-            {
-                combined[idx++] = r == c ? numOps.One : numOps.Zero;
-            }
-        }
+            outputWeights[r * embDim + r] = one;
 
         // Output bias (embDim)
-        for (int i = 0; i < embDim; i++)
-            combined[idx++] = selfParams[(3 * projSize) + i];
+        source.Slice(3 * projSize, embDim).CopyTo(combined.AsSpan(4 * projSize, embDim));
 
-        mha.SetParameters(combined);
+        mha.SetParameters(new Vector<T>(combined));
         return mha;
     }
 
