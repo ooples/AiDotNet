@@ -112,6 +112,25 @@ internal static class ControlResiduals
         (16, 1), (16, 1), (32, 2), (32, 1), (96, 2), (96, 1), (256, 2),
     };
 
+    /// <summary>
+    /// The control image as the hint encoder reads it: [batch, hintChannels, height, width]. A single-channel map (an
+    /// edge, depth or scribble map) given to a 3-channel encoder is repeated over the three channels, as diffusers'
+    /// image processor converts a grayscale control image to RGB.
+    /// </summary>
+    internal static Tensor<T> AsHintImage<T>(Tensor<T> controlImage, int hintChannels)
+    {
+        if (controlImage is null) throw new ArgumentNullException(nameof(controlImage));
+        if (controlImage.Shape.Length == 4 && controlImage.Shape[1] == hintChannels) return controlImage;
+        if (controlImage.Shape.Length == 4 && controlImage.Shape[1] == 1 && hintChannels > 1)
+        {
+            var s = controlImage.Shape;
+            return AiDotNetEngine.Current.TensorBroadcastTo(controlImage, new[] { s[0], hintChannels, s[2], s[3] });
+        }
+        throw new ArgumentException(
+            $"The control image must be [batch, {hintChannels}, height, width] (or single-channel); got [{string.Join(", ", controlImage.Shape)}].",
+            nameof(controlImage));
+    }
+
     /// <summary>Builds the hint stages for a control image of <paramref name="hintChannels"/> channels.</summary>
     /// <returns>The convolutions and the width of the last one.</returns>
     internal static (List<ConvolutionalLayer<T>> Layers, int Width) HintEncoder<T>(int hintChannels)

@@ -230,26 +230,89 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IAux
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
 
-        return Accelerate(input, () =>
-        {
-            Tensor<T> current = input;
-            foreach (var layer in Layers)
-            {
-                current = layer.Forward(current);
-            }
-
-            return current;
-        });
+        return Accelerate(input, () => ForwardMaskingDecoderInput(input));
     }
 
     /// <summary>
     /// Tape-tracked forward pass that also captures output for reconstruction loss.
     /// </summary>
+    /// <remarks>
+    /// When the stack ends in the reconstruction decoder, the digit capsules are masked before it exactly as in
+    /// <see cref="PredictCore"/>, so training fits the decoder the paper describes rather than one that reads every
+    /// class capsule.
+    /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var output = base.ForwardForTraining(input);
+        Tensor<T> output;
+        if (ReconstructionLayerIndex() < 0)
+        {
+            output = base.ForwardForTraining(input);
+        }
+        else
+        {
+            // The capsule layers run through the base training forward (gradient-checkpointed when configured); the
+            // mask goes between them and the decoder.
+            int reconstruction = ReconstructionLayerIndex();
+            output = MaskToLongestCapsule(ForwardForTrainingPrefix(input, reconstruction));
+            for (int i = reconstruction; i < Layers.Count; i++)
+                output = Layers[i].Forward(output);
+        }
+
         _lastCapsuleOutputs = output;
         return output;
+    }
+
+    /// <summary>
+    /// Runs the layers in order, masking the digit capsules before the <see cref="ReconstructionLayer{T}"/>: every
+    /// class capsule except the longest one is zeroed (Sabour et al. 2017, Sec. 4.1: the reconstruction network reads
+    /// only the activity vector of the selected digit capsule).
+    /// </summary>
+    /// <remarks>
+    /// The network's training target is the image it reconstructs, so it carries no class label to select the capsule
+    /// with; the longest capsule, the paper's inference rule, is used throughout, as <see cref="ApplyCapsuleMask"/> does
+    /// when no label is given. The mask is a constant of the forward, so gradients flow only through the kept capsule.
+    /// </remarks>
+    private Tensor<T> ForwardMaskingDecoderInput(Tensor<T> input)
+    {
+        int reconstruction = ReconstructionLayerIndex();
+        Tensor<T> current = input;
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (i == reconstruction) current = MaskToLongestCapsule(current);
+            current = Layers[i].Forward(current);
+        }
+
+        return current;
+    }
+
+    private int ReconstructionLayerIndex()
+    {
+        for (int i = Layers.Count - 1; i >= 0; i--)
+        {
+            if (Layers[i] is ReconstructionLayer<T>) return i > 0 ? i : -1;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Zeros every digit capsule but the longest of each sample: <c>[batch, numClasses * dim]</c> (or one unbatched
+    /// row) viewed as <c>[batch, numClasses, dim]</c>, multiplied by the one-hot of the argmax capsule length.
+    /// </summary>
+    private Tensor<T> MaskToLongestCapsule(Tensor<T> capsules)
+    {
+        int numClasses = Architecture.OutputSize;
+        if (numClasses <= 1 || capsules.Rank < 1 || capsules.Rank > 2) return capsules;
+        int width = capsules.Shape[capsules.Rank - 1];
+        int batch = capsules.Rank == 2 ? capsules.Shape[0] : 1;
+        if (width % numClasses != 0) return capsules;
+        int dim = width / numClasses;
+
+        var grid = Engine.Reshape(capsules, new[] { batch, numClasses, dim });
+        var lengths = Engine.ReduceSum(Engine.TensorMultiply(grid, grid), new[] { 2 }, keepDims: false);
+        var mask = Engine.Reshape(Engine.TensorOneHot<T>(Engine.TensorArgMax(lengths, 1), numClasses), new[] { batch, numClasses, 1 });
+        var masked = Engine.TensorMultiply(grid, Engine.TensorBroadcastTo(mask, new[] { batch, numClasses, dim }));
+        return Engine.Reshape(masked, capsules._shape);
     }
 
     /// <summary>
