@@ -421,7 +421,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             var objective = MultiTokenPredictionObjective<float>.Attach(student, depth: 2, weight: 0.3);
             try
             {
-                objective.BeginStep(x);
+                objective.BeginStep(x, null);
                 var prediction = student.Predict(x);
                 var loss = objective.ComputeTapeLoss(prediction);
                 Assert.NotNull(loss);

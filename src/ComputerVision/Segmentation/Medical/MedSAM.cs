@@ -67,7 +67,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
                 WeightDecay = 0.01,
                 Source = "Ma et al. 2024, Sec. 4: the network is optimized by AdamW with beta1 0.9 and "
                         + "beta2 0.999, an initial learning rate of 1e-4 and a weight decay of 0.01.")]
-public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
+public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly MedSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -87,6 +87,10 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
 
     /// <summary>MedSAM's inference over the network.</summary>
     private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareMinMax);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
 
     /// <inheritdoc />
     public override bool Supports3D => false;

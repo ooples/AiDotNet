@@ -531,10 +531,11 @@ internal sealed class SamNetwork<T>
     /// <summary>
     /// The mask logits <c>[N, masks, 4·Grid, 4·Grid]</c> and IoU predictions <c>[N, masks]</c> for N prompts on one image
     /// embedding <c>[1, OutChannels, Grid, Grid]</c>: the three ambiguity-aware masks with
-    /// <paramref name="multimask"/>, else the single one.
+    /// <paramref name="multimask"/>, else the single one; every mask token's mask (the single one first) with
+    /// <paramref name="allMasks"/> (EdgeSAM's <c>num_multimask_outputs=4</c>).
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou) DecodeMasks(Tensor<T> embedding, Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask,
-        Tensor<T>? sparseValidity = null)
+        Tensor<T>? sparseValidity = null, bool allMasks = false)
     {
         var c = Configuration;
         int n = sparse.Shape[0], p = c.PromptDim, g = c.Grid, hw = g * g, m = c.MaskTokens;
@@ -607,7 +608,7 @@ internal sealed class SamNetwork<T>
             iou = IouHead[i].Forward(iou);
             if (i < IouHead.Length - 1) iou = Activation(iou);
         }
-        int first = multimask ? 1 : 0, count = multimask ? m - 1 : 1;
+        int first = multimask && !allMasks ? 1 : 0, count = allMasks ? m : multimask ? m - 1 : 1;
         return (_engine.TensorSlice(masks, new[] { 0, first, 0, 0 }, new[] { n, count, side, side }),
             _engine.TensorSlice(iou, new[] { 0, first }, new[] { n, count }));
     }

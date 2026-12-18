@@ -57,7 +57,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("EfficientSAM: Leveraged Masked Image Pretraining for Efficient Segment Anything", "https://arxiv.org/abs/2312.00863", Year = 2024, Authors = "Yunyang Xiong, Bala Varadarajan, Lemeng Wu, Xiaoyu Xiang, Fanyi Xiao, Chenchen Zhu, Xiaoliang Dai, Dilin Wang, Fei Sun, Forrest Iandola, Raghuraman Krishnamoorthi, Vikas Chandra")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "EfficientSAM keeps SAM's two-way-transformer mask decoder and prompt encoder design with a plain ViT encoder, so it runs SAM's network in EfficientSAM's style.")]
-public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>
+public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly EfficientSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -73,6 +73,10 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>The promptable inference over the network.</summary>
     private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareBilinear);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
 
     /// <summary>EfficientSAM's prompt encoder takes points and boxes only.</summary>
     public override bool SupportsMaskPrompts => false;

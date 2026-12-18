@@ -109,7 +109,7 @@ internal sealed class MultiTokenPredictionObjective<T> : IDistillationAuxiliaryO
         _tappedTrunk = null;
     }
 
-    public void BeginStep(Tensor<T> tokenIds)
+    public void BeginStep(Tensor<T> tokenIds, Tensor<T>? labels)
     {
         _currentTokens = tokenIds ?? throw new ArgumentNullException(nameof(tokenIds));
         _tappedEmbedding = null;

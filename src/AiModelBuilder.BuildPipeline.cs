@@ -713,7 +713,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
         var auxiliaryObjective = KnowledgeDistillation.CompositeDistillationObjective<T>.Combine(
             multiTokenObjective,
-            AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null));
+            AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null),
+            AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null));
         var rollout = validatedKd.EnableOnPolicyRollouts
             ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
             : null;

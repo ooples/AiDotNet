@@ -30,9 +30,9 @@ internal sealed class CompositeDistillationObjective<T> : IDistillationAuxiliary
     public double MainLossWeight => _parts.Aggregate(1.0, (weight, part) => weight * part.MainLossWeight);
 
     /// <inheritdoc />
-    public void BeginStep(Tensor<T> input)
+    public void BeginStep(Tensor<T> input, Tensor<T>? labels)
     {
-        foreach (var part in _parts) part.BeginStep(input);
+        foreach (var part in _parts) part.BeginStep(input, labels);
     }
 
     /// <inheritdoc />

@@ -79,7 +79,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     public double MainLossWeight => 1.0 - _weight;
 
     /// <inheritdoc />
-    public void BeginStep(Tensor<T> input)
+    public void BeginStep(Tensor<T> input, Tensor<T>? labels)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         EndStep();

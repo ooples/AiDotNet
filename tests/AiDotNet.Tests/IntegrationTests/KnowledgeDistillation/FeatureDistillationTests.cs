@@ -9,6 +9,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
+using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -24,7 +25,8 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 /// <summary>
 /// Feature distillation (<see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/>) end to end
 /// through <see cref="AiModelBuilder{T, TInput, TOutput}"/>, on the in-memory and streaming paths: a dense student's
-/// hidden layer, and MobileSAM's image encoder distilled toward a SAM teacher's image embeddings.
+/// hidden layer, and MobileSAM's image encoder distilled toward a SAM teacher's image embeddings; and EdgeSAM's
+/// prompt-in-the-loop distillation (<see cref="PromptInTheLoopDistillationStrategy{T}"/>) from a SAM teacher.
 /// </summary>
 [Collection("TrainingDiagnosticsSequential")]
 public class FeatureDistillationTests
@@ -219,5 +221,78 @@ public class FeatureDistillationTests
 
         double after = Mse(ImageEmbedding(student, x), target);
         Assert.True(after < before, $"The image-embedding error went from {before} to {after}.");
+    });
+
+    private static SAM<float> SmallSam() => new(ImageArchitecture(), options: new SAMOptions
+    {
+        NumClasses = 1, EncoderDim = 32, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+    });
+
+    /// <summary>Images in 0..255 and their ground-truth masks: a rectangle per image.</summary>
+    private static (Tensor<float> X, Tensor<float> Y) Masks(int images)
+    {
+        var x = AiDotNetEngine.Current.TensorAddScalar(Tensor(5, 127.5, images, 3, 32, 32), 127.5f);
+        var y = new float[images * 32 * 32];
+        for (int b = 0; b < images; b++)
+            for (int row = 4 + b; row < 20 + b; row++)
+                for (int col = 6; col < 26 - b; col++) y[(b * 32 + row) * 32 + col] = 1f;
+        return (x, new Tensor<float>(new[] { images, 1, 32, 32 }, new Vector<float>(y)));
+    }
+
+    /// <summary>How far the student's box-prompted mask logits are from the teacher's, over the images.</summary>
+    private static double BoxDisagreement(EdgeSAM<float> student, SAM<float> teacher, Tensor<float> x, int images)
+    {
+        double total = 0;
+        var box = new Tensor<float>(new[] { 4 }, new Vector<float>(new[] { 6f, 4f, 25f, 19f }));
+        for (int b = 0; b < images; b++)
+        {
+            var image = AiDotNetEngine.Current.TensorSlice(x, new[] { b, 0, 0, 0 }, new[] { 1, 3, 32, 32 });
+            student.SetImage(image);
+            teacher.SetImage(image);
+            total += Mse(student.SegmentFromBox(box).LowResLogits, teacher.SegmentFromBox(box).LowResLogits);
+        }
+        return total / images;
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task EdgeSam_prompt_in_the_loop_moves_its_masks_toward_the_teachers(bool streaming) => WithCpuEngine(async () =>
+    {
+        var teacher = SmallSam();
+        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
+        const int images = 4;
+        var (x, y) = Masks(images);
+        double before = BoxDisagreement(student, teacher, x, images);
+
+        var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherModel = teacher,
+            Strategy = new PromptInTheLoopDistillationStrategy<float>(new PromptInTheLoopDistillationOptions { Seed = 7 }),
+            BatchSize = 2,
+            Epochs = Epochs,
+            FreezeTeacher = true,
+            ValidateAfterEpoch = false,
+            UseEarlyStopping = false,
+        };
+        await Build(student, kd, x, y, streaming, 1e-3);
+
+        double after = BoxDisagreement(student, teacher, x, images);
+        Assert.True(after < before, $"The box-prompted mask disagreement went from {before} to {after}.");
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Prompt_in_the_loop_needs_sam_family_models_and_valid_settings() => WithCpuEngine(async () =>
+    {
+        Assert.Throws<ArgumentException>(() => new PromptInTheLoopDistillationStrategy<float>(
+            new PromptInTheLoopDistillationOptions { UseBoxPrompts = false, UsePointPrompts = false }));
+        Assert.Throws<ArgumentException>(() => new PromptInTheLoopDistillationStrategy<float>(
+            new PromptInTheLoopDistillationOptions { MaskOutputs = 2 }));
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var kd = Kd(Classifier(1), $"{HiddenLayer}:{HiddenLayer}", 0.5, 4);
+        kd.FeatureLayerPairs = null;
+        kd.Strategy = new PromptInTheLoopDistillationStrategy<float>();
+        await Assert.ThrowsAnyAsync<NotSupportedException>(() => Build(Classifier(2), kd, x, y, false, 0.02));
     });
 }

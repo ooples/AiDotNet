@@ -29167,3 +29167,38 @@ AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.SegmentWithBox(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! box) -> AiDotNet.Interfaces.MedicalSegmentationResult<T>!
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.PromptInTheLoopDistillationOptions() -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.Validate() -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UseBoxPrompts.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UseBoxPrompts.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UsePointPrompts.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UsePointPrompts.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.DecodeIterations.get -> int
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.DecodeIterations.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.PointsPerRefinement.get -> int
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.PointsPerRefinement.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.RefineBoxPrompts.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.RefineBoxPrompts.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.MaskOutputs.get -> int
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.MaskOutputs.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.MultimaskOnBoxPrompts.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.MultimaskOnBoxPrompts.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.BceWeight.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.BceWeight.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.DiceWeight.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.DiceWeight.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.Temperature.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.Temperature.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UseTeacherProbabilities.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.UseTeacherProbabilities.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.Seed.get -> int?
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions.Seed.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.PromptInTheLoopDistillationStrategy(AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions? options = null) -> void
+AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.Options.get -> AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationOptions!
+override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> T
+override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool

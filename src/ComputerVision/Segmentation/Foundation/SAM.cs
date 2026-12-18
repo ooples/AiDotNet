@@ -70,7 +70,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 Milestones = [60000, 86666],
                 Source = "Kirillov et al. 2023, Training recipe: AdamW with beta1 0.9, beta2 0.999, linear warmup for 250 iterations, initial rate 8e-4 after warmup, decreased 10x at 60k and again at 86666 iterations over a 90k-iteration run, batch size 256, weight decay 0.1.")]
-public partial class SAM<T> : Common.PromptableSegmentationBase<T>
+public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyModel<T>
 {
     private readonly SAMOptions _options;
     private SamNetwork<T>? _network;
@@ -88,6 +88,10 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>The promptable inference over the network (SamPredictor).</summary>
     private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+
+    SamNetwork<T> ISamFamilyModel<T>.SamNetwork => Network;
+
+    SamPredictor<T> ISamFamilyModel<T>.SamPredictor => Predictor;
 
     /// <summary>Creates a trainable SAM.</summary>
     /// <param name="architecture">The architecture; its input height and width are the encoder's square size (1024 by

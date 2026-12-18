@@ -166,7 +166,7 @@ public abstract partial class NeuralNetworkBase<T>
                 IsFusedTrainingDisabled = true;
             }
 
-            auxiliary?.BeginStep(input);
+            auxiliary?.BeginStep(input, (distillationLoss as DistillationLossAdapter<T>)?.CurrentTrueLabelBatch);
             TrainWithTape(input, teacherOutput, optimizer);
             RecordDistillationStepExecutionRoute(FusedSession.IsCommitted);
             return GetLastLoss();
@@ -270,7 +270,7 @@ public abstract partial class NeuralNetworkBase<T>
                     adapter.SetPreExtractedSparseTeacherTargets(ids, mb.OutputClasses);
                 else
                     adapter.ClearPreExtractedSparseTeacherTargets();
-                adapter.AuxiliaryObjective?.BeginStep(mb.Input);
+                adapter.AuxiliaryObjective?.BeginStep(mb.Input, mb.TrueLabels);
             };
             TrainWithTapeAccumulated(pairs, optimizer: optimizer);
             RecordDistillationStepExecutionRoute(usedCompiledPlan: false);

@@ -55,7 +55,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", "https://arxiv.org/abs/2312.06660", Year = 2024, Authors = "Chong Zhou, Xiangtai Li, Chen Change Loy, Bo Dai")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "EdgeSAM replaces SAM's image encoder with RepViT and keeps SAM's prompt encoder and mask decoder, so it runs SAM's network with its own encoder.")]
-public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>
+public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly EdgeSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -71,6 +71,10 @@ public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>The promptable inference over the network.</summary>
     private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
 
     /// <summary>Creates a trainable EdgeSAM.</summary>
     /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by

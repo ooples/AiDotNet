@@ -55,7 +55,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("Faster Segment Anything: Towards Lightweight SAM for Mobile Applications", "https://arxiv.org/abs/2306.14289", Year = 2023, Authors = "Chaoning Zhang, Dongshen Han, Yu Qiao, Jung Uk Kim, Sung-Ho Bae, Seungkyu Lee, Choong Seon Hong")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "MobileSAM replaces only SAM's image encoder (with TinyViT) and keeps SAM's prompt encoder and mask decoder unchanged, so it runs SAM's network with its own encoder.")]
-public partial class MobileSAM<T> : Common.PromptableSegmentationBase<T>
+public partial class MobileSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly MobileSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -71,6 +71,10 @@ public partial class MobileSAM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>The promptable inference over the network.</summary>
     private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
 
     /// <summary>Creates a trainable MobileSAM.</summary>
     /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by

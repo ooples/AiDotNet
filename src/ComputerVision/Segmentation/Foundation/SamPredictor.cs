@@ -44,7 +44,7 @@ internal sealed class SamPredictor<T>
     /// <summary>The embedding of the image set by <see cref="SetImage"/>, or null.</summary>
     public Tensor<T>? Embedding { get; private set; }
 
-    private bool Square => _transform != SamImageTransform.LongestSide;
+    internal bool Square => _transform != SamImageTransform.LongestSide;
 
     // ------------------------------------------------------------------ image
 

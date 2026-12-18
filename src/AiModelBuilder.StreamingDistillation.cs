@@ -108,6 +108,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The prompt loop of a <see cref="PromptInTheLoopDistillationStrategy{T}"/> (EdgeSAM), or <c>null</c> for another
+    /// strategy. Shared by the in-memory and streaming distillation loops.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The student or the teacher is not a SAM-family model.</exception>
+    private static IDistillationAuxiliaryObjective<T>? AttachPromptInTheLoop(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd,
+        object student,
+        bool tapeStepAvailable)
+    {
+        if (kd.Strategy is not PromptInTheLoopDistillationStrategy<T> strategy)
+            return null;
+        if (student is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T> samStudent
+            || kd.TeacherModel is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T> samTeacher)
+        {
+            throw new NotSupportedException(
+                "PromptInTheLoopDistillationStrategy distills a SAM-family student (SAM, MobileSAM, EdgeSAM, SlimSAM, "
+                + "EfficientSAM or MedSAM) from a SAM-family TeacherModel.");
+        }
+        if (!tapeStepAvailable)
+        {
+            throw new NotSupportedException(
+                "PromptInTheLoopDistillationStrategy trains on the student's gradient tape, which needs a gradient-based "
+                + "optimizer over Tensor<T>.");
+        }
+        return new ComputerVision.Segmentation.Foundation.PromptInTheLoopObjective<T>(samStudent, samTeacher, strategy.Options);
+    }
+
+    /// <summary>
     /// Builds the per-batch training step for a streaming run configured with
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
@@ -193,7 +221,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
         var auxiliaryObjective = CompositeDistillationObjective<T>.Combine(
-            multiTokenObjective, AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
+            multiTokenObjective,
+            AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null),
+            AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
         // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
         // run's (each batch's sampling noise is seeded from the seed and the batch index).
         var rollout = kd.EnableOnPolicyRollouts
