@@ -429,8 +429,8 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (source.Length == length) return source;
         var padded = new T[length];
         int copy = Math.Min(source.Length, length);
-        for (int i = 0; i < copy; i++) padded[i] = source[i];
-        for (int i = copy; i < length; i++) padded[i] = NumOps.Zero;
+        source.AsSpan().Slice(0, copy).CopyTo(padded);
+        padded.AsSpan(copy).Fill(NumOps.Zero);
         return new Vector<T>(padded);
     }
 
@@ -440,11 +440,9 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     private Vector<T> SliceShard(Vector<T> source, int start, int length, int validEnd)
     {
         var shard = new T[length];
-        for (int i = 0; i < length; i++)
-        {
-            int idx = start + i;
-            shard[i] = idx < validEnd ? source[idx] : NumOps.Zero;
-        }
+        int valid = Math.Max(0, Math.Min(length, validEnd - start));
+        if (valid > 0) source.AsSpan().Slice(start, valid).CopyTo(shard);
+        shard.AsSpan(valid).Fill(NumOps.Zero);
         return new Vector<T>(shard);
     }
 
@@ -459,9 +457,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
             throw new ArgumentException(
                 $"Cannot trim a vector of length {source.Length} up to {length}; source is shorter than the requested length.",
                 nameof(source));
-        var trimmed = new T[length];
-        for (int i = 0; i < length; i++) trimmed[i] = source[i];
-        return new Vector<T>(trimmed);
+        return new Vector<T>(source.AsSpan().Slice(0, length).ToArray());
     }
 
     /// <summary>

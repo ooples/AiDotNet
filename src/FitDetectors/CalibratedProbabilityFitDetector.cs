@@ -266,11 +266,15 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
             && predicted.Length / actual.Length > 1)
         {
             int numClasses = predicted.Length / actual.Length;
-            var reducedPredicted = new Vector<T>(actual.Length);
-            var reducedActual = new Vector<T>(actual.Length);
+            var predictedSpan = predicted.AsSpan();
+            var actualLabels = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+            var reducedPredicted = new T[actual.Length];
+            var reducedActual = new T[actual.Length];
+            T one = NumOps.One;
             for (int i = 0; i < actual.Length; i++)
             {
-                int classIdx = NumOps.ToInt32(actual[i]);
+                // NumOps.ToInt32 rounds to the nearest integer (ties to even), as Math.Round does.
+                int classIdx = (int)Math.Round(actualLabels[i]);
                 if (classIdx < 0 || classIdx >= numClasses)
                 {
                     // A label outside [0, numClasses) means the caller
@@ -289,11 +293,11 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
                         $"CalibratedProbabilityFitDetector: class label at sample {i} is out of range. " +
                         $"Received {classIdx}, expected [0, {numClasses - 1}].");
                 }
-                reducedPredicted[i] = predicted[i * numClasses + classIdx];
-                reducedActual[i] = NumOps.One;
+                reducedPredicted[i] = predictedSpan[i * numClasses + classIdx];
+                reducedActual[i] = one;
             }
-            predicted = reducedPredicted;
-            actual = reducedActual;
+            predicted = new Vector<T>(reducedPredicted);
+            actual = new Vector<T>(reducedActual);
         }
         else if (predicted.Length != actual.Length)
         {
@@ -335,49 +339,41 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
         }
 
         var numBins = _options.NumCalibrationBins;
-        var binSize = NumOps.Divide(NumOps.One, NumOps.FromDouble(numBins));
+        double binSize = 1.0 / numBins;
 
-        var expectedCalibration = new Vector<T>(numBins);
-        var observedCalibration = new Vector<T>(numBins);
+        // Bin [i/n, (i+1)/n): the expected value is the bin centre, the observed value the mean label of the
+        // predictions in it, both computed in double and converted once. Empty bins report zero for both.
+        var expected = new double[numBins];
+        var observed = new double[numBins];
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan());
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
 
         for (int i = 0; i < numBins; i++)
         {
-            var lowerBound = NumOps.Multiply(NumOps.FromDouble(i), binSize);
-            var upperBound = NumOps.Multiply(NumOps.FromDouble(i + 1), binSize);
+            double lowerBound = i * binSize;
+            double upperBound = (i + 1) * binSize;
 
-            // One pass in index order: the same members and the same summation order as the per-bin query this
-            // replaces, without an object per prediction per bin.
+            // One pass in index order, summing the bin's labels in that order.
             int binCount = 0;
-            var sum = NumOps.Zero;
-            ReadOnlySpan<T> predictedValues = predicted.AsSpan();
-            ReadOnlySpan<T> actualValues = actual.AsSpan();
+            double sum = 0.0;
             for (int idx = 0; idx < predictedValues.Length; idx++)
             {
-                var prob = predictedValues[idx];
-                if (NumOps.GreaterThanOrEquals(prob, lowerBound) && NumOps.LessThan(prob, upperBound))
+                double prob = predictedValues[idx];
+                if (prob >= lowerBound && prob < upperBound)
                 {
-                    sum = NumOps.Add(sum, actualValues[idx]);
+                    sum += actualValues[idx];
                     binCount++;
                 }
             }
 
             if (binCount > 0)
             {
-                expectedCalibration[i] = NumOps.Divide(NumOps.Add(lowerBound, upperBound), NumOps.FromDouble(2));
-
-                observedCalibration[i] = NumOps.Divide(
-                    sum,
-                    NumOps.FromDouble(binCount)
-                );
-            }
-            else
-            {
-                expectedCalibration[i] = NumOps.Zero;
-                observedCalibration[i] = NumOps.Zero;
+                expected[i] = (lowerBound + upperBound) / 2;
+                observed[i] = sum / binCount;
             }
         }
 
-        return (expectedCalibration, observedCalibration);
+        return (new Vector<T>(ConversionsHelper.FromDoubles<T>(expected)), new Vector<T>(ConversionsHelper.FromDoubles<T>(observed)));
     }
 
     /// <summary>
@@ -419,13 +415,9 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
         if (expected.Length == 0)
             return NumOps.FromDouble(_options.MaxCalibrationError);
 
-        var squaredErrors = new Vector<T>(expected.Length);
-        for (int i = 0; i < expected.Length; i++)
-        {
-            var diff = NumOps.Subtract(expected[i], observed[i]);
-            squaredErrors[i] = NumOps.Multiply(diff, diff);
-        }
-
-        return NumOps.Sqrt(NumOps.Divide(squaredErrors.Sum(), NumOps.FromDouble(expected.Length)));
+        // sqrt(mean((e − o)²)), with the sum of squares as one engine dot product.
+        var engine = AiDotNetEngine.Current;
+        var diff = engine.Subtract(expected, observed);
+        return NumOps.Sqrt(NumOps.Divide(engine.DotProduct(diff, diff), NumOps.FromDouble(expected.Length)));
     }
 }

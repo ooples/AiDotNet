@@ -249,6 +249,7 @@ public class NumericDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TV
     /// </summary>
     /// <param name="key">The key to find.</param>
     /// <returns>The index of the key, or -1 if not found.</returns>
+    [AiDotNet.Attributes.ScalarKernel("a key lookup by the key type's numeric equality, not arithmetic on a buffer; converting keys to double would merge distinct decimal or 64-bit keys")]
     private int FindKeyIndex(TKey key)
     {
         for (int i = 0; i < _keys.Count; i++)
