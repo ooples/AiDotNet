@@ -1,5 +1,6 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Results;
 using AiDotNet.Preprocessing;
 
 namespace AiDotNet.Regression;
@@ -132,7 +133,11 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// apply the exact same transformations to new data during predictions.
     /// </para>
     /// </remarks>
-    private readonly PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
+    private PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
+
+    // The fitted pipeline as JSON: generated model state persists it, and a restored instance rebuilds its pipeline
+    // from it on first use, so a model persisted directly keeps the preprocessing its expression was fitted on.
+    private string? _fittedPipelineJson;
 
     /// <summary>
     /// The component that detects when a satisfactory model has been found.
@@ -224,6 +229,12 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the best symbolic model discovered during optimization.
     /// </summary>
+    /// <remarks>
+    /// This is the bare expression, fitted on the training data AFTER the constructor's preprocessing pipeline: when a
+    /// pipeline is configured it reads transformed features (and their column order), so pass it pipeline output, or
+    /// call <see cref="Predict"/> on this model, which applies the fitted pipeline to raw inputs first. Without a
+    /// pipeline it reads raw inputs, as before.
+    /// </remarks>
     public IFullModel<T, Matrix<T>, Vector<T>>? BestModel => _bestModel;
 
     /// <summary>
@@ -369,6 +380,33 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
+        // The constructor's components act on the training data and on the evolved model, as in the other regressions:
+        // outlier removal first, then the preprocessing pipeline (fitted here, applied again in Predict).
+        var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
+        var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
+        _fittedPipelineJson = _preprocessingPipeline?.ToJson();
+        Evolve(trainX, cleanY);
+
+        // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
+        // expression was fitted to.
+        var evaluation = RegressionEvaluation<T>.Evaluate(Expression().Predict(trainX), trainX, cleanY);
+        _bestFitness = _fitnessCalculator.CalculateFitnessScore(evaluation);
+        FitDetection = _fitDetector.DetectFit(evaluation);
+    }
+
+    /// <summary>The fit detector's diagnosis of the last trained expression on its training data.</summary>
+    internal FitDetectorResult<T>? FitDetection { get; private set; }
+
+    private Matrix<T> Preprocess(Matrix<T> x)
+    {
+        // A restored model carries its fitted pipeline as JSON only; rebuild it once before the first transform.
+        if (_fittedPipelineJson is { Length: > 0 } json && _preprocessingPipeline is not { IsFitted: true })
+            _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
+        return _preprocessingPipeline is null ? x : _preprocessingPipeline.Transform(x);
+    }
+
+    private void Evolve(Matrix<T> x, Vector<T> y)
+    {
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         int features = x.Columns;
@@ -423,7 +461,19 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         }
 
         int best = ArgMin(fitness);
-        var (mse, intercept, slope) = Fitness(population[best], columns, target);
+        var (_, intercept, slope) = Fitness(population[best], columns, target);
+
+        // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
+        // as in ridge/lasso), and a is refitted to the shrunk slope.
+        var bestValues = Evaluate(population[best], columns, target.Length);
+        double meanF = bestValues.Average();
+        double shrunk = NumOps.ToDouble(Regularization.Regularize(new Vector<T>(new[] { NumOps.FromDouble(slope) }))[0]);
+        if (!double.IsNaN(shrunk) && !double.IsInfinity(shrunk) && shrunk != slope)
+        {
+            slope = shrunk;
+            intercept = meanY - slope * meanF;
+        }
+
         var scaled = new GpNode
         {
             Type = ExpressionNodeType.Add,
@@ -438,7 +488,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
 
         _expressionCode = Encode(scaled);
         _bestModel = Decode(_expressionCode);
-        _bestFitness = NumOps.FromDouble(varianceY > 0 ? 1.0 - mse / varianceY : 0.0);
     }
 
     private static int ArgMin(double[] values)
@@ -529,7 +578,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
                 ExpressionNodeType.Add => left[i] + right[i],
                 ExpressionNodeType.Subtract => left[i] - right[i],
                 ExpressionNodeType.Multiply => left[i] * right[i],
-                _ => left[i] / right[i]
+                // gplearn's protected division (Koza 1992): 1 when |denominator| <= 0.001.
+                _ => Math.Abs(right[i]) > ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold ? left[i] / right[i] : 1.0
             };
         }
 
@@ -673,13 +723,14 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <returns>The predictions.</returns>
     public override Vector<T> Predict(Matrix<T> X)
     {
-        return Expression().Predict(X);
+        return Expression().Predict(Preprocess(X));
     }
 
     /// <inheritdoc/>
     protected override T PredictSingle(Vector<T> input)
     {
-        return Expression().Evaluate(input);
+        if (_preprocessingPipeline is null && _fittedPipelineJson is not { Length: > 0 }) return Expression().Evaluate(input);
+        return Expression().Predict(Preprocess(Matrix<T>.FromRowVectors(new List<Vector<T>> { input })))[0];
     }
 
 
@@ -740,7 +791,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             fitnessCalculator: _fitnessCalculator,
             fitDetector: _fitDetector,
             outlierRemoval: _outlierRemoval,
-            preprocessingPipeline: _preprocessingPipeline);
+            // Each instance owns its fitted pipeline: training the copy must not refit the source's transformers.
+            preprocessingPipeline: _preprocessingPipeline?.DeepCopy());
 
         // Copy the best model found (if any)
         if (_bestModel != null)

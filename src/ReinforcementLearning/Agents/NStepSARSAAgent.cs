@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models;
@@ -67,7 +67,18 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
     private NStepSARSAOptions<T> _options;
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
+
+    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
+    internal T QValue(Vector<T> state, int action) =>
+        _qTable.TryGetValue(VectorToStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
+
     private List<(string state, int action, T reward)> _nStepBuffer;
+
+    /// <summary>
+    /// Key of S_{t+n} while the oldest buffered step waits for A_{t+n}, the action the agent actually takes there,
+    /// which arrives with the next <see cref="StoreExperience"/> call; null when no update is pending.
+    /// </summary>
+    private string? _pendingBootstrapState;
     private double _epsilon;
     private Random _random;
 
@@ -110,10 +121,40 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// n-step SARSA (Sutton &amp; Barto 2018, Sec. 7.2) bootstraps the update of step tau = t - n + 1 from
+    /// Q(S_{t+1}, A_{t+1}), the action the behavior policy actually takes in S_{t+1}. That action is only known when
+    /// the next transition is stored, so the update of the oldest buffered step is deferred until then. At the end
+    /// of an episode every pending step gets its truncated return G_{t:T}, which does not bootstrap.
+    /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
-        string stateKey = VectorToStateKey(state);
+        Guard.NotNull(state);
+        Guard.NotNull(action);
+        Guard.NotNull(nextState);
+        // Validated before any pending work changes: an out-of-range action buffered here would fail the next call
+        // and every ResetEpisode after it.
+        if (action.Length != _options.ActionSize)
+            throw new ArgumentException(
+                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
         int actionIndex = GetActionIndex(action);
+        if (actionIndex < 0 || actionIndex >= _options.ActionSize)
+            throw new ArgumentException("The action selects no index in the configured action space.", nameof(action));
+        string stateKey = VectorToStateKey(state);
+
+        if (_pendingBootstrapState is not null)
+        {
+            // The pending step's bootstrap is Q(S_{t+n}, A_{t+n}) with the action taken now. If the incoming state is
+            // not S_{t+n}, the stream broke without a terminal flag (e.g. a time-limit reset); the action taken in
+            // S_{t+n} is then unknown, and the greedy action is the only estimate left.
+            int bootstrapAction = stateKey == _pendingBootstrapState
+                ? actionIndex
+                : GetBestAction(_pendingBootstrapState);
+            EnsureStateExists(_pendingBootstrapState);
+            UpdateOldest(true, _qTable[_pendingBootstrapState][bootstrapAction]);
+            _nStepBuffer.RemoveAt(0);
+            _pendingBootstrapState = null;
+        }
 
         _nStepBuffer.Add((stateKey, actionIndex, reward));
 
@@ -123,50 +164,39 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
             // tau running on to T - 1), oldest first.
             while (_nStepBuffer.Count > 0)
             {
-                UpdateNStep(nextState, true);
+                UpdateOldest(false, NumOps.Zero);
                 _nStepBuffer.RemoveAt(0);
             }
         }
         else if (_nStepBuffer.Count >= _options.NSteps)
         {
-            UpdateNStep(nextState, false);
-            _nStepBuffer.RemoveAt(0);
+            _pendingBootstrapState = VectorToStateKey(nextState);
         }
 
         _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
     }
 
-    private void UpdateNStep(Vector<T> finalState, bool done)
+    /// <summary>
+    /// Updates the oldest buffered step towards its n-step return: the discounted buffered rewards, plus
+    /// gamma^k * <paramref name="bootstrapValue"/> when <paramref name="bootstrap"/> is set.
+    /// </summary>
+    private void UpdateOldest(bool bootstrap, T bootstrapValue)
     {
         if (_nStepBuffer.Count == 0) return;
 
-        var (firstState, firstAction, firstReward) = _nStepBuffer[0];
+        var (firstState, firstAction, _) = _nStepBuffer[0];
         EnsureStateExists(firstState);
 
-        // Compute n-step return
         var rewards = Vector<T>.FromEnumerable(_nStepBuffer.Select(step => step.reward));
         T G = RLTensorOps.DiscountedSum(rewards, DiscountFactor, out T discount);
-
-        // Add bootstrapped value if not done
-        if (!done)
+        if (bootstrap)
         {
-            string finalStateKey = VectorToStateKey(finalState);
-
-            // Use greedy action for bootstrap (proper n-step SARSA would track actual next action)
-            // This is a simplification - proper implementation would require tracking the actual
-            // action that will be taken at time t+n
-            EnsureStateExists(finalStateKey);
-            int nextActionIndex = GetBestAction(finalStateKey);
-
-            T bootstrapValue = _qTable[finalStateKey][nextActionIndex];
             G = NumOps.Add(G, NumOps.Multiply(discount, bootstrapValue));
         }
 
-        // Update Q-value
         T currentQ = _qTable[firstState][firstAction];
         T tdError = NumOps.Subtract(G, currentQ);
-        T update = NumOps.Multiply(LearningRate, tdError);
-        _qTable[firstState][firstAction] = NumOps.Add(currentQ, update);
+        _qTable[firstState][firstAction] = NumOps.Add(currentQ, NumOps.Multiply(LearningRate, tdError));
     }
 
     /// <inheritdoc />
@@ -178,7 +208,15 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
     /// <inheritdoc />
     public override void ResetEpisode()
     {
+        if (_pendingBootstrapState is not null)
+        {
+            // The episode was cut before the action in S_{t+n} was stored; bootstrap from the greedy estimate.
+            string pending = _pendingBootstrapState;
+            UpdateOldest(true, _qTable.ContainsKey(pending) ? _qTable[pending][GetBestAction(pending)] : NumOps.Zero);
+        }
+
         _nStepBuffer.Clear();
+        _pendingBootstrapState = null;
         base.ResetEpisode();
     }
 

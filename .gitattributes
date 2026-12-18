@@ -3,6 +3,9 @@
 ###############################################################################
 * text=auto
 
+# ONNX models are protobuf bytes, never text.
+*.onnx binary
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

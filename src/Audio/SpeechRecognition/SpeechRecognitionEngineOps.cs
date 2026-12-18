@@ -1,3 +1,11 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.Audio.SpeechRecognition;
 
 /// <summary>
@@ -5,6 +13,14 @@ namespace AiDotNet.Audio.SpeechRecognition;
 /// </summary>
 internal static class SpeechRecognitionEngineOps
 {
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Returns the arg-max vocabulary index of every frame of <c>[frames, vocab]</c> logits
     /// (a rank-1 <c>[vocab]</c> tensor is treated as a single frame).
@@ -18,6 +34,64 @@ internal static class SpeechRecognitionEngineOps
         var engine = AiDotNetEngine.Current;
         int numFrames = logits.Rank >= 2 ? logits.Shape[0] : 1;
         int vocabSize = logits.Rank >= 2 ? logits.Shape[^1] : logits.Shape[0];
+        if (IsDirectCpu<T>() && IsDirectTensor(logits)
+            && (long)numFrames * vocabSize == logits.Length && vocabSize > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new int[numFrames];
+            if (numFrames == 0)
+            {
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                for (int t = 0; t < numFrames; t++)
+                {
+                    int off = t * vocabSize;
+                    int bestIdx = 0;
+                    double first = Unsafe.Add(ref src, off);
+                    double bestVal = double.IsNaN(first) ? double.NegativeInfinity : first;
+                    for (int v = 1; v < vocabSize; v++)
+                    {
+                        double val = Unsafe.Add(ref src, off + v);
+                        if (!double.IsNaN(val) && val > bestVal)
+                        {
+                            bestVal = val;
+                            bestIdx = v;
+                        }
+                    }
+
+                    result[t] = bestIdx;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                for (int t = 0; t < numFrames; t++)
+                {
+                    int off = t * vocabSize;
+                    int bestIdx = 0;
+                    float first = Unsafe.Add(ref src, off);
+                    float bestVal = float.IsNaN(first) ? float.NegativeInfinity : first;
+                    for (int v = 1; v < vocabSize; v++)
+                    {
+                        float val = Unsafe.Add(ref src, off + v);
+                        if (!float.IsNaN(val) && val > bestVal)
+                        {
+                            bestVal = val;
+                            bestIdx = v;
+                        }
+                    }
+
+                    result[t] = bestIdx;
+                }
+            }
+
+            return result;
+        }
+
         var frames = logits.Reshape([numFrames, vocabSize]);
         var cleaned = AiDotNet.Helpers.NanToNumHelper.Apply(engine, frames, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity);
         return engine.TensorArgMax(cleaned, 1).ToArray();
@@ -51,6 +125,37 @@ internal static class SpeechRecognitionEngineOps
         if (chunks.Count == 1)
         {
             return new Tensor<T>(chunks[0].ToArray(), [chunks[0].Length]);
+        }
+
+        if (IsDirectCpu<T>())
+        {
+            bool allDirect = true;
+            int total = 0;
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                if (!IsDirectTensor(chunks[i]))
+                {
+                    allDirect = false;
+                    break;
+                }
+
+                total = checked(total + chunks[i].Length);
+            }
+
+            if (allDirect)
+            {
+                var result = new Tensor<T>(new[] { total });
+                var dst = result.AsWritableSpan();
+                int offset = 0;
+                for (int i = 0; i < chunks.Count; i++)
+                {
+                    var src = chunks[i].AsSpan();
+                    src.CopyTo(dst.Slice(offset));
+                    offset += src.Length;
+                }
+
+                return result;
+            }
         }
 
         var flat = new List<Tensor<T>>(chunks.Count);
@@ -111,6 +216,17 @@ internal static class SpeechRecognitionEngineOps
         if (blankIndex < 0 || blankIndex >= vocabSize)
         {
             throw new ArgumentOutOfRangeException(nameof(blankIndex), "Blank index must be inside the vocabulary.");
+        }
+
+        if (IsDirectCpu<T>() && IsDirectTensor(logits)
+            && (long)numFrames * vocabSize == logits.Length
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var direct = CtcPrefixBeamSearchDirect(logits, numFrames, vocabSize, beamWidth, blankIndex);
+            if (direct != null)
+            {
+                return direct;
+            }
         }
 
         // log(0) is represented by the most negative finite value (sums are floored there again) so that
@@ -291,5 +407,380 @@ internal static class SpeechRecognitionEngineOps
         var tensor = new Tensor<T>([length]);
         tensor.Fill(value);
         return tensor;
+    }
+
+    /// <summary>
+    /// Most prefix groups one frame of <see cref="CtcPrefixBeamSearchDirect{T}"/> may hold; a frame that
+    /// needs more (beam count times (symbols + 1)) is decoded by the engine path instead.
+    /// </summary>
+    private const long CtcDirectMaxGroups = 1L << 24;
+
+    /// <summary>
+    /// Allocation-free prefix beam search for dense float/double logits. Prefixes are nodes of a trie
+    /// (parent, symbol); after pruning, nodes no surviving prefix descends from are released once the
+    /// trie has doubled since the last release. Returns <c>null</c> when a frame's candidate groups
+    /// exceed <see cref="CtcDirectMaxGroups"/>, so the caller decodes on the engine path.
+    /// </summary>
+    private static List<int>? CtcPrefixBeamSearchDirect<T>(
+        Tensor<T> logits, int numFrames, int vocabSize, int beamWidth, int blankIndex)
+    {
+        if (numFrames == 0)
+        {
+            return new List<int>();
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double logZero = isDouble ? double.MinValue : float.MinValue;
+        int charCount = Math.Min(beamWidth, vocabSize - 1);
+        // A frame that starts with one prefix produces at most charCount + 1 groups; scratch grows
+        // with the beam instead of reserving beamWidth * (charCount + 1) up front.
+        int groupCapacity = charCount + 1;
+        int initialNodes = (int)Math.Min(4096L, Math.Max(16L, (long)beamWidth * 4));
+        int compactThreshold = Math.Max(1024, initialNodes);
+
+        var nodeParent = new List<int>(initialNodes) { -1 };
+        var nodeSymbol = new List<int>(initialNodes) { -1 };
+        var edgeToNode = new Dictionary<long, int>(initialNodes);
+        var nodeToGroup = new Dictionary<int, int>();
+
+        double[] logProbs = ArrayPool<double>.Shared.Rent(vocabSize);
+        int[] topChars = charCount > 0 ? ArrayPool<int>.Shared.Rent(charCount) : Array.Empty<int>();
+        double[] topVals = charCount > 0 ? ArrayPool<double>.Shared.Rent(charCount) : Array.Empty<double>();
+        int[] beamNodes = ArrayPool<int>.Shared.Rent(beamWidth);
+        double[] beamPb = ArrayPool<double>.Shared.Rent(beamWidth);
+        double[] beamPnb = ArrayPool<double>.Shared.Rent(beamWidth);
+        int[] nextNodes = ArrayPool<int>.Shared.Rent(beamWidth);
+        double[] nextPb = ArrayPool<double>.Shared.Rent(beamWidth);
+        double[] nextPnb = ArrayPool<double>.Shared.Rent(beamWidth);
+        int[] groupNodes = ArrayPool<int>.Shared.Rent(groupCapacity);
+        double[] groupPb = ArrayPool<double>.Shared.Rent(groupCapacity);
+        double[] groupPnb = ArrayPool<double>.Shared.Rent(groupCapacity);
+        int[] bestGroups = ArrayPool<int>.Shared.Rent(beamWidth);
+        double[] bestTotals = ArrayPool<double>.Shared.Rent(beamWidth);
+
+        try
+        {
+            int beamCount = 1;
+            beamNodes[0] = 0;
+            beamPb[0] = 0.0;
+            beamPnb[0] = logZero;
+
+            var span = logits.AsSpan();
+            for (int t = 0; t < numFrames; t++)
+            {
+                long frameGroups = (long)beamCount * (charCount + 1);
+                if (frameGroups > CtcDirectMaxGroups)
+                {
+                    return null;
+                }
+
+                if (frameGroups > groupCapacity)
+                {
+                    groupCapacity = (int)frameGroups;
+                    ArrayPool<int>.Shared.Return(groupNodes);
+                    ArrayPool<double>.Shared.Return(groupPb);
+                    ArrayPool<double>.Shared.Return(groupPnb);
+                    groupNodes = ArrayPool<int>.Shared.Rent(groupCapacity);
+                    groupPb = ArrayPool<double>.Shared.Rent(groupCapacity);
+                    groupPnb = ArrayPool<double>.Shared.Rent(groupCapacity);
+                }
+
+                int rowOff = t * vocabSize;
+                double maxLogit = double.NegativeInfinity;
+                if (isDouble)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                    for (int v = 0; v < vocabSize; v++)
+                    {
+                        double val = Unsafe.Add(ref src, rowOff + v);
+                        logProbs[v] = val;
+                        if (val > maxLogit)
+                        {
+                            maxLogit = val;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                    for (int v = 0; v < vocabSize; v++)
+                    {
+                        double val = Unsafe.Add(ref src, rowOff + v);
+                        logProbs[v] = val;
+                        if (val > maxLogit)
+                        {
+                            maxLogit = val;
+                        }
+                    }
+                }
+
+                double sumExp = 0.0;
+                for (int v = 0; v < vocabSize; v++)
+                {
+                    sumExp += Math.Exp(logProbs[v] - maxLogit);
+                }
+
+                double logSumExp = maxLogit + Math.Log(sumExp);
+                int topFilled = 0;
+                for (int v = 0; v < vocabSize; v++)
+                {
+                    double lp = logProbs[v] - logSumExp;
+                    if (lp < logZero) lp = logZero;
+                    else if (lp > 0.0) lp = 0.0;
+                    if (!isDouble) lp = (float)lp;
+                    logProbs[v] = lp;
+
+                    if (charCount > 0 && v != blankIndex)
+                    {
+                        if (topFilled < charCount)
+                        {
+                            int pos = topFilled;
+                            while (pos > 0 && topVals[pos - 1] < lp)
+                            {
+                                topVals[pos] = topVals[pos - 1];
+                                topChars[pos] = topChars[pos - 1];
+                                pos--;
+                            }
+
+                            topVals[pos] = lp;
+                            topChars[pos] = v;
+                            topFilled++;
+                        }
+                        else if (lp > topVals[charCount - 1])
+                        {
+                            int pos = charCount - 1;
+                            while (pos > 0 && topVals[pos - 1] < lp)
+                            {
+                                topVals[pos] = topVals[pos - 1];
+                                topChars[pos] = topChars[pos - 1];
+                                pos--;
+                            }
+
+                            topVals[pos] = lp;
+                            topChars[pos] = v;
+                        }
+                    }
+                }
+
+                nodeToGroup.Clear();
+                int groupCount = 0;
+                double lpBlank = logProbs[blankIndex];
+
+                // Register survivors first (preserves group ordering).
+                for (int b = 0; b < beamCount; b++)
+                {
+                    int node = beamNodes[b];
+                    if (!nodeToGroup.TryGetValue(node, out int g))
+                    {
+                        g = groupCount++;
+                        nodeToGroup[node] = g;
+                        groupNodes[g] = node;
+                        groupPb[g] = logZero;
+                        groupPnb[g] = logZero;
+                    }
+                }
+
+                for (int b = 0; b < beamCount; b++)
+                {
+                    int node = beamNodes[b];
+                    int gSelf = nodeToGroup[node];
+                    double pbVal = beamPb[b];
+                    double pnbVal = beamPnb[b];
+                    double totVal = LogAddExpClamped(pbVal, pnbVal, logZero, isDouble);
+
+                    double candBlank = ClampFloor(totVal + lpBlank, logZero, isDouble);
+                    groupPb[gSelf] = LogAddExpClamped(groupPb[gSelf], candBlank, logZero, isDouble);
+
+                    int lastSym = nodeSymbol[node];
+                    bool hasLast = lastSym >= 0;
+                    if (hasLast)
+                    {
+                        double candRep = ClampFloor(pnbVal + logProbs[lastSym], logZero, isDouble);
+                        groupPnb[gSelf] = LogAddExpClamped(groupPnb[gSelf], candRep, logZero, isDouble);
+                    }
+
+                    for (int k = 0; k < charCount; k++)
+                    {
+                        int c = topChars[k];
+                        if (c == blankIndex) continue;
+                        double extBase = (hasLast && c == lastSym) ? pbVal : totVal;
+                        double candExt = ClampFloor(extBase + logProbs[c], logZero, isDouble);
+
+                        long edgeKey = ((long)node << 32) | (uint)c;
+                        if (!edgeToNode.TryGetValue(edgeKey, out int childNode))
+                        {
+                            childNode = nodeParent.Count;
+                            nodeParent.Add(node);
+                            nodeSymbol.Add(c);
+                            edgeToNode[edgeKey] = childNode;
+                        }
+
+                        if (!nodeToGroup.TryGetValue(childNode, out int gChild))
+                        {
+                            gChild = groupCount++;
+                            nodeToGroup[childNode] = gChild;
+                            groupNodes[gChild] = childNode;
+                            groupPb[gChild] = logZero;
+                            groupPnb[gChild] = logZero;
+                        }
+
+                        groupPnb[gChild] = LogAddExpClamped(groupPnb[gChild], candExt, logZero, isDouble);
+                    }
+                }
+
+                int keep = Math.Min(beamWidth, groupCount);
+                int bestFilled = 0;
+                for (int g = 0; g < groupCount; g++)
+                {
+                    double gt = LogAddExpClamped(groupPb[g], groupPnb[g], logZero, isDouble);
+                    if (bestFilled < keep)
+                    {
+                        int pos = bestFilled;
+                        while (pos > 0 && bestTotals[pos - 1] < gt)
+                        {
+                            bestTotals[pos] = bestTotals[pos - 1];
+                            bestGroups[pos] = bestGroups[pos - 1];
+                            pos--;
+                        }
+
+                        bestTotals[pos] = gt;
+                        bestGroups[pos] = g;
+                        bestFilled++;
+                    }
+                    else if (gt > bestTotals[keep - 1])
+                    {
+                        int pos = keep - 1;
+                        while (pos > 0 && bestTotals[pos - 1] < gt)
+                        {
+                            bestTotals[pos] = bestTotals[pos - 1];
+                            bestGroups[pos] = bestGroups[pos - 1];
+                            pos--;
+                        }
+
+                        bestTotals[pos] = gt;
+                        bestGroups[pos] = g;
+                    }
+                }
+
+                for (int i = 0; i < keep; i++)
+                {
+                    int g = bestGroups[i];
+                    nextNodes[i] = groupNodes[g];
+                    nextPb[i] = groupPb[g];
+                    nextPnb[i] = groupPnb[g];
+                }
+
+                beamCount = keep;
+                int[] tmpN = beamNodes; beamNodes = nextNodes; nextNodes = tmpN;
+                double[] tmpPb = beamPb; beamPb = nextPb; nextPb = tmpPb;
+                double[] tmpPnb = beamPnb; beamPnb = nextPnb; nextPnb = tmpPnb;
+
+                if (nodeParent.Count > compactThreshold)
+                {
+                    CompactPrefixTrie(nodeParent, nodeSymbol, edgeToNode, beamNodes, beamCount);
+                    compactThreshold = Math.Max(compactThreshold, 2 * nodeParent.Count);
+                }
+            }
+
+            var output = new List<int>();
+            int cur = beamNodes[0];
+            while (cur > 0)
+            {
+                output.Add(nodeSymbol[cur]);
+                cur = nodeParent[cur];
+            }
+
+            output.Reverse();
+            return output;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(logProbs);
+            if (topChars.Length > 0) ArrayPool<int>.Shared.Return(topChars);
+            if (topVals.Length > 0) ArrayPool<double>.Shared.Return(topVals);
+            ArrayPool<int>.Shared.Return(beamNodes);
+            ArrayPool<double>.Shared.Return(beamPb);
+            ArrayPool<double>.Shared.Return(beamPnb);
+            ArrayPool<int>.Shared.Return(nextNodes);
+            ArrayPool<double>.Shared.Return(nextPb);
+            ArrayPool<double>.Shared.Return(nextPnb);
+            ArrayPool<int>.Shared.Return(groupNodes);
+            ArrayPool<double>.Shared.Return(groupPb);
+            ArrayPool<double>.Shared.Return(groupPnb);
+            ArrayPool<int>.Shared.Return(bestGroups);
+            ArrayPool<double>.Shared.Return(bestTotals);
+        }
+    }
+
+    /// <summary>
+    /// Keeps only the root, the surviving prefixes and their ancestors, renumbers them in creation order
+    /// (a parent keeps a smaller id than its children), rebuilds the edge index and remaps the beam.
+    /// </summary>
+    private static void CompactPrefixTrie(
+        List<int> nodeParent, List<int> nodeSymbol, Dictionary<long, int> edgeToNode, int[] beamNodes, int beamCount)
+    {
+        int count = nodeParent.Count;
+        int[] remap = ArrayPool<int>.Shared.Rent(count);
+        try
+        {
+            Array.Clear(remap, 0, count);
+            const int Kept = 1;
+            remap[0] = Kept;
+            for (int b = 0; b < beamCount; b++)
+            {
+                for (int node = beamNodes[b]; node > 0 && remap[node] == 0; node = nodeParent[node])
+                {
+                    remap[node] = Kept;
+                }
+            }
+
+            edgeToNode.Clear();
+            int next = 1;
+            for (int node = 1; node < count; node++)
+            {
+                if (remap[node] == 0)
+                {
+                    remap[node] = -1;
+                    continue;
+                }
+
+                int id = next++;
+                remap[node] = id;
+                int parent = nodeParent[node] == 0 ? 0 : remap[nodeParent[node]];
+                int symbol = nodeSymbol[node];
+                nodeParent[id] = parent;
+                nodeSymbol[id] = symbol;
+                edgeToNode[((long)parent << 32) | (uint)symbol] = id;
+            }
+
+            nodeParent.RemoveRange(next, count - next);
+            nodeSymbol.RemoveRange(next, count - next);
+            for (int b = 0; b < beamCount; b++)
+            {
+                beamNodes[b] = beamNodes[b] == 0 ? 0 : remap[beamNodes[b]];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(remap);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ClampFloor(double v, double logZero, bool isDouble)
+    {
+        if (v < logZero) v = logZero;
+        return isDouble ? v : (float)v;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double LogAddExpClamped(double a, double b, double logZero, bool isDouble)
+    {
+        if (a <= logZero) return b;
+        if (b <= logZero) return a;
+        double m = a >= b ? a : b;
+        double diff = a >= b ? b - a : a - b;
+        double r = m + Math.Log(1.0 + Math.Exp(diff));
+        return isDouble ? r : (float)r;
     }
 }

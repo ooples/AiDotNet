@@ -102,12 +102,12 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         }
         _hintBlock.Add(ZeroConvolution(channels, unet.BaseChannels, kernelSize: 3));
 
-        _zeroConvs = new List<ConvolutionalLayer<T>>();
-        foreach (var block in _encoderBlocks)
-        {
-            if (block.Downsample is null)
-                _zeroConvs.Add(ZeroConvolution(block.AttentionChannels, block.AttentionChannels, kernelSize: 1));
-        }
+        // One zero convolution per U-Net skip connection: the input convolution's output, then every encoder block's
+        // output, downsamplers included (diffusers' controlnet_down_blocks).
+        var (layout, _) = unet.ControlResidualLayout();
+        _zeroConvs = new List<ConvolutionalLayer<T>> { ZeroConvolution(unet.BaseChannels, unet.BaseChannels, kernelSize: 1) };
+        foreach (var (_, width) in layout)
+            _zeroConvs.Add(ZeroConvolution(width, width, kernelSize: 1));
 
         int middleChannels = _middleBlocks.Count > 0 ? _middleBlocks[0].AttentionChannels : unet.BaseChannels;
         _middleZeroConv = ZeroConvolution(middleChannels, middleChannels, kernelSize: 1);
@@ -157,11 +157,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     /// <param name="controlImage">The control image, [batch, hint channels, 8 x latent height, 8 x latent width].</param>
     internal Tensor<T> EncodeHint(Tensor<T> controlImage)
     {
-        if (controlImage is null) throw new ArgumentNullException(nameof(controlImage));
-        if (controlImage.Shape.Length != 4 || controlImage.Shape[1] != HintChannels)
-            throw new ArgumentException(
-                $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
-                nameof(controlImage));
+        controlImage = ControlResiduals.AsHintImage(controlImage, HintChannels);
 
         return ControlResiduals.InInferenceMode(_hintBlock, () =>
         {

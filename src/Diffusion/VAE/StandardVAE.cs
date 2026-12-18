@@ -75,6 +75,16 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// old getter resolved shapes for exactly that reason.</remarks>
     protected override void RegisterComponents()
     {
+        if (_klEncoder is not null && _klQuantConv is not null && _klPostQuantConv is not null && _klDecoder is not null)
+        {
+            // The default network: diffusers' AutoencoderKL, in its state-dict order.
+            RegisterParameterComponent(_klEncoder);
+            RegisterParameterComponent(_klQuantConv);
+            RegisterParameterComponent(_klPostQuantConv);
+            RegisterParameterComponent(_klDecoder);
+            return;
+        }
+
         EnsureLayersInitialized();
         ResolveShapesViaForward();
         RegisterParameterComponent("encoder/00000000/input", _inputConv);
@@ -178,6 +188,24 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <summary>
     /// Cached mean from encoding.
     /// </summary>
+    // The default network (no custom layers): latent diffusion's KL autoencoder exactly as diffusers' AutoencoderKL
+    // builds it. Rebuilt by the constructor from the sizes; the weights travel through the registered components.
+    [Scratch]
+    private readonly KlEncoder<T>? _klEncoder;
+
+    [Scratch]
+    private readonly KlConv2d<T>? _klQuantConv;
+
+    [Scratch]
+    private readonly KlConv2d<T>? _klPostQuantConv;
+
+    [Scratch]
+    private readonly KlDecoder<T>? _klDecoder;
+
+    // diffusers' DiagonalGaussianDistribution clamps the log-variance to this range.
+    private const double MinLogVariance = -30.0;
+    private const double MaxLogVariance = 20.0;
+
     [Scratch]
     private Tensor<T>? _cachedMean;
 
@@ -307,7 +335,8 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         _inputChannels = inputChannels;
         _latentChannels = latentChannels;
         _baseChannels = baseChannels;
-        _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
+        // Copied, so a caller that later edits its array cannot change the architecture this VAE reports and serializes.
+        _channelMultipliers = channelMultipliers is null ? new[] { 1, 2, 4, 4 } : (int[])channelMultipliers.Clone();
         _numResBlocksPerLevel = numResBlocksPerLevel;
         _latentScaleFactor = latentScaleFactor ?? SD_LATENT_SCALE;
 
@@ -327,7 +356,43 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         if (hasCustomLayers || hasCustomArchitecture)
         {
             InitializeLayers(architecture, encoderLayers, decoderLayers);
+            return;
         }
+
+        // Default: diffusers' AutoencoderKL (Rombach et al. 2022) at these sizes. Stable Diffusion's VAE is
+        // block_out_channels [128, 256, 512, 512], layers_per_block 2, norm_num_groups 32.
+        if (inputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inputChannels));
+        if (latentChannels <= 0) throw new ArgumentOutOfRangeException(nameof(latentChannels));
+        if (baseChannels <= 0) throw new ArgumentOutOfRangeException(nameof(baseChannels));
+        if (numResBlocksPerLevel <= 0) throw new ArgumentOutOfRangeException(nameof(numResBlocksPerLevel));
+        if (_channelMultipliers.Length == 0)
+            throw new ArgumentException("At least one level is required.", nameof(channelMultipliers));
+        var widths = new int[_channelMultipliers.Length];
+        for (int i = 0; i < widths.Length; i++)
+        {
+            if (_channelMultipliers[i] <= 0)
+                throw new ArgumentOutOfRangeException(nameof(channelMultipliers), "Every multiplier must be positive.");
+            widths[i] = baseChannels * _channelMultipliers[i];
+        }
+
+        int groups = GroupCount(widths);
+        _klEncoder = new KlEncoder<T>(inputChannels, latentChannels, widths, numResBlocksPerLevel, groups);
+        _klQuantConv = new KlConv2d<T>(2 * latentChannels, 2 * latentChannels, 1);
+        _klPostQuantConv = new KlConv2d<T>(latentChannels, latentChannels, 1);
+        _klDecoder = new KlDecoder<T>(latentChannels, inputChannels, widths, numResBlocksPerLevel, groups);
+    }
+
+    /// <summary>
+    /// The GroupNorm group count: diffusers' 32 when every width divides into 32 groups (every Stable Diffusion
+    /// configuration), else the largest count below 32 that divides them all, so a reduced test-scale VAE still builds.
+    /// </summary>
+    private static int GroupCount(int[] widths)
+    {
+        for (int groups = 32; groups > 1; groups--)
+        {
+            if (widths.All(width => width % groups == 0)) return groups;
+        }
+        return 1;
     }
 
     [MemberNotNull(nameof(_encoderLayers), nameof(_decoderLayers))]
@@ -450,6 +515,12 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> Encode(Tensor<T> image, bool sampleMode = true)
     {
+        if (_klEncoder is not null)
+        {
+            var (klMean, klLogVar) = EncodeWithDistribution(image);
+            return sampleMode ? Sample(klMean, klLogVar) : klMean;
+        }
+
         EnsureLayersInitialized();
         if (!LayerBase<T>.IsInferringShapes) _preserveMaterializedParameters = true;
         var (mean, logVar) = EncodeWithDistribution(image);
@@ -465,6 +536,28 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     public override (Tensor<T> Mean, Tensor<T> LogVariance) EncodeWithDistribution(Tensor<T> image)
     {
+        if (_klEncoder is not null && _klQuantConv is not null)
+        {
+            if (image is null) throw new ArgumentNullException(nameof(image));
+            if (image.Rank != 4 || image.Shape[1] != _inputChannels)
+                throw new ArgumentException(
+                    $"Expected [batch, {_inputChannels}, height, width]; got [{string.Join(", ", image.Shape)}].", nameof(image));
+            // The encoder's conv_out gives the posterior's mean and log-variance stacked on the channels, then quant_conv.
+            // The moments are one tensor, so repeated same-shape encodes replay the compiled plan (#1272); splitting
+            // and caching the posterior stay outside it. Under a gradient tape EncodeCompiled runs eagerly.
+            var encoder = _klEncoder;
+            var quantConv = _klQuantConv;
+            var moments = EncodeCompiled(image, () => quantConv.Forward(encoder.Forward(image)));
+            var shape = moments.Shape;
+            var klMean = Engine.TensorSlice(moments, new[] { 0, 0, 0, 0 }, new[] { shape[0], _latentChannels, shape[2], shape[3] });
+            var klLogVar = Engine.TensorClamp(
+                Engine.TensorSlice(moments, new[] { 0, _latentChannels, 0, 0 }, new[] { shape[0], _latentChannels, shape[2], shape[3] }),
+                NumOps.FromDouble(MinLogVariance), NumOps.FromDouble(MaxLogVariance));
+            _cachedMean = klMean;
+            _cachedLogVar = klLogVar;
+            return (klMean, klLogVar);
+        }
+
         EnsureLayersInitialized();
         if (_inputConv == null || _meanConv == null || _logVarConv == null || _quantConv == null)
         {
@@ -503,6 +596,18 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> Decode(Tensor<T> latent)
     {
+        if (_klDecoder is not null && _klPostQuantConv is not null)
+        {
+            if (latent is null) throw new ArgumentNullException(nameof(latent));
+            if (latent.Rank != 4 || latent.Shape[1] != _latentChannels)
+                throw new ArgumentException(
+                    $"Expected [batch, {_latentChannels}, height, width]; got [{string.Join(", ", latent.Shape)}].", nameof(latent));
+            var decoder = _klDecoder;
+            var postQuantConv = _klPostQuantConv;
+            // Every denoising step decodes at the same latent shape, so later calls replay a compiled plan (#1272).
+            return DecodeCompiled(latent, () => decoder.Forward(postQuantConv.Forward(latent)));
+        }
+
         EnsureLayersInitialized();
         if (!LayerBase<T>.IsInferringShapes) _preserveMaterializedParameters = true;
         if (_postQuantConv == null || _outputConv == null)
@@ -728,6 +833,8 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// </summary>
     private void ResolveShapesViaForward()
     {
+        // The KL blocks declare their shapes at construction.
+        if (_klEncoder is not null) return;
         EnsureLayersInitialized();
         if (_shapesResolvedViaForward) return;
         _shapesResolvedViaForward = true;
@@ -744,6 +851,7 @@ public partial class StandardVAE<T> : VAEModelBase<T>
 
     internal void TriggerLazyShapeResolution()
     {
+        if (_klEncoder is not null) return;
         EnsureLayersInitialized();
         // Idempotent: one tiny encode+decode resolves every lazy layer's weight
         // shapes (channel-based, so a minimal spatial extent suffices); shapes
@@ -770,6 +878,9 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     protected override Vector<T> GetParameterGradients()
     {
+        if (_klEncoder is not null)
+            throw new NotSupportedException($"{GetType().Name} computes its gradients on the tape; it keeps no per-layer gradients.");
+
         var gradients = new List<T>();
 
         AddLayerGradients(gradients, _inputConv);

@@ -12,6 +12,8 @@ numpy==2.5.3
 matplotlib==3.11.2
 tqdm==4.70.1
 torchaudio==2.11.0+cpu
+# CRAFT's VGG16-BN backbone (craft_reference.py): torchvision's release for torch 2.14.1.
+torchvision==0.29.1+cpu
 # ChatTTS (chattts_reference.py): vector-quantize-pytorch as of ChatTTS's release (May 2024); later releases change FSQ.
 vector-quantize-pytorch==1.14.24
 einx==0.4.3
