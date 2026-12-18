@@ -12,6 +12,7 @@ internal sealed class ChannelGroup<T>
     private readonly Func<double, int> _keepCount;
     private readonly Action<bool[]>? _mask;
     private readonly Action<int[]>? _slim;
+    private readonly int _unit;
     private double[]? _importance;
 
     /// <param name="name">A name for messages.</param>
@@ -22,9 +23,13 @@ internal sealed class ChannelGroup<T>
     /// <param name="slim">Removes channels physically, or null when the network cannot lose them.</param>
     /// <param name="slimWhenPruned">Whether each pruning removes the channels right away (rather than zeroing them
     /// until training ends).</param>
+    /// <param name="unit">How many adjacent underlying channels each group channel stands for (a rotary attention's
+    /// dimension pairs); the weights, the mask and the removal see the underlying channels.</param>
     public ChannelGroup(string name, int channels, Func<IReadOnlyList<ChannelWeight<T>>> weights, Func<double, int> keepCount,
-        Action<bool[]>? mask, Action<int[]>? slim, bool slimWhenPruned)
+        Action<bool[]>? mask, Action<int[]>? slim, bool slimWhenPruned, int unit = 1)
     {
+        if (unit < 1) throw new ArgumentOutOfRangeException(nameof(unit), "A channel stands for at least one underlying channel.");
+        _unit = unit;
         if (mask is null && (slim is null || !slimWhenPruned))
             throw new ArgumentException($"Channel group {name} can neither be masked nor removed when pruned.", nameof(mask));
         Name = name;
@@ -60,8 +65,8 @@ internal sealed class ChannelGroup<T>
         foreach (var weight in _weights())
         {
             if (!gradients.TryGetValue(weight.Weight, out var gradient) || gradient is null) continue;
-            var scores = ChannelSlicing.Scores(strategy, weight, gradient, Channels);
-            for (int c = 0; c < Channels; c++) total[c] += scores[c];
+            var scores = ChannelSlicing.Scores(strategy, weight, gradient, Channels * _unit);
+            for (int c = 0; c < scores.Length; c++) total[c / _unit] += scores[c];
             any = true;
         }
         if (any) ImportanceSamples++;
@@ -82,8 +87,8 @@ internal sealed class ChannelGroup<T>
         var total = new double[Channels];
         foreach (var weight in _weights())
         {
-            var scores = ChannelSlicing.Scores(strategy, weight, null, Channels);
-            for (int c = 0; c < Channels; c++) total[c] += scores[c];
+            var scores = ChannelSlicing.Scores(strategy, weight, null, Channels * _unit);
+            for (int c = 0; c < scores.Length; c++) total[c / _unit] += scores[c];
         }
         return total;
     }
@@ -102,7 +107,7 @@ internal sealed class ChannelGroup<T>
         ImportanceSamples = 0;
         if (SlimWhenPruned && _slim is not null)
         {
-            _slim(order);
+            _slim(Underlying(order));
             Channels = order.Length;
             Kept = Enumerable.Repeat(true, Channels).ToArray();
             return true;
@@ -110,21 +115,27 @@ internal sealed class ChannelGroup<T>
         var kept = new bool[Channels];
         foreach (int c in order) kept[c] = true;
         Kept = kept;
-        _mask?.Invoke(kept);
+        _mask?.Invoke(Underlying(kept));
         return false;
     }
+
+    private bool[] Underlying(bool[] kept)
+        => _unit == 1 ? kept : Enumerable.Range(0, kept.Length * _unit).Select(c => kept[c / _unit]).ToArray();
+
+    private int[] Underlying(int[] kept)
+        => _unit == 1 ? kept : kept.SelectMany(c => Enumerable.Range(c * _unit, _unit)).ToArray();
 
     /// <summary>Zeroes the pruned channels again (an optimizer step moves zeroed weights).</summary>
     public void Remask()
     {
-        if (_mask is not null && Kept.Any(k => !k)) _mask(Kept);
+        if (_mask is not null && Kept.Any(k => !k)) _mask(Underlying(Kept));
     }
 
     /// <summary>Removes the zeroed channels physically, when the network can lose them.</summary>
     public bool SlimZeroed()
     {
         if (_slim is null || SlimWhenPruned || Kept.All(k => k)) return false;
-        _slim(Enumerable.Range(0, Channels).Where(c => Kept[c]).ToArray());
+        _slim(Underlying(Enumerable.Range(0, Channels).Where(c => Kept[c]).ToArray()));
         return true;
     }
 

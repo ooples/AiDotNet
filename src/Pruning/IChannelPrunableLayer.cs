@@ -42,6 +42,10 @@ internal interface IChannelPrunableLayer<T>
     /// <summary>The attention heads sharing the channels (1 for layers without heads).</summary>
     int ChannelHeads { get; }
 
+    /// <summary>How many adjacent channels are pruned as one (2 for rotary attention, whose rotations each turn a pair
+    /// of dimensions; 1 otherwise).</summary>
+    int ChannelUnit { get; }
+
     /// <summary>Whether the channel axis of the layer's activations is the first per-sample axis (convolutions) rather
     /// than the last (dense layers).</summary>
     bool ChannelsFirst { get; }

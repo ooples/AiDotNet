@@ -7,7 +7,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// in SlimSAM's pruned ViT: dimension <c>j</c> of head <c>h</c> is column <c>h·headDim + j</c> of the query, key and value
 /// projections (and their biases) and row <c>h·headDim + j</c> of the output projection. The same dimensions are pruned
 /// in every head, so heads stay equal; removing them narrows the projections, and the attention scale follows the new
-/// head width. Layers with rotary positions, which are sized by the head width, are only zeroed.
+/// head width. With rotary positions, dimensions are removed in their rotation pairs and the rotary frequency table
+/// keeps the remaining pairs' frequencies.
 /// </summary>
 public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
 {
@@ -18,6 +19,8 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
     int IChannelPrunableLayer<T>.PrunableChannels => PrunableProjections ? _queryWeights.Shape[1] : 0;
 
     int IChannelPrunableLayer<T>.ChannelHeads => _headCount;
+
+    int IChannelPrunableLayer<T>.ChannelUnit => _ropeLayer is null ? 1 : 2;
 
     bool IChannelPrunableLayer<T>.ChannelsFirst => false;
 
@@ -47,12 +50,25 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
         if (_useValueBias) Zero(_valueBias, 0);
     }
 
-    bool IChannelPrunableLayer<T>.CanSlim => PrunableProjections && _ropeLayer is null;
+    bool IChannelPrunableLayer<T>.CanSlim => PrunableProjections;
 
     /// <summary>Keeps the head dimensions <paramref name="keep"/> lists (indices within one head) in every head.</summary>
     void IChannelPrunableLayer<T>.SlimChannels(int[] keep)
     {
         int headDim = InnerHeadDimension;
+        int[]? pairs = null;
+        if (_ropeLayer is not null)
+        {
+            if (keep.Length % 2 != 0)
+                throw new ArgumentException("Rotary attention keeps whole rotation pairs of dimensions.", nameof(keep));
+            pairs = new int[keep.Length / 2];
+            for (int p = 0; p < pairs.Length; p++)
+            {
+                if (keep[2 * p] % 2 != 0 || keep[2 * p + 1] != keep[2 * p] + 1)
+                    throw new ArgumentException("Rotary attention keeps whole rotation pairs of dimensions.", nameof(keep));
+                pairs[p] = keep[2 * p] / 2;
+            }
+        }
         var inner = new int[_headCount * keep.Length];
         for (int h = 0; h < _headCount; h++)
             for (int j = 0; j < keep.Length; j++)
@@ -71,6 +87,7 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
         _keyWeights = Slim(_keyWeights, 1, PersistentTensorRole.Weights);
         _valueWeights = Slim(_valueWeights, 1, PersistentTensorRole.Weights);
         _outputWeights = Slim(_outputWeights, 0, PersistentTensorRole.Weights);
+        if (pairs is not null) _ropeLayer?.KeepPairs(pairs);
         if (_useQueryBias && _queryBias is { Length: > 0 } queryBias) _queryBias = Slim(queryBias, 0, PersistentTensorRole.Biases);
         if (_useValueBias && _valueBias is { Length: > 0 } valueBias) _valueBias = Slim(valueBias, 0, PersistentTensorRole.Biases);
         _queryWeightsGradient = null;
@@ -93,4 +110,17 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)
         => throw new NotSupportedException("Multi-head attention reads its whole embedding width.");
+
+    /// <summary>The rotation pairs structured pruning kept, as metadata text (empty while all are kept).</summary>
+    internal string RotaryKeptPairsText => _ropeLayer?.KeptPairs is { } kept
+        ? string.Join(",", kept.Select(pair => pair.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+        : string.Empty;
+
+    /// <summary>Restores the rotation pairs a pruned layer kept, after its rotary encoding is configured again.</summary>
+    internal void RestoreRotaryKeptPairs(IReadOnlyList<int> pairs)
+    {
+        if (_ropeLayer is null)
+            throw new InvalidOperationException("Rotation pairs were saved for an attention layer without rotary positions.");
+        _ropeLayer.KeepPairs(pairs);
+    }
 }

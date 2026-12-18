@@ -16,6 +16,8 @@ public partial class LayerNormalizationLayer<T> : IChannelPrunableLayer<T>
 
     int IChannelPrunableLayer<T>.ChannelHeads => 1;
 
+    int IChannelPrunableLayer<T>.ChannelUnit => 1;
+
     bool IChannelPrunableLayer<T>.ChannelsFirst => false;
 
     IReadOnlyList<ChannelWeight<T>> IChannelPrunableLayer<T>.ChannelWeights

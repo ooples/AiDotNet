@@ -1059,6 +1059,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         metadata[prefix + "AttentionDropoutRate"] = _attentionDropoutRate.ToString("R", ci);
         metadata[prefix + "QueryBias"] = _useQueryBias.ToString();
         metadata[prefix + "ValueBias"] = _useValueBias.ToString();
+        // Structured pruning removes rotation pairs; the restored rotary table must keep the same pairs' frequencies.
+        if (RotaryKeptPairsText.Length > 0) metadata[prefix + "RotaryKeptPairs"] = RotaryKeptPairsText;
     }
 
     /// <summary>

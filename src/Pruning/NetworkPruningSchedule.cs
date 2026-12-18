@@ -256,11 +256,15 @@ internal sealed class NetworkPruningSchedule<T>
         // Rounded to the head count, every head keeps the same dimensions: the group is one head's width, and each
         // channel stands for that dimension in every head. Only then can the width be removed (heads stay equal); the
         // attention scale follows the head width, so it is removed as soon as it is pruned.
+        // A rotary layer turns pairs of dimensions, so pairs are pruned whole (and its frequency table follows).
         bool grouped = perHead && width % heads == 0;
-        int channels = grouped ? width / heads : width;
+        int unit = Math.Max(1, attention.ChannelUnit);
+        int perHeadWidth = grouped ? width / heads : width;
+        if (perHeadWidth % unit != 0) unit = 1;
+        int channels = perHeadWidth / unit;
         Action<int[]>? slim = grouped && attention.CanSlim ? attention.SlimChannels : null;
         return new ChannelGroup<T>($"layer {index} ({attention.GetType().Name}) attention width", channels,
             () => attention.ChannelWeights, ratio => ChannelGroup<T>.KeepAtRatio(channels, ratio), attention.ZeroChannels,
-            slim, slimWhenPruned: slim is not null);
+            slim, slimWhenPruned: slim is not null, unit);
     }
 }

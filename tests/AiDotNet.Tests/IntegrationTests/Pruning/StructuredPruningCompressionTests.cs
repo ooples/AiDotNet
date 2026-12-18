@@ -27,7 +27,7 @@ namespace AiDotNet.Tests.IntegrationTests.Pruning;
 /// Structured pruning during training through <see cref="AiModelBuilder{T, TInput, TOutput}"/>'s
 /// <c>ConfigureModelCompressionStrategy</c> with a <see cref="PruningCompressionStrategy{T}"/>, on the in-memory and
 /// streaming paths: a dense chain zeroed and then slimmed, by magnitude and by Taylor importance; a layer-normalized
-/// chain and an attention layer's inner width removed when pruned; and SlimSAM's alternate slimming of its ViT while it
+/// chain and an attention layer's inner width (rotary pairs whole) removed when pruned; and SlimSAM's alternate slimming of its ViT while it
 /// distills from a SAM teacher.
 /// </summary>
 [Collection("TrainingDiagnosticsSequential")]
@@ -229,6 +229,84 @@ public class StructuredPruningCompressionTests
         var slimmed = layer.Forward(x).ToArray();
         Assert.Equal(zeroed.Length, slimmed.Length);
         for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Rotary_attention_loses_whole_rotation_pairs_and_their_frequencies() => WithCpuEngine(() =>
+    {
+        // Two heads of width 4 with rotary positions: pairs (0,1) and (2,3) of each head turn at frequencies 1 and
+        // 10000^(-1/2). Removing pair 0 keeps dimensions 2 and 3 turning at their own frequency, and the attention scale
+        // goes from 1/sqrt(4) to 1/sqrt(2); so the slimmed layer computes what the zeroed layer computes with its
+        // queries scaled by sqrt(4)/sqrt(2).
+        var layer = new MultiHeadAttentionLayer<float>(headCount: 2, headDimension: 4);
+        layer.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 10000.0, maxSequenceLength: 16);
+        layer.SetTrainingMode(false);
+        var x = Tensor(10, 1.0, 1, 5, 8);
+        _ = layer.Forward(x);
+        layer.SetParameters(Random(11, layer.GetParameters().Length, 0.5));
+        var prunable = (IChannelPrunableLayer<float>)layer;
+        Assert.Equal(2, prunable.ChannelUnit);
+        Assert.True(prunable.CanSlim);
+        Assert.Throws<ArgumentException>(() => prunable.SlimChannels(new[] { 1, 2 }));
+
+        prunable.ZeroChannels(new[] { false, false, true, true });
+        var query = prunable.ChannelWeights[0].Weight;
+        var zeroedQuery = query.ToArray();
+        float factor = (float)Math.Sqrt(2.0);
+        zeroedQuery.Select(v => v * factor).ToArray().CopyTo(query.AsWritableSpan());
+        AiDotNetEngine.Current.InvalidatePersistentTensor(query);
+        var zeroed = layer.Forward(x).ToArray();
+        zeroedQuery.CopyTo(query.AsWritableSpan());
+        AiDotNetEngine.Current.InvalidatePersistentTensor(query);
+
+        prunable.SlimChannels(new[] { 2, 3 });
+
+        Assert.Equal(4, prunable.PrunableChannels);
+        Assert.Equal(new[] { 8, 4 }, prunable.ChannelWeights[0].Weight.Shape.ToArray());
+        var slimmed = layer.Forward(x).ToArray();
+        Assert.Equal(zeroed.Length, slimmed.Length);
+        for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Rotary_attention_group_prunes_pairs_through_the_schedule() => WithCpuEngine(() =>
+    {
+        // The schedule scores and removes rotation pairs whole: half of each head's two pairs leaves width 2 per head.
+        var attention = new MultiHeadAttentionLayer<float>(headCount: 2, headDimension: 4);
+        attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 10000.0, maxSequenceLength: 16);
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputSize: 40,
+            outputSize: 3,
+            layers: new List<ILayer<float>>
+            {
+                new InputLayer<float>(40),
+                new ReshapeLayer<float>(new[] { 5, 8 }),
+                attention,
+                new FlattenLayer<float>(),
+                new DenseLayer<float>(3, activationFunction: new IdentityActivation<float>()),
+            });
+        var network = new NeuralNetwork<float>(arch);
+        var x = Tensor(12, 1.0, 2, 40);
+        _ = network.Predict(x);
+        network.SetParameters(Random(13, network.GetParameters().Length, 0.5));
+        var schedule = new NetworkPruningSchedule<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron),
+            new StructuredPruningOptions { TargetRatio = 0.5, ImportanceSteps = 1, PruningIterations = 1 });
+        schedule.Attach(network);
+        schedule.AfterOptimizerStep(network);
+        schedule.Complete(network);
+
+        var prunable = (IChannelPrunableLayer<float>)attention;
+        Assert.Equal(4, prunable.PrunableChannels);
+        Assert.Equal(3 * 8 * 4 + 4 * 8 + 8, Parameters(attention));
+        var prediction = network.Predict(x);
+        Assert.Equal(new[] { 2, 3 }, prediction.Shape.ToArray());
+        AssertFinite(prediction);
         return Task.CompletedTask;
     });
 
