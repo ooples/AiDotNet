@@ -434,7 +434,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Audio.Speaker.SpeakerVerifier`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Speaker.SpeakerVerifier`1::IdentificationThreshold", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Speaker.SpeakerVerifier`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Audio.Speaker.SpeakerVerifier`1::Seed", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Speaker.SpeakerVerifier`1::VerificationThreshold", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Speaker.TitaNet`1::DefaultThreshold", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Speaker.TitaNet`1::LearningRate", OptionSensitivityOutcome.Insensitive },
