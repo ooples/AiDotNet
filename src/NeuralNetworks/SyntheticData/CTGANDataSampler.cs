@@ -272,7 +272,8 @@ public class CTGANDataSampler<T>
     }
 
     /// <summary>
-    /// Generates a random conditional vector for unconditional generation (picks random category).
+    /// Generates a conditional vector for unconditional generation: a uniform discrete column, then a category from
+    /// its log-frequency distribution (ctgan sample_original_condvec).
     /// </summary>
     /// <returns>A random conditional vector.</returns>
     public Vector<T> SampleRandomConditionVector()
@@ -284,9 +285,12 @@ public class CTGANDataSampler<T>
             return condVector;
         }
 
-        // Pick random column and random category
+        // ctgan DataSampler.sample_original_condvec: one draw over the flattened per-column log-frequency table,
+        // renormalized. Each column's row sums to 1, so that is a uniform column and then a category from the
+        // column's log-frequency distribution; generation then reproduces the training conditions instead of
+        // over-sampling rare categories with a uniform category draw.
         int colIdx = _random.Next(_discreteColumnInfos.Count);
-        int catIdx = _random.Next(_discreteColumnInfos[colIdx].NumCategories);
+        int catIdx = SampleCategoryByLogFreq(_discreteColumnInfos[colIdx]);
 
         int condOffset = 0;
         for (int c = 0; c < colIdx; c++)
