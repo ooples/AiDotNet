@@ -310,9 +310,10 @@ public sealed class DocumentPaperReferenceTests
     [InlineData(true)]
     public void Pix2StructAndMatcha_StandardizeEachPageByItsOwnMeanAndStd(bool matcha)
     {
-        // The Pix2Struct image processor (MatCha reuses it): (x - mean) / max(std, 1/sqrt(N)) over the page. A
-        // page alternating 0 and 1 has mean 0.5 and std 0.5, so it maps to -1 and +1; ImageNet statistics give
-        // (0 - 0.485) / 0.229 on the red channel. A flat page maps to zeros, finite thanks to the std floor.
+        // The Pix2Struct image processor (MatCha reuses it): (x - mean) / max(std, 1/sqrt(N)) over the page, with
+        // torch.std's unbiased std (transformers Pix2StructImageProcessor.normalize). A page alternating 0 and 1 has
+        // mean 0.5 and unbiased std 0.5 * sqrt(N / (N - 1)), so it maps to -/+ sqrt((N - 1) / N); ImageNet statistics
+        // give (0 - 0.485) / 0.229 on the red channel. A flat page maps to zeros, finite thanks to the std floor.
         var arch = new NeuralNetworkArchitecture<double>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64);
@@ -322,7 +323,8 @@ public sealed class DocumentPaperReferenceTests
         var page = new Tensor<double>(new[] { 3, 32, 32 }, new Vector<double>(Enumerable.Range(0, 3 * 32 * 32).Select(i => (double)(i % 2)).ToArray()));
         var processed = model.PreprocessForInspection(page).ToArray();
         Assert.Equal(page.Length, processed.Length);
-        Assert.All(processed.Select((v, i) => (v, i)), p => Assert.Equal(p.i % 2 == 0 ? -1.0 : 1.0, p.v, 12));
+        double magnitude = Math.Sqrt((page.Length - 1.0) / page.Length);
+        Assert.All(processed.Select((v, i) => (v, i)), p => Assert.Equal(p.i % 2 == 0 ? -magnitude : magnitude, p.v, 12));
 
         var flat = model.PreprocessForInspection(ConstantPage(32, 0.7)).ToArray();
         Assert.Equal(page.Length, flat.Length);

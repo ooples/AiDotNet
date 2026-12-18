@@ -806,6 +806,9 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         var preprocessed = PreprocessDocument(input);
@@ -852,50 +855,64 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
     private (Tensor<T> text, Tensor<T>? layout) BiACMBlock(Tensor<T> text, Tensor<T>? layout, int baseIdx)
     {
-        int seqT = text.Shape[0];
-        var st = Scores(Layers[baseIdx].Forward(text), Layers[baseIdx + 1].Forward(text), seqT, HeadDim);
-        var vt = SplitHeads(Layers[baseIdx + 2].Forward(text), seqT, HeadDim);
+        // Text and layout flows are [seq, width] or [batch, seq, width]; heads fold into the batch axis
+        // so a batched packed [batch, seq, 5] input attends within each document only.
+        int batch = text.Rank == 3 ? text.Shape[0] : 1;
+        int seqT = text.Shape[text.Rank - 2];
+        var st = Scores(Layers[baseIdx].Forward(text), Layers[baseIdx + 1].Forward(text), batch, seqT, HeadDim);
+        var vt = SplitHeads(Layers[baseIdx + 2].Forward(text), batch, seqT, HeadDim);
 
         Tensor<T>? sl = null, vl = null;
         int seqL = 0, lb = baseIdx + 8;
         if (layout is not null)
         {
-            seqL = layout.Shape[0];
-            sl = Scores(Layers[lb].Forward(layout), Layers[lb + 1].Forward(layout), seqL, LayoutHeadDim);
-            vl = SplitHeads(Layers[lb + 2].Forward(layout), seqL, LayoutHeadDim);
+            seqL = layout.Shape[layout.Rank - 2];
+            sl = Scores(Layers[lb].Forward(layout), Layers[lb + 1].Forward(layout), batch, seqL, LayoutHeadDim);
+            vl = SplitHeads(Layers[lb + 2].Forward(layout), batch, seqL, LayoutHeadDim);
         }
 
         // BiACM needs token-aligned flows (one box per token) so the [heads, seq, seq] score matrices are
         // addable, which is the paper's assumption. With mismatched lengths the flows run independently.
         bool coupled = sl is not null && seqL == seqT;
         var textScores = sl is not null && seqL == seqT ? Engine.TensorAdd(st, sl) : st;
-        var textContext = Layers[baseIdx + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(textScores, axis: -1), vt), seqT, _hiddenDim));
+        var textContext = Layers[baseIdx + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(textScores, axis: -1), vt), text.Shape.ToArray(), _hiddenDim));
         text = Layers[baseIdx + 4].Forward(Engine.TensorAdd(text, textContext));
         text = Layers[baseIdx + 7].Forward(Engine.TensorAdd(text, Layers[baseIdx + 6].Forward(Layers[baseIdx + 5].Forward(text))));
 
         if (layout is not null && sl is not null && vl is not null)
         {
             var layoutScores = coupled ? Engine.TensorAdd(sl, Engine.StopGradient(st)) : sl;
-            var layoutContext = Layers[lb + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(layoutScores, axis: -1), vl), seqL, LayoutDim));
+            var layoutContext = Layers[lb + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(layoutScores, axis: -1), vl), layout.Shape.ToArray(), LayoutDim));
             layout = Layers[lb + 4].Forward(Engine.TensorAdd(layout, layoutContext));
             layout = Layers[lb + 7].Forward(Engine.TensorAdd(layout, Layers[lb + 6].Forward(Layers[lb + 5].Forward(layout))));
         }
         return (text, layout);
     }
 
-    // Scaled per-head scores q k^T / sqrt(headDim), [heads, seq, seq], from already-projected q and k.
-    private Tensor<T> Scores(Tensor<T> query, Tensor<T> key, int seq, int headDim)
+    // Scaled per-head scores q k^T / sqrt(headDim), [batch*heads, seq, seq], from already-projected q and k.
+    private Tensor<T> Scores(Tensor<T> query, Tensor<T> key, int batch, int seq, int headDim)
     {
-        var q = SplitHeads(query, seq, headDim);
-        var k = SplitHeads(key, seq, headDim);
+        var q = SplitHeads(query, batch, seq, headDim);
+        var k = SplitHeads(key, batch, seq, headDim);
         return Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
     }
 
-    private Tensor<T> SplitHeads(Tensor<T> x, int seq, int headDim)
-        => Engine.TensorPermute(Engine.Reshape(x, new[] { seq, _numHeads, headDim }), new[] { 1, 0, 2 });
+    // [seq, width] or [batch, seq, width] -> [batch*heads, seq, headDim].
+    private Tensor<T> SplitHeads(Tensor<T> x, int batch, int seq, int headDim)
+        => Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(x, new[] { batch, seq, _numHeads, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { batch * _numHeads, seq, headDim });
 
-    private Tensor<T> MergeHeads(Tensor<T> x, int seq, int width)
-        => Engine.Reshape(Engine.TensorPermute(x, new[] { 1, 0, 2 }), new[] { seq, width });
+    // [batch*heads, seq, headDim] -> the flow's own layout (flowShape with its last axis = width).
+    private Tensor<T> MergeHeads(Tensor<T> x, int[] flowShape, int width)
+    {
+        int seq = flowShape[flowShape.Length - 2];
+        int batch = flowShape.Length == 3 ? flowShape[0] : 1;
+        var merged = Engine.TensorPermute(Engine.Reshape(x, new[] { batch, _numHeads, seq, width / _numHeads }), new[] { 0, 2, 1, 3 });
+        var outShape = (int[])flowShape.Clone();
+        outShape[outShape.Length - 1] = width;
+        return Engine.Reshape(merged, outShape);
+    }
 
     /// <summary>
     /// Full dual-stream fusion entry (industry-standard LiLT): encodes text token IDs AND their layout
@@ -964,7 +981,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
 
-        Tensor<T> tokens = input;
+        Tensor<T> tokens = AsTokenGrid(input);
         Tensor<T>? boxes = null;
         if (TrySplitPackedLayout(input, out var splitTokens, out var splitBoxes))
         {
@@ -996,7 +1013,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
         if (_useNativeMode && input.Rank <= 2)
         {
-            return RunDualStream(input, null);
+            return RunDualStream(AsTokenGrid(input), null);
         }
 
         return trainingPath ? base.ForwardForTraining(input) : base.Forward(input);
@@ -1012,14 +1029,18 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
         boxes = null;
 
         int rank = input.Rank;
-        if (rank < 2 || input.Shape[rank - 1] != NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth)
+        if (!AcceptsPackedLayoutRows || rank < 2
+            || input.Shape[rank - 1] != NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth)
             return false;
 
         int width = NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;
         int rows = input.Length / width;
         var leading = input.Shape.ToArray().Take(rank - 1).ToArray();
         var packed = Engine.Reshape(input, new[] { rows, width });
-        tokens = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }), leading).Clone();
+        // The token IDs keep an explicit trailing singleton ([.., seq, 1]): a bare [batch, 5] grid would be
+        // read as packed rows again by the text embedding, and a bare [batch, 1] would lose its sequence axis.
+        tokens = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }),
+            leading.Concat(new[] { 1 }).ToArray()).Clone();
         boxes = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 1 }, new[] { rows, LayoutBoxWidth }),
             leading.Concat(new[] { LayoutBoxWidth }).ToArray()).Clone();
         return true;

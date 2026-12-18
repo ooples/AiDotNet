@@ -128,17 +128,15 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     private UNetNoisePredictor<T> _noisePredictor;
 
     /// <summary>
-    /// The VAE for encoding/decoding. Lazy so latent-input Predict (the
-    /// model-family test path) doesn't pay VAE construction cost — the
-    /// VAE is unused when <c>Generate</c>'s <c>inputIsLatent</c> branch
-    /// short-circuits the DecodeFromLatent tail. Materialized on first
-    /// access from <see cref="VAE"/>, <see cref="ParameterCount"/>,
-    /// <see cref="GetParameters"/>, or <see cref="SetParameters"/>.
-    /// Not <c>readonly</c> because <see cref="InitializeLayers"/> (called
-    /// from ctor) assigns it; <c>[MemberNotNull]</c> on that method tells
-    /// the nullable-analysis it will be non-null on return.
+    /// The VAE for encoding/decoding.
     /// </summary>
-    private Lazy<StandardVAE<T>> _vae;
+    /// <remarks>
+    /// A plain component field, like every other latent model's VAE. It used to be a
+    /// <c>Lazy&lt;StandardVAE&lt;T&gt;&gt;</c>, which the generated model state treated as an opaque object and
+    /// wrote as JSON, so <c>Deserialize</c> always failed. Construction is cheap: the VAE's layers allocate
+    /// their weights on first use.
+    /// </remarks>
+    private StandardVAE<T> _vae;
 
     /// <summary>
     /// The conditioning module for text encoding.
@@ -183,7 +181,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     public override INoisePredictor<T> NoisePredictor => _noisePredictor;
 
     /// <inheritdoc />
-    public override IVAEModel<T> VAE => _vae.Value;
+    public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
@@ -287,15 +285,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     #region Layer Initialization
 
     /// <summary>
-    /// Initializes the noise predictor (eager) and the lazy-VAE factory.
-    /// UNet stays eager because PredictNoise runs every inference step
-    /// (~95% of Predict cost per #1305 bottleneck analysis); deferring it
-    /// would just shift cost. VAE is wrapped in <see cref="Lazy{T}"/> so
-    /// latent-input Predict (skips DecodeFromLatent) avoids paying VAE
-    /// construction. <see cref="LazyThreadSafetyMode.PublicationOnly"/>
-    /// is appropriate because StandardVAE ctor is idempotent (no shared
-    /// mutable state) and we don't want to pay full-locking ExecutionAndPublication
-    /// overhead on every Predict.
+    /// Initializes the noise predictor and the VAE.
     /// </summary>
     [MemberNotNull(nameof(_noisePredictor), nameof(_vae))]
     private void InitializeLayers(
@@ -316,23 +306,14 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);
 
-        // Standard SD VAE (lazy — constructed on first VAE access). Use
-        // ExecutionAndPublication, not PublicationOnly: PublicationOnly lets
-        // multiple threads run the factory concurrently on first access, which
-        // for a heavyweight VAE (3 input channels -> 4 latent channels, 128
-        // base, [1,2,4,4] multipliers, 2 resblocks/level) means duplicate
-        // multi-MB allocations and avoidable CPU spikes whenever the latent-
-        // input fast path is bypassed concurrently. ExecutionAndPublication
-        // serialises the factory so the VAE is constructed exactly once.
-        _vae = new Lazy<StandardVAE<T>>(
-            () => vae ?? new StandardVAE<T>(
-                inputChannels: 3,
-                latentChannels: CM_LATENT_CHANNELS,
-                baseChannels: VaeSize.BaseChannels ?? 128,
-                channelMultipliers: new[] { 1, 2, 4, 4 },
-                numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-                seed: seed),
-            LazyThreadSafetyMode.ExecutionAndPublication);
+        // Standard SD VAE (3 input channels -> 4 latent channels).
+        _vae = vae ?? new StandardVAE<T>(
+            inputChannels: 3,
+            latentChannels: CM_LATENT_CHANNELS,
+            baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            seed: seed);
     }
 
     #endregion

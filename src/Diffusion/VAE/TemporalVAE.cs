@@ -233,6 +233,15 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     /// <inheritdoc />
     public override bool SupportsSlicing => true;
 
+    /// <inheritdoc />
+    /// <remarks>Revision 2: the temporal convolutions take explicitly padded input (causal in causal mode) and no longer
+    /// pad themselves.</remarks>
+    protected override int ArchitectureRevision => 2;
+
+    /// <inheritdoc />
+    protected override string ArchitectureRevisionNote =>
+        "Revision 2 pads the temporal convolutions' input explicitly (k - 1 frames in front in causal mode); revision 1 padded 1 on every axis inside the convolution, ignoring causalMode and the kernel size.";
+
     /// <summary>
     /// Gets whether this VAE uses causal convolutions.
     /// </summary>
@@ -295,6 +304,8 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers ?? new[] { 1, 2, 4, 4 };
         _numTemporalLayers = numTemporalLayers;
+        if (temporalKernelSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(temporalKernelSize), temporalKernelSize, "The temporal kernel size must be positive.");
         _temporalKernelSize = temporalKernelSize;
         _causalMode = causalMode;
         _latentScaleFactor = latentScaleFactor ?? SVD_LATENT_SCALE;
@@ -591,22 +602,36 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         // Stack frames into a 5D tensor: [batch, channels, frames, height, width]
         var stacked = StackFramesToVideo(frameFeatures);
 
-        // Apply each temporal layer
+        // Apply each temporal layer to its explicitly padded input (the convolutions themselves do not pad).
         var processed = stacked;
         foreach (var layer in temporalLayers)
         {
-            if (layer is LayerBase<T> layerBase)
-            {
-                processed = layerBase.Forward(processed);
-            }
-            else
-            {
-                processed = layer.Forward(processed);
-            }
+            processed = layer.Forward(PadForTemporalConvolution(processed));
         }
 
         // Unstack back to individual frames
         return UnstackVideoToFrames(processed, frameFeatures.Count);
+    }
+
+    /// <summary>
+    /// Pads a <c>[batch, channels, frames, height, width]</c> feature map for one temporal convolution of kernel k so
+    /// the frame count and the spatial size are kept.
+    /// </summary>
+    /// <remarks>
+    /// Spatially the pad is <c>(k - 1) / 2</c> before and the rest after. In time, causal mode pads all <c>k - 1</c>
+    /// frames in front and none behind, so output frame t depends only on input frames up to t (a causal convolution,
+    /// as in causal video VAEs such as MAGVIT-v2 and CogVideoX); otherwise the frames are padded like the spatial axes,
+    /// centring the kernel. Zeros are padded. The layer used to pad 1 on every axis whatever k and the mode were, so
+    /// causal mode changed nothing and any k other than 3 failed.
+    /// </remarks>
+    private Tensor<T> PadForTemporalConvolution(Tensor<T> x)
+    {
+        int k = _temporalKernelSize;
+        if (k == 1) return x;
+        int before = (k - 1) / 2, after = k - 1 - before;
+        int timeFront = _causalMode ? k - 1 : before;
+        int timeBack = _causalMode ? 0 : after;
+        return Engine.PadNd(x, new[] { before, after, before, after, timeFront, timeBack }, AiDotNet.Tensors.Engines.PadMode.Constant, NumOps.Zero);
     }
 
     /// <summary>
@@ -798,7 +823,7 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
             outputChannels: outputChannels,
             kernelSize: _temporalKernelSize,
             stride: 1,
-            padding: 1,
+            padding: 0, // PadForTemporalConvolution pads (causally in causal mode) before every call
             activationFunction: new SiLUActivation<T>());
     }
 

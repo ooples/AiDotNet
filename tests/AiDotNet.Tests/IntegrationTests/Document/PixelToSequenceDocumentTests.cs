@@ -117,7 +117,7 @@ public class PixelToSequenceDocumentTests
     /// <remarks>
     /// The shape is passed in per model because these five do NOT agree on one: the decoder-headed
     /// models emit [batch, positions, vocab] with their own position count, while Donut's PredictCore
-    /// returns the Swin ENCODER output and Dessurt publishes an unbatched [positions, vocab]. A rank
+    /// returns the Swin ENCODER output and Dessurt keeps the input's batch axis. A rank
     /// or axis regression in any of them is a real defect, and the previous assertion -- non-empty
     /// shape, positive first dimension -- passed for a degenerate [1] just as happily.
     ///
@@ -235,8 +235,7 @@ public class PixelToSequenceDocumentTests
         var output = Assert.IsType<Tensor<double>>(preprocess.Invoke(model, new object[] { image }));
 
         Assert.Equal(new[] { 1, 3, expectedHeight, expectedWidth }, output.Shape.ToArray());
-        // Channel 0, row 0: PyTorch antialiased half-pixel bilinear resampling of the ramp, followed by Pix2Struct's
-        // per-image standardization (x - mean) / max(std, 1 / sqrt(N)).
+        // Channel 0, row 0: PyTorch antialiased half-pixel bilinear resampling of the ramp.
         double scale = (double)width / expectedWidth;
         double support = Math.Max(scale, 1.0);
         var resampledRow = new double[expectedWidth];
@@ -252,17 +251,21 @@ public class PixelToSequenceDocumentTests
             }
             resampledRow[x] = weightedSum / weightTotal;
         }
+        // transformers' Pix2StructImageProcessor standardizes the page FIRST, (x - mean) / max(std, 1 / sqrt(N)) with
+        // torch.std's unbiased std over all N = 3 * height * width values, and resizes the standardized page after
+        // (extract_flattened_patches). The resampling weights sum to one, so that is the resampled ramp shifted and
+        // scaled by the ORIGINAL page's mean and std. Every row and channel holds the same ramp j / width.
         double mean = 0.0;
-        for (int x = 0; x < expectedWidth; x++) mean += resampledRow[x];
-        mean /= expectedWidth;
-        double variance = 0.0;
-        for (int x = 0; x < expectedWidth; x++)
+        for (int j = 0; j < width; j++) mean += (double)j / width;
+        mean /= width;
+        double squares = 0.0;
+        for (int j = 0; j < width; j++)
         {
-            double diff = resampledRow[x] - mean;
-            variance += diff * diff;
+            double diff = (double)j / width - mean;
+            squares += diff * diff;
         }
-        double std = Math.Max(Math.Sqrt(variance / expectedWidth),
-            1.0 / Math.Sqrt(3.0 * expectedHeight * expectedWidth));
+        double count = 3.0 * height * width;
+        double std = Math.Max(Math.Sqrt(squares * 3.0 * height / (count - 1)), 1.0 / Math.Sqrt(count));
 
         var values = output.ToArray();
         for (int x = 0; x < expectedWidth; x++)
@@ -279,7 +282,8 @@ public class PixelToSequenceDocumentTests
     [Fact(Timeout = 120000)]
     public async Task Dessurt_Predict_ReturnsOutput()
     {
-        AssertPredictReturnsOutput(CreateDessurt(), 16, 256);
+        // A batched [1, C, H, W] page keeps its batch axis: the CNN feature map becomes [B, H*W, C] tokens (#3009).
+        AssertPredictReturnsOutput(CreateDessurt(), 1, 16, 256);
     }
 
     [Fact(Timeout = 120000)]
@@ -296,7 +300,9 @@ public class PixelToSequenceDocumentTests
     [Fact(Timeout = 120000)]
     public async Task MATCHA_Predict_ReturnsOutput()
     {
-        AssertPredictReturnsOutput(CreateMatcha(), 1, 16, 256);
+        // MatCha uses Pix2Struct's image processor: with MaxPatchesPerImage = 64 the 64 x 64 page is rescaled to the
+        // largest grid within the budget, 8 x 8 patches of 16 (128 x 128), so the encoder emits 64 positions.
+        AssertPredictReturnsOutput(CreateMatcha(), 1, 64, 256);
     }
 
     [Fact(Timeout = 120000)]
