@@ -32,6 +32,7 @@ public class PixelLMOptions : ReferringSegmentationOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         OptimizerBatchSize = other.OptimizerBatchSize;

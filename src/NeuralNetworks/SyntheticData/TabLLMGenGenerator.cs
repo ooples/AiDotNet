@@ -294,7 +294,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // Size lazily shaped layers (including custom FFN layers) before their parameters are collected.
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            HiddenStates(SequenceIds(tokenized, new[] { 0 }, 1), 1, length);
+            HiddenStates(SequenceIds(tokenized, new[] { 0 }, length), 1, length);
         }
 
         _optimizer.Reset();
@@ -714,7 +714,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         int d = _options.EmbeddingDimension;
         var tokenEmbedding = _tokenEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         var x = Engine.Reshape(
-            tokenEmbedding.Forward(Engine.TensorOneHot<T>(ids.Reshape(new[] { n * length }), _vocabSize)),
+            tokenEmbedding.Forward(Engine.TensorOneHot<T>(Engine.Reshape(ids, new[] { n * length }), _vocabSize)),
             new[] { n * length, d });
 
         // Additive causal mask: position i never attends to a later position j.
