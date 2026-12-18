@@ -1,7 +1,14 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -138,6 +145,16 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         var result = new double[n];
         var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            QuantizeWithQuIPSharpDirectCpu(parameters.AsSpan(), result);
+            return new Vector<T>(result);
+        }
+
         // Process in groups
         int numGroups = (n + _groupSize - 1) / _groupSize;
 
@@ -245,4 +262,76 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// Returns the next power of two greater than or equal to n.
     /// </summary>
     private static int NextPowerOfTwo(int n) => TransformQuantizationHelper.NextPowerOfTwo(n);
+
+    private void QuantizeWithQuIPSharpDirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr)
+    {
+        int n = srcSpan.Length;
+        int numGroups = (n + _groupSize - 1) / _groupSize;
+        int maxHadamard = NextPowerOfTwo(_groupSize);
+        bool isDouble = typeof(T) == typeof(double);
+        var pool = ArrayPool<double>.Shared;
+        double[] buf = pool.Rent(maxHadamard);
+        try
+        {
+            ref double bufRef = ref MemoryMarshal.GetReference(buf.AsSpan());
+            for (int g = 0; g < numGroups; g++)
+            {
+                int start = g * _groupSize;
+                int groupLen = Math.Min(_groupSize, n - start);
+                int hadamardSize = NextPowerOfTwo(groupLen);
+
+                if (isDouble)
+                {
+                    ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < groupLen; i++) Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref srcRef, start + i);
+                }
+                else
+                {
+                    ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < groupLen; i++) Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref srcRef, start + i);
+                }
+
+                for (int i = groupLen; i < hadamardSize; i++) Unsafe.Add(ref bufRef, i) = 0.0;
+
+                TransformQuantizationHelper.FastWalshHadamard(buf, 0, hadamardSize);
+
+                double maxAbs = 0.0;
+                for (int i = 0; i < hadamardSize; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref bufRef, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+
+                double scale = maxAbs > 0.0 ? maxAbs : 1.0;
+                _scaleFactors[$"group_{g}"] = scale;
+
+                for (int i = 0; i < hadamardSize; i++)
+                {
+                    double normalized = Unsafe.Add(ref bufRef, i) / scale;
+                    double q = normalized <= 0.0
+                        ? (normalized <= -0.6665 ? -1.0 : -0.333)
+                        : (normalized <= 0.6665 ? 0.333 : 1.0);
+                    Unsafe.Add(ref bufRef, i) = q * scale;
+                }
+
+                TransformQuantizationHelper.FastWalshHadamard(buf, 0, hadamardSize);
+
+                double invH = 1.0 / hadamardSize;
+                if (isDouble)
+                {
+                    ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                    for (int i = 0; i < groupLen; i++) Unsafe.Add(ref dstRef, start + i) = Unsafe.Add(ref bufRef, i) * invH;
+                }
+                else
+                {
+                    ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                    for (int i = 0; i < groupLen; i++) Unsafe.Add(ref dstRef, start + i) = (float)(Unsafe.Add(ref bufRef, i) * invH);
+                }
+            }
+        }
+        finally
+        {
+            pool.Return(buf);
+        }
+    }
 }
