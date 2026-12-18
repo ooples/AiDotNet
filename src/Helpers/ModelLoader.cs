@@ -189,9 +189,6 @@ public static class ModelLoader
                 "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly().");
         }
 
-        // Create an instance
-        var model = ModelTypeRegistry.CreateInstance<T>(openGenericType);
-
         // Extract payload (raw bytes, possibly encrypted)
         byte[] payload = ModelFileHeader.ExtractPayload(data, info);
 
@@ -228,6 +225,10 @@ public static class ModelLoader
                     "Cannot decrypt this model. Please update AiDotNet to the latest version.");
             }
         }
+
+        // Created only now: for an encrypted file the payload has been authenticated (the type name is part of
+        // the AAD), so no model constructor runs for a header that was not written by the key holder.
+        var model = ModelTypeRegistry.CreateInstance<T>(openGenericType);
 
         // The persistence check already ran. The registry created the deserialization target,
         // so a network restores its saved architecture along with its fitted layers.
