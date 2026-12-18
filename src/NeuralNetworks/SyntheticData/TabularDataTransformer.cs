@@ -40,9 +40,6 @@ public class TabularDataTransformer<T> : IModelSerializer
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    /// <summary>The third stored bound of a fitted continuous column is its is-discrete flag (one value per column).</summary>
-    private static bool DiscreteFlagSet(T[] bounds) => !NumOps.Equals(bounds[2], NumOps.Zero);
-
     private readonly int _vgmModes;
     private readonly Random _random;
 
@@ -345,7 +342,7 @@ public class TabularDataTransformer<T> : IModelSerializer
             var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
             if (bounds.Length != 3)
                 throw new InvalidDataException($"A continuous column stores 3 bound elements (min, max, discrete flag); got {bounds.Length}.");
-            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, DiscreteFlagSet(bounds), bounds[0], bounds[1]));
+            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, ConversionsHelper.ToDoubles<T>(bounds)[2] != 0.0, bounds[0], bounds[1]));
         }
 
         int categoricalCount = reader.ReadInt32();
