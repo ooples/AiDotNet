@@ -94,10 +94,13 @@ public class HeavyTimeoutScalingExecutorTests
             $"{testClass.FullName} is tagged HeavyTimeout again, so the PR gate no longer runs it.");
     }
 
-    // Positive control: a class that is still deferred must read as tagged, or the check above could never fail.
+    // Positive control: a class the heavy lane still runs must read as tagged, or the check above could never fail.
+    // No generated class carries the tag any more: the generator emits no fixture for METER or MedSAM2 (which is why
+    // the nightly runs never reported them) and LISA's scaffold is hand-written, so the control is a hand-written
+    // class tagged the same way.
     [Fact]
-    public void AStillDeferredGeneratedClass_ReadsAsHeavyTimeout()
-        => Assert.True(HasHeavyTimeoutTrait(GeneratedTestClass("METER")));
+    public void AStillDeferredClass_ReadsAsHeavyTimeout()
+        => Assert.True(HasHeavyTimeoutTrait(typeof(AiDotNet.Tests.IntegrationTests.Safety.StegaStampWatermarkerTests)));
 
     private static Type GeneratedTestClass(string modelClassName)
     {
