@@ -1,8 +1,14 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -263,6 +269,16 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// </summary>
     private Matrix<T> ComputeRotationGradient(Vector<T> weights, Matrix<T> currentRotation, int size, QuantizationConfiguration config)
     {
+        if (size > 0
+            && weights.Length > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ComputeRotationGradientDirectCpu(weights, currentRotation, size, config);
+        }
+
         var gradient = new Matrix<T>(size, size);
 
         // Extract a block of weights for rotation
@@ -404,6 +420,17 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         int size = rotation.Rows;
         var result = new Vector<T>(n);
 
+        if (n > 0
+            && size > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            ApplyRotationDirectCpu(weights.AsSpan(), rotation.AsSpan(), result.AsWritableSpan(), size, rotation.Columns);
+            return result;
+        }
+
         // Apply rotation in blocks
         for (int blockStart = 0; blockStart < n; blockStart += size)
         {
@@ -472,6 +499,16 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         T qMax = NumOps.FromDouble((1L << (config.EffectiveBitWidth - 1)) - 1);
         T qMin = NumOps.Negate(qMax);
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            QuantizeSymmetricDirectCpu(parameters.AsSpan(), result.AsWritableSpan(), (1L << (config.EffectiveBitWidth - 1)) - 1);
+            return result;
+        }
+
         // Compute scale from rotated parameters
         T maxAbs = NumOps.Zero;
         for (int i = 0; i < n; i++)
@@ -505,5 +542,199 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         }
 
         return result;
+    }
+
+    private static Matrix<T> ComputeRotationGradientDirectCpu(Vector<T> weights, Matrix<T> currentRotation, int size, QuantizationConfiguration config)
+    {
+        int blockCount = Math.Min(size, weights.Length);
+        double qMax = (1L << (config.EffectiveBitWidth - 1)) - 1;
+        bool isDouble = typeof(T) == typeof(double);
+        var gradient = new Matrix<T>(size, size);
+
+        var pool = ArrayPool<double>.Shared;
+        double[] wBuf = pool.Rent(blockCount);
+        double[] rBuf = pool.Rent(size * size);
+        double[] rotBuf = pool.Rent(blockCount);
+        try
+        {
+            ref double wRef = ref MemoryMarshal.GetReference(wBuf.AsSpan());
+            ref double rRef = ref MemoryMarshal.GetReference(rBuf.AsSpan());
+            int rCols = currentRotation.Columns;
+            if (isDouble)
+            {
+                ref double ws = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                for (int i = 0; i < blockCount; i++) Unsafe.Add(ref wRef, i) = Unsafe.Add(ref ws, i);
+                ref double rs = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(currentRotation.AsSpan()));
+                for (int i = 0; i < size; i++)
+                {
+                    int srcRow = i * rCols;
+                    int dstRow = i * size;
+                    for (int j = 0; j < size; j++) Unsafe.Add(ref rRef, dstRow + j) = Unsafe.Add(ref rs, srcRow + j);
+                }
+            }
+            else
+            {
+                ref float ws = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                for (int i = 0; i < blockCount; i++) Unsafe.Add(ref wRef, i) = Unsafe.Add(ref ws, i);
+                ref float rs = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(currentRotation.AsSpan()));
+                for (int i = 0; i < size; i++)
+                {
+                    int srcRow = i * rCols;
+                    int dstRow = i * size;
+                    for (int j = 0; j < size; j++) Unsafe.Add(ref rRef, dstRow + j) = Unsafe.Add(ref rs, srcRow + j);
+                }
+            }
+
+            var gSpan = gradient.AsWritableSpan();
+            for (int i = 0; i < size; i++)
+            {
+                int rowOff = i * size;
+                for (int j = 0; j < size; j++)
+                {
+                    int idx = rowOff + j;
+                    double orig = Unsafe.Add(ref rRef, idx);
+                    double eps = Math.Max(1e-5, Math.Abs(orig) * 1e-6);
+
+                    Unsafe.Add(ref rRef, idx) = orig + eps;
+                    double errPlus = ComputeQuantErrorDirect(wBuf, rBuf, rotBuf, blockCount, size, qMax);
+
+                    Unsafe.Add(ref rRef, idx) = orig - eps;
+                    double errMinus = ComputeQuantErrorDirect(wBuf, rBuf, rotBuf, blockCount, size, qMax);
+
+                    Unsafe.Add(ref rRef, idx) = orig;
+                    double gVal = (errPlus - errMinus) / (2.0 * eps);
+                    if (isDouble) Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gSpan)), idx) = gVal;
+                    else Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gSpan)), idx) = (float)gVal;
+                }
+            }
+
+            return gradient;
+        }
+        finally
+        {
+            pool.Return(wBuf);
+            pool.Return(rBuf);
+            pool.Return(rotBuf);
+        }
+    }
+
+    private static double ComputeQuantErrorDirect(double[] wBuf, double[] rBuf, double[] rotBuf, int n, int size, double qMax)
+    {
+        ref double wRef = ref MemoryMarshal.GetReference(wBuf.AsSpan());
+        ref double rRef = ref MemoryMarshal.GetReference(rBuf.AsSpan());
+        ref double rotRef = ref MemoryMarshal.GetReference(rotBuf.AsSpan());
+
+        double maxAbs = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * size;
+            double sum = 0.0;
+            for (int j = 0; j < n; j++) sum += Unsafe.Add(ref rRef, rowOff + j) * Unsafe.Add(ref wRef, j);
+            Unsafe.Add(ref rotRef, i) = sum;
+            double a = Math.Abs(sum);
+            if (a > maxAbs) maxAbs = a;
+        }
+
+        double scale = maxAbs > 0.0 ? maxAbs / qMax : 1.0;
+        double negQMax = -qMax;
+        double totalError = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double rotated = Unsafe.Add(ref rotRef, i);
+            double q = Math.Round(rotated / scale);
+            if (q < negQMax) q = negQMax;
+            else if (q > qMax) q = qMax;
+            double err = rotated - q * scale;
+            totalError += err * err;
+        }
+
+        return totalError;
+    }
+
+    private static void ApplyRotationDirectCpu(ReadOnlySpan<T> wSpan, ReadOnlySpan<T> rSpan, Span<T> dSpan, int size, int rCols)
+    {
+        int n = wSpan.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+            ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dSpan));
+            for (int blockStart = 0; blockStart < n; blockStart += size)
+            {
+                int blockLen = Math.Min(size, n - blockStart);
+                for (int i = 0; i < blockLen; i++)
+                {
+                    int rowOff = i * rCols;
+                    double sum = 0.0;
+                    for (int j = 0; j < blockLen; j++) sum += Unsafe.Add(ref rRef, rowOff + j) * Unsafe.Add(ref wRef, blockStart + j);
+                    Unsafe.Add(ref dRef, blockStart + i) = sum;
+                }
+            }
+        }
+        else
+        {
+            ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+            ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dSpan));
+            for (int blockStart = 0; blockStart < n; blockStart += size)
+            {
+                int blockLen = Math.Min(size, n - blockStart);
+                for (int i = 0; i < blockLen; i++)
+                {
+                    int rowOff = i * rCols;
+                    float sum = 0.0f;
+                    for (int j = 0; j < blockLen; j++) sum += Unsafe.Add(ref rRef, rowOff + j) * Unsafe.Add(ref wRef, blockStart + j);
+                    Unsafe.Add(ref dRef, blockStart + i) = sum;
+                }
+            }
+        }
+    }
+
+    private void QuantizeSymmetricDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, double qMax)
+    {
+        int n = srcSpan.Length;
+        double qMin = -qMax;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            double maxAbs = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double a = Math.Abs(Unsafe.Add(ref sRef, i));
+                if (a > maxAbs) maxAbs = a;
+            }
+
+            double scale = maxAbs > 0.0 ? maxAbs / qMax : 1.0;
+            _scaleFactors["global"] = Unsafe.As<double, T>(ref scale);
+            for (int i = 0; i < n; i++)
+            {
+                double q = Math.Round(Unsafe.Add(ref sRef, i) / scale);
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dRef, i) = q * scale;
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            float maxAbs = 0.0f;
+            for (int i = 0; i < n; i++)
+            {
+                float a = Math.Abs(Unsafe.Add(ref sRef, i));
+                if (a > maxAbs) maxAbs = a;
+            }
+
+            float scale = maxAbs > 0.0f ? maxAbs / (float)qMax : 1.0f;
+            _scaleFactors["global"] = Unsafe.As<float, T>(ref scale);
+            for (int i = 0; i < n; i++)
+            {
+                double q = Math.Round(Unsafe.Add(ref sRef, i) / scale);
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dRef, i) = (float)q * scale;
+            }
+        }
     }
 }

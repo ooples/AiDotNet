@@ -1,6 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 
@@ -322,19 +328,26 @@ public class CalibrationHelper<T, TInput, TOutput>
         // Use parameter magnitudes as activation proxies
         var paramStats = new LayerActivationStats<T> { LayerName = "parameters_estimated" };
 
-        for (int i = 0; i < n; i++)
+        if (n > 0 && CanUseDirectCpu())
         {
-            double val = Convert.ToDouble(parameters[i]);
-            double absVal = Math.Abs(val);
+            AccumulateWelfordDirectCpu(parameters.AsSpan(), paramStats);
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double val = Convert.ToDouble(parameters[i]);
+                double absVal = Math.Abs(val);
 
-            paramStats.MinValue = Math.Min(paramStats.MinValue, val);
-            paramStats.MaxValue = Math.Max(paramStats.MaxValue, val);
-            paramStats.MaxAbsValue = Math.Max(paramStats.MaxAbsValue, absVal);
-            paramStats.SampleCount++;
-            double delta = val - paramStats.Mean;
-            paramStats.Mean += delta / paramStats.SampleCount;
-            double delta2 = val - paramStats.Mean;
-            paramStats.Variance += delta * delta2;
+                paramStats.MinValue = Math.Min(paramStats.MinValue, val);
+                paramStats.MaxValue = Math.Max(paramStats.MaxValue, val);
+                paramStats.MaxAbsValue = Math.Max(paramStats.MaxAbsValue, absVal);
+                paramStats.SampleCount++;
+                double delta = val - paramStats.Mean;
+                paramStats.Mean += delta / paramStats.SampleCount;
+                double delta2 = val - paramStats.Mean;
+                paramStats.Variance += delta * delta2;
+            }
         }
 
         stats.LayerStats["parameters_estimated"] = paramStats;
@@ -358,6 +371,11 @@ public class CalibrationHelper<T, TInput, TOutput>
         // If we have layer stats, use them to inform global statistics
         if (stats.LayerStats.Count > 0 && stats.IsFromRealForwardPasses)
         {
+            if (n > 0 && CanUseDirectCpu())
+            {
+                ComputeGlobalFromLayersDirectCpu(parameters.AsSpan(), stats);
+                return;
+            }
             // Use layer stats to weight parameter importance
             // Parameters associated with high-activation layers are more important
             double totalLayerActivation = stats.LayerStats.Values
@@ -415,6 +433,12 @@ public class CalibrationHelper<T, TInput, TOutput>
     private void FillFromParameters(Vector<T> parameters, ActivationStatistics<T> stats)
     {
         int n = parameters.Length;
+        if (n > 0 && CanUseDirectCpu())
+        {
+            FillFromParametersDirectCpu(parameters.AsSpan(), stats);
+            return;
+        }
+
         double maxMag = 0;
 
         for (int i = 0; i < n; i++)
@@ -529,6 +553,19 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         if (output == null) return null;
 
+        if (CanUseDirectCpu())
+        {
+            if (output is Vector<T> vec) return SpanToDoubles(vec.AsSpan());
+            if (output is Tensor<T> ten) return SpanToDoubles(ten.Data.Span);
+            if (output is Matrix<T> mat) return SpanToDoubles(mat.AsSpan());
+            if (output is T[] arr) return SpanToDoubles(arr.AsSpan());
+            if (output is T sc)
+            {
+                double v = typeof(T) == typeof(double) ? Unsafe.As<T, double>(ref sc) : Unsafe.As<T, float>(ref sc);
+                return new[] { v };
+            }
+        }
+
         if (output is Tensor<T> tensor)
         {
             var dataArray = tensor.Data.ToArray();
@@ -561,5 +598,168 @@ public class CalibrationHelper<T, TInput, TOutput>
         }
 
         return null;
+    }
+
+    private static bool CanUseDirectCpu()
+    {
+        return AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static double[] SpanToDoubles(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        var res = new double[n];
+        if (n == 0) return res;
+        ref double dRef = ref MemoryMarshal.GetReference(res.AsSpan());
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i);
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i);
+        }
+
+        return res;
+    }
+
+    private static void AccumulateWelfordDirectCpu(ReadOnlySpan<T> span, LayerActivationStats<T> ps)
+    {
+        int n = span.Length;
+        double min = ps.MinValue;
+        double max = ps.MaxValue;
+        double maxAbs = ps.MaxAbsValue;
+        int count = ps.SampleCount;
+        double mean = ps.Mean;
+        double variance = ps.Variance;
+        bool isDouble = typeof(T) == typeof(double);
+        for (int i = 0; i < n; i++)
+        {
+            double val = isDouble
+                ? Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span)), i)
+                : Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span)), i);
+            double absVal = Math.Abs(val);
+            if (val < min) min = val;
+            if (val > max) max = val;
+            if (absVal > maxAbs) maxAbs = absVal;
+            count++;
+            double delta = val - mean;
+            mean += delta / count;
+            variance += delta * (val - mean);
+        }
+
+        ps.MinValue = min;
+        ps.MaxValue = max;
+        ps.MaxAbsValue = maxAbs;
+        ps.SampleCount = count;
+        ps.Mean = mean;
+        ps.Variance = variance;
+    }
+
+    private static void ComputeGlobalFromLayersDirectCpu(ReadOnlySpan<T> span, ActivationStatistics<T> stats)
+    {
+        int n = span.Length;
+        var mags = stats.GlobalActivationMagnitudes ?? new double[n];
+        var maxAbsArr = stats.GlobalMaxAbsActivations ?? new double[n];
+        stats.GlobalActivationMagnitudes = mags;
+        stats.GlobalMaxAbsActivations = maxAbsArr;
+
+        double totalLayerActivation = 0.0;
+        foreach (var ls in stats.LayerStats.Values) totalLayerActivation += ls.MaxAbsValue;
+        if (!(totalLayerActivation > 0.0))
+        {
+            FillFromParametersDirectCpu(span, stats);
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        int layerIdx = 0;
+        int paramsPerLayer = n / Math.Max(1, stats.LayerStats.Count);
+        ref double mRef = ref MemoryMarshal.GetReference(mags.AsSpan());
+        ref double aRef = ref MemoryMarshal.GetReference(maxAbsArr.AsSpan());
+        double maxMagnitude = 0.0;
+
+        foreach (var ls in stats.LayerStats.Values)
+        {
+            double mult = 1.0 + (ls.MaxAbsValue / totalLayerActivation);
+            double layerShare = ls.MaxAbsValue / paramsPerLayer;
+            int start = layerIdx * paramsPerLayer;
+            int end = Math.Min(start + paramsPerLayer, n);
+            if (isDouble)
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = start; i < end; i++)
+                {
+                    double pm = Math.Abs(Unsafe.Add(ref sRef, i));
+                    double mg = pm * mult;
+                    Unsafe.Add(ref mRef, i) = mg;
+                    Unsafe.Add(ref aRef, i) = pm > layerShare ? pm : layerShare;
+                    if (mg > maxMagnitude) maxMagnitude = mg;
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = start; i < end; i++)
+                {
+                    double pm = Math.Abs((double)Unsafe.Add(ref sRef, i));
+                    double mg = pm * mult;
+                    Unsafe.Add(ref mRef, i) = mg;
+                    Unsafe.Add(ref aRef, i) = pm > layerShare ? pm : layerShare;
+                    if (mg > maxMagnitude) maxMagnitude = mg;
+                }
+            }
+
+            layerIdx++;
+        }
+
+        if (maxMagnitude > 0.0)
+        {
+            double inv = 1.0 / maxMagnitude;
+            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) *= inv;
+        }
+    }
+
+    private static void FillFromParametersDirectCpu(ReadOnlySpan<T> span, ActivationStatistics<T> stats)
+    {
+        int n = span.Length;
+        var mags = stats.GlobalActivationMagnitudes ?? throw new InvalidOperationException("GlobalActivationMagnitudes has not been initialized.");
+        var maxAbsArr = stats.GlobalMaxAbsActivations ?? throw new InvalidOperationException("GlobalMaxAbsActivations has not been initialized.");
+        ref double mRef = ref MemoryMarshal.GetReference(mags.AsSpan());
+        ref double aRef = ref MemoryMarshal.GetReference(maxAbsArr.AsSpan());
+        double maxMag = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double av = Math.Abs(Unsafe.Add(ref sRef, i));
+                Unsafe.Add(ref aRef, i) = av;
+                Unsafe.Add(ref mRef, i) = av;
+                if (av > maxMag) maxMag = av;
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double av = Math.Abs((double)Unsafe.Add(ref sRef, i));
+                Unsafe.Add(ref aRef, i) = av;
+                Unsafe.Add(ref mRef, i) = av;
+                if (av > maxMag) maxMag = av;
+            }
+        }
+
+        if (maxMag > 0.0)
+        {
+            double inv = 1.0 / maxMag;
+            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) *= inv;
+        }
     }
 }

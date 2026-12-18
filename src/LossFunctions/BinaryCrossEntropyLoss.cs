@@ -1,5 +1,11 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Helpers;
 
@@ -48,6 +54,11 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
 
         // Clamp values to prevent log(0): p and (1 - p) are both clamped into [eps, 1 - eps]
         // (NumericalStabilityHelper.ClampProbability), so SafeLog reduces to a plain log.
@@ -127,5 +138,53 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
         var allAxes = Enumerable.Range(0, sum.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(sum, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
+    {
+        int n = pSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double oneMinusEps = 1.0 - eps;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                double y = Unsafe.Add(ref yRef, i);
+                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p);
+            }
+
+            double res = -(sum / n);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                double y = Unsafe.Add(ref yRef, i);
+                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p);
+            }
+
+            float res = (float)(-(sum / n));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }
