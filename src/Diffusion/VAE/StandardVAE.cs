@@ -547,7 +547,7 @@ public partial class StandardVAE<T> : VAEModelBase<T>
             // and caching the posterior stay outside it. Under a gradient tape EncodeCompiled runs eagerly.
             var encoder = _klEncoder;
             var quantConv = _klQuantConv;
-            var moments = EncodeCompiled(image, () => quantConv.Forward(encoder.Forward(image)));
+            var moments = EncodeCompiled(image, input => quantConv.Forward(encoder.Forward(input)));
             var shape = moments.Shape;
             var klMean = Engine.TensorSlice(moments, new[] { 0, 0, 0, 0 }, new[] { shape[0], _latentChannels, shape[2], shape[3] });
             var klLogVar = Engine.TensorClamp(
@@ -571,9 +571,9 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         // backbone is what dominates the encode forward — multi-second on
         // 512×512 input — so caching just the backbone captures the bulk of
         // the speedup. (#1272 W1.)
-        var x = EncodeCompiled(image, () =>
+        var x = EncodeCompiled(image, input =>
         {
-            var y = _inputConv.Forward(image);
+            var y = _inputConv.Forward(input);
             foreach (var layer in _encoderLayers)
                 y = layer.Forward(y);
             return y;
@@ -596,18 +596,25 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> Decode(Tensor<T> latent)
     {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
         if (_klDecoder is not null && _klPostQuantConv is not null)
         {
-            if (latent is null) throw new ArgumentNullException(nameof(latent));
             if (latent.Rank != 4 || latent.Shape[1] != _latentChannels)
                 throw new ArgumentException(
                     $"Expected [batch, {_latentChannels}, height, width]; got [{string.Join(", ", latent.Shape)}].", nameof(latent));
             var decoder = _klDecoder;
             var postQuantConv = _klPostQuantConv;
             // Every denoising step decodes at the same latent shape, so later calls replay a compiled plan (#1272).
-            return DecodeCompiled(latent, () => decoder.Forward(postQuantConv.Forward(latent)));
+            return DecodeCompiled(latent, z => decoder.Forward(postQuantConv.Forward(z)));
         }
 
+        // The post-quant convolution reads LatentChannels channels. It is lazy, so without this check a latent of
+        // another width would silently size it to that width: the decode would not be of anything this VAE was
+        // built for, and the parameter count would change under the model (breaking Serialize/Deserialize).
+        if (latent.Rank == 4 && latent.Shape[1] != _latentChannels)
+            throw new ArgumentException(
+                $"This VAE decodes {_latentChannels}-channel latents; got {latent.Shape[1]} channels "
+                + $"(shape [{string.Join(", ", latent.Shape.ToArray())}]).", nameof(latent));
         EnsureLayersInitialized();
         if (!LayerBase<T>.IsInferringShapes) _preserveMaterializedParameters = true;
         if (_postQuantConv == null || _outputConv == null)
@@ -620,10 +627,10 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         // generation that decodes once at the end at the same
         // [B, latentChannels, H/8, W/8]) replays a cached compiled plan
         // instead of re-tracing the entire ResBlock + Conv stack. (#1272 W1.)
-        return DecodeCompiled(latent, () =>
+        return DecodeCompiled(latent, z =>
         {
             // Post-quant convolution
-            var x = _postQuantConv.Forward(latent);
+            var x = _postQuantConv.Forward(z);
 
             // Apply decoder blocks
             foreach (var layer in _decoderLayers)
