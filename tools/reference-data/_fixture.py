@@ -29,11 +29,25 @@ def load(relative):
         return json.load(handle)
 
 
+def write_json(path, data):
+    """Writes the fixture atomically: to a temporary file beside it, then os.replace, so a failed write (a full disk,
+    an exception while serializing) leaves the committed fixture as it was instead of a truncated file."""
+    path = os.path.abspath(path)
+    temporary = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(data, handle)
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+
+
 def save(relative, data, script):
     data["generator"] = "tools/reference-data/" + os.path.basename(script)
     data["torch"] = torch.__version__ if torch is not None else None
-    with open(fixture_path(relative), "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle)
+    write_json(fixture_path(relative), data)
 
 
 def flat(tensor):
