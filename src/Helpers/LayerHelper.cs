@@ -14964,6 +14964,9 @@ public static partial class LayerHelper<T>
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
     /// factory never read: the layers are sized from the other arguments (#2147).</summary>
     [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
+    // Both overloads carry optional parameters, as their shipped forms did; the required architecture argument keeps
+    // every call unambiguous.
+#pragma warning disable RS0026
     public static IEnumerable<ILayer<T>> CreateDefaultS4Layers(
         NeuralNetworkArchitecture<T> architecture,
         int contextLength = 1024,
@@ -14978,6 +14981,7 @@ public static partial class LayerHelper<T>
         S4Discretization discretizationMethod = S4Discretization.Bilinear,
         double dropoutRate = 0.1)
         => CreateDefaultS4Layers(contextLength: contextLength, forecastHorizon: forecastHorizon, modelDim: modelDim, stateDim: stateDim, numLayers: numLayers, useLowRankCorrection: useLowRankCorrection, lowRankRank: lowRankRank, numFeatures: numFeatures, hippoMethod: hippoMethod, discretizationMethod: discretizationMethod, dropoutRate: dropoutRate);
+#pragma warning restore RS0026
 
     /// <summary>
     /// Creates default layers for the TimeMachine (Time Series State Space Model) architecture.

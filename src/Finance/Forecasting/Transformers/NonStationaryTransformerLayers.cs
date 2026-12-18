@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -175,9 +176,22 @@ internal sealed partial class DeStationaryAttentionLayer<T> : LayerBase<T>
 [LayerCategory(LayerCategory.Dense)]
 [LayerTask(LayerTask.FeatureExtraction)]
 [LayerProperty(IsTrainable = true, TestInputShape = "2, 7, 3", TestConstructorArgs = "6, 3, 8, 2, 1")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
+    Note = "The window with its statistic appended as one more step: [batch, sequenceLength + 1, numFeatures].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
+    Note = "[batch, outputDimension]: tau's logarithm (1) or delta (sequenceLength).")]
 [AutoParameters]
-internal sealed partial class DeStationaryProjectorLayer<T> : LayerBase<T>
+internal sealed partial class DeStationaryProjectorLayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <inheritdoc />
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank == 3
+        ? new[]
+        {
+            new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_outputDimension)),
+        }
+        : null;
+
     private readonly int _sequenceLength;
     private readonly int _numFeatures;
     private readonly int _hiddenDimension;

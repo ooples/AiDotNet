@@ -28928,3 +28928,8 @@ AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> AiDotNet.Enums.
 AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
 *REMOVED*AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> string!
 AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> AiDotNet.Enums.S4Discretization
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<T>.CanRestoreBufferField(string! name) -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<T>.GetRegisteredBuffers() -> System.Collections.Generic.IReadOnlyList<(string! Name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Tensor)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<T>.TryRestoreBufferField(string! name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> bool
