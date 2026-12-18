@@ -237,7 +237,8 @@ public class BaseClassWave3HotpathTests
         var truncLeft = tok.Encode("hello world foo bar baz", new EncodingOptions { Truncation = true, MaxLength = 4, TruncationSide = "left" });
         Assert.Equal(new[] { "[CLS]", "bar", "baz", "[SEP]" }, truncLeft.Tokens);
 
-        var truncTiny = tok.Encode("hello world", new EncodingOptions { Truncation = true, MaxLength = 1, AddSpecialTokens = true });
+        Assert.Throws<ArgumentException>(() => tok.Encode("hello world", new EncodingOptions { Truncation = true, MaxLength = 1, AddSpecialTokens = true }));
+        var truncTiny = tok.Encode("hello world", new EncodingOptions { Truncation = true, MaxLength = 2, AddSpecialTokens = true });
         Assert.Equal(new[] { "[CLS]", "[SEP]" }, truncTiny.Tokens);
 
         // Decode with core special tokens
