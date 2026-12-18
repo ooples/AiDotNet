@@ -806,7 +806,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => true;
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -981,7 +981,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
 
-        Tensor<T> tokens = input;
+        Tensor<T> tokens = AsTokenGrid(input);
         Tensor<T>? boxes = null;
         if (TrySplitPackedLayout(input, out var splitTokens, out var splitBoxes))
         {
@@ -1013,7 +1013,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
         if (_useNativeMode && input.Rank <= 2)
         {
-            return RunDualStream(input, null);
+            return RunDualStream(AsTokenGrid(input), null);
         }
 
         return trainingPath ? base.ForwardForTraining(input) : base.Forward(input);
@@ -1029,7 +1029,8 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
         boxes = null;
 
         int rank = input.Rank;
-        if (rank < 2 || input.Shape[rank - 1] != NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth)
+        if (!AcceptsPackedLayoutRows || rank < 2
+            || input.Shape[rank - 1] != NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth)
             return false;
 
         int width = NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;

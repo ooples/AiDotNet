@@ -32,6 +32,12 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <para>
 /// Reference: "MeshCNN: A Network with an Edge" by Hanocka et al., SIGGRAPH 2019
 /// </para>
+/// <para>
+/// <b>Breaking change:</b> the convolution now acts on MeshCNN's order-invariant neighbour features
+/// (<c>e, a + c, b + d, |a - c|, |b - d|</c>). The weight shape is unchanged, so a checkpoint saved by the earlier
+/// layer (which convolved the raw neighbour features) still loads but computes a different operation. Such
+/// checkpoints are not supported and must be retrained.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 [LayerCategory(LayerCategory.Graph)]

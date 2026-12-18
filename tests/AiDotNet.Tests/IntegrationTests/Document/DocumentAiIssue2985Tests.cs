@@ -264,19 +264,15 @@ public class DocumentAiIssue2985Tests
         AssertBatchMatchesSingles(m.Predict, seq: 1);
     }
 
-    // An ordinary [2, 5] token batch (rows that are not layout rows: 900 > 100) stays two five-token documents.
-    [Fact(Timeout = 120000)]
-    public void LayoutLMv3_OrdinaryFiveTokenBatch_IsNotUnpacked()
+    // With PackedLayoutRows off, an ordinary [2, 5] token batch is two five-token documents, never packed rows.
+    private static void AssertFiveTokenBatchMatchesSingles(Func<Tensor<double>, Tensor<double>> predict)
     {
-        using var m = new LayoutLMv3<double>(Arch(32), new LayoutLMv3Options
-        { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
-        m.SetTrainingMode(false);
         double[] first = { 500, 900, 800, 100, 50 };
         double[] second = { 7, 600, 300, 20, 10 };
         var batch = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(first.Concat(second).ToArray()));
-        var ya = m.Predict(new Tensor<double>(new[] { 5 }, new Vector<double>(first))).ToArray();
-        var yb = m.Predict(new Tensor<double>(new[] { 5 }, new Vector<double>(second))).ToArray();
-        var batched = m.Predict(batch);
+        var ya = predict(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(first))).ToArray();
+        var yb = predict(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(second))).ToArray();
+        var batched = predict(batch);
         Assert.Equal(2, batched.Shape[0]);
         var y = batched.ToArray();
         Assert.Equal(ya.Length + yb.Length, y.Length);
@@ -284,5 +280,32 @@ public class DocumentAiIssue2985Tests
             Assert.True(Math.Abs(ya[i] - y[i]) <= 1e-9, $"doc 0 index {i}: {ya[i]} vs {y[i]}");
         for (int i = 0; i < yb.Length; i++)
             Assert.True(Math.Abs(yb[i] - y[ya.Length + i]) <= 1e-9, $"doc 1 index {i}: {yb[i]} vs {y[ya.Length + i]}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public void LayoutLMv3_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    {
+        using var m = new LayoutLMv3<double>(Arch(32), new LayoutLMv3Options
+        { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
+        m.SetTrainingMode(false);
+        AssertFiveTokenBatchMatchesSingles(m.Predict);
+    }
+
+    [Fact(Timeout = 120000)]
+    public void LayoutLM_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    {
+        using var m = new LayoutLM<double>(Arch(), new LayoutLMOptions
+        { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
+        m.SetTrainingMode(false);
+        AssertFiveTokenBatchMatchesSingles(m.Predict);
+    }
+
+    [Fact(Timeout = 120000)]
+    public void LiLT_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    {
+        using var m = new LiLT<double>(Arch(), new LiLTOptions
+        { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
+        m.SetTrainingMode(false);
+        AssertFiveTokenBatchMatchesSingles(m.Predict);
     }
 }

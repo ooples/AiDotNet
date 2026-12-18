@@ -29275,3 +29275,15 @@ override AiDotNet.ReinforcementLearning.Agents.Planning.PrioritizedSweepingAgent
 override AiDotNet.ReinforcementLearning.Agents.EligibilityTraces.QLambdaAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.ReinforcementLearning.Agents.DynamicProgramming.ValueIterationAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.MetaLearning.Algorithms.NTMAlgorithm<T, TInput, TOutput>.ConvertToVector(TOutput output) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.set -> void
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>

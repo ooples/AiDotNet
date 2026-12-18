@@ -490,7 +490,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => true;
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -530,7 +530,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         // since there is no image to encode (paper §3.1, §4.2).
         if (IsTokenSequenceInput(input))
         {
-            return ForwardFromLayer(input, VisualBackbonePrefixLength);
+            return ForwardFromLayer(AsTokenGrid(input), VisualBackbonePrefixLength);
         }
 
         // Image-only path: normalize the image and run the real visual stream (backbone -> visual
@@ -693,7 +693,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
 
         if (_useNativeMode && IsTokenSequenceInput(input))
         {
-            return ForwardFromLayer(input, VisualBackbonePrefixLength);
+            return ForwardFromLayer(AsTokenGrid(input), VisualBackbonePrefixLength);
         }
         // Image-only training input: run the real visual stream, not the base linear chain.
         return _useNativeMode ? RunMultimodal(null, input) : base.ForwardForTraining(input);
@@ -718,9 +718,10 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        int startIndex = IsTokenSequenceInput(input) ? VisualBackbonePrefixLength : 0;
+        bool tokenInput = IsTokenSequenceInput(input);
+        int startIndex = tokenInput ? VisualBackbonePrefixLength : 0;
         var activations = new Dictionary<string, Tensor<T>>();
-        var current = input;
+        var current = tokenInput ? AsTokenGrid(input) : input;
         Tensor<T>? encoderOutput = null;
         for (int i = startIndex; i < Layers.Count; i++)
         {

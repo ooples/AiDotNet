@@ -415,12 +415,16 @@ public partial class LayoutLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => true;
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
+
+    /// <inheritdoc/>
+    private protected override bool TokenInputFeedsLayers => true;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? Forward(input) : RunOnnxInference(input);
+        if (!_useNativeMode) return RunOnnxInference(input);
+        return Forward(IsTokenSequenceInput(input) ? AsTokenGrid(input) : input);
     }
 
     // UpdateParameters applied a GRADIENT STEP, but its one-argument form is the value setter and every caller passes values -- the override corrupted the model. Removed under AIDN082.

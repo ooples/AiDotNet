@@ -834,9 +834,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     {
         int rank = input.Rank;
         int width = AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;
-        // An ordinary [batch, 5] token batch has the packed shape too; only rows that read as layout rows are
-        // unpacked, anything else stays a token grid for the word embedding.
-        if (rank < 2 || input.Shape[rank - 1] != width || !HasPackedLayoutRowContent(input))
+        // An ordinary [batch, 5] token batch has the packed shape too, so rows are unpacked only when the options
+        // say the input is packed (LayoutLMv3Options.PackedLayoutRows); otherwise it stays a token grid.
+        if (!AcceptsPackedLayoutRows || rank < 2 || input.Shape[rank - 1] != width)
             return input;
 
         int rows = input.Length / width;
@@ -895,7 +895,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     }
 
     /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => true;
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
