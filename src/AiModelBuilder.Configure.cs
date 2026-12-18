@@ -3079,14 +3079,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.ModelLoad))
+            // LicenseCapabilities.None, as ModelPersistenceGuard.EnforceBeforeLoad: any valid license may load.
+            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.None))
             {
                 decryptionToken = validationResult.DecryptionToken;
             }
             else
             {
-                // Active, but the license does not grant loading: the trial allowance applies, exactly as in
-                // ModelPersistenceGuard.
+                // Unreachable for loads (no capability is required); kept so the rule stays symmetrical.
                 isTrialLoad = true;
                 resolvedKey = GenerateTrialEncryptionKey();
             }
