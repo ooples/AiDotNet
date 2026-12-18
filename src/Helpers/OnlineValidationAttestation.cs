@@ -48,6 +48,10 @@ internal static class OnlineValidationAttestation
     /// never breaks the validation that just succeeded.</summary>
     public static void Record(string licenseKey) => RecordUnlessRevoked(licenseKey);
 
+    /// <summary>Records a successful online validation together with the capabilities the server granted.</summary>
+    internal static void Record(string licenseKey, IReadOnlyCollection<string> capabilities) =>
+        RecordUnlessRevoked(licenseKey, capabilities);
+
     /// <summary>
     /// Records a successful online validation unless a revocation for the key has been recorded in the meantime.
     /// The revocation check runs under the receipt lock, and a revocation always records its denial before it
@@ -55,7 +59,7 @@ internal static class OnlineValidationAttestation
     /// after a concurrent revocation has invalidated it.
     /// </summary>
     /// <returns>False only when a recorded revocation blocked the receipt; IO failures stay best-effort (true).</returns>
-    internal static bool RecordUnlessRevoked(string licenseKey)
+    internal static bool RecordUnlessRevoked(string licenseKey, IReadOnlyCollection<string>? capabilities = null)
     {
         if (string.IsNullOrWhiteSpace(licenseKey))
         {
@@ -64,8 +68,21 @@ internal static class OnlineValidationAttestation
 
         try
         {
+            // The granted capabilities are part of the signed receipt, so an outage can only extend what the
+            // server actually granted (a community key's receipt never unlocks saving). Capability names are
+            // plain tokens; anything carrying a separator is dropped rather than allowed to forge a field.
+            var caps = new List<string>();
+            if (capabilities is not null)
+            {
+                foreach (string cap in capabilities)
+                {
+                    if (!string.IsNullOrEmpty(cap) && cap.IndexOfAny(new[] { '|', ',', '\n', '\r' }) < 0) caps.Add(cap);
+                }
+            }
+
             string data = KeyHash(licenseKey) + "|" +
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + "|" +
+                string.Join(",", caps);
             string payload = data + "\n" + Sign(data);
             string path = GetPath();
             string? dir = Path.GetDirectoryName(path);
@@ -96,8 +113,23 @@ internal static class OnlineValidationAttestation
 
     /// <summary>Returns true when a valid, machine-matched, key-matched attestation exists whose timestamp is within
     /// <paramref name="window"/> of now (and not implausibly in the future). Fails closed on any error.</summary>
-    public static bool HasValidWithin(string licenseKey, TimeSpan window)
+    public static bool HasValidWithin(string licenseKey, TimeSpan window) =>
+        TryReadValid(licenseKey, window, out _);
+
+    /// <summary>
+    /// True when a receipt for <paramref name="licenseKey"/> recorded within <paramref name="window"/> lists
+    /// <paramref name="capability"/> among the capabilities the server granted. Receipts written before
+    /// capabilities were recorded grant nothing.
+    /// </summary>
+    internal static bool HasCapabilityWithin(string licenseKey, TimeSpan window, string capability)
     {
+        if (string.IsNullOrEmpty(capability)) return HasValidWithin(licenseKey, window);
+        return TryReadValid(licenseKey, window, out var caps) && Array.IndexOf(caps, capability) >= 0;
+    }
+
+    private static bool TryReadValid(string licenseKey, TimeSpan window, out string[] capabilities)
+    {
+        capabilities = Array.Empty<string>();
         if (string.IsNullOrWhiteSpace(licenseKey))
         {
             return false;
@@ -133,7 +165,8 @@ internal static class OnlineValidationAttestation
             }
 
             string[] parts = data.Split('|');
-            if (parts.Length != 2)
+            // Two fields: a receipt from before capabilities were recorded (valid, grants none). Three: with them.
+            if (parts.Length != 2 && parts.Length != 3)
             {
                 return false;
             }
@@ -158,7 +191,17 @@ internal static class OnlineValidationAttestation
                 return false;
             }
 
-            return when + window > now;
+            if (when + window <= now)
+            {
+                return false;
+            }
+
+            if (parts.Length == 3 && parts[2].Length > 0)
+            {
+                capabilities = parts[2].Split(',');
+            }
+
+            return true;
         }
         catch
         {

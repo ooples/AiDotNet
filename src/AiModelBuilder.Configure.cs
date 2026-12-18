@@ -2946,23 +2946,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            // A pending result (license server unreachable) is tolerated only for server-validated keys. A
-            // signed aidn2 token is always verified locally, so anything but Active is a definite refusal.
-            bool pendingTolerated = validationResult.Status == LicenseKeyStatus.ValidationPending
-                && !AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(resolvedKey);
-            if (validationResult.Status != LicenseKeyStatus.Active && !pendingTolerated)
+            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.ModelSave))
             {
-                throw new Exceptions.LicenseRequiredException(
-                    validationResult.Status switch
-                    {
-                        LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
-                        LicenseKeyStatus.Revoked => Exceptions.TrialExpirationReason.LicenseInvalid,
-                        LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
-                        _ => Exceptions.TrialExpirationReason.LicenseInvalid
-                    });
+                decryptionToken = validationResult.DecryptionToken;
             }
-
-            decryptionToken = validationResult.DecryptionToken;
+            else
+            {
+                // Active, but the license does not grant saving: the trial allowance applies, exactly as in
+                // ModelPersistenceGuard.
+                isTrialOperation = true;
+                resolvedKey = GenerateTrialEncryptionKey();
+            }
         }
         else
         {
@@ -2985,6 +2979,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var trialManager = new TrialStateManager();
             trialManager.RecordOperationOrThrow();
         }
+    }
+
+    /// <summary>
+    /// Applies the persistence licensing rule (<see cref="ModelPersistenceGuard.IsLicensedFor"/>) to a
+    /// builder save or load: true when the license grants <paramref name="capability"/> (or, while the
+    /// server is unreachable, a recent signed online-validation receipt for this key granted it); false when
+    /// the license is Active but does not grant it, so the caller falls back to the trial allowance; and a
+    /// <see cref="Exceptions.LicenseRequiredException"/> for every other outcome.
+    /// </summary>
+    private static bool IsLicensedPersistence(LicenseValidationResult validationResult, string licenseKey, string capability)
+    {
+        if (ModelPersistenceGuard.IsLicensedFor(validationResult, licenseKey, capability))
+        {
+            LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
+            return true;
+        }
+
+        if (validationResult.Status == LicenseKeyStatus.Active)
+        {
+            return false;
+        }
+
+        throw new Exceptions.LicenseRequiredException(
+            validationResult.Status switch
+            {
+                LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
+                LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
+                _ => Exceptions.TrialExpirationReason.LicenseInvalid
+            });
     }
 
     /// <summary>
@@ -3049,23 +3072,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            // A pending result (license server unreachable) is tolerated only for server-validated keys. A
-            // signed aidn2 token is always verified locally, so anything but Active is a definite refusal.
-            bool pendingTolerated = validationResult.Status == LicenseKeyStatus.ValidationPending
-                && !AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(resolvedKey);
-            if (validationResult.Status != LicenseKeyStatus.Active && !pendingTolerated)
+            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.ModelLoad))
             {
-                throw new Exceptions.LicenseRequiredException(
-                    validationResult.Status switch
-                    {
-                        LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
-                        LicenseKeyStatus.Revoked => Exceptions.TrialExpirationReason.LicenseInvalid,
-                        LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
-                        _ => Exceptions.TrialExpirationReason.LicenseInvalid
-                    });
+                decryptionToken = validationResult.DecryptionToken;
             }
-
-            decryptionToken = validationResult.DecryptionToken;
+            else
+            {
+                // Active, but the license does not grant loading: the trial allowance applies, exactly as in
+                // ModelPersistenceGuard.
+                isTrialLoad = true;
+                resolvedKey = GenerateTrialEncryptionKey();
+            }
         }
         else
         {
