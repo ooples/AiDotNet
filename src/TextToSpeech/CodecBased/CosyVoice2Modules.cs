@@ -349,7 +349,10 @@ internal sealed class CosyVoice2Lm<T>
         {
             var logp = _engine.TensorLogSoftmax(LogitsOf(input), axis: -1);
             int last = logp.Shape[0] - 1, vocabulary = logp.Shape[1];
-            var row = ConversionsHelper.ToDoubles<T>(logp.ToArray().AsSpan(last * vocabulary, vocabulary));
+            // Only the last position's row is sampled; slice it before copying out, so each step copies one
+            // vocabulary-sized row rather than the whole (growing) sequence.
+            var row = ConversionsHelper.ToDoubles<T>(
+                _engine.TensorSlice(logp, new[] { last, 0 }, new[] { 1, vocabulary }).ToArray());
             int next = CosyVoiceLm<T>.SampleForGeneration(row, generated, c.TopP, c.TopK,
                 c.RepetitionWindow, c.RepetitionRatio, random, EndToken, ignoreEnd: i < minLength);
             if (next >= c.SpeechVocabulary) break;

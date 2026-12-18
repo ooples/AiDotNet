@@ -269,9 +269,17 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     internal static void WriteDraws(Tensor<T> weights, Func<double> draw)
     {
         if (!weights.IsContiguous) throw new InvalidOperationException("Initialization writes a contiguous parameter tensor.");
-        var values = new double[weights.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = draw();
-        ConversionsHelper.FromDoubles<T>(values, weights.AsWritableSpan());
+        // Draws go through a bounded buffer, chunk by chunk in flat order: a full-size double copy of the largest
+        // tensor (the 128256 x 2048 text embedding) would need another 2 GB on top of the parameters themselves.
+        const int ChunkSize = 1 << 16;
+        var destination = weights.AsWritableSpan();
+        var values = new double[Math.Min(ChunkSize, destination.Length)];
+        for (int start = 0; start < destination.Length; start += values.Length)
+        {
+            int count = Math.Min(values.Length, destination.Length - start);
+            for (int i = 0; i < count; i++) values[i] = draw();
+            ConversionsHelper.FromDoubles<T>(values.AsSpan(0, count), destination.Slice(start, count));
+        }
     }
 
     // ---------------------------------------------------------------- frames

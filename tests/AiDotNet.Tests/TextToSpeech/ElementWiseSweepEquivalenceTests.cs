@@ -49,6 +49,21 @@ public class ElementWiseSweepEquivalenceTests
         for (int i = 0; i < values.Length; i++) Assert.Equal((float)(0.1 * (i + 1)), values[i]);
     }
 
+    /// <summary>A tensor larger than the bounded draw buffer is filled across chunk boundaries in flat draw order.</summary>
+    [Fact]
+    public void CsmWriteDraws_SpansSeveralChunksInDrawOrder()
+    {
+        var weights = new Tensor<float>(new[] { 3, 50_001 });   // 150003 values: two full 65536 chunks and a partial one
+        var before = weights;
+        int next = 0;
+        CSM<float>.WriteDraws(weights, () => ++next);
+
+        Assert.Same(before, weights);
+        Assert.Equal(weights.Length, next);
+        var values = weights.ToArray();
+        for (int i = 0; i < values.Length; i++) Assert.Equal((float)(i + 1), values[i]);
+    }
+
     [Fact]
     public void VideoLLaMA3SpatialMerge_MatchesTheSequentialPerElementScan()
     {
