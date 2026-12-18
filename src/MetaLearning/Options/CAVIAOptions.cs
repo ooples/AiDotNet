@@ -237,16 +237,17 @@ public class CAVIAOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
     /// <summary>
     /// Gets or sets whether to use first-order approximation for meta-gradients.
     /// </summary>
-    /// <value>Default is true (recommended for CAVIA).</value>
+    /// <value>Default is true.</value>
     /// <remarks>
     /// <para>
-    /// CAVIA's authors recommend first-order approximation because:
-    /// 1. Context parameters are small, so second-order effects are minimal
-    /// 2. First-order is much faster to compute
-    /// 3. Empirically performs nearly as well as full second-order
+    /// When false, the body meta-gradient backpropagates the query loss through the context updates
+    /// φ_{k+1} = φ_k − α ∇_φ L_support(θ, φ_k) into θ, as in CAVIA's Algorithm 1 (Zintgraf et al. 2019).
+    /// When true, the adapted context is treated as a constant (first-order CAVIA), which is cheaper but
+    /// ignores how θ shapes the context adaptation. Second order requires plain SGD context steps
+    /// (no InnerOptimizer).
     /// </para>
-    /// <para><b>For Beginners:</b> Keep this as true. It makes training faster
-    /// with negligible accuracy loss.
+    /// <para><b>For Beginners:</b> Set this to false for the full CAVIA meta-gradient (slower per step,
+    /// usually better adaptation); keep true for the faster approximation.
     /// </para>
     /// </remarks>
     public bool UseFirstOrder { get; set; } = true;

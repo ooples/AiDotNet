@@ -10,6 +10,7 @@ using AiDotNet.Finance.Trading.Agents;
 using AiDotNet.Finance.Trading.Environments;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -297,8 +298,10 @@ public sealed class FinanceRoundTwoRegressionTests
     public void NonStationaryTransformer_stationarizes_each_row_and_variable_and_forecasts_every_row()
     {
         // #2999 item 3: statistics were pooled over the batch and the variables, and a batch of 2 returned one row.
+        // De-stationary attention is off here: its tau and Delta read every variable's statistics by design (Liu et
+        // al. 2022), so with it on variable 3's scale legitimately reaches variable 0 through attention.
         var model = new NonStationaryTransformer<double>(Arch(7, 7),
-            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 });
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0, UseDeStationaryAttention = false });
         var single = model.Forecast(Variables(1, 1.0));
         Assert.Equal(new[] { 1, 24, 7 }, single.Shape.ToArray());
 
@@ -331,5 +334,114 @@ public sealed class FinanceRoundTwoRegressionTests
                 UseAdaptiveGraph = false, DiffusionSteps = k, Seed = 3 }, adjacency).GetParameters().Length;
         // Two supports (the graph and its transpose), one 12 x 12 weight per support and hop.
         Assert.Equal(2 * 2 * 12 * 12, Count(3) - Count(1));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NonStationaryTransformer_destationary_attention_restores_the_scale_normalization_removed()
+    {
+        // #2999 item 3 (Liu et al. 2022, Sec. 3.2): with normalization alone the model is equivariant to the
+        // series' scale and offset, forecast(a x + b) = a forecast(x) + b, because attention only sees the
+        // normalized series. tau = exp(MLP(sigma, x)) and Delta = MLP(mu, x) put the lost statistics back into
+        // every attention layer, so the de-stationary model is NOT equivariant. tau and Delta were parameters that
+        // nothing read.
+        static double MaxEquivarianceGap(bool deStationary)
+        {
+            var model = new NonStationaryTransformer<double>(Arch(7, 7), new NonStationaryTransformerOptions<double>
+            {
+                Seed = 42, Dropout = 0.0, UseDeStationaryAttention = deStationary,
+            });
+            var x = Variables(1, 1.0);
+            var shifted = new Tensor<double>(x.Shape.ToArray());
+            for (int i = 0; i < x.Length; i++) shifted[i] = 3.0 * x.GetFlat(i) + 20.0;
+            var plain = model.Forecast(x);
+            var moved = model.Forecast(shifted);
+            double gap = 0;
+            for (int i = 0; i < plain.Length; i++)
+                gap = Math.Max(gap, Math.Abs(moved.GetFlat(i) - (3.0 * plain.GetFlat(i) + 20.0)));
+            return gap;
+        }
+
+        Assert.True(MaxEquivarianceGap(false) < 1e-6, "Normalization alone must be scale/offset equivariant.");
+        Assert.True(MaxEquivarianceGap(true) > 1e-6, "De-stationary attention must see the series statistics.");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Attention_destationary_factors_rescale_and_offset_the_logits()
+    {
+        // softmax((tau Q K^T + 1 Delta^T) / sqrt(d)) V: tau = 1, Delta = 0 is plain attention; a Delta equal on every
+        // key cancels in the softmax; tau = 0 attends uniformly, so every query position gets the same output.
+        var layer = new MultiHeadAttentionLayer<double>(2, 4);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5);
+        var input = new Tensor<double>(new[] { 2, 5, 8 });
+        for (int i = 0; i < input.Length; i++) input[i] = rng.NextDouble() - 0.5;
+        var plain = layer.Forward(input);
+
+        Tensor<double> With(double tau0, double tau1, double[] delta)
+        {
+            layer.DeStationaryTau = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { tau0, tau1 }));
+            layer.DeStationaryDelta = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(delta));
+            try { return layer.Forward(input); }
+            finally { layer.DeStationaryTau = null; layer.DeStationaryDelta = null; }
+        }
+
+        var identity = With(1, 1, new double[10]);
+        var constantDelta = With(1, 1, Enumerable.Repeat(2.5, 10).ToArray());
+        for (int i = 0; i < plain.Length; i++)
+        {
+            Assert.Equal(plain.GetFlat(i), identity.GetFlat(i), 10);
+            Assert.Equal(plain.GetFlat(i), constantDelta.GetFlat(i), 10);
+        }
+
+        var uniform = With(0, 1, new double[10]);
+        for (int q = 1; q < 5; q++)
+            for (int d = 0; d < 8; d++)
+                Assert.Equal(uniform[0, 0, d], uniform[0, q, d], 10);
+        Assert.True(Math.Abs(uniform[1, 0, 0] - uniform[1, 1, 0]) > 1e-9 || Math.Abs(uniform[1, 0, 1] - uniform[1, 1, 1]) > 1e-9,
+            "Row 1 keeps tau = 1, so its queries still attend differently.");
+
+        // A large Delta on key 2 of row 0 makes every query of row 0 attend to key 2 alone.
+        var delta = new double[10];
+        delta[2] = 200.0;
+        var focused = With(1, 1, delta);
+        for (int q = 1; q < 5; q++)
+            for (int d = 0; d < 8; d++)
+                Assert.Equal(focused[0, 0, d], focused[0, q, d], 8);
+    }
+
+    // #2999 item 8 / #3004 item 6: two instances built from identical options with Seed = 42 forecast differently.
+    // The issue's order: build both, then forecast with each, so the second construction runs between the first
+    // model's construction and its first (lazily initialising) forward. No architecture seed, no ambient fallback:
+    // the seed comes only from the options.
+    private static void AssertSameSeedSameModel(Func<NeuralNetworkBase<double>> build, Tensor<double> window)
+    {
+        var first = build();
+        var second = build();
+        var a = first.Predict(window);
+        var b = second.Predict(window);
+        Assert.Equal(a.Length, b.Length);
+        for (int i = 0; i < a.Length; i++) Assert.Equal(a.GetFlat(i), b.GetFlat(i), 12);
+        var pa = first.GetParameters();
+        var pb = second.GetParameters();
+        Assert.Equal(pa.Length, pb.Length);
+        for (int i = 0; i < pa.Length; i++) Assert.Equal(pa[i], pb[i], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Equal_options_seeds_give_equal_DeepFactor_ScoreGrad_MQCNN_and_NonStationaryTransformer()
+    {
+        AssertSameSeedSameModel(() => new DeepFactor<double>(Arch(1, 6), new DeepFactorOptions<double>
+            { LookbackWindow = 24, ForecastHorizon = 6, NumFactors = 3, FactorHiddenDimension = 8, LocalHiddenDimension = 4, Seed = 42 }),
+            FirstWindow(Windows(1, 24)));
+        AssertSameSeedSameModel(() => new ScoreGrad<double>(Arch(24, 4), new ScoreGradOptions<double>
+            { SequenceLength = 24, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 2, NumNoiseScales = 2, NumLangevinSteps = 4, NumSamples = 4, Seed = 42 }),
+            FirstWindow(Windows(1, 24)));
+        var history = Enumerable.Range(0, 168).Select(i => Math.Sin(2 * Math.PI * i / 24) + 2).ToArray();
+        AssertSameSeedSameModel(() => new MQCNN<double>(Arch(1, 72), new MQCNNOptions<double> { Seed = 42, DropoutRate = 0.0 }),
+            new Tensor<double>(history, new[] { 1, 168, 1 }));
+        AssertSameSeedSameModel(() => new NonStationaryTransformer<double>(Arch(7, 7),
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 }), Variables(1, 1.0));
     }
 }
