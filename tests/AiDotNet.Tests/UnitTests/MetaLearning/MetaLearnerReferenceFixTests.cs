@@ -142,7 +142,7 @@ public class MetaLearnerReferenceFixTests
         // Reordering the support set leaves a pooled representation unchanged.
         var reversedX = new double[6, 3];
         for (int r = 0; r < 6; r++) for (int c = 0; c < 3; c++) reversedX[r, c] = SupportX[5 - r, c];
-        AssertClose(reference, Encode(reversedX, SupportLabels.Reverse().ToArray()), 1e-12);
+        AssertClose(reference, Encode(reversedX, Enumerable.Reverse(SupportLabels).ToArray()), 1e-12);
 
         // Changing the last support example (never read before the fix) changes it.
         var changedX = (double[,])SupportX.Clone();
