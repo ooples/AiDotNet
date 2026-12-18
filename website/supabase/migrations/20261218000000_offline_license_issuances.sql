@@ -64,12 +64,6 @@ create policy offline_license_issuances_admin_read on public.offline_license_iss
     for select to authenticated
     using (public.is_admin());
 
--- Records one issuance atomically with the license checks. The license row is locked FOR UPDATE so a
--- concurrent revoke, expiry, downgrade or delete waits for this transaction; its trigger then sees the
--- new row and puts it on the CRL. Without the lock such a change racing an issue could miss the new file.
--- The expiry is re-checked against the LOCKED row (a concurrent shortening of the license's expiry cannot
--- leave a file that outlives it), and the number of live files is capped at the license's max_activations
--- (FOR UPDATE also serialises two concurrent issuances, so they cannot both pass the count).
 -- One model-key secret per license (the "mk" claim). Every offline file for the license carries the same
 -- value, so models saved under one file still open after renewal; it is random, so the model key cannot be
 -- derived from the license id. Readable only through the service-role function below (and never by
@@ -106,6 +100,68 @@ $$;
 revoke execute on function public.offline_license_model_key(uuid, text) from public, anon, authenticated;
 grant execute on function public.offline_license_model_key(uuid, text) to service_role;
 
+-- Seats a license has in use: the machines holding a current online activation lease, together with the
+-- machines that hold a live bound offline file (one seat per machine, however it is licensed), plus one seat
+-- per live unbound offline file. p_exclude_machine leaves that machine's offline files out, so the caller can
+-- decide how the requesting machine itself is counted. validate_license_key and the offline issuance both
+-- use this, so online activations and offline files draw on the same max_activations.
+create or replace function public.license_seats_in_use(
+    p_license_key_id   uuid,
+    p_cutoff           timestamptz,
+    p_ephemeral_cutoff timestamptz,
+    p_now              timestamptz,
+    p_exclude_machine  text
+)
+returns int
+-- plpgsql, not sql: a SECURITY DEFINER sql function is never inlined and is re-planned on every call, which
+-- tripled validate_license_key's latency in local measurement; plpgsql caches the plans.
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_machines int;
+    v_unbound int;
+begin
+    select count(*) into v_machines from (
+        select a.machine_id_hash
+          from public.license_activations a
+         where a.license_key_id = p_license_key_id
+           and a.is_active = true
+           and a.last_seen_at >= case when a.is_ephemeral then p_ephemeral_cutoff else p_cutoff end
+        union
+        select o.machine_id_hash
+          from public.offline_license_issuances o
+         where o.license_key_id = p_license_key_id
+           and o.revoked_at is null
+           and o.expires_at > p_now
+           and o.machine_id_hash is not null
+           and o.machine_id_hash is distinct from p_exclude_machine
+    ) machines;
+
+    select count(*) into v_unbound
+      from public.offline_license_issuances o
+     where o.license_key_id = p_license_key_id
+       and o.revoked_at is null
+       and o.expires_at > p_now
+       and o.machine_id_hash is null;
+
+    return v_machines + v_unbound;
+end;
+$$;
+
+revoke execute on function public.license_seats_in_use(uuid, timestamptz, timestamptz, timestamptz, text)
+    from public, anon, authenticated;
+grant execute on function public.license_seats_in_use(uuid, timestamptz, timestamptz, timestamptz, text) to service_role;
+
+-- Records one issuance atomically with the license checks. The license row is locked FOR UPDATE so a
+-- concurrent revoke, expiry, downgrade or delete waits for this transaction; its trigger then sees the
+-- new row and puts it on the CRL. Without the lock such a change racing an issue could miss the new file.
+-- The expiry is re-checked against the LOCKED row (a concurrent shortening of the license's expiry cannot
+-- leave a file that outlives it), and the seats in use - online activation leases and live offline files
+-- together - are capped at the license's max_activations. FOR UPDATE serialises two concurrent issuances;
+-- the license's advisory lock (the one validate_license_key takes) serialises an issuance with activations.
 create or replace function public.record_offline_license_issuance(
     p_id              uuid,
     p_license_key_id  uuid,
@@ -122,8 +178,12 @@ set search_path = public
 as $$
 declare
     v_license record;
+    v_now timestamptz;
+    v_cutoff timestamptz;
+    v_ephemeral_cutoff timestamptz;
+    v_seats int;
 begin
-    select id, tier, status, product, expires_at, max_activations
+    select id, tier, status, product, expires_at, max_activations, activation_lease, ephemeral_activation_lease
       into v_license
       from public.license_keys
      where id = p_license_key_id
@@ -148,13 +208,22 @@ begin
     if v_license.expires_at is not null and p_expires_at > v_license.expires_at then
         raise exception 'offline_expiry_after_license' using errcode = 'P0001';
     end if;
-    -- Each live file is one machine (or, unbound, any number of machines): never more live files than the
-    -- license has activations. An admin frees a slot by revoking a file.
-    if (select count(*)
-          from public.offline_license_issuances i
-         where i.license_key_id = p_license_key_id
-           and i.revoked_at is null
-           and i.expires_at > now()) >= v_license.max_activations then
+    -- Offline files and online activations share max_activations. A bound file takes its machine's seat (no
+    -- extra seat when that machine already holds an activation lease or another live file); an unbound file
+    -- always takes a seat of its own. An admin frees a seat by revoking a file or deactivating a machine.
+    perform pg_advisory_xact_lock(hashtextextended(p_license_key_id::text, 0));
+    v_now := clock_timestamp();
+    v_cutoff := v_now - v_license.activation_lease;
+    v_ephemeral_cutoff := v_now - least(v_license.ephemeral_activation_lease, v_license.activation_lease);
+    v_seats := public.license_seats_in_use(p_license_key_id, v_cutoff, v_ephemeral_cutoff, v_now, p_machine_id_hash);
+    if p_machine_id_hash is null or not exists (
+        select 1 from public.license_activations a
+         where a.license_key_id = p_license_key_id and a.machine_id_hash = p_machine_id_hash and a.is_active = true
+           and a.last_seen_at >= case when a.is_ephemeral then v_ephemeral_cutoff else v_cutoff end
+    ) then
+        v_seats := v_seats + 1;
+    end if;
+    if v_seats > v_license.max_activations then
         raise exception 'offline_seat_limit' using errcode = 'P0001';
     end if;
 
