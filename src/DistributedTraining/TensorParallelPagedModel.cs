@@ -308,7 +308,8 @@ internal sealed partial class TensorParallelPagedModel<T> : TokenLanguageModelLa
                     for (int t = 0; t < seqLen; t++)
                     {
                         int src = t * _localKVDim;
-                        for (int d = 0; d < _localKVDim; d++) { keyRow[d] = NumOps.FromDouble(k[src + d]); valRow[d] = NumOps.FromDouble(v[src + d]); }
+                        ConversionsHelper.FromDoubles<T>(k.AsSpan(src, _localKVDim), keyRow);
+                        ConversionsHelper.FromDoubles<T>(v.AsSpan(src, _localKVDim), valRow);
                         _caches[r].WriteKey(seqId, basePos + t, layer, keyRow);
                         _caches[r].WriteValue(seqId, basePos + t, layer, valRow);
                     }
@@ -510,6 +511,7 @@ internal sealed partial class TensorParallelPagedModel<T> : TokenLanguageModelLa
         var logits = new Tensor<T>(new[] { 1, seqLen, _vocabSize });
         var outSpan = logits.AsWritableSpan();
         var head = _lmHead.AsSpan();
+        var row = new double[_vocabSize];
         for (int t = 0; t < seqLen; t++)
         {
             int hBase = t * _embedDim;
@@ -519,8 +521,10 @@ internal sealed partial class TensorParallelPagedModel<T> : TokenLanguageModelLa
                 int wBase = vch * _embedDim;
                 double acc = _lmHeadBias is null ? 0.0 : _lmHeadBias[vch];
                 for (int d = 0; d < _embedDim; d++) acc += hidden[hBase + d] * Convert.ToDouble(head[wBase + d]);
-                outSpan[oBase + vch] = NumOps.FromDouble(acc);
+                row[vch] = acc;
             }
+
+            ConversionsHelper.FromDoubles<T>(row, outSpan.Slice(oBase, _vocabSize));
         }
         return logits;
     }

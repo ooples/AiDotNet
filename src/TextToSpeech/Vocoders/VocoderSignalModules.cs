@@ -136,7 +136,7 @@ internal sealed class MultiResolutionStftLoss<T>
             var sin = new double[fft * bins];
             for (int n = 0; n < win; n++)
             {
-                double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / win);
+                double w = PeriodicHann.Coefficient(n, win);
                 for (int k = 0; k < bins; k++)
                 {
                     double a = 2 * Math.PI * (offset + n) * k / fft;
@@ -317,11 +317,11 @@ internal sealed class CenteredLogMel<T>
         var cos = new double[fftSize * bins];
         var sin = new double[fftSize * bins];
         double energy = 0;
-        for (int n = 0; n < windowSize; n++) energy += Math.Pow(0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize), 2);
+        for (int n = 0; n < windowSize; n++) energy += Math.Pow(PeriodicHann.Coefficient(n, windowSize), 2);
         double scale = normalizedWindow ? 1 / Math.Sqrt(energy) : 1.0;
         for (int n = 0; n < windowSize; n++)
         {
-            double w = scale * (0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize));
+            double w = scale * PeriodicHann.Coefficient(n, windowSize);
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * (offset + n) * k / fftSize;
@@ -432,7 +432,7 @@ internal sealed class InverseStft<T>
         _hop = hopSize;
         _windowSize = windowSize;
         var hann = new double[windowSize];
-        for (int n = 0; n < windowSize; n++) hann[n] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
+        for (int n = 0; n < windowSize; n++) hann[n] = PeriodicHann.Coefficient(n, windowSize);
         _window = FrameWindow(hann);
         _windowTensor = WindowTensor();
     }
@@ -519,4 +519,15 @@ internal sealed class InverseStft<T>
         var normalized = _engine.TensorMultiply(summed, envelope);
         return _engine.TensorSlice(normalized, new[] { start }, new[] { outLength });
     }
+}
+
+/// <summary>
+/// The periodic Hann window of <c>torch.hann_window</c> and <c>scipy.signal.get_window("hann", n)</c>, including their
+/// one-sample case, which is <c>[1]</c> rather than the formula's <c>[0]</c> (a zero window would leave every frame silent
+/// and the normalised window's scale infinite).
+/// </summary>
+internal static class PeriodicHann
+{
+    public static double Coefficient(int n, int length)
+        => length == 1 ? 1.0 : 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / length);
 }

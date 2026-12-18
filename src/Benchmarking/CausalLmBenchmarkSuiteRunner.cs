@@ -363,17 +363,13 @@ internal static class CausalLmBenchmarkSuiteRunner
 
         if (result.Model is ILanguageModel<T> lm)
         {
-            var input = new Tensor<T>(new[] { 1, seqLen });
-            for (int i = 0; i < seqLen; i++)
-                input[0, i] = numOps.FromDouble(windowTokens[i]);
+            var input = TokenTensor<T>(windowTokens);
             return Extract2DLogits(lm.ForwardLogits(input), numOps);
         }
 
         if (result.Model is NeuralNetworkBase<T> network)
         {
-            var input = new Tensor<T>(new[] { 1, seqLen });
-            for (int i = 0; i < seqLen; i++)
-                input[0, i] = numOps.FromDouble(windowTokens[i]);
+            var input = TokenTensor<T>(windowTokens);
             network.ResetState();
             return Extract2DLogits(network.Predict(input), numOps);
         }
@@ -386,14 +382,11 @@ internal static class CausalLmBenchmarkSuiteRunner
                 var first = incLm.StartSequence(new[] { windowTokens[0] });
                 int vocab = first.Length;
                 var mat = new double[seqLen, vocab];
-                for (int v = 0; v < vocab; v++)
-                    mat[0, v] = numOps.ToDouble(first[v]);
+                CopyRow(mat, 0, first);
 
                 for (int t = 1; t < seqLen; t++)
                 {
-                    var next = incLm.AppendToken(windowTokens[t]);
-                    for (int v = 0; v < vocab; v++)
-                        mat[t, v] = numOps.ToDouble(next[v]);
+                    CopyRow(mat, t, incLm.AppendToken(windowTokens[t]));
                 }
 
                 return mat;
@@ -412,9 +405,7 @@ internal static class CausalLmBenchmarkSuiteRunner
             for (int t = 0; t < seqLen; t++)
             {
                 prefix.Add(windowTokens[t]);
-                var vec = causalLm.NextTokenLogits(prefix);
-                for (int v = 0; v < vocab; v++)
-                    mat[t, v] = numOps.ToDouble(vec[v]);
+                CopyRow(mat, t, causalLm.NextTokenLogits(prefix));
             }
 
             return mat;
@@ -424,6 +415,31 @@ internal static class CausalLmBenchmarkSuiteRunner
             $"Model '{result.Model?.GetType().Name}' does not implement ILanguageModel<T>, NeuralNetworkBase<T>, or ICausalLanguageModel<T>.");
     }
 
+    // [1, n] token-id tensor, converted in one pass.
+    private static Tensor<T> TokenTensor<T>(int[] tokens)
+    {
+        var ids = new double[tokens.Length];
+        for (int i = 0; i < tokens.Length; i++) ids[i] = tokens[i];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { 1, tokens.Length });
+    }
+
+    // Copies the first mat.GetLength(1) logits into row `row` of mat, converted in bulk.
+    private static void CopyRow<T>(double[,] mat, int row, Vector<T> logits)
+    {
+        int vocab = mat.GetLength(1);
+        var values = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, vocab));
+        Buffer.BlockCopy(values, 0, mat, row * vocab * sizeof(double), vocab * sizeof(double));
+    }
+
+    // The first rows·cols values of a logical-order array, converted to a double matrix.
+    private static double[,] ToMatrix<T>(T[] values, int rows, int cols)
+    {
+        var flat = ConversionsHelper.ToDoubles<T>(values.AsSpan(0, rows * cols));
+        var mat = new double[rows, cols];
+        Buffer.BlockCopy(flat, 0, mat, 0, flat.Length * sizeof(double));
+        return mat;
+    }
+
     private static double[,] Extract2DLogits<T>(Tensor<T> tensor, AiDotNet.Tensors.Interfaces.INumericOperations<T> numOps)
     {
         var shape = tensor.Shape;
@@ -431,22 +447,15 @@ internal static class CausalLmBenchmarkSuiteRunner
         {
             int seqLen = shape[1];
             int vocab = shape[2];
-            var mat = new double[seqLen, vocab];
-            for (int t = 0; t < seqLen; t++)
-                for (int v = 0; v < vocab; v++)
-                    mat[t, v] = numOps.ToDouble(tensor[0, t, v]);
-            return mat;
+            // The first batch item's [seqLen, vocab] block, in logical order.
+            return ToMatrix(tensor.ToArray(), seqLen, vocab);
         }
 
         if (shape.Length == 2)
         {
             int seqLen = shape[0];
             int vocab = shape[1];
-            var mat = new double[seqLen, vocab];
-            for (int t = 0; t < seqLen; t++)
-                for (int v = 0; v < vocab; v++)
-                    mat[t, v] = numOps.ToDouble(tensor[t, v]);
-            return mat;
+            return ToMatrix(tensor.ToArray(), seqLen, vocab);
         }
 
         throw new InvalidOperationException($"Expected rank-2 or rank-3 logits tensor; got [{string.Join(",", shape)}].");

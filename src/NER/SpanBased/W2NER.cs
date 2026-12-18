@@ -146,15 +146,14 @@ public class W2NER<T> : SpanBasedNERBase<T>
     {
         var tokenLabels = PreprocessLabels(labels, seqLen);
         int batch = tokenLabels.Rank >= 2 ? tokenLabels.Shape[0] : 1;
-        var targets = batch > 1 ? new Tensor<T>(new[] { batch, seqLen * seqLen }) : new Tensor<T>(new[] { seqLen * seqLen });
+        // Labels read once as doubles; relations written to a double grid and converted once at the end.
+        var labelValues = ConversionsHelper.ToDoubles<T>(tokenLabels.ToArray());
+        int labelStride = tokenLabels.Rank == 1 ? 0 : tokenLabels.Shape[1];
+        var relations = new double[batch * seqLen * seqLen];
         for (int b = 0; b < batch; b++)
         {
-            int Label(int t) => (int)Math.Round(NumOps.ToDouble(tokenLabels.Rank == 1 ? tokenLabels[t] : tokenLabels[b, t]));
-            void Set(int i, int j, int relation)
-            {
-                if (batch > 1) targets[b, i * seqLen + j] = NumOps.FromDouble(relation);
-                else targets[i * seqLen + j] = NumOps.FromDouble(relation);
-            }
+            int Label(int t) => (int)Math.Round(labelValues[(b * labelStride) + t]);
+            void Set(int i, int j, int relation) => relations[(b * seqLen * seqLen) + (i * seqLen) + j] = relation;
             for (int start = 0; start < seqLen;)
             {
                 int type = Label(start), end = start;
@@ -167,6 +166,7 @@ public class W2NER<T> : SpanBasedNERBase<T>
                 start = end + 1;
             }
         }
-        return targets;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(relations),
+            batch > 1 ? new[] { batch, seqLen * seqLen } : new[] { seqLen * seqLen });
     }
 }

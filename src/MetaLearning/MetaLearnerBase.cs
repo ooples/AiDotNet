@@ -2057,22 +2057,12 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         }
 
         var headGradients = new Vector<T>[parameters.Count];
-        T loss;
-        using (var tape = new GradientTape<T>())
-        {
-            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
-            loss = lossTensor[0];
-            if (parameters.Count > 0)
-            {
-                var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
-                for (int i = 0; i < parameters.Count; i++)
-                {
-                    headGradients[i] = gradients.TryGetValue(parameters[i], out var g)
-                        ? g.ToVector()
-                        : new Vector<T>(parameters[i].Length);
-                }
-            }
-        }
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            parameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
@@ -2130,22 +2120,12 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         }
 
         var headGradients = new Vector<T>[headParameters.Count];
-        T loss;
-        using (var tape = new GradientTape<T>())
-        {
-            var lossTensor = objective.ComputeTapeLoss(embeddings, placeholder);
-            loss = lossTensor[0];
-            if (headParameters.Count > 0)
-            {
-                var gradients = tape.ComputeGradients(lossTensor, headParameters.ToArray());
-                for (int i = 0; i < headParameters.Count; i++)
-                {
-                    headGradients[i] = gradients.TryGetValue(headParameters[i], out var g)
-                        ? g.ToVector()
-                        : new Vector<T>(headParameters[i].Length);
-                }
-            }
-        }
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            headParameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
