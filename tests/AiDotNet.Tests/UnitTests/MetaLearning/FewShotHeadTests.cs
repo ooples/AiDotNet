@@ -165,8 +165,32 @@ public class FewShotHeadTests
 
     public static TheoryData<string> LearnedHeadAlgorithms() => new()
     {
-        "DKT", "HyperShot", "FEAT", "SetFeat", "VERSA", "DPGN", "ConstellationNet", "SNAIL", "CAML", "ContextMetaRL", "FewTURE",
+        // FewTURE is not listed: its head weights each example's tokens by a softmax over that example's tokens, and
+        // these vector embeddings are one token each, so the weight is identically 1 and its importance network gets
+        // no gradient. FewTURE_importance_network_gets_no_gradient_from_single_token_examples pins that.
+        "DKT", "HyperShot", "FEAT", "SetFeat", "VERSA", "DPGN", "ConstellationNet", "SNAIL", "CAML", "ContextMetaRL",
     };
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void FewTURE_importance_network_gets_no_gradient_from_single_token_examples()
+    {
+        // softmax over a single token is 1 whatever the importance score, so meta-training moves the embedding
+        // network and leaves the token-importance network where it was; the head is still saved with the learner.
+        var learner = CreateLearned("FewTURE");
+        var batch = new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { Task(Labels) });
+        learner.MetaTrain(batch);
+        var learnerBefore = learner.GetParameters();
+        var embeddingBefore = learner.BaseModel.GetParameters();
+        Assert.True(learnerBefore.Length > embeddingBefore.Length, "FewTURE: the head is not part of the learner's parameters.");
+
+        double loss = learner.MetaTrain(batch);
+        Assert.False(double.IsNaN(loss) || double.IsInfinity(loss), $"FewTURE: loss {loss}");
+        int learnerChanged = Changed(learnerBefore, learner.GetParameters());
+        int embeddingChanged = Changed(embeddingBefore, learner.BaseModel.GetParameters());
+        Assert.True(embeddingChanged > 0, "FewTURE: meta-training did not reach the embedding network.");
+        Assert.Equal(embeddingChanged, learnerChanged);
+    }
 
     private static MetaLearnerBase<double, Matrix<double>, Tensor<double>> CreateLearned(string name)
     {
