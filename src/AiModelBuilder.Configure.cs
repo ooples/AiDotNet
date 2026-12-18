@@ -2966,6 +2966,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             resolvedKey = GenerateTrialEncryptionKey();
         }
 
+        // A spent trial must refuse BEFORE anything is written: the operation is only counted after a successful
+        // save, so checking afterwards would leave the file on disk even though the call throws.
+        if (isTrialOperation && new TrialStateManager().GetStatus().IsExpired)
+        {
+            new TrialStateManager().RecordOperationOrThrow();
+        }
+
         using (ModelPersistenceGuard.InternalOperation())
         {
             ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
