@@ -1,6 +1,6 @@
-﻿using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
@@ -12,56 +12,45 @@ using Microsoft.ML.OnnxRuntime;
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
 /// <summary>
-/// MedSAM: Segment Anything in Medical Images.
+/// MedSAM: Segment Anything in Medical Images — SAM ViT-B fine-tuned on 1.57M medical image-mask pairs, prompted by a
+/// bounding box around the region of interest.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Universal medical image segmentation. CT, MRI, ultrasound, X-ray, endoscopy segmentation.
-///
-/// Common use cases:
-/// - Universal medical image segmentation
-/// - CT, MRI, ultrasound, X-ray, endoscopy segmentation
-/// - Medical image segmentation (the paper's box prompts are not implemented here)
-/// - Clinical decision support
+/// <b>For Beginners:</b> MedSAM outlines an organ, lesion or other structure in a CT, MRI, X-ray, ultrasound,
+/// endoscopy or microscopy image. You give it a box around the structure and it returns the mask inside.
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - SAM architecture fine-tuned on 1.5M medical image-mask pairs
-/// - ViT-Base image encoder + prompt encoder + mask decoder
-/// - The paper takes bounding box prompts for a medical ROI
-/// - Covers 10+ medical imaging modalities
+/// <b>Technical Details:</b> the official network (bowang-lab/MedSAM, which ships segment_anything unchanged), checked
+/// against the official code:
+/// - SAM's ViT-B image encoder (16-pixel patches, 12 blocks, windowed and global attention with relative positions,
+///   256-channel neck), SAM's prompt encoder and SAM's two-way mask decoder with a single mask output
+/// - MedSAM's inference (<c>MedSAM_Inference.py</c>): the image resized to 1024×1024 as
+///   <c>skimage.transform.resize(order=3, anti_aliasing=True, preserve_range=True)</c> resizes it, and min-max normalized
+///   to [0, 1], fed to the encoder without SAM's pixel mean and std; the box scaled to the 1024
+///   square; the 256×256 logits resized bilinearly to the image and thresholded at probability 0.5
+/// - <see cref="SegmentWithBox"/> takes the box prompt; without one, <see cref="SegmentSlice"/> and the forward pass
+///   prompt the whole image
+/// - Train is MedSAM's fine-tuning (<c>train_one_gpu.py</c>): the box of the ground-truth mask, each side moved out by a
+///   random 0–20 pixels; Dice loss (sigmoid, squared denominator) plus binary cross-entropy on the full-size logits; the
+///   prompt encoder frozen; AdamW with learning rate 1e-4 and weight decay 0.01
 /// </para>
 /// <para>
 /// <b>Reference:</b> Ma et al., "Segment Anything in Medical Images", Nature Communications 2024.
 /// </para>
-/// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. This class takes no prompt: the native forward pass runs the encoder and decoder on the image
-/// alone and the ONNX path sends only the image, so box prompts are not supported.
-/// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a MedSAM model for universal medical image segmentation
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.BinaryClassification,
 ///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 1);
 /// var model = new MedSAM&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
-/// var custom = new MedSAM&lt;double&gt;(architecture,
-///     options: new MedSAMOptions { NumClasses = 1, DropRate = 0, ModelSize = MedSAMModelSize.ViTBase });
-///
-/// // Or load a pre-trained ONNX model for medical segmentation
-/// var onnxModel = new MedSAM&lt;double&gt;(architecture, "medsam.onnx");
+/// var result = model.SegmentWithBox(slice, box);         // [3, H, W] and [x0, y0, x1, y1]
+/// var whole = model.SegmentSlice(slice);                 // the whole image as the box
+/// // Every tunable is set through the options object; these are the defaults:
+/// var custom = new MedSAM&lt;double&gt;(architecture, options: new MedSAMOptions { BoxShift = 20 });
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -72,232 +61,182 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Segment Anything in Medical Images", "https://doi.org/10.1038/s41467-024-44824-z", Year = 2024, Authors = "Jun Ma, Yuting He, Feifei Li, Lin Han, Chenyu You, Bo Wang")]
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "MedSAM fine-tunes SAM ViT-B unchanged on medical images, so it runs SAM's network with MedSAM's preprocessing and training.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.999,
                 WeightDecay = 0.01,
                 Source = "Ma et al. 2024, Sec. 4: the network is optimized by AdamW with beta1 0.9 and "
                         + "beta2 0.999, an initial learning rate of 1e-4 and a weight decay of 0.01.")]
-public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
+public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly MedSAMOptions _options;
+    private SamNetwork<T>? _network;
+    private SamPredictor<T>? _predictor;
 
-    #region Fields
-    // Only MedSAM's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from MedicalSegmentationBase -> SegmentationModelBase, as do SupportedModalities and
-    // Supports2D.
-    private readonly MedSAMModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    /// <summary>Draws the training boxes' random shifts.</summary>
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
-    // MedSAM's own optimizer bookkeeping. NOTE: this model deliberately reads the base's raw
-    // _optimizer FIELD (the un-defaulted constructor argument) rather than the base's Optimizer
-    // PROPERTY. The property would lazily materialize CreateDefaultOptimizer(), and passing that
-    // non-null value into TrainWithTape would bypass GetOrCreateBaseOptimizer below - the exact
-    // path whose absence made this model diverge to NaN within ~10 steps.
-    private readonly bool _hasUserSuppliedOptimizer;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTapeOptimizer;
-
-    /// <summary>
-    /// The imaging modalities MedSAM was trained on, passed to the base constructor.
-    /// </summary>
     private static readonly string[] MedSAMModalities =
         ["CT", "MRI_T1", "MRI_T2", "Xray", "Ultrasound", "Endoscopy", "Dermoscopy", "Fundus", "Microscopy", "PET"];
-    #endregion
 
-    #region Properties
-    // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
-    // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
-    internal MedSAMModelSize ModelSize => _modelSize;
+    internal MedSAMModelSize ModelSize => _options.ModelSize;
 
-    /// <summary>
-    /// MedSAM is a 2D slice model; it does not process volumes natively.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Overrides MedicalSegmentationBase's <c>true</c> default. Supports2D and SupportsFewShot
-    /// already match the base's defaults and so are not re-declared.
-    /// </para>
-    /// </remarks>
+    /// <summary>The network (SAM's image encoder, prompt encoder and mask decoder).</summary>
+    internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+
+    /// <summary>MedSAM's inference over the network.</summary>
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareMinMax);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
+
+    /// <inheritdoc />
     public override bool Supports3D => false;
-    #endregion
 
-    #region Constructors
-    /// <summary>
-    /// Initializes MedSAM in native (trainable) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable MedSAM model.
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates a trainable MedSAM.</summary>
+    /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by
+    /// default).</param>
+    /// <param name="optimizer">The optimizer (default: the paper's AdamW).</param>
+    /// <param name="lossFunction">Reported by the base; training minimizes MedSAM's Dice and cross-entropy loss.</param>
+    /// <param name="options">Model options.</param>
     public MedSAM(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MedSAMOptions? options = null)
-        // The base resolves height/width/channels/numClasses/native-mode from the architecture,
-        // defaults the loss to CrossEntropyWithLogitsLoss and stores the modality list - exactly
-        // what the deleted lines did by hand. `optimizer` is passed straight through INCLUDING
-        // null, and the base stores it verbatim in _optimizer; MedSAM never asks for the base's
-        // lazy default, so a null here still routes training through GetOrCreateBaseOptimizer.
-        : base(architecture, optimizer, lossFunction, (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
+        : base(architecture, optimizer, lossFunction ?? new CompositeLossWithLogits<T>(
+                (new DiceLoss<T>(), 1.0), (new BinaryCrossEntropyWithLogitsLoss<T>(), 1.0)),
+            (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
     {
         _options = options; Options = _options;
-        ApplyMedSAMInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        _hasUserSuppliedOptimizer = optimizer is not null;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize, _options);
+        _options.Validate();
+        if (architecture.InputHeight <= 0) _height = 1024;
+        if (architecture.InputWidth <= 0) _width = 1024;
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Re-applies MedSAM's 1024x1024 fallback for architectures that carry no input geometry.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SegmentationModelBase falls back to 512x512 when the architecture supplies no input height
-    /// or width. MedSAM inherits SAM's 1024x1024 input resolution, so that fallback is restored
-    /// here for the unset case only - when the architecture does specify dimensions, the base's
-    /// value already matches and nothing changes.
-    /// </para>
-    /// </remarks>
-    private void ApplyMedSAMInputFallback(NeuralNetworkArchitecture<T> architecture)
+    /// <summary>Creates an inference-only MedSAM from an ONNX model.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="onnxModelPath">Path to the ONNX model.</param>
+    /// <param name="options">Model options.</param>
+    /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
+    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
+    public MedSAM(NeuralNetworkArchitecture<T> architecture,
+        string onnxModelPath,
+        MedSAMOptions? options = null)
+        : base(architecture, onnxModelPath, (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
     {
+        _options = options; Options = _options;
+        _options.Validate();
         if (architecture.InputHeight <= 0) _height = 1024;
         if (architecture.InputWidth <= 0) _width = 1024;
     }
 
-    /// <summary>
-    /// Initializes MedSAM in ONNX (inference-only) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained MedSAM from ONNX for inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
-    public MedSAM(NeuralNetworkArchitecture<T> architecture,
-        string onnxModelPath,
-        MedSAMOptions? options = null)
-        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
-        // geometry, stores the modality list and opens the InferenceSession - the same lines this
-        // used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
+    /// <summary>MedSAM's learning rate: 1e-4 (Ma et al. 2024, AdamW).</summary>
+    protected override double DefaultLearningRate => 1e-4;
+
+    /// <summary>MedSAM's weight decay: 0.01.</summary>
+    protected override double DefaultWeightDecay => 0.01;
+
+    /// <summary>SAM ViT-B as MedSAM loads it, its encoder square sized to the architecture's longer side (rounded up to
+    /// the 16-pixel patch), fed [0, 1] images without a pixel mean and std.</summary>
+    private SamConfiguration Configuration()
     {
-        _options = options; Options = _options;
-        ApplyMedSAMInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize, _options);
-        InitializeLayers();
-    }
-    #endregion
-
-    #region Public Methods
-    /// <summary>
-    /// Runs a forward pass to produce segmentation logits.
-    /// </summary>
-    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Segmentation logits tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pass an image to get a per-pixel class prediction map.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        if (!_useNativeMode) return PredictOnnx(input);
-        SetTrainingMode(false); // eval mode: sync any inference-weight cache to latest weights
-        return Forward(input);
-    }
-
-    /// <summary>
-    /// Supplies the training optimizer: a linear-warmup Adam at 1e-4 rather than the
-    /// framework default, honoring a constructor-supplied optimizer when present.
-    /// </summary>
-    /// <remarks>
-    /// The from-scratch SAM-style encoder/decoder DIVERGES TO NaN within ~10 steps under a
-    /// plain high-rate optimizer (verified: ForwardPass_ShouldBeFinite_AfterTraining and
-    /// Clone_AfterTraining both saw NaN). The constructor-built optimizer was never consulted
-    /// (no GetOrCreateBaseOptimizer override), so training used an untuned rate. A small warmup
-    /// into 1e-4 with a decay phase keeps the descent finite and monotonic (same fix family as
-    /// ODISE / UniVS).
-    /// </remarks>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
-    {
-        if (_hasUserSuppliedOptimizer && _optimizer is not null)
-            return _optimizer;
-
-        return _baseTapeOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                UseAMSGrad = false,
-                InitialLearningRate = 0.0001,
-                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                    baseLearningRate: 0.0001,
-                    warmupSteps: 5,
-                    totalSteps: 300,
-                    warmupInitLr: 0.00001)
-            });
-    }
-
-    #endregion
-
-    #region Private Methods
-    /// <summary>
-    /// Resolves the encoder configuration, preferring explicit caller overrides over the paper preset.
-    /// </summary>
-    /// <remarks>
-    /// The preset below is the published ViT-Base encoder and remains the default in every case, so
-    /// production behaviour is unchanged. Previously it was the ONLY reachable configuration —
-    /// MedSAMModelSize declares just ViTBase — which meant no caller could construct MedSAM at a
-    /// smaller size for a bounded test or a memory-constrained deployment. Options.ChannelDims /
-    /// Depths / DecoderDim now allow that; leaving them null selects the preset exactly as before.
-    /// ChannelDims and Depths must agree in length, since each entry pairs a stage width with that
-    /// stage's block count.
-    /// </remarks>
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(
-        MedSAMModelSize modelSize, MedSAMOptions? options)
-    {
-        (int[] ChannelDims, int[] Depths, int DecoderDim) preset = modelSize switch
+        int longer = Math.Max(_height, _width);
+        if (_options.ModelSize != MedSAMModelSize.ViTBase)
+            throw new NotSupportedException($"MedSAM size {_options.ModelSize} is not supported.");
+        return new SamConfiguration
         {
-            MedSAMModelSize.ViTBase => ([64, 128, 320, 768], [2, 2, 4, 12], 256),
-            _ => ([64, 128, 320, 768], [2, 2, 4, 12], 256)
+            ImageSize = (longer + 15) / 16 * 16,
+            EncoderDim = _options.EncoderDim,
+            EncoderDepth = _options.EncoderDepth,
+            EncoderHeads = _options.EncoderHeads,
+            GlobalAttention = (int[])_options.GlobalAttentionBlocks.Clone(),
+            Channels = _channels,
+            PixelMean = new[] { 0.0 },
+            PixelStd = new[] { 1.0 },
         };
+    }
 
-        int[] dims = options?.ChannelDims is { Length: > 0 } d ? d : preset.ChannelDims;
-        int[] depths = options?.Depths is { Length: > 0 } p ? p : preset.Depths;
-        if (dims.Length != depths.Length)
+    /// <inheritdoc/>
+    protected override void InitializeLayers()
+    {
+        if (_options is null || _network is not null) return;
+        if (!_useNativeMode) { ClearLayers(); return; }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("MedSAM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new SamNetwork<T>(Engine, layers, Configuration());
+        int seed = _options.Seed ?? 42;
+        _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
+    }
+
+    /// <summary>Loads an official MedSAM checkpoint's state dict (<c>medsam_vit_b.pth</c>).</summary>
+    internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);
+
+    /// <summary>The same, straight from <paramref name="source"/> into the layers.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
+    /// <summary>The whole-image box <c>[B, 4]</c> of a batch.</summary>
+    private Tensor<T> WholeImageBoxes(int batch, int height, int width)
+    {
+        var corners = new double[batch * 4];
+        for (int b = 0; b < batch; b++)
         {
-            throw new ArgumentException(
-                $"MedSAMOptions.ChannelDims ({dims.Length}) and Depths ({depths.Length}) must have the " +
-                "same number of stages.", nameof(options));
+            corners[4 * b + 2] = width;
+            corners[4 * b + 3] = height;
         }
+        return new Tensor<double>(corners, new[] { batch, 4 }).Cast<T>();
+    }
 
-        return (dims, depths, options?.DecoderDim ?? preset.DecoderDim);
+    /// <summary>The mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images prompted by their whole extent.</summary>
+    protected override Tensor<T> Forward(Tensor<T> input)
+    {
+        bool hasBatch = input.Rank == 4;
+        var x = hasBatch ? input : AddBatchDimension(input);
+        var logits = Predictor.Forward(x, WholeImageBoxes(x.Shape[0], x.Shape[2], x.Shape[3]));
+        return hasBatch ? logits : RemoveBatchDimension(logits);
+    }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// One step of MedSAM's fine-tuning on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
+    /// (<c>H·W</c> values): the mask's box with each side moved out by a random 0 to <see cref="MedSAMOptions.BoxShift"/>
+    /// pixels (clipped to the image), the prompt encoder frozen, and the Dice loss (sigmoid, squared denominator) plus the
+    /// binary cross-entropy of the full-size logits.
+    /// </summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
+        var image = SamPredictor<T>.Batched(Engine, input);
+        int h = image.Shape[2], w = image.Shape[3];
+        if (expectedOutput.Length != h * w)
+            throw new ArgumentException($"The ground truth is one {h}x{w} mask.", nameof(expectedOutput));
+        var values = expectedOutput.Contiguous().Cast<double>().ToArray();
+        var truth = new double[h * w];
+        for (int i = 0; i < truth.Length; i++) truth[i] = values[i] > 0.5 ? 1.0 : 0.0;
+        var box = MedSAMTraining.ShiftedBox(truth, h, w, _options.BoxShift, _trainingRandom);
+        var boxTensor = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(box)).Cast<T>();
+        var target = new Tensor<double>(new[] { 1, 1, h, w }, new Vector<double>(truth)).Cast<T>();
+        TrainWithCustomObjective(image, expectedOutput,
+            (_, _) => MedSAMTraining.Loss(Engine, Network, Predictor, image, boxTensor, target), Optimizer);
+        return true;
     }
 
     /// <inheritdoc />
-    protected override Tensor<T> Forward(Tensor<T> input)
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
     }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -310,100 +249,161 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>
         using var results = _onnxSession.Run(inputs);
         var outputTensor = results.First().AsTensor<float>();
         var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        if (!hasBatch) result = RemoveBatchDimension(result);
+        return result;
     }
 
-    // AddBatchDimension and RemoveBatchDimension are inherited from SegmentationModelBase.
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the encoder and decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateMedSAMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateMedSAMDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "MedSAM" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "MedSAM" },
+            { "InputHeight", _height },
+            { "InputWidth", _width },
+            { "ModelSize", _options.ModelSize.ToString() },
+            { "UseNativeMode", _useNativeMode },
+            { "NumLayers", Layers.Count },
+        },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
-    // Dispose is inherited from SegmentationModelBase, which already disposes the ONNX session.
-    // MedSAM owns no further unmanaged resources.
-    #endregion
-
-    #region IMedicalSegmentation Implementation
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode and Segment come from SegmentationModelBase.
-    // SupportedModalities is supplied to the base constructor via MedSAMModalities; Supports2D
-    // (true) and SupportsFewShot (false) are MedicalSegmentationBase's defaults already, and
-    // Supports3D is overridden to false alongside the other properties above.
-
-    /// <inheritdoc/>
-    public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
+    /// <summary>
+    /// The probabilities <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images prompted by boxes <c>[B, 4]</c> (x0, y0, x1,
+    /// y1 in each image's pixels), as <c>medsam_inference</c> computes them: the sigmoid of the low-resolution logits,
+    /// resized bilinearly to the image.
+    /// </summary>
+    internal Tensor<T> ProbabilitiesWithBoxes(Tensor<T> images, Tensor<T> boxes)
     {
-        var output = Predict(slice);
-        var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
-        var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
-        int h = labels.Shape[0], w = labels.Shape[1];
-        int numC = probs.Shape[0];
-        var structures = new List<SegmentedStructure>();
-        for (int c = 0; c < numC; c++)
-        {
-            int area = 0; double confSum = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                    if ((int)NumOps.ToDouble(labels[y, x]) == c) { area++; confSum += NumOps.ToDouble(probs[c, y, x]); }
-            if (area > 0)
-                structures.Add(new SegmentedStructure { ClassId = c, Name = $"Class_{c}", VolumeOrArea = area, MeanConfidence = confSum / area });
-        }
-        return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
+        bool hasBatch = images.Rank == 4;
+        var x = hasBatch ? images : AddBatchDimension(images);
+        if (boxes.Rank == 1) boxes = Engine.Reshape(boxes, new[] { 1, 4 });
+        if (boxes.Rank != 2 || boxes.Shape[0] != x.Shape[0] || boxes.Shape[1] != 4)
+            throw new ArgumentException("MedSAM takes one box [x0, y0, x1, y1] per image.", nameof(boxes));
+        Tensor<T> probabilities;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            probabilities = Predictor.Forward(x, boxes, probabilities: true);
+        return hasBatch ? probabilities : RemoveBatchDimension(probabilities);
     }
-    /// <inheritdoc/>
-    public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
-        => SegmentSlice(volume);
 
     /// <summary>
-    /// Segments a query image, ignoring the support set.
+    /// The structure inside a box prompt covering the whole slice <c>[C, H, W]</c>, as <c>medsam_inference</c> segments
+    /// it: the probabilities are the sigmoid of the low-resolution logits resized bilinearly to the slice, and the labels
+    /// the pixels whose probability exceeds 0.5.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Overrides the base rather than inheriting it deliberately. MedicalSegmentationBase's
-    /// SegmentFewShot throws NotSupportedException whenever SupportsFewShot is false, which it is
-    /// for MedSAM; this model instead falls back to plain slice segmentation, and that behaviour
-    /// is preserved exactly as it was before re-parenting.
-    /// </para>
-    /// </remarks>
+    public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
+    {
+        if (!_useNativeMode)
+            return Labelled(Engine.TensorSigmoid(Predict(slice)));
+        var x = slice.Rank == 4 ? slice : AddBatchDimension(slice);
+        return Labelled(ProbabilitiesWithBoxes(x, WholeImageBoxes(x.Shape[0], x.Shape[2], x.Shape[3])));
+    }
+
+    /// <summary>
+    /// The structure inside a bounding box, MedSAM's prompt (<c>medsam_inference</c>): the probabilities are the sigmoid of
+    /// the low-resolution logits resized bilinearly to the image, and the labels the pixels whose probability exceeds 0.5.
+    /// </summary>
+    /// <param name="image">The image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>, pixel values in 0..255.</param>
+    /// <param name="box">The box <c>[4]</c>: x0, y0, x1, y1 in the image's pixels.</param>
+    /// <returns>The mask and its probabilities.</returns>
+    /// <exception cref="NotSupportedException">Thrown for a model loaded from ONNX, which takes no prompt.</exception>
+    /// <exception cref="ArgumentException">Thrown when the box does not have four values or the image is a batch.</exception>
+    public MedicalSegmentationResult<T> SegmentWithBox(Tensor<T> image, Tensor<T> box)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (box is null) throw new ArgumentNullException(nameof(box));
+        if (!_useNativeMode) throw new NotSupportedException("An ONNX MedSAM takes no box prompt.");
+        var x = image.Rank == 4 ? image : AddBatchDimension(image);
+        if (x.Rank != 4 || x.Shape[0] != 1) throw new ArgumentException("MedSAM segments one image [C,H,W] or [1,C,H,W].", nameof(image));
+        if (box.Length != 4) throw new ArgumentException("A box is four values: x0, y0, x1, y1.", nameof(box));
+        return Labelled(ProbabilitiesWithBoxes(x, Engine.Reshape(box, new[] { 1, 4 })));
+    }
+
+    private MedicalSegmentationResult<T> Labelled(Tensor<T> map)
+    {
+        int h = map.Shape[^2], w = map.Shape[^1];
+        var probabilities = Engine.Reshape(map, new[] { 1, h, w });
+        var values = probabilities.Contiguous().Cast<double>().ToArray();
+        var foreground = new double[h * w];
+        var structures = new List<SegmentedStructure>();
+        int area = 0;
+        double confidence = 0;
+        for (int i = 0; i < foreground.Length; i++)
+        {
+            if (values[i] <= 0.5) continue;
+            foreground[i] = 1.0;
+            area++;
+            confidence += values[i];
+        }
+        var labels = new Tensor<double>(foreground, new[] { h, w }).Cast<T>();
+        if (area > 0)
+            structures.Add(new SegmentedStructure { ClassId = 1, Name = "Structure", VolumeOrArea = area, MeanConfidence = confidence / area });
+        return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probabilities, Structures = structures };
+    }
+
+    /// <summary>MedSAM is a 2D model: a volume is segmented as one slice.</summary>
+    public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume) => SegmentSlice(volume);
+
+    /// <summary>MedSAM takes no support set: the query is segmented as a slice.</summary>
     public override MedicalSegmentationResult<T> SegmentFewShot(Tensor<T> queryImage, Tensor<T> supportImages, Tensor<T> supportMasks)
         => SegmentSlice(queryImage);
-    #endregion
+}
+
+/// <summary>MedSAM's fine-tuning objective (bowang-lab/MedSAM <c>train_one_gpu.py</c>).</summary>
+internal static class MedSAMTraining
+{
+    /// <summary>
+    /// The box <c>[x0, y0, x1, y1]</c> of a mask's foreground with each side moved out by a random 0 to
+    /// <paramref name="shift"/> pixels and clipped to the image (<c>NpyDataset.__getitem__</c>); the whole image for an
+    /// empty mask.
+    /// </summary>
+    internal static double[] ShiftedBox(double[] mask, int h, int w, int shift, Random random)
+    {
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                if (mask[y * w + x] <= 0.5) continue;
+                x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
+            }
+        if (x1 < 0) return new double[] { 0, 0, w, h };
+        // random.randint(0, shift) is inclusive of both ends.
+        return new double[]
+        {
+            Math.Max(0, x0 - random.Next(shift + 1)), Math.Max(0, y0 - random.Next(shift + 1)),
+            Math.Min(w, x1 + random.Next(shift + 1)), Math.Min(h, y1 + random.Next(shift + 1)),
+        };
+    }
+
+    /// <summary>
+    /// The loss of one image <c>[1, C, H, W]</c> with its box <c>[1, 4]</c> and mask <c>[1, 1, H, W]</c>: MONAI's
+    /// <c>DiceLoss(sigmoid=True, squared_pred=True)</c> (smoothing 1e-5 in numerator and denominator) plus
+    /// <c>BCEWithLogitsLoss</c>, on the logits resized to the image; the prompt embeddings carry no gradient (the
+    /// prompt encoder is frozen).
+    /// </summary>
+    internal static Tensor<T> Loss<T>(IEngine engine, SamNetwork<T> network, SamPredictor<T> predictor, Tensor<T> image, Tensor<T> box, Tensor<T> target)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int h = image.Shape[2], w = image.Shape[3];
+        var (rh, rw) = predictor.ResizedSize(h, w);
+        var corners = box.Contiguous().Cast<double>().ToArray();
+        for (int k = 0; k < 4; k++) corners[k] *= k % 2 == 0 ? (double)rw / w : (double)rh / h;
+        var scaled = new Tensor<double>(corners, new[] { 1, 4 }).Cast<T>();
+        var embedding = network.EncodeImage(predictor.PrepareTraining(image));
+        var (sparse, dense) = network.EncodePrompts(null, null, scaled, null);
+        var (low, _) = network.DecodeMasks(embedding, engine.StopGradient(network.DensePositional()),
+            engine.StopGradient(sparse), engine.StopGradient(dense), multimask: false);
+        var logits = predictor.PostprocessTraining(low, h, w);
+        var axes = new[] { 0, 1, 2, 3 };
+        var spatial = new[] { 2, 3 };
+        var p = engine.TensorSigmoid(logits);
+        var smooth = ops.FromDouble(1e-5);
+        var intersection = engine.ReduceSum(engine.TensorMultiply(p, target), spatial, false);
+        var denominator = engine.TensorAdd(engine.ReduceSum(engine.TensorMultiply(p, p), spatial, false),
+            engine.ReduceSum(engine.TensorMultiply(target, target), spatial, false));
+        var dice = engine.ScalarMinusTensor(ops.One, engine.TensorDivide(
+            engine.TensorAddScalar(engine.TensorMultiplyScalar(intersection, ops.FromDouble(2)), smooth), engine.TensorAddScalar(denominator, smooth)));
+        var bce = engine.ReduceMean(engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, target)), axes, false);
+        return engine.TensorAdd(engine.ReduceMean(dice, new[] { 0, 1 }, false), bce);
+    }
 }

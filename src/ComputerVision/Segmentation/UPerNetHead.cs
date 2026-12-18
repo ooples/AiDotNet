@@ -95,6 +95,140 @@ internal static class SpatialResampling
         return m;
     }
 
+    /// <summary>
+    /// The <c>[output, input]</c> weights of PyTorch's bicubic interpolation along one axis
+    /// (<c>F.interpolate(..., mode="bicubic", align_corners=False)</c> without antialiasing): Keys' cubic kernel with
+    /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border.
+    /// </summary>
+    public static double[,] Bicubic(int input, int output)
+    {
+        const double a = -0.75;
+        static double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
+        static double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+        var m = new double[output, input];
+        double scale = (double)input / output;
+        for (int o = 0; o < output; o++)
+        {
+            double real = (o + 0.5) * scale - 0.5;
+            int floor = (int)Math.Floor(real);
+            double t = real - floor;
+            var weights = new[] { Far(t + 1), Near(t), Near(1 - t), Far(2 - t) };
+            for (int k = 0; k < 4; k++) m[o, Math.Min(Math.Max(floor - 1 + k, 0), input - 1)] += weights[k];
+        }
+        return m;
+    }
+
+    /// <summary>
+    /// The <c>[output, input]</c> weights of <c>skimage.transform.resize(..., order=3, anti_aliasing=True)</c> along one
+    /// axis (mode <c>"reflect"</c>, which scipy calls <c>"mirror"</c>): when downscaling by a factor s, a Gaussian of
+    /// σ = (s − 1)/2 truncated at 4σ (<c>ndi.gaussian_filter</c>); then <c>ndi.zoom(order=3, grid_mode=True)</c>, the cubic
+    /// B-spline through the samples (its coefficients from the mirror-boundary prefilter) read at (o + ½)·in/out − ½.
+    /// </summary>
+    public static double[,] SkimageCubic(int input, int output)
+    {
+        if (input < 1 || output < 1) throw new ArgumentOutOfRangeException(nameof(input), "Sizes must be positive.");
+        int Mirror(int i)
+        {
+            if (input == 1) return 0;
+            int period = 2 * input - 2;
+            i = Math.Abs(i) % period;
+            return i >= input ? period - i : i;
+        }
+        double factor = (double)input / output;
+
+        // The B-spline sampled at the outputs, W [output, input].
+        var w = new double[output, input];
+        for (int o = 0; o < output; o++)
+        {
+            double x = (o + 0.5) * factor - 0.5;
+            int floor = (int)Math.Floor(x);
+            for (int j = floor - 1; j <= floor + 2; j++)
+            {
+                double d = Math.Abs(x - j);
+                double weight = d < 1 ? 2.0 / 3.0 - d * d + d * d * d / 2.0 : d < 2 ? (2 - d) * (2 - d) * (2 - d) / 6.0 : 0.0;
+                w[o, Mirror(j)] += weight;
+            }
+        }
+
+        // R = W · B⁻¹, where B is the tridiagonal sampling matrix of the B-spline under mirror boundaries: each row r of R
+        // solves Bᵀ rᵀ = wᵀ (Thomas' algorithm).
+        var r = new double[output, input];
+        if (input == 1)
+        {
+            for (int o = 0; o < output; o++) r[o, 0] = w[o, 0];
+        }
+        else
+        {
+            var b = new double[input, 3]; // b[i, k] = B[i, i + k − 1]
+            for (int i = 0; i < input; i++)
+                for (int t = -1; t <= 1; t++) b[i, Mirror(i + t) - i + 1] += t == 0 ? 4.0 / 6.0 : 1.0 / 6.0;
+            // Bᵀ[i, i−1] = B[i−1, i], Bᵀ[i, i] = B[i, i], Bᵀ[i, i+1] = B[i+1, i].
+            var lower = new double[input];
+            var diagonal = new double[input];
+            var upper = new double[input];
+            for (int i = 0; i < input; i++)
+            {
+                diagonal[i] = b[i, 1];
+                if (i > 0) lower[i] = b[i - 1, 2];
+                if (i < input - 1) upper[i] = b[i + 1, 0];
+            }
+            var c = new double[input];
+            var d = new double[input];
+            for (int o = 0; o < output; o++)
+            {
+                c[0] = upper[0] / diagonal[0];
+                d[0] = w[o, 0] / diagonal[0];
+                for (int i = 1; i < input; i++)
+                {
+                    double m = diagonal[i] - lower[i] * c[i - 1];
+                    c[i] = upper[i] / m;
+                    d[i] = (w[o, i] - lower[i] * d[i - 1]) / m;
+                }
+                r[o, input - 1] = d[input - 1];
+                for (int i = input - 2; i >= 0; i--) r[o, i] = d[i] - c[i] * r[o, i + 1];
+            }
+        }
+        if (factor <= 1) return r;
+
+        // R · G, where G is the mirror-boundary Gaussian (rows are outputs of the filter, columns its inputs).
+        double sigma = (factor - 1) / 2;
+        int radius = (int)(4.0 * sigma + 0.5);
+        var kernel = new double[2 * radius + 1];
+        double total = 0;
+        for (int t = -radius; t <= radius; t++) total += kernel[t + radius] = Math.Exp(-0.5 * t * t / (sigma * sigma));
+        for (int t = 0; t < kernel.Length; t++) kernel[t] /= total;
+        var result = new double[output, input];
+        for (int o = 0; o < output; o++)
+            for (int i = 0; i < input; i++)
+            {
+                double v = r[o, i];
+                if (v == 0) continue;
+                for (int t = -radius; t <= radius; t++) result[o, Mirror(i + t)] += v * kernel[t + radius];
+            }
+        return result;
+    }
+
+    /// <summary>
+    /// <c>skimage.transform.resize(image, size, order=3, preserve_range=True, anti_aliasing=True)</c> of each image of an
+    /// NCHW batch (MedSAM's inference resize): the separable filter and cubic B-spline of <see cref="SkimageCubic"/>, then
+    /// each image clipped to its own value range, as skimage clips the output to the input's minimum and maximum.
+    /// </summary>
+    public static Tensor<T> ResizeSkimageCubic<T>(IEngine engine, Tensor<T> x, int height, int width)
+    {
+        var y = Apply(engine, x, SkimageCubic(x.Shape[2], height), SkimageCubic(x.Shape[3], width));
+        // Clipped per image to [min, max] of its input: max(min(y, high), low) with each image's bounds broadcast.
+        var axes = new[] { 1, 2, 3 };
+        var high = engine.ReduceMax(x, axes, true);
+        var low = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(x), axes, true));
+        var highs = engine.TensorBroadcastTo(high, y.Shape.ToArray());
+        var lows = engine.TensorBroadcastTo(low, y.Shape.ToArray());
+        return engine.TensorMax(engine.TensorMin(y, highs), lows);
+    }
+
+    /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False)</c>.</summary>
+    public static Tensor<T> ResizeBicubic<T>(IEngine engine, Tensor<T> x, int height, int width)
+        => Apply(engine, x, Bicubic(x.Shape[2], height), Bicubic(x.Shape[3], width));
+
     /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False, antialias=True)</c>, PIL's bicubic resize.</summary>
     public static Tensor<T> ResizeBicubicAntialias<T>(IEngine engine, Tensor<T> x, int height, int width)
         => Apply(engine, x, BicubicAntialias(x.Shape[2], height), BicubicAntialias(x.Shape[3], width));

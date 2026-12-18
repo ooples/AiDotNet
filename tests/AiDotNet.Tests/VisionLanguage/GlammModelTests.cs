@@ -87,7 +87,7 @@ public class GlammModelTests
             new[] { new GlammTurn("Can you segment the dog near region1 <bbox>?", "Sure, it is [SEG].") },
             new[] { new[] { 0.3, 0.2, 0.9, 0.95 } }, new[] { Mask() });
         var clipBefore = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.Network.ClipLayers).Select(p => p.ToArray()).ToList();
-        var samEncoderBefore = model.Network.Sam.PositionTable.GetParameters().ToArray();
+        var samEncoderBefore = ((AiDotNet.ComputerVision.Segmentation.Foundation.SamViTImageEncoder<double>)model.Network.Sam.ImageEncoder).PositionTable.GetParameters().ToArray();
         var loraBefore = model.Network.Llm.Layers[0].QueryLora!.B.GetParameters().ToArray();
         var regionBefore = model.Network.Region.UpDims.GetParameters().ToArray();
         var decoderBefore = model.Network.Sam.IouToken.GetParameters().ToArray();
@@ -101,7 +101,7 @@ public class GlammModelTests
         Assert.NotEqual(decoderBefore, model.Network.Sam.IouToken.GetParameters().ToArray());
         var clipAfter = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.Network.ClipLayers).Select(p => p.ToArray()).ToList();
         for (int i = 0; i < clipBefore.Count; i++) Assert.Equal(clipBefore[i], clipAfter[i]);
-        Assert.Equal(samEncoderBefore, model.Network.Sam.PositionTable.GetParameters().ToArray());
+        Assert.Equal(samEncoderBefore, ((AiDotNet.ComputerVision.Segmentation.Foundation.SamViTImageEncoder<double>)model.Network.Sam.ImageEncoder).PositionTable.GetParameters().ToArray());
     }
 
     [Fact]
