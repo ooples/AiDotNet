@@ -207,10 +207,13 @@ internal static class MaskVectorOps
                     bool yInterior = y >= yStart && y < yEnd;
                     for (int x = 0; x < width; x++)
                     {
-                        double best = double.NegativeInfinity;
+                        // Seeded with the window's first cell, then replaced only on strictly greater: the engine
+                        // MaxPool2D rule, so a NaN in the first cell propagates exactly as it does there.
+                        double best;
                         if (yInterior && x >= xStart && x < xEnd)
                         {
                             int srcBase = (y - half) * width + (x - half);
+                            best = Unsafe.Add(ref src, srcBase);
                             for (int ky = 0; ky < size; ky++)
                             {
                                 int sRow = srcBase + ky * width;
@@ -223,6 +226,9 @@ internal static class MaskVectorOps
                         }
                         else
                         {
+                            int fy = Math.Min(Math.Max(y - half, 0), height - 1);
+                            int fx = Math.Min(Math.Max(x - half, 0), width - 1);
+                            best = Unsafe.Add(ref src, fy * width + fx);
                             for (int ky = 0; ky < size; ky++)
                             {
                                 int sy = y + ky - half;
@@ -254,10 +260,13 @@ internal static class MaskVectorOps
                     bool yInterior = y >= yStart && y < yEnd;
                     for (int x = 0; x < width; x++)
                     {
-                        float best = float.NegativeInfinity;
+                        // Seeded with the window's first cell, then replaced only on strictly greater: the engine
+                        // MaxPool2D rule, so a NaN in the first cell propagates exactly as it does there.
+                        float best;
                         if (yInterior && x >= xStart && x < xEnd)
                         {
                             int srcBase = (y - half) * width + (x - half);
+                            best = Unsafe.Add(ref src, srcBase);
                             for (int ky = 0; ky < size; ky++)
                             {
                                 int sRow = srcBase + ky * width;
@@ -270,6 +279,9 @@ internal static class MaskVectorOps
                         }
                         else
                         {
+                            int fy = Math.Min(Math.Max(y - half, 0), height - 1);
+                            int fx = Math.Min(Math.Max(x - half, 0), width - 1);
+                            best = Unsafe.Add(ref src, fy * width + fx);
                             for (int ky = 0; ky < size; ky++)
                             {
                                 int sy = y + ky - half;
