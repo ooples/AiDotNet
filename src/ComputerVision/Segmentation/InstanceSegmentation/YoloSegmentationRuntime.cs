@@ -159,6 +159,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
             for (int k = 0; k < masks; k++) coefficients[k] = p[(4 + NumClasses + k) * anchors + anchor];
             // ops.scale_boxes clips every box to the image.
             var box = Clip(detection.Box, height, width);
+            box.ClassIndex = detection.ClassId;
             var mask = AssembleMask(coefficients, protos, ph, pw, height, width, paddedHeight, paddedWidth, box, out bool any);
             if (!any) continue;
             instances.Add(new InstanceMask<T>(box, mask, detection.ClassId, detection.Confidence));
@@ -244,7 +245,8 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
             var best = instances[0];
             kept.Add(best);
             instances.RemoveAt(0);
-            instances = instances.Where(inst => best.ComputeMaskIoU(inst, NumOps) < nms).ToList();
+            // Suppressed only above the threshold, as the native path's NMS: at 0, disjoint masks are all kept.
+            instances = instances.Where(inst => best.ComputeMaskIoU(inst, NumOps) <= nms).ToList();
         }
         sw.Stop();
         return new InstanceSegmentationResult<T>

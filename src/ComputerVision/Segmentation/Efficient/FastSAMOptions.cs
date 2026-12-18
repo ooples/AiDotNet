@@ -74,9 +74,9 @@ public class FastSAMOptions : SegmentationModelOptions
     public void Validate()
     {
         ValidateSegmentationCore();
-        if (ConfidenceThreshold < 0 || ConfidenceThreshold > 1)
+        if (!(ConfidenceThreshold >= 0 && ConfidenceThreshold <= 1)) // also rejects NaN
             throw new ArgumentException($"ConfidenceThreshold must be in [0, 1]; got {ConfidenceThreshold}.", nameof(ConfidenceThreshold));
-        if (IouThreshold < 0 || IouThreshold > 1)
+        if (!(IouThreshold >= 0 && IouThreshold <= 1)) // also rejects NaN
             throw new ArgumentException($"IouThreshold must be in [0, 1]; got {IouThreshold}.", nameof(IouThreshold));
         if (MaxDetections <= 0)
             throw new ArgumentException($"MaxDetections must be positive; got {MaxDetections}.", nameof(MaxDetections));

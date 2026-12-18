@@ -83,10 +83,26 @@ public class YoloSegmentationOnnxReferenceTests
         var image = Sample(input, 0);
         int plane = resized.Length / resizedShape[0];
         AssertClose(resized.Take(plane).ToArray(), model.Predict(image), resizedShape.Skip(1).ToArray(), "image 0");
+        // Segment returns the dense map unfiltered; instance decoding is DetectInstances'.
+        AssertClose(resized.Take(plane).ToArray(), model.Segment(image), resizedShape.Skip(1).ToArray(), "Segment");
 
         var result = model.DetectInstances(image);
         Assert.Equal(inputShape[2], result.ImageHeight);
         Assert.Equal(inputShape[3], result.ImageWidth);
         Assert.All(result.Instances, instance => Assert.Equal(new[] { inputShape[2], inputShape[3] }, instance.Mask.Shape.ToArray()));
+    }
+
+    [Fact]
+    public void DenseInstances_AtIoUThresholdZero_KeepsDisjointMasks()
+    {
+        // Class 1 wins in two disjoint 3x3 squares of an 8x8 map; their mask IoU is 0, which is not above 0.
+        const int side = 8;
+        var logits = new Tensor<double>(new[] { 2, side, side });
+        foreach (var (top, left) in new[] { (0, 0), (5, 5) })
+            for (int y = top; y < top + 3; y++)
+                for (int x = left; x < left + 3; x++)
+                    logits[1, y, x] = 5.0;
+        var result = YoloSegmentationRuntime<double>.DenseInstances(logits, 2, 10, 0.0, 0.0, "test");
+        Assert.Equal(2, result.Instances.Count(instance => instance.ClassId == 1));
     }
 }

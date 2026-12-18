@@ -87,3 +87,42 @@ class Comparison:
                 print("  " + failure)
             sys.exit(1)
         print(f"{self.name}: matches the reference implementation" + (" exactly" if exact else " within tolerance"))
+
+
+def _compare_tree(comparison, label, committed, recomputed, relative_tolerance):
+    numbers = (int, float)
+    if isinstance(committed, dict) and isinstance(recomputed, dict):
+        if set(committed) != set(recomputed):
+            comparison.failures.append(f"{label}: keys {sorted(committed)} committed, {sorted(recomputed)} recomputed")
+            return
+        for key in committed:
+            _compare_tree(comparison, f"{label}.{key}" if label else key, committed[key], recomputed[key], relative_tolerance)
+    elif isinstance(committed, list) and isinstance(recomputed, list):
+        flat_numbers = all(isinstance(v, numbers) and not isinstance(v, bool) for v in committed + recomputed)
+        if flat_numbers:
+            comparison.floats(label, committed, recomputed, relative_tolerance, dtype=np.float64)
+        elif len(committed) != len(recomputed):
+            comparison.failures.append(f"{label}: {len(committed)} items committed, {len(recomputed)} recomputed")
+        else:
+            for i, (want, got) in enumerate(zip(committed, recomputed)):
+                _compare_tree(comparison, f"{label}[{i}]", want, got, relative_tolerance)
+    elif all(isinstance(v, numbers) and not isinstance(v, bool) for v in (committed, recomputed)):
+        comparison.floats(label, [committed], [recomputed], relative_tolerance, dtype=np.float64)
+    else:
+        comparison.exact(label, committed, recomputed)
+
+
+def write_or_verify(path, data, write, relative_tolerance=0.0, versions=("generator", "torch")):
+    """With write, writes the fixture at path. Otherwise compares data with the committed fixture (numbers within the
+    tolerance, everything else exactly; the recorded package versions are not compared) and exits with code 1 on a
+    mismatch, leaving the fixture unchanged."""
+    if write:
+        write_json(path, data)
+        print(f"{os.path.basename(path)}: written")
+        return
+    with open(path, encoding="utf-8") as handle:
+        committed = json.load(handle)
+    comparison = Comparison(os.path.basename(path))
+    _compare_tree(comparison, "", {k: v for k, v in committed.items() if k not in versions},
+                  {k: v for k, v in data.items() if k not in versions}, relative_tolerance)
+    comparison.report(exact=relative_tolerance == 0.0)

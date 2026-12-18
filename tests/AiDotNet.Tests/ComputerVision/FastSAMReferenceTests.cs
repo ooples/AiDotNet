@@ -236,5 +236,43 @@ public class FastSAMReferenceTests
         var copy = new FastSAMOptions(new FastSAMOptions { ModelSize = FastSAMModelSize.S, ConfidenceThreshold = 0.25, IouThreshold = 0.7, MaxDetections = 10 });
         Assert.Equal((FastSAMModelSize.S, 0.25, 0.7, 10), (copy.ModelSize, copy.ConfidenceThreshold, copy.IouThreshold, copy.MaxDetections));
         Assert.Throws<ArgumentException>(() => new FastSAMOptions { IouThreshold = 1.5 }.Validate());
+        Assert.Throws<ArgumentException>(() => new FastSAMOptions { IouThreshold = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new FastSAMOptions { ConfidenceThreshold = double.NaN }.Validate());
+        new FastSAMOptions { ConfidenceThreshold = 0, IouThreshold = 0 }.Validate();
+        new FastSAMOptions { ConfidenceThreshold = 1, IouThreshold = 1 }.Validate();
+    }
+
+    [Fact]
+    public void ModelSize_IsTheBuiltNetworks_WhenTheOptionsChangeLater()
+    {
+        var options = new FastSAMOptions();
+        var model = Build("FastSAM-s", options);
+        long parameters = model.TrainableParameterCount;
+        options.ModelSize = FastSAMModelSize.X;
+        Assert.Equal(FastSAMModelSize.S, model.ModelSize);
+        Assert.Equal("S", model.GetModelMetadata().AdditionalInfo["ModelSize"]);
+        Assert.Equal(parameters, model.TrainableParameterCount);
+    }
+
+    private sealed class ReadinessProbe : FastSAM<double>
+    {
+        public ReadinessProbe(NeuralNetworkArchitecture<double> architecture, FastSAMOptions options)
+            : base(architecture, options: options)
+        {
+        }
+
+        public void Check() => EnsureImageSet();
+    }
+
+    [Fact]
+    public void SetImage_SatisfiesTheBaseImageCheck()
+    {
+        const int size = 64;
+        var probe = new ReadinessProbe(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.ImageSegmentation, NetworkComplexity.Deep, inputSize: 0, inputHeight: size,
+            inputWidth: size, inputDepth: 3, outputSize: 1), new FastSAMOptions { ModelSize = FastSAMModelSize.S });
+        Assert.Throws<InvalidOperationException>(() => probe.Check());
+        probe.SetImage(YoloSegmentationReferenceTests.Image(size));
+        probe.Check();
     }
 }

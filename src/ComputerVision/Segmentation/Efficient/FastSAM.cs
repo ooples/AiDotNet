@@ -89,15 +89,19 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
     private readonly FastSAMOptions _options;
+    // The checkpoint size the network was built with; later changes to the options object do not rebuild it.
+    private readonly FastSAMModelSize _modelSize;
     private YoloSegmentationRuntime<T>? _runtime;
 
-    // The everything-mode result of the image passed to SetImage; prompts select from it.
+    // The everything-mode result of the image passed to SetImage and, per mask, its pixels; prompts select from them.
     [Scratch]
     private InstanceSegmentationResult<T>? _everything;
+    [Scratch]
+    private MaskPixels[]? _maskPixels;
 
     internal bool UseNativeMode => _useNativeMode;
 
-    internal FastSAMModelSize ModelSize => _options.ModelSize;
+    internal FastSAMModelSize ModelSize => _modelSize;
 
     internal YoloSegmentationNetwork<T> Network => Runtime.Network;
 
@@ -118,6 +122,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     {
         options.Validate();
         _options = options;
+        _modelSize = options.ModelSize;
         Options = _options;
         ApplySamDefaultGeometry(architecture);
         InitializeLayers();
@@ -137,6 +142,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     {
         options.Validate();
         _options = options;
+        _modelSize = options.ModelSize;
         Options = _options;
         ApplySamDefaultGeometry(architecture);
         InitializeLayers();
@@ -206,7 +212,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("FastSAM builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
-        _runtime = new YoloSegmentationRuntime<T>(YoloSegmentationFamily.V8, Scale(_options.ModelSize), _numClasses, _channels, layers);
+        _runtime = new YoloSegmentationRuntime<T>(YoloSegmentationFamily.V8, Scale(_modelSize), _numClasses, _channels, layers);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }
@@ -220,7 +226,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
             { "InputHeight", _height },
             { "InputWidth", _width },
             { "NumClasses", _numClasses },
-            { "ModelSize", _options.ModelSize.ToString() },
+            { "ModelSize", _modelSize.ToString() },
             { "UseNativeMode", _useNativeMode },
             { "NumLayers", Layers.Count }
         },
@@ -312,33 +318,42 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     /// <summary>
     /// Per-pixel object scores <c>[1, H, W]</c> for one image: the highest confidence among the everything-mode masks
     /// that cover the pixel, 0 where none does. <see cref="Common.SegmentationModelBase{T}.Predict"/> keeps the raw
-    /// network output.
+    /// network output. An ONNX export's dense map is returned as <see cref="Common.SegmentationModelBase{T}.Predict"/>
+    /// returns it, its scores unfiltered.
     /// </summary>
     /// <param name="image">One image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
     public override Tensor<T> Segment(Tensor<T> image)
-        => YoloSegmentationRuntime<T>.ClassScores(SegmentAll(image), _numClasses);
+        => _useNativeMode ? YoloSegmentationRuntime<T>.ClassScores(SegmentAll(image), _numClasses) : base.Segment(image);
 
     #region IPromptableSegmentation
 
     /// <summary>FastSAM has no mask prompt.</summary>
     public override bool SupportsMaskPrompts => false;
 
-    /// <inheritdoc />
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predict(image);
+    /// <summary>FastSAM's image state is its everything-mode result; as an image-space map, its per-pixel object
+    /// scores <c>[1, H, W]</c> (see <see cref="Segment"/>).</summary>
+    protected override Tensor<T> EncodeImage(Tensor<T> image)
+        => YoloSegmentationRuntime<T>.ClassScores(SegmentAll(image), _numClasses);
 
     /// <summary>
     /// Runs everything mode on <paramref name="image"/> (<c>[C, H, W]</c> or <c>[1, C, H, W]</c>, scaled to [0, 1]);
-    /// the prompts then select among its masks.
+    /// the prompts then select among its masks. The image embedding is the result's per-pixel object scores, so
+    /// <see cref="Common.PromptableSegmentationBase{T}"/>'s image checks hold after this call.
     /// </summary>
     public override void SetImage(Tensor<T> image)
     {
-        _everything = SegmentAll(image);
-        _imageSet = true;
+        var everything = SegmentAll(image);
+        var pixels = IndexMasks(everything);
+        var scores = YoloSegmentationRuntime<T>.ClassScores(everything, _numClasses);
+        (_everything, _maskPixels, _imageEmbedding, _imageSet) = (everything, pixels, scores, true);
     }
 
-    private InstanceSegmentationResult<T> RequireEverything()
-        => _imageSet && _everything is not null ? _everything : throw new InvalidOperationException(
-            "No image has been set. Call SetImage() before using prompt-based segmentation methods.");
+    private (InstanceSegmentationResult<T> Result, MaskPixels[] Pixels) RequireEverything()
+    {
+        EnsureImageSet();
+        return (_everything ?? throw new InvalidOperationException("No everything-mode result is cached; call SetImage()."),
+            _maskPixels ?? throw new InvalidOperationException("No everything-mode result is cached; call SetImage()."));
+    }
 
     /// <summary>
     /// The masks selected by point prompts, as <c>FastSAMPredictor.prompt</c> selects them: the masks containing a
@@ -351,8 +366,8 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     {
         if (points is null) throw new ArgumentNullException(nameof(points));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        var result = RequireEverything();
         var coords = Rows(points, 2, nameof(points));
+        var (result, masks) = RequireEverything();
         if (labels.Length != coords.Length)
             throw new ArgumentException($"{coords.Length} points need {coords.Length} labels; got {labels.Length}.", nameof(labels));
         int height = result.ImageHeight, width = result.ImageWidth;
@@ -361,10 +376,10 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
         var label = labels.Contiguous().Cast<double>().ToArray().Select(v => (int)v).ToArray();
         bool allBackground = label.Sum() == 0;
         var selected = new List<int>();
-        for (int m = 0; m < result.Instances.Count; m++)
+        for (int m = 0; m < masks.Length; m++)
         {
-            var mask = result.Instances[m].Mask.Contiguous().Cast<double>().ToArray();
-            bool In(int i) => mask[pixels[i].Y * width + pixels[i].X] > 0.5;
+            var mask = masks[m];
+            bool In(int i) => mask.Contains(pixels[i].X, pixels[i].Y);
             bool keep = allBackground || Enumerable.Range(0, pixels.Length).Any(i => label[i] == 1 && In(i));
             if (keep && !Enumerable.Range(0, pixels.Length).Any(i => label[i] == 0 && In(i))) selected.Add(m);
         }
@@ -380,12 +395,11 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         if (box is null) throw new ArgumentNullException(nameof(box));
-        var result = RequireEverything();
-        int height = result.ImageHeight, width = result.ImageWidth, count = result.Instances.Count;
-        var masks = result.Instances.Select(i => i.Mask.Contiguous().Cast<double>().ToArray()).ToArray();
-        var areas = masks.Select(m => (double)m.Count(v => v > 0.5)).ToArray();
+        var boxes = Rows(box, 4, nameof(box));
+        var (result, masks) = RequireEverything();
+        int height = result.ImageHeight, width = result.ImageWidth, count = masks.Length;
         var selected = new HashSet<int>();
-        foreach (var b in Rows(box, 4, nameof(box)))
+        foreach (var b in boxes)
         {
             // torch.as_tensor(bboxes, dtype=torch.int32), then ops.clip_boxes.
             int x1 = Clamp((long)b[0], width), y1 = Clamp((long)b[1], height);
@@ -396,13 +410,10 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
             bool reached = false;
             for (int m = 0; m < count; m++)
             {
-                double inside = 0;
-                for (int y = y1; y < y2; y++)
-                    for (int x = x1; x < x2; x++)
-                        if (masks[m][y * width + x] > 0.5) inside++;
+                double inside = masks[m].CountIn(x1, y1, x2, y2);
                 reached |= inside > 0;
                 // torch.argmax keeps the first of equal values; a NaN (an empty box and mask) is the maximum.
-                double iou = inside / (boxArea + areas[m] - inside);
+                double iou = inside / (boxArea + masks[m].Area - inside);
                 if (best < 0 || iou > bestIoU || (double.IsNaN(iou) && !double.IsNaN(bestIoU)))
                 {
                     best = m;
@@ -423,8 +434,66 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     /// confidence order.</summary>
     public override List<PromptedSegmentationResult<T>> SegmentEverything()
     {
-        var result = RequireEverything();
+        var (result, _) = RequireEverything();
         return Enumerable.Range(0, result.Instances.Count).Select(i => Select(result, new List<int> { i })).ToList();
+    }
+
+    // A mask's pixels within its bounding rectangle, and its area. The masks are cropped to their boxes, so the
+    // prompts read a few rectangles instead of every mask's full plane.
+    private sealed class MaskPixels
+    {
+        internal int X0, Y0, Width, Height, Area;
+        internal bool[] Inside = Array.Empty<bool>();
+
+        internal bool Contains(int x, int y)
+            => x >= X0 && x < X0 + Width && y >= Y0 && y < Y0 + Height && Inside[(y - Y0) * Width + (x - X0)];
+
+        // The mask's pixels in [x1, x2) x [y1, y2).
+        [AiDotNet.Attributes.ScalarKernel("Counts boolean mask pixels inside a rectangle; no numeric element-wise operation.")]
+        internal int CountIn(int x1, int y1, int x2, int y2)
+        {
+            int left = Math.Max(x1, X0), right = Math.Min(x2, X0 + Width);
+            int top = Math.Max(y1, Y0), bottom = Math.Min(y2, Y0 + Height);
+            int n = 0;
+            for (int y = top; y < bottom; y++)
+                for (int x = left; x < right; x++)
+                    if (Inside[(y - Y0) * Width + (x - X0)]) n++;
+            return n;
+        }
+    }
+
+    // Once per SetImage: each mask's foreground (value > 0.5) within its bounding rectangle.
+    [AiDotNet.Attributes.ScalarKernel("One threshold test per mask pixel, once per image; the prompts then read only the rectangles.")]
+    private static MaskPixels[] IndexMasks(InstanceSegmentationResult<T> result)
+    {
+        int width = result.ImageWidth, height = result.ImageHeight;
+        var index = new MaskPixels[result.Instances.Count];
+        for (int m = 0; m < index.Length; m++)
+        {
+            var values = result.Instances[m].Mask.Contiguous().Cast<double>().ToArray();
+            int minX = width, minY = height, maxX = -1, maxY = -1, area = 0;
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                    if (values[y * width + x] > 0.5)
+                    {
+                        area++;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+            var pixels = new MaskPixels { Area = area };
+            if (area > 0)
+            {
+                (pixels.X0, pixels.Y0, pixels.Width, pixels.Height) = (minX, minY, maxX - minX + 1, maxY - minY + 1);
+                pixels.Inside = new bool[pixels.Width * pixels.Height];
+                for (int y = minY; y <= maxY; y++)
+                    for (int x = minX; x <= maxX; x++)
+                        pixels.Inside[(y - minY) * pixels.Width + (x - minX)] = values[y * width + x] > 0.5;
+            }
+            index[m] = pixels;
+        }
+        return index;
     }
 
     private static int Clamp(long value, int max) => (int)Math.Min(Math.Max(value, 0), max);

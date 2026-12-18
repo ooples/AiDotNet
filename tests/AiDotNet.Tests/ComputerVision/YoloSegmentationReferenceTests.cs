@@ -358,6 +358,7 @@ public class YoloSegmentationReferenceTests
         foreach (var instance in result.Instances)
         {
             Assert.InRange(instance.ClassId, 0, classes - 1);
+            Assert.Equal(instance.ClassId, instance.Box.ClassIndex);
             Assert.Equal(new[] { size, size }, instance.Mask.Shape.ToArray());
             double x1 = instance.Box.X1, y1 = instance.Box.Y1, x2 = instance.Box.X2, y2 = instance.Box.Y2;
             for (int y = 0; y < size; y++)

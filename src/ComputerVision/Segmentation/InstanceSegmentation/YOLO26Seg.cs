@@ -253,11 +253,12 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
     /// <summary>
     /// Per-pixel class scores <c>[classes, H, W]</c> for one image: each class's score is the highest confidence among
     /// its detected instances whose mask covers the pixel (0 where none does). <see cref="Common.SegmentationModelBase{T}.Predict"/>
-    /// keeps the raw detection output.
+    /// keeps the raw detection output. An ONNX export's dense map is returned as
+    /// <see cref="Common.SegmentationModelBase{T}.Predict"/> returns it, its scores unfiltered.
     /// </summary>
     /// <param name="image">One image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
     public override Tensor<T> Segment(Tensor<T> image)
-        => YoloSegmentationRuntime<T>.ClassScores(DetectInstances(image), _numClasses);
+        => _useNativeMode ? YoloSegmentationRuntime<T>.ClassScores(DetectInstances(image), _numClasses) : base.Segment(image);
 
     /// <inheritdoc />
     /// <remarks>The network is a graph (backbone, neck and head with skips), not a chain of its layers, so a training

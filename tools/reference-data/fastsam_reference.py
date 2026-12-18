@@ -12,7 +12,9 @@ border moved onto it, boxes like the whole image made the whole image) and promp
 
 Set up the environment as tools/reference-data/README.md ("Segmentation references") describes (torchvision 0.29.2+cpu
 too, which ultralytics imports), then run:
-python tools/reference-data/fastsam_reference.py
+python tools/reference-data/fastsam_reference.py [--write]
+
+With no argument it compares the result with the committed fixture and exits with code 1 on a mismatch; --write rewrites the fixture instead.
 """
 import os
 import sys
@@ -121,6 +123,7 @@ def predictor_reference(model, size):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_grad_enabled(False)
     data = {"generator": "tools/reference-data/fastsam_reference.py", "ultralytics": ultralytics.__version__,
             "torch": torch.__version__, "prediction_stride": PRED_STRIDE, "prototype_stride": PROTO_STRIDE, "models": {}}
@@ -147,7 +150,8 @@ def main():
             data["models"][name] = entry
     finally:
         torch.Tensor.float = original_float
-    _fixture.write_json(OUT, data)
+    _fixture.write_or_verify(OUT, data, args.write, relative_tolerance=1e-12,
+                             versions=("generator", "torch", "ultralytics"))
 
 
 if __name__ == "__main__":
