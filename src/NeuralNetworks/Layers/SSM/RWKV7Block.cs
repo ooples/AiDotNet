@@ -347,14 +347,15 @@ public partial class RWKV7Block<T> : LayerBase<T>, IShapeContract
     [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _normBeta2Grad;
 
-    // Recurrent state for autoregressive inference. Runtime state sized by the last call's batch, not model state:
-    // as buffers they joined the parameter layout once a forward had created them (96 values at d 8, batch 2), so a
-    // model could not be restored from its own GetParameters after a forecast (#3099).
-    [AiDotNet.Attributes.Scratch]
+    // Recurrent state for autoregressive inference, sized by the last call's batch. As plain buffers they joined the
+    // parameter layout once a forward had created them (96 values at d 8, batch 2), so a model could not be restored
+    // from its own GetParameters after a forecast (#3099). Input-sized state stays out of the flat parameter vector
+    // but is still serialized and cloned, so a full copy continues the source's stream.
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _recurrentState;       // [batch, numHeads, headDim, headDim]
-    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _prevToken;            // [batch, modelDim] for time mixing token shift
-    [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _prevChannelToken;     // [batch, modelDim] for channel mixing token shift
 
     /// <summary>

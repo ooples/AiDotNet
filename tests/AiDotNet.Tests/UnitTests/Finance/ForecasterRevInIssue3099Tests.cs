@@ -227,4 +227,27 @@ public class ForecasterRevInIssue3099Tests
         model.SetParameters(parameters);
         Assert.Equal(first, model.Predict(Window(S)).ToArray());
     }
+
+    /// <summary>
+    /// RWKV-7's recurrent state and token-shift caches stay out of the parameter layout but travel with a full copy:
+    /// a clone taken after an inference chunk continues the source's stream.
+    /// </summary>
+    [Fact]
+    public void RWKV7Block_Clone_ContinuesTheStream()
+    {
+        var block = new AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<double>(4, modelDimension: 8, numHeads: 2);
+        block.SetTrainingMode(false);
+        var chunk1 = new Tensor<double>(new[] { 2, 4, 8 }, new Vector<double>(Enumerable.Range(0, 64).Select(i => S(i)).ToArray()));
+        var chunk2 = new Tensor<double>(new[] { 2, 4, 8 }, new Vector<double>(Enumerable.Range(64, 64).Select(i => S(i)).ToArray()));
+        long before = block.ParameterCount;
+        _ = block.Forward(chunk1);
+        Assert.Equal(before, block.ParameterCount);
+        Assert.NotNull(block.GetRecurrentState());
+
+        var copy = (AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<double>)block.Clone();
+        copy.SetTrainingMode(false);
+        Assert.Equal(block.GetRecurrentState()!.ToArray(), copy.GetRecurrentState()?.ToArray());
+        Assert.Equal(block.GetPreviousToken()!.ToArray(), copy.GetPreviousToken()?.ToArray());
+        Assert.Equal(block.Forward(chunk2).ToArray(), copy.Forward(chunk2).ToArray());
+    }
 }
