@@ -40,6 +40,9 @@ public class TabularDataTransformer<T> : IModelSerializer
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    /// <summary>The third stored bound of a fitted continuous column is its is-discrete flag (one value per column).</summary>
+    private static bool DiscreteFlagSet(T[] bounds) => !NumOps.Equals(bounds[2], NumOps.Zero);
+
     private readonly int _vgmModes;
     private readonly Random _random;
 

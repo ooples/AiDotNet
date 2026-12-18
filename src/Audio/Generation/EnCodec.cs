@@ -411,6 +411,10 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         return frames;
     }
 
+    /// <summary>Multiplies one decoded chunk by its encoder scale (one scalar per chunk, not per element).</summary>
+    private Tensor<T> ScaleChunk(Tensor<T> chunk, double scale)
+        => scale == 1.0 ? chunk : Engine.TensorMultiplyScalar(chunk, NumOps.FromDouble(scale));
+
     /// <summary>Decodes chunks and joins them by linear overlap-add with triangular weights (reference
     /// <c>_linear_overlap_add</c>).</summary>
     public Tensor<T> DecodeFrames(IReadOnlyList<EncodedFrame> frames)

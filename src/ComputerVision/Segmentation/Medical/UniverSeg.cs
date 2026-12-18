@@ -7,6 +7,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.TextToSpeech.CodecBased;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -28,9 +29,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// </para>
 /// <para>
 /// <b>Technical Details:</b>
-/// - CrossBlock: each (query, support example) pair is convolved jointly and the query stream takes the
-///   interaction averaged over the support set
-/// - A U-Net of CrossBlocks (64 features at four encoder and three decoder levels, LeakyReLU)
+/// - CrossBlock: each (query, support example) pair is convolved jointly (no activation) and the query stream
+///   takes the interaction averaged over the support set; both streams then pass a 3x3 convolution with LeakyReLU
+/// - A U-Net of CrossBlocks (64 features at four encoder and three decoder levels; 2x2 max pooling, bilinear
+///   upsampling with aligned corners) and a 1x1 output convolution: JJGO/UniverSeg's <c>universeg(version="v1")</c>
+/// - Training defaults are the paper's (Appendix B): the soft Dice loss of the sigmoid output and Adam at 1e-4
 /// - No fine-tuning needed for new segmentation tasks; set the support set with SetSupportSet
 /// - Trained on diverse medical segmentation datasets
 /// </para>
@@ -60,6 +63,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("UniverSeg: Universal Medical Image Segmentation", "https://arxiv.org/abs/2304.06131", Year = 2023, Authors = "Butoi et al.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4,
+                Source = "Butoi et al. 2023, Appendix B (Optimization): the soft Dice loss, Adam with learning rate 1e-4 (searched over 1e-5 to 1e-2) and batch size 1.")]
 public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
 {
     private readonly UniverSegOptions _options;
@@ -107,18 +112,19 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     /// Initializes UniverSeg in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: segmentation loss for the class count).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: the paper's Adam at 1e-4).</param>
+    /// <param name="lossFunction">Loss function (default: the paper's soft Dice loss of the sigmoid output).</param>
     /// <param name="options">Optional model options.</param>
     public UniverSeg(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UniverSegOptions? options = null)
-        // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
-        // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction, (options ??= new UniverSegOptions()).NumClasses, ModalitiesSupported)
+        // `optimizer` is passed straight through - INCLUDING null. The base resolves the paper's Adam lazily from
+        // [PaperOptimizer], which a base-constructor argument cannot do.
+        : base(architecture, optimizer, lossFunction ?? new UniverSegSoftDiceLoss<T>(), (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new UniverSegOptions(_options);
         // UniverSeg defaults to 128x128, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
@@ -139,9 +145,10 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         UniverSegOptions? options = null)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new UniverSegOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, onnxModelPath, (options = Checked(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new UniverSegOptions(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
         (_encoderFeatures, _decoderFeatures) = ValidateFeatures(_options);
@@ -188,6 +195,16 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    // A validated copy of the caller's options, checked in the base-constructor argument so an invalid configuration
+    // throws before the ONNX constructor opens its session.
+    private static UniverSegOptions Checked(UniverSegOptions? options)
+    {
+        var copy = new UniverSegOptions(options ?? new UniverSegOptions());
+        copy.Validate();
+        ValidateFeatures(copy);
+        return copy;
+    }
+
     private static (int[] Encoder, int[] Decoder) ValidateFeatures(UniverSegOptions options)
     {
         var encoder = options.EncoderFeatures?.ToArray() ?? Array.Empty<int>();
@@ -250,9 +267,10 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     }
 
     /// <summary>
-    /// UniverSeg's CrossBlock (Butoi et al. 2023, Sec. 3): every (target, support_i) pair is concatenated and
-    /// convolved, <c>z_i = LReLU(Conv([u, v_i]))</c>; the target becomes <c>LReLU(Conv(mean_i z_i))</c>, the pairwise
-    /// interaction averaged over the support set, and each support entry <c>LReLU(Conv(z_i))</c>.
+    /// UniverSeg's CrossBlock (Butoi et al. 2023, Sec. 3; JJGO/UniverSeg <c>CrossBlock</c>): every (target, support_i)
+    /// pair is concatenated and convolved, <c>z_i = Conv([u, v_i])</c> (the official model builds its CrossOp without a
+    /// nonlinearity); the target becomes <c>LReLU(Conv(mean_i z_i))</c>, the pairwise interaction averaged over the
+    /// support set, and each support entry <c>LReLU(Conv(z_i))</c>.
     /// </summary>
     /// <param name="layer">Index of the block's cross convolution in <c>Layers</c>.</param>
     /// <param name="target">Target features <c>[B, Ct, H, W]</c>.</param>
@@ -411,6 +429,34 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
 
     #region Abstract Implementation
     /// <summary>
+    /// Loads a JJGO/UniverSeg <c>UniverSeg.state_dict()</c> (the released <c>universeg_v1_nf64_ss64_STA.pt</c> for
+    /// the default widths).
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (!_useNativeMode || (Architecture.Layers != null && Architecture.Layers.Count > 0))
+            throw new InvalidOperationException("Only the native UniverSeg network loads PyTorch weights.");
+        ResolveLazyLayerShapes();
+        void Conv(int index, string prefix, int kernel)
+        {
+            var conv = (ConvolutionalLayer<T>)Layers[index];
+            TorchParameters.Conv2d(conv, source, prefix + ".weight", new[] { conv.OutputDepth, conv.InputDepth, kernel, kernel }, prefix + ".bias");
+        }
+        int layer = 0;
+        void Block(string prefix)
+        {
+            Conv(layer, prefix + "cross.cross_conv", 3);
+            Conv(layer + 1, prefix + "target.vmapped.conv", 3);
+            Conv(layer + 2, prefix + "support.vmapped.conv", 3);
+            layer += LayersPerCrossBlock;
+        }
+        for (int i = 0; i < _encoderFeatures.Length; i++) Block($"enc_blocks.{i}.");
+        for (int i = 0; i < _decoderFeatures.Length; i++) Block($"dec_blocks.{i}.");
+        Conv(layer, "out_conv.conv", 1);
+    }
+
+    /// <summary>
     /// Builds the CrossBlock layers (three per block, encoder then decoder) and the output convolution.
     /// </summary>
     protected override void InitializeLayers()
@@ -420,12 +466,13 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
         else
         {
-            // Every convolution is 3x3 with LeakyReLU, as in the official CrossConv/ConvOp blocks.
+            // Every block convolution is 3x3: the cross convolution without a nonlinearity (the official model passes
+            // cross_kws=dict(nonlinearity=None)), the target and support ConvOps with LeakyReLU(0.01).
             IActivationFunction<T> leaky = new LeakyReLUActivation<T>();
             IActivationFunction<T> identity = new IdentityActivation<T>();
             foreach (int features in _encoderFeatures.Concat(_decoderFeatures))
             {
-                Layers.Add(new ConvolutionalLayer<T>(features, 3, 1, 1, leaky));
+                Layers.Add(new ConvolutionalLayer<T>(features, 3, 1, 1, identity));
                 Layers.Add(new ConvolutionalLayer<T>(features, 3, 1, 1, leaky));
                 Layers.Add(new ConvolutionalLayer<T>(features, 3, 1, 1, leaky));
             }

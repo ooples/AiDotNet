@@ -366,4 +366,71 @@ public class UncertaintyNetworkReviewTests
         long bayesFew = BayesianPeak(2), bayesMany = BayesianPeak(16);
         Assert.True(bayesMany <= bayesFew + Slack, $"Bayesian: {bayesMany} bytes for 16 samples against {bayesFew} for 2.");
     }
+
+    // #1622: Predict only needs the predictive mean, so it streams the samples into a running sum instead of copying
+    // every pass out and stacking them. The mean must be the one PredictWithUncertainty reports from the same seeded
+    // samples.
+    [Fact]
+    public void McDropout_StreamedPredict_EqualsTheMeanOfTheSamples()
+    {
+        var model = new MCDropoutNeuralNetwork<double>(McAllocationArchitecture(),
+            new MCDropoutNeuralNetworkOptions { NumSamples = 8, Seed = 5 });
+        var input = McAllocationInput();
+
+        double[] predicted = model.Predict(input).ToArray();
+        var withUncertainty = model.PredictWithUncertainty(input);
+        double[] mean = withUncertainty.Prediction.ToArray();
+
+        Assert.Equal(mean.Length, predicted.Length);
+        for (int i = 0; i < mean.Length; i++)
+            Assert.Equal(mean[i], predicted[i], 10);
+        // The samples really differ, so the equality above compares a mean over distinct passes.
+        var variance = withUncertainty.Variance ?? throw new InvalidOperationException("No variance was reported.");
+        Assert.Contains(variance.ToArray(), v => v > 0.0);
+    }
+
+#if NET8_0_OR_GREATER
+    // #1622: the model performance census measured MCDropoutNeuralNetwork's managed allocations at 2.6x their earlier
+    // level once Predict began averaging NumSamples passes. Each pass copied both [64, 256] dropout masks into vectors
+    // nobody read and copied its output out for a stack of every sample. A further sample must now cost less heap than
+    // one of those masks.
+    [Fact]
+    public void McDropout_Predict_HeapPerExtraSample_IsBelowOneMask()
+    {
+        var input = McAllocationInput();
+        long Allocated(int samples)
+        {
+            var model = new MCDropoutNeuralNetwork<double>(McAllocationArchitecture(),
+                new MCDropoutNeuralNetworkOptions { NumSamples = samples, Seed = 1 });
+            model.Predict(input);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            model.Predict(input);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        long few = Allocated(2), many = Allocated(18);
+        double perExtraSample = (many - few) / 16.0;
+        const double OneMaskBytes = 64 * 256 * sizeof(double);
+        Assert.True(perExtraSample < OneMaskBytes,
+            $"Each extra Monte Carlo sample allocated {perExtraSample:F0} bytes ({few} for 2 samples, {many} for 18).");
+    }
+#endif
+
+    private static NeuralNetworkArchitecture<double> McAllocationArchitecture() => Architecture(new List<ILayer<double>>
+    {
+        new DenseLayer<double>(256, (IActivationFunction<double>?)null),
+        new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+        new MCDropoutLayer<double>(0.5, randomSeed: 3),
+        new DenseLayer<double>(256, (IActivationFunction<double>?)null),
+        new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+        new MCDropoutLayer<double>(0.5, randomSeed: 4),
+        new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+    });
+
+    private static Tensor<double> McAllocationInput()
+    {
+        var input = new Tensor<double>(new[] { 64, 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = 0.01 * (i % 13) - 0.06;
+        return input;
+    }
 }
