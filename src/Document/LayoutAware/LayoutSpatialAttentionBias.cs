@@ -72,7 +72,10 @@ internal static class LayoutSpatialAttentionBias
             for (int i = 0; i < seq; i++)
                 for (int j = 0; j < seq; j++)
                     buckets[(b * seq + i) * seq + j] = Bucket(values[b * seq + j] - values[b * seq + i], numBuckets, maxDistance);
-        return table.Forward(new Tensor<int>(buckets, new[] { batch, seq, seq }).Cast<T>());
+        var looked = table.Forward(new Tensor<int>(buckets, new[] { batch, seq, seq }).Cast<T>());
+        // EmbeddingLayer drops a trailing singleton index axis ([batch, 1, 1] looks up as [batch, 1, heads]), so a
+        // one-token sequence would lose a dimension before Compute's [0, 3, 1, 2] permutation.
+        return looked.Rank == 4 ? looked : engine.Reshape(looked, new[] { batch, seq, seq, looked.Shape[looked.Rank - 1] });
     }
 
     /// <summary>
@@ -135,8 +138,11 @@ internal static class LayoutSpatialAttentionBias
     /// <summary>
     /// Runs a layout model's shared transformer: every encoder layer gets the spatial bias and the key-padding mask;
     /// a decoder layer attends to the sequence that entered the first decoder; any other layer runs as is.
+    /// <paramref name="onLayerOutput"/>, when given, sees each layer's output (the activation inspectors record
+    /// through it, so they describe the same biased, masked forward as prediction).
     /// </summary>
-    public static Tensor<T> RunLayers<T>(IEnumerable<ILayer<T>> layers, Tensor<T> sequence, Tensor<T>? bias, Tensor<T>? keyMask)
+    public static Tensor<T> RunLayers<T>(IEnumerable<ILayer<T>> layers, Tensor<T> sequence, Tensor<T>? bias, Tensor<T>? keyMask,
+        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         Tensor<T>? memory = null;
         foreach (var layer in layers)
@@ -153,6 +159,7 @@ internal static class LayoutSpatialAttentionBias
             }
             else
                 sequence = layer.Forward(sequence);
+            onLayerOutput?.Invoke(layer, sequence);
         }
 
         return sequence;

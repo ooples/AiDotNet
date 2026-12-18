@@ -156,9 +156,23 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = np.allclose(stored["region"], result["region"], rtol=1e-12, atol=1e-12)
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    differing = first_difference(stored, result)
+    print("fixture matches" if differing is None else f"fixture differs: {differing}")
+    sys.exit(0 if differing is None else 1)
+
+
+def first_difference(stored, result):
+    """The first field the C# tests read that differs: shapes and lengths exactly, values within 1e-12."""
+    if set(stored) != set(result):
+        return "fields " + ", ".join(sorted(set(stored) ^ set(result)))
+    if stored["tap_shapes"] != result["tap_shapes"]:
+        return "tap_shapes"
+    for field in ("region", "affinity", "tap_sums", "tap_squares"):
+        if len(stored[field]) != len(result[field]):
+            return f"{field} length {len(stored[field])} != {len(result[field])}"
+        if not np.allclose(stored[field], result[field], rtol=1e-12, atol=1e-12):
+            return field
+    return None
 
 
 if __name__ == "__main__":

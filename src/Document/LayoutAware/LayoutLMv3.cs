@@ -829,20 +829,29 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     /// multimodal sequence), through the shared transformer with the spatial-aware attention bias and the text's
     /// key-padding mask.
     /// </summary>
-    private Tensor<T> RunSharedEncoder(Tensor<T>? textRows, Tensor<T>? image)
+    private Tensor<T> RunSharedEncoder(Tensor<T>? textRows, Tensor<T>? image,
+        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         Tensor<T>? text = null;
         if (textRows is not null)
         {
             text = textRows;
-            foreach (var layer in _textEmbeddingLayers) text = layer.Forward(text);
+            foreach (var layer in _textEmbeddingLayers)
+            {
+                text = layer.Forward(text);
+                onLayerOutput?.Invoke(layer, text);
+            }
         }
 
         Tensor<T>? visual = null;
         if (image is not null)
         {
             visual = image;
-            foreach (var layer in _imageEmbeddingLayers) visual = layer.Forward(visual);
+            foreach (var layer in _imageEmbeddingLayers)
+            {
+                visual = layer.Forward(visual);
+                onLayerOutput?.Invoke(layer, visual);
+            }
         }
 
         Tensor<T> output;
@@ -852,7 +861,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             output = text ?? visual ?? throw new ArgumentException("LayoutLMv3 needs text rows or a document image.");
 
         var (bias, keyMask) = SpatialBiasAndMask(textRows, text, image, visual, output);
-        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, output, bias, keyMask);
+        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, output, bias, keyMask, onLayerOutput);
     }
 
     private Tensor<T> Batched(Tensor<T> sequence) =>
@@ -934,29 +943,22 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             return base.GetNamedLayerActivations(input);
 
         var activations = new Dictionary<string, Tensor<T>>();
-        var output = input;
-        var embeddingLayers = input.Rank <= 2 ? _textEmbeddingLayers : _imageEmbeddingLayers;
+        int idx = 0;
+        void Record(ILayer<T> layer, Tensor<T> layerOutput) =>
+            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = layerOutput.Clone();
+
+        // The same shared-encoder path as Forward, so the transformer runs with the spatial bias and the padding mask.
+        var output = RunSharedEncoder(input.Rank <= 2 ? input : null, input.Rank <= 2 ? null : input, Record);
 
         var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
         foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
         foreach (var l in _transformerLayers) excludedLayers.Add(l);
         foreach (var l in _spatialBiasTables) excludedLayers.Add(l);
 
-        int idx = 0;
-        foreach (var layer in embeddingLayers)
-        {
-            output = layer.Forward(output);
-            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = output.Clone();
-        }
-        foreach (var layer in _transformerLayers)
-        {
-            output = layer.Forward(output);
-            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = output.Clone();
-        }
         foreach (var layer in Layers.Where(l => !excludedLayers.Contains(l)))
         {
             output = layer.Forward(output);
-            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = output.Clone();
+            Record(layer, output);
         }
         return activations;
     }

@@ -569,10 +569,11 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     // present) concatenated on the sequence axis (text first), then the shared multimodal transformer + head with
     // the spatial-aware attention bias. Text-only input skips the visual backbone; an image is encoded as visual
     // tokens rather than chained from the conv backbone into the text embedding.
-    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage)
+    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage,
+        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
-        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens) : null;
-        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage) : null;
+        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens, onLayerOutput) : null;
+        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage, onLayerOutput) : null;
 
         Tensor<T> seq;
         if (textSeq is not null && visualSeq is not null)
@@ -606,7 +607,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
                 seq.Rank == 3 ? seq.Shape[0] : 1, textLength, visualLength, _visualGridH, _visualGridW, padTokenId: 1, scale: 1.0);
         }
 
-        return LayoutSpatialAttentionBias.RunLayers(rest, seq, bias, keyMask);
+        return LayoutSpatialAttentionBias.RunLayers(rest, seq, bias, keyMask, onLayerOutput);
     }
 
     // The layers after the text embedding: the spatial bias tables (the EmbeddingLayers that open this section in
@@ -637,20 +638,26 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         throw new ArgumentException($"Fusion stream must be rank 2 or 3, got rank {t.Rank}.");
     }
 
-    private Tensor<T> RunTextStream(Tensor<T> textTokens)
+    private Tensor<T> RunTextStream(Tensor<T> textTokens, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = textTokens;
         for (int i = VisualBackbonePrefixLength; i < VisualBackbonePrefixLength + TextEmbeddingLayerCount && i < Layers.Count; i++)
+        {
             x = Layers[i].Forward(x);
+            onLayerOutput?.Invoke(Layers[i], x);
+        }
         return x;
     }
 
-    private Tensor<T> RunVisualStream(Tensor<T> documentImage)
+    private Tensor<T> RunVisualStream(Tensor<T> documentImage, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = documentImage;
         int projIndex = VisualBackbonePrefixLength - 1;
         for (int i = 0; i < projIndex; i++)
+        {
             x = Layers[i].Forward(x);
+            onLayerOutput?.Invoke(Layers[i], x);
+        }
         if (x.Rank >= 3)
         {
             _visualGridH = x.Shape[x.Rank - 2];
@@ -659,7 +666,10 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
 
         x = FlattenSpatialToTokens(x);
         if (projIndex >= 0 && projIndex < Layers.Count)
+        {
             x = Layers[projIndex].Forward(x);
+            onLayerOutput?.Invoke(Layers[projIndex], x);
+        }
         return x;
     }
 
@@ -720,27 +730,15 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        int startIndex = input.Rank <= 2 ? VisualBackbonePrefixLength : 0;
+        // The same RunMultimodal as the training forward, so the transformer runs with the spatial bias and the
+        // padding mask; the bias tables are read by the attention, not run on the sequence, and record nothing.
         var activations = new Dictionary<string, Tensor<T>>();
-        var current = input;
-        Tensor<T>? encoderOutput = null;
-        var biasTables = new HashSet<ILayer<T>>(SplitSpatialBiasTables().Tables);
-        for (int i = startIndex; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            // The bias tables are read by the attention, not run on the sequence.
-            if (biasTables.Contains(layer)) continue;
-            if (layer is TransformerDecoderLayer<T> decoderLayer)
-            {
-                encoderOutput ??= current;
-                current = decoderLayer.Forward(current, encoderOutput);
-            }
-            else
-            {
-                current = layer.Forward(current);
-            }
-            activations[$"Layer_{i}_{layer.GetType().Name}"] = current.Clone();
-        }
+        void Record(ILayer<T> layer, Tensor<T> layerOutput) =>
+            activations[$"Layer_{Layers.IndexOf(layer)}_{layer.GetType().Name}"] = layerOutput.Clone();
+        if (input.Rank <= 2)
+            RunMultimodal(input, null, Record);
+        else
+            RunMultimodal(null, input, Record);
         return activations;
     }
 

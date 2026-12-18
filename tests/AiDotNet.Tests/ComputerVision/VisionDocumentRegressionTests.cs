@@ -125,7 +125,11 @@ public class VisionDocumentRegressionTests
                     values[(c * h + y) * w + x] = y < 7 ? (x + y) % 2 : 20 + (13 * x + 7 * y + 31 * c) % 223;
         var page = Make(new[] { 1, 3, h, w }, values);
         var reader = new DocumentReader<double>(new OCROptions<double> { UsePretrained = false });
-        var result = reader.Predict(page);
+        // Predict returns word rows ([words, 6]); the pixel convention is decided in the page preprocessing.
+        var preprocess = typeof(DocumentReader<double>).GetMethod("PreprocessDocument", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingMethodException(nameof(DocumentReader<double>), "PreprocessDocument");
+        var result = Assert.IsType<Tensor<double>>(preprocess.Invoke(reader, new object[] { page }));
+        Assert.Equal(page.Shape.ToArray(), result.Shape.ToArray());
         for (int i = 0; i < values.Length; i++)
         {
             double expected = Math.Min(255.0, Math.Max(0.0, (values[i] - 128.0) * 1.2 + 128.0));
