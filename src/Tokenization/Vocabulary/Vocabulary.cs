@@ -16,6 +16,9 @@ namespace AiDotNet.Tokenization.Vocabulary
         private int _unkTokenId;
         private readonly string _unkToken;
 
+        /// <summary>The token unknown input maps to.</summary>
+        internal string UnkToken => _unkToken;
+
         /// <summary>
         /// Gets the vocabulary size.
         /// </summary>

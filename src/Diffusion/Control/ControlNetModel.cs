@@ -297,19 +297,10 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// </summary>
     internal static int GetControlChannels(ControlType type)
     {
-        return type switch
-        {
-            ControlType.Canny => 1,      // Single channel edge map
-            ControlType.Depth => 1,      // Single channel depth
-            ControlType.Normal => 3,     // RGB normal map
-            ControlType.Pose => 3,       // RGB pose visualization
-            ControlType.Segmentation => 3, // RGB segmentation
-            ControlType.Scribble => 1,   // Single channel scribble
-            ControlType.LineArt => 1,    // Single channel line art
-            ControlType.Hed => 1,        // Single channel HED edges
-            ControlType.Mlsd => 1,       // Single channel MLSD lines
-            _ => 3                       // Default to RGB
-        };
+        // Every released SD ControlNet (lllyasviel/sd-controlnet-*, control_v11*) reads an RGB control image
+        // (diffusers ControlNetModel conditioning_channels 3); a single-channel map is repeated over the channels.
+        _ = type;
+        return 3;
     }
 
     /// <summary>

@@ -57,6 +57,16 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public int Stride { get; private set; }
 
+    /// <summary>
+    /// Gets the implicit padding added on each side of both spatial axes.
+    /// </summary>
+    /// <remarks>
+    /// As in PyTorch's <c>nn.MaxPool2d(kernel, stride, padding)</c>, padded positions are never selected
+    /// (they act as negative infinity), so padding only changes which windows exist: a 3x3 stride-2 pool with
+    /// padding 1 maps 112x112 to 56x56, the ResNet and DenseNet stem.
+    /// </remarks>
+    public int Padding { get; private set; }
+
     /// <inheritdoc />
     /// <remarks>
     /// <para>
@@ -76,7 +86,7 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// Rank 3 is <c>[Channels, Height, Width]</c> per this layer's own
     /// <c>[LayerProperty(ExpectedInputRank = 3, TestInputShape = "1, 4, 4")]</c> and its guard
     /// "requires at least 3D tensor [C, H, W]". Channels pass through; the two spatial axes take the
-    /// window. Padding is 0 - this layer exposes no padding parameter.
+    /// window, with this layer's <see cref="Padding"/>.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
@@ -87,9 +97,9 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         {
             new OutputAxisContract(TensorAxis.Channels, AxisRelation.Same(TensorAxis.Channels)),
             new OutputAxisContract(
-                TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, PoolSize, Stride, padding: 0)),
+                TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, PoolSize, Stride, padding: Padding)),
             new OutputAxisContract(
-                TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, PoolSize, Stride, padding: 0)),
+                TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, PoolSize, Stride, padding: Padding)),
         };
     }
 
@@ -141,23 +151,29 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="inputShape">The shape of the input data (channels, height, width).</param>
     /// <param name="poolSize">The size of the pooling window.</param>
     /// <param name="stride">The step size when moving the pooling window.</param>
+    /// <param name="padding">Implicit padding on each side of both spatial axes (PyTorch's <c>padding</c>); padded
+    /// positions are never the maximum. Must lie in [0, poolSize / 2], PyTorch's bound. Defaults to 0.</param>
     /// <remarks>
     /// <b>For Beginners:</b> This constructor sets up the max pooling layer with your chosen settings.
     /// It calculates what the output shape will be based on your input shape, pool size, and strides.
     /// </remarks>
-    public MaxPoolingLayer(int poolSize, int stride)
+    public MaxPoolingLayer(int poolSize, int stride, int padding = 0)
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, -1 })
     {
         if (poolSize <= 0) throw new ArgumentOutOfRangeException(nameof(poolSize));
         if (stride <= 0) throw new ArgumentOutOfRangeException(nameof(stride));
+        if (padding < 0 || padding > poolSize / 2)
+            throw new ArgumentOutOfRangeException(nameof(padding), padding,
+                $"Padding must lie in [0, poolSize / 2] = [0, {poolSize / 2}].");
         PoolSize = poolSize;
         Stride = stride;
+        Padding = padding;
     }
 
     /// <summary>
     /// Resolves input shape on first forward (PyTorch MaxPool2d-style). Computes
     /// output spatial dims via the standard pooling arithmetic
-    /// <c>floor((H - poolSize) / stride) + 1</c>.
+    /// <c>floor((H + 2 * padding - poolSize) / stride) + 1</c>.
     /// </summary>
     protected override void OnFirstForward(Tensor<T> input)
     {
@@ -169,8 +185,8 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
             $"MaxPoolingLayer requires rank-3 [C,H,W] or rank-4 [B,C,H,W] input; got rank {rank}.",
             nameof(input));
 
-        int outH = (h - PoolSize) / Stride + 1;
-        int outW = (w - PoolSize) / Stride + 1;
+        int outH = (h + 2 * Padding - PoolSize) / Stride + 1;
+        int outW = (w + 2 * Padding - PoolSize) / Stride + 1;
         ResolveShapes(new[] { c, h, w }, new[] { c, outH, outW });
     }
 
@@ -283,7 +299,11 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         // device, so no per-forward download). Inference needs no argmax, and an inference trace (CompileForward)
         // cannot capture that op at all, so it pools with the capturable Engine.MaxPool2D: otherwise the compiled
         // plan's buffers stayed resident after ReleaseCompiledPlans.
-        var output4D = IsTrainingMode
+        // A padded pool goes through Engine.MaxPool2D's padded overload, which ignores the padded positions
+        // (PyTorch's -inf padding) and records its own backward on the tape in every mode.
+        var output4D = Padding > 0
+            ? Engine.MaxPool2D(input4D, PoolSize, Stride, Padding)
+            : IsTrainingMode
             ? (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
                 ? Engine.MaxPool2DWithIndices(input4D, new[] { PoolSize, PoolSize }, new[] { Stride, Stride }, out _)
                 : Engine.MaxPool2DWithTensorIndices(input4D, new[] { PoolSize, PoolSize }, new[] { Stride, Stride }, out _))
@@ -359,6 +379,7 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         var metadata = base.GetMetadata();
         metadata["PoolSize"] = PoolSize.ToString();
         metadata["Stride"] = Stride.ToString();
+        metadata["Padding"] = Padding.ToString();
         return metadata;
     }
 }

@@ -141,10 +141,14 @@ public class ControlNetResidualInjectionTests
 
         var (skips, middle) = branch.ComputeResiduals(unet, Latent(2), 10, null, hint);
 
-        // Two levels of one residual block each: 32 channels at 16x16, then 64 at 8x8; the middle block is 64 at 8x8.
-        Assert.Equal(2, skips.Count);
+        // diffusers' down_block_res_samples for two levels of one residual block each: the input convolution (32 at
+        // 16x16), the level-0 residual block (32 at 16x16), the downsampler (32 at 8x8) and the level-1 residual block
+        // (64 at 8x8); the middle block is 64 at 8x8.
+        Assert.Equal(4, skips.Count);
         Assert.Equal(new[] { 1, 32, 16, 16 }, skips[0].Shape.ToArray());
-        Assert.Equal(new[] { 1, 64, 8, 8 }, skips[1].Shape.ToArray());
+        Assert.Equal(new[] { 1, 32, 16, 16 }, skips[1].Shape.ToArray());
+        Assert.Equal(new[] { 1, 32, 8, 8 }, skips[2].Shape.ToArray());
+        Assert.Equal(new[] { 1, 64, 8, 8 }, skips[3].Shape.ToArray());
         Assert.Equal(new[] { 1, 64, 8, 8 }, middle.Shape.ToArray());
     }
 

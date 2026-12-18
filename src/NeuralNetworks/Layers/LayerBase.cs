@@ -2838,8 +2838,18 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
     }
 
+    /// <summary>
+    /// Allocates weights the layer defers by a mechanism of its own (not shape-lazy initialization), so every walk of
+    /// the layer's own parameter state sees them. Without it the read walk of a fresh layer skipped them while a walk
+    /// that had gone through <see cref="EnsureParametersMaterialized"/> held them, and the two no longer lined up.
+    /// </summary>
+    private protected virtual void MaterializeDeferredOwnWeights()
+    {
+    }
+
     private void EnsureOwnParametersMaterialized()
     {
+        MaterializeDeferredOwnWeights();
         // NOT gated on IsInitialized. The base declares `public virtual bool IsInitialized => true;`
         // and only 6 of ~201 layers override it, so `!IsInitialized` was false for almost every
         // layer in the library and this hook did nothing: measured 0 of VideoCLIP's 80 layers

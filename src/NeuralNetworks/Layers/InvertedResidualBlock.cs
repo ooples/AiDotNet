@@ -86,9 +86,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
 
         var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(OutChannels));
         var height = new OutputAxisContract(
-            TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, kernel: 3, stride: Stride, padding: 1));
+            TensorAxis.Height, AxisRelation.Window(TensorAxis.Height, kernel: KernelSize, stride: Stride, padding: KernelSize / 2));
         var width = new OutputAxisContract(
-            TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, kernel: 3, stride: Stride, padding: 1));
+            TensorAxis.Width, AxisRelation.Window(TensorAxis.Width, kernel: KernelSize, stride: Stride, padding: KernelSize / 2));
 
         return inputRank == 3
             ? new[] { channels, height, width }
@@ -120,7 +120,8 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
     // Non-readonly: lazy ctor leaves _useResidual = false until
     // OnFirstForward observes input channel count.
     private bool _useResidual;
-    private readonly bool _hasExpansion;
+    // Provisional until OnFirstForward: the expansion exists when the expanded width differs from the input width.
+    private bool _hasExpansion;
     private readonly bool _useSE;
 
     [Scratch]
@@ -180,6 +181,18 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
     public int Stride { get; }
 
     /// <summary>
+    /// Gets the depthwise convolution's kernel size (odd; padded by <c>KernelSize / 2</c>). MobileNetV3 uses 3 and 5.
+    /// </summary>
+    public int KernelSize { get; }
+
+    /// <summary>
+    /// Gets the explicit expanded (hidden) width, torchvision's <c>expanded_channels</c>, or 0 when the width is
+    /// <c>inChannels × ExpansionRatio</c>. MobileNetV3's exp sizes (72, 88, 200, 184, ...) are not multiples of the
+    /// block's input width, so they cannot be written as an integer ratio.
+    /// </summary>
+    public int ExpandedChannels { get; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="InvertedResidualBlock{T}"/> class.
     /// </summary>
     /// <param name="inChannels">The number of input channels.</param>
@@ -206,7 +219,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         int stride = 1,
         bool useSE = false,
         int seRatio = 4,
-        IActivationFunction<T>? activationFunction = null)
+        IActivationFunction<T>? activationFunction = null,
+        int kernelSize = 3,
+        int expandedChannels = 0)
         : base(
             inputShape: [-1, -1, -1],
             outputShape: [outChannels, -1, -1],
@@ -215,14 +230,19 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         if (outChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outChannels));
         if (expansionRatio <= 0) throw new ArgumentOutOfRangeException(nameof(expansionRatio));
         if (stride <= 0) throw new ArgumentOutOfRangeException(nameof(stride));
+        if (kernelSize <= 0 || kernelSize % 2 == 0)
+            throw new ArgumentOutOfRangeException(nameof(kernelSize), kernelSize, "The depthwise kernel size must be odd and positive.");
+        if (expandedChannels < 0) throw new ArgumentOutOfRangeException(nameof(expandedChannels));
 
         InChannels = -1; // resolved in OnFirstForward
+        KernelSize = kernelSize;
+        ExpandedChannels = expandedChannels;
         OutChannels = outChannels;
         ExpansionRatio = expansionRatio;
         Stride = stride;
         _seRatio = seRatio;
 
-        _hasExpansion = expansionRatio != 1;
+        _hasExpansion = expandedChannels > 0 || expansionRatio != 1;
         _useSE = useSE;
 
         // _expandConv, _expandBn, _dwConv, _dwBn, _se, _projectConv,
@@ -256,7 +276,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
                 nameof(input));
 
         InChannels = inChannels;
-        int hiddenDim = inChannels * ExpansionRatio;
+        int hiddenDim = ExpandedChannels > 0 ? ExpandedChannels : inChannels * ExpansionRatio;
+        // torchvision's InvertedResidual: the 1x1 expansion exists only when the expanded width differs from the input.
+        _hasExpansion = hiddenDim != inChannels;
         _useResidual = Stride == 1 && inChannels == OutChannels;
 
         // Expansion layer (1×1 conv) — only if expansion ratio > 1.
@@ -281,9 +303,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         // routes ConvolutionalLayer to Engine.DepthwiseConv2D with a [C,1,3,3] kernel.
         _dwConv = new ConvolutionalLayer<T>(
             outputDepth: dwInputChannels,
-            kernelSize: 3,
+            kernelSize: KernelSize,
             stride: Stride,
-            padding: 1,
+            padding: KernelSize / 2,
             activationFunction: new IdentityActivation<T>(),
             groups: dwInputChannels);
         _dwBn = new BatchNormalizationLayer<T>();
@@ -325,8 +347,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         _projectConv.SetTrainingMode(IsTrainingMode);
         _projectBn.SetTrainingMode(IsTrainingMode);
 
-        int dwOutH = (inputHeight + 2 - 3) / Stride + 1; // padding=1, kernel=3
-        int dwOutW = (inputWidth + 2 - 3) / Stride + 1;
+        int pad = KernelSize / 2;
+        int dwOutH = (inputHeight + 2 * pad - KernelSize) / Stride + 1;
+        int dwOutW = (inputWidth + 2 * pad - KernelSize) / Stride + 1;
 
         // Use ResolveFromShape so weights are allocated up front — needed
         // for buffered Deserialize parameters to slice correctly.
@@ -803,6 +826,8 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         metadata["ExpansionRatio"] = ExpansionRatio.ToString();
         metadata["Stride"] = Stride.ToString();
         metadata["UseSE"] = _useSE.ToString();
+        metadata["KernelSize"] = KernelSize.ToString();
+        metadata["ExpandedChannels"] = ExpandedChannels.ToString();
         return metadata;
     }
 

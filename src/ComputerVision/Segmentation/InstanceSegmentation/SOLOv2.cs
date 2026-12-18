@@ -87,8 +87,8 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
     {
         var fpnFeatures = _fpn.Forward(_backbone.ExtractFeatures(input));
         var heads = new List<Tensor<T>> { _maskBranch.Forward(fpnFeatures[0]) };
-        heads.AddRange(fpnFeatures.Select(level => _categoryHead.Forward(level)));
-        heads.AddRange(fpnFeatures.Select(level => _kernelHead.Forward(level)));
+        heads.AddRange(fpnFeatures.Select((level, i) => _categoryHead.Forward(ToGrid(level, i))));
+        heads.AddRange(fpnFeatures.Select((level, i) => _kernelHead.Forward(ToGrid(level, i))));
         return heads;
     }
 
@@ -116,8 +116,8 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
         // Process each FPN level
         for (int levelIdx = 0; levelIdx < fpnFeatures.Count; levelIdx++)
         {
-            var levelFeatures = fpnFeatures[levelIdx];
-            int gridSize = _gridSizes[Math.Min(levelIdx, _gridSizes.Length - 1)];
+            // Categories and kernels are predicted on the level's S x S grid, not at the feature resolution.
+            var levelFeatures = ToGrid(fpnFeatures[levelIdx], levelIdx);
 
             // Predict categories and kernels for this level
             var categoryPreds = _categoryHead.Forward(levelFeatures);
@@ -175,11 +175,10 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
             }
         }
 
-        // Apply mask NMS
-        instances = ApplyMaskNMS(instances, NumOps.ToDouble(Options.NmsThreshold));
-
-        // Limit to max detections
-        instances = instances.Take(Options.MaxDetections).ToList();
+        // Matrix NMS (SOLOv2 Sec. 4): overlapping masks have their scores decayed (gaussian, sigma 2) instead of being
+        // deleted; scores under 0.05 are dropped and the rest cut to the detection limit. Hard mask NMS deleted every
+        // mask overlapping a higher-scored one.
+        instances = ApplyMatrixNMS(instances, sigma: 2.0, updateThreshold: 0.05, maxPerImage: Options.MaxDetections);
 
         return new InstanceSegmentationResult<T>
         {
@@ -188,6 +187,16 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
             ImageWidth = imageWidth,
             ImageHeight = imageHeight
         };
+    }
+
+    /// <summary>
+    /// The level's features resized (bilinear, align_corners=False) to its S x S grid, S from {40, 36, 24, 16, 12}
+    /// (Wang et al. 2020, Sec. 3): each grid cell predicts one instance's category and kernel.
+    /// </summary>
+    private Tensor<T> ToGrid(Tensor<T> levelFeatures, int levelIdx)
+    {
+        int gridSize = _gridSizes[Math.Min(levelIdx, _gridSizes.Length - 1)];
+        return SpatialResampling.Resize(Engine, levelFeatures, gridSize, gridSize);
     }
 
     private Tensor<T> GenerateMask(Tensor<T> maskFeatures, Tensor<T> kernel, int height, int width)
