@@ -168,5 +168,6 @@ public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
         if (MemoryBankCapacity < 1) throw new ArgumentOutOfRangeException(nameof(MemoryBankCapacity));
         if (ConfidenceThreshold is { } c && (double.IsNaN(c) || c < 0 || c > 1)) throw new ArgumentOutOfRangeException(nameof(ConfidenceThreshold));
         Sam2SettingsValidation.Validate(this);
+        ValidateIgnoreIndex();
     }
 }

@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Helpers;
 
@@ -77,6 +82,18 @@ public static class VectorHelper
             numOps.ToDouble(AiDotNetEngine.Current.DotProduct(vector, vector))));
 
         if (norm < epsilon) return;
+
+        if (typeof(T) == typeof(double) && UseDirectCpuLoops<T>())
+        {
+            ScaleInPlaceDouble(vector.AsWritableSpan(), 1.0 / norm);
+            return;
+        }
+
+        if (typeof(T) == typeof(float) && UseDirectCpuLoops<T>())
+        {
+            ScaleInPlaceFloat(vector.AsWritableSpan(), (float)(1.0 / norm));
+            return;
+        }
 
         var normalized = AiDotNetEngine.Current.Multiply(vector, numOps.FromDouble(1.0 / norm));
         normalized.AsSpan().CopyTo(vector.AsWritableSpan());
@@ -169,6 +186,19 @@ public static class VectorHelper
         if (b is null) throw new ArgumentNullException(nameof(b));
         if (a.Length != b.Length)
             throw new ArgumentException($"Vectors must have the same length. Got {a.Length} and {b.Length}.", nameof(b));
+
+        if (typeof(T) == typeof(double))
+        {
+            double dist = EuclideanDouble(a.AsSpan(), b.AsSpan());
+            return Unsafe.As<double, T>(ref dist);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float dist = (float)EuclideanFloat(a.AsSpan(), b.AsSpan());
+            return Unsafe.As<float, T>(ref dist);
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         var diff = _cosineEngine.Subtract(a, b);
         return numOps.Sqrt(_cosineEngine.DotProduct(diff, diff));
@@ -183,9 +213,159 @@ public static class VectorHelper
     /// <returns>The Manhattan distance as type T.</returns>
     public static T ManhattanDistance<T>(Vector<T> a, Vector<T> b)
     {
+        if (a is null) throw new ArgumentNullException(nameof(a));
+        if (b is null) throw new ArgumentNullException(nameof(b));
+        if (a.Length == b.Length && UseDirectCpuLoops<T>())
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double dist = ManhattanDouble(a.AsSpan(), b.AsSpan());
+                return Unsafe.As<double, T>(ref dist);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float dist = (float)ManhattanFloat(a.AsSpan(), b.AsSpan());
+                return Unsafe.As<float, T>(ref dist);
+            }
+        }
+
         var engine = AiDotNetEngine.Current;
         var diff = engine.Subtract(a, b);
         var absDiff = engine.Abs(diff);
         return engine.Sum(absDiff);
+    }
+
+    /// <summary>
+    /// Whether the direct float/double loops may stand in for the configured engine: only the exact CPU engine
+    /// (a GPU engine derived from it keeps its own dispatch), outside graph capture and with no tape recording.
+    /// </summary>
+    private static bool UseDirectCpuLoops<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null;
+
+    private static void ScaleInPlaceDouble<T>(Span<T> span, double scale)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref r, i) *= scale;
+        }
+    }
+
+    private static void ScaleInPlaceFloat<T>(Span<T> span, float scale)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref r, i) *= scale;
+        }
+    }
+
+    private static double EuclideanDouble<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b)
+    {
+        int n = a.Length;
+        ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a));
+        ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            double d0 = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            double d1 = Unsafe.Add(ref ra, i + 1) - Unsafe.Add(ref rb, i + 1);
+            double d2 = Unsafe.Add(ref ra, i + 2) - Unsafe.Add(ref rb, i + 2);
+            double d3 = Unsafe.Add(ref ra, i + 3) - Unsafe.Add(ref rb, i + 3);
+            s0 += d0 * d0;
+            s1 += d1 * d1;
+            s2 += d2 * d2;
+            s3 += d3 * d3;
+        }
+
+        for (; i < n; i++)
+        {
+            double d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            s0 += d * d;
+        }
+
+        return Math.Sqrt((s0 + s1) + (s2 + s3));
+    }
+
+    private static double EuclideanFloat<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b)
+    {
+        int n = a.Length;
+        ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a));
+        ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            double d0 = (double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            double d1 = (double)Unsafe.Add(ref ra, i + 1) - Unsafe.Add(ref rb, i + 1);
+            double d2 = (double)Unsafe.Add(ref ra, i + 2) - Unsafe.Add(ref rb, i + 2);
+            double d3 = (double)Unsafe.Add(ref ra, i + 3) - Unsafe.Add(ref rb, i + 3);
+            s0 += d0 * d0;
+            s1 += d1 * d1;
+            s2 += d2 * d2;
+            s3 += d3 * d3;
+        }
+
+        for (; i < n; i++)
+        {
+            double d = (double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            s0 += d * d;
+        }
+
+        return Math.Sqrt((s0 + s1) + (s2 + s3));
+    }
+
+    private static double ManhattanDouble<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b)
+    {
+        int n = a.Length;
+        ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a));
+        ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Math.Abs(Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            s1 += Math.Abs(Unsafe.Add(ref ra, i + 1) - Unsafe.Add(ref rb, i + 1));
+            s2 += Math.Abs(Unsafe.Add(ref ra, i + 2) - Unsafe.Add(ref rb, i + 2));
+            s3 += Math.Abs(Unsafe.Add(ref ra, i + 3) - Unsafe.Add(ref rb, i + 3));
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Math.Abs(Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+        }
+
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    private static double ManhattanFloat<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b)
+    {
+        int n = a.Length;
+        ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a));
+        ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b));
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int i = 0;
+        int limit = n - 3;
+        for (; i < limit; i += 4)
+        {
+            s0 += Math.Abs((double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            s1 += Math.Abs((double)Unsafe.Add(ref ra, i + 1) - Unsafe.Add(ref rb, i + 1));
+            s2 += Math.Abs((double)Unsafe.Add(ref ra, i + 2) - Unsafe.Add(ref rb, i + 2));
+            s3 += Math.Abs((double)Unsafe.Add(ref ra, i + 3) - Unsafe.Add(ref rb, i + 3));
+        }
+
+        for (; i < n; i++)
+        {
+            s0 += Math.Abs((double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+        }
+
+        return (s0 + s1) + (s2 + s3);
     }
 }

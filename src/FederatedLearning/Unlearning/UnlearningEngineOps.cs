@@ -1,3 +1,11 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.FederatedLearning.Unlearning;
 
 /// <summary>
@@ -5,6 +13,14 @@ namespace AiDotNet.FederatedLearning.Unlearning;
 /// </summary>
 internal static class UnlearningEngineOps
 {
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// A new <c>[length]</c> tensor holding the first entries of <paramref name="source"/> (read flat,
     /// at most <c>Shape[0]</c> of them), zero padded when the source is shorter.
@@ -27,8 +43,55 @@ internal static class UnlearningEngineOps
     /// </summary>
     internal static Tensor<T> SumFitted<T>(IEnumerable<Tensor<T>> updates, int length)
     {
+        int outLen = Math.Max(0, length);
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { outLen });
+            if (outLen == 0)
+            {
+                return result;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                foreach (var update in updates)
+                {
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                        for (int i = 0; i < avail; i++)
+                        {
+                            Unsafe.Add(ref dst, i) += Unsafe.Add(ref src, i);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                foreach (var update in updates)
+                {
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                        for (int i = 0; i < avail; i++)
+                        {
+                            Unsafe.Add(ref dst, i) += Unsafe.Add(ref src, i);
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
-        var sum = new Tensor<T>(new[] { Math.Max(0, length) });
+        var sum = new Tensor<T>(new[] { outLen });
         foreach (var update in updates)
         {
             sum = engine.TensorAdd(sum, FitLength(update, length));
@@ -40,8 +103,55 @@ internal static class UnlearningEngineOps
     /// <summary>Sum fitted updates without narrowing intermediate contributions.</summary>
     internal static Tensor<double> SumFittedWide<T>(IEnumerable<Tensor<T>> updates, int length)
     {
+        int outLen = Math.Max(0, length);
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<double>(new[] { outLen });
+            if (outLen == 0)
+            {
+                return result;
+            }
+
+            ref double dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            if (typeof(T) == typeof(double))
+            {
+                foreach (var update in updates)
+                {
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                        for (int i = 0; i < avail; i++)
+                        {
+                            Unsafe.Add(ref dst, i) += Unsafe.Add(ref src, i);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                foreach (var update in updates)
+                {
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                        for (int i = 0; i < avail; i++)
+                        {
+                            Unsafe.Add(ref dst, i) += Unsafe.Add(ref src, i);
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
-        var sum = new Tensor<double>(new[] { Math.Max(0, length) });
+        var sum = new Tensor<double>(new[] { outLen });
         foreach (var update in updates)
             sum = engine.TensorAdd(sum, FitLength(update, length).Cast<double>());
         return sum;
@@ -50,6 +160,75 @@ internal static class UnlearningEngineOps
     /// <summary>Mean fitted updates, converting only the completed mean.</summary>
     internal static Tensor<T> MeanFitted<T>(IReadOnlyCollection<Tensor<T>> updates, int length)
     {
+        int outLen = Math.Max(0, length);
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { outLen });
+            int count = updates.Count;
+            if (outLen == 0 || count == 0)
+            {
+                return result;
+            }
+
+            double inv = 1.0 / count;
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                foreach (var update in updates)
+                {
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                        for (int i = 0; i < avail; i++)
+                        {
+                            Unsafe.Add(ref dst, i) += Unsafe.Add(ref src, i);
+                        }
+                    }
+                }
+
+                for (int i = 0; i < outLen; i++)
+                {
+                    Unsafe.Add(ref dst, i) *= inv;
+                }
+            }
+            else
+            {
+                double[] acc = ArrayPool<double>.Shared.Rent(outLen);
+                try
+                {
+                    Array.Clear(acc, 0, outLen);
+                    foreach (var update in updates)
+                    {
+                        int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                        int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                        if (avail > 0)
+                        {
+                            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                            for (int i = 0; i < avail; i++)
+                            {
+                                acc[i] += Unsafe.Add(ref src, i);
+                            }
+                        }
+                    }
+
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < outLen; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = (float)(acc[i] * inv);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(acc);
+                }
+            }
+
+            return result;
+        }
+
         var sum = SumFittedWide(updates, length);
         return (updates.Count > 0 ? AiDotNetEngine.Current.TensorDivideScalar(sum, (double)updates.Count) : sum).Cast<T>();
     }
@@ -65,6 +244,62 @@ internal static class UnlearningEngineOps
             return 0.0;
         }
 
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && IsDirectTensor(a) && IsDirectTensor(b)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int availA = Math.Min(size, a.Length);
+            int availB = Math.Min(size, b.Length);
+            int common = Math.Min(availA, availB);
+            double sumSq = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < common; i++)
+                {
+                    double d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+                    sumSq += d * d;
+                }
+
+                for (int i = common; i < availA; i++)
+                {
+                    double d = Unsafe.Add(ref ra, i);
+                    sumSq += d * d;
+                }
+
+                for (int i = common; i < availB; i++)
+                {
+                    double d = Unsafe.Add(ref rb, i);
+                    sumSq += d * d;
+                }
+            }
+            else
+            {
+                ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < common; i++)
+                {
+                    double d = (double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+                    sumSq += d * d;
+                }
+
+                for (int i = common; i < availA; i++)
+                {
+                    double d = Unsafe.Add(ref ra, i);
+                    sumSq += d * d;
+                }
+
+                for (int i = common; i < availB; i++)
+                {
+                    double d = Unsafe.Add(ref rb, i);
+                    sumSq += d * d;
+                }
+            }
+
+            return Math.Sqrt(sumSq);
+        }
+
         var engine = AiDotNetEngine.Current;
         var diff = engine.TensorSubtract(FitLength(a, size).Cast<double>(), FitLength(b, size).Cast<double>());
         return Math.Sqrt(Dot(diff, diff));
@@ -76,6 +311,39 @@ internal static class UnlearningEngineOps
     /// </summary>
     internal static double Dot<T>(Tensor<T> a, Tensor<T> b)
     {
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && IsDirectTensor(a) && IsDirectTensor(b) && a.Length == b.Length
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = a.Length;
+            if (n == 0)
+            {
+                return 0.0;
+            }
+
+            double sum = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    sum += Unsafe.Add(ref ra, i) * Unsafe.Add(ref rb, i);
+                }
+            }
+            else
+            {
+                ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    sum += (double)Unsafe.Add(ref ra, i) * Unsafe.Add(ref rb, i);
+                }
+            }
+
+            return sum;
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorSum(engine.TensorMultiply(a.Cast<double>(), b.Cast<double>()));
     }
@@ -83,6 +351,37 @@ internal static class UnlearningEngineOps
     /// <summary>sum_i a_i, reduced in double (see <see cref="Dot{T}"/>).</summary>
     internal static double Sum<T>(Tensor<T> a)
     {
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && IsDirectTensor(a)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = a.Length;
+            if (n == 0)
+            {
+                return 0.0;
+            }
+
+            double sum = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    sum += Unsafe.Add(ref ra, i);
+                }
+            }
+            else
+            {
+                ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    sum += Unsafe.Add(ref ra, i);
+                }
+            }
+
+            return sum;
+        }
+
         return AiDotNetEngine.Current.TensorSum(a.Cast<double>());
     }
 
@@ -170,6 +469,54 @@ internal static class UnlearningEngineOps
         if (bytes.Length < RandomBytesFor(count)) throw new ArgumentException($"Each sample needs {RandomBytesPerNormal} bytes.", nameof(bytes));
         if (count == 0) return new Tensor<T>(new[] { 0 });
 
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int totalWords = checked(4 * count);
+            _ = checked(totalWords * 4);
+            var result = new Tensor<T>(new[] { count });
+            const double twoToMinus53 = 1.0 / 9007199254740992.0;
+            const double twoPi = 2.0 * Math.PI;
+            int off1 = count;
+            int off2 = count * 2;
+            int off3 = count * 3;
+            ref byte bRef = ref MemoryMarshal.GetReference(bytes.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    double w0 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, i * 4)) + 2147483648.0;
+                    double w1 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off1 + i) * 4)) + 2147483648.0;
+                    double w2 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off2 + i) * 4)) + 2147483648.0;
+                    double w3 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off3 + i) * 4)) + 2147483648.0;
+                    double n1 = w0 * 2097152.0 + Math.Floor(w1 * (1.0 / 2048.0));
+                    double n2 = w2 * 2097152.0 + Math.Floor(w3 * (1.0 / 2048.0));
+                    double uni1 = (n1 + 1.0) * twoToMinus53;
+                    double uni2 = n2 * twoToMinus53;
+                    Unsafe.Add(ref dst, i) = Math.Sqrt(Math.Log(uni1) * -2.0) * Math.Cos(uni2 * twoPi);
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    double w0 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, i * 4)) + 2147483648.0;
+                    double w1 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off1 + i) * 4)) + 2147483648.0;
+                    double w2 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off2 + i) * 4)) + 2147483648.0;
+                    double w3 = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref bRef, (off3 + i) * 4)) + 2147483648.0;
+                    double n1 = w0 * 2097152.0 + Math.Floor(w1 * (1.0 / 2048.0));
+                    double n2 = w2 * 2097152.0 + Math.Floor(w3 * (1.0 / 2048.0));
+                    double uni1 = (n1 + 1.0) * twoToMinus53;
+                    double uni2 = n2 * twoToMinus53;
+                    Unsafe.Add(ref dst, i) = (float)(Math.Sqrt(Math.Log(uni1) * -2.0) * Math.Cos(uni2 * twoPi));
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var words = new int[checked(4 * count)];
         Buffer.BlockCopy(bytes, 0, words, 0, checked(words.Length * 4));
@@ -199,8 +546,153 @@ internal static class UnlearningEngineOps
     /// </summary>
     internal static Tensor<T> InfluenceScores<T>(IReadOnlyList<Tensor<T>> updates, int modelSize)
     {
+        int outLen = Math.Max(0, modelSize);
+        if (IsDirectCpu<T>() && GradientTape<double>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { outLen });
+            int roundCount = updates.Count;
+            if (outLen == 0 || roundCount == 0)
+            {
+                return result;
+            }
+
+            double rounds = roundCount;
+            double invRounds = 1.0 / rounds;
+            double[] mean = ArrayPool<double>.Shared.Rent(outLen);
+            double[] sqDev = ArrayPool<double>.Shared.Rent(outLen);
+            try
+            {
+                Array.Clear(mean, 0, outLen);
+                Array.Clear(sqDev, 0, outLen);
+                bool isDouble = typeof(T) == typeof(double);
+                for (int r = 0; r < roundCount; r++)
+                {
+                    var update = updates[r];
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        if (isDouble)
+                        {
+                            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                            for (int i = 0; i < avail; i++)
+                            {
+                                mean[i] += Unsafe.Add(ref src, i);
+                            }
+                        }
+                        else
+                        {
+                            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                            for (int i = 0; i < avail; i++)
+                            {
+                                mean[i] += Unsafe.Add(ref src, i);
+                            }
+                        }
+                    }
+                }
+
+                for (int i = 0; i < outLen; i++)
+                {
+                    mean[i] *= invRounds;
+                }
+
+                for (int r = 0; r < roundCount; r++)
+                {
+                    var update = updates[r];
+                    int srcRows = update.Shape.Length > 0 ? update.Shape[0] : 0;
+                    int avail = Math.Max(0, Math.Min(outLen, Math.Min(srcRows, update.Length)));
+                    if (avail > 0)
+                    {
+                        if (isDouble)
+                        {
+                            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                            for (int i = 0; i < avail; i++)
+                            {
+                                double d = Unsafe.Add(ref src, i) - mean[i];
+                                sqDev[i] += d * d;
+                            }
+                        }
+                        else
+                        {
+                            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(update.AsSpan()));
+                            for (int i = 0; i < avail; i++)
+                            {
+                                double d = Unsafe.Add(ref src, i) - mean[i];
+                                sqDev[i] += d * d;
+                            }
+                        }
+                    }
+
+                    for (int i = avail; i < outLen; i++)
+                    {
+                        double d = -mean[i];
+                        sqDev[i] += d * d;
+                    }
+                }
+
+                double maxInf = double.NegativeInfinity;
+                double sumInf = 0.0;
+                for (int i = 0; i < outLen; i++)
+                {
+                    double val = Math.Abs(mean[i]) * (Math.Sqrt(sqDev[i] * invRounds) + 1.0);
+                    sqDev[i] = val;
+                    sumInf += val;
+                    if (val > maxInf)
+                    {
+                        maxInf = val;
+                    }
+                }
+
+                double scale = (!double.IsNaN(sumInf) && maxInf > 0.0) ? (1.0 / maxInf) : 1.0;
+                if (isDouble)
+                {
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    if (scale == 1.0)
+                    {
+                        for (int i = 0; i < outLen; i++)
+                        {
+                            Unsafe.Add(ref dst, i) = sqDev[i];
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < outLen; i++)
+                        {
+                            Unsafe.Add(ref dst, i) = sqDev[i] * scale;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    if (scale == 1.0)
+                    {
+                        for (int i = 0; i < outLen; i++)
+                        {
+                            Unsafe.Add(ref dst, i) = (float)sqDev[i];
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < outLen; i++)
+                        {
+                            Unsafe.Add(ref dst, i) = (float)(sqDev[i] * scale);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(mean);
+                ArrayPool<double>.Shared.Return(sqDev);
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
-        var influence = new Tensor<double>(new[] { Math.Max(0, modelSize) });
+        var influence = new Tensor<double>(new[] { outLen });
         if (updates.Count > 0)
         {
             double rounds = updates.Count;

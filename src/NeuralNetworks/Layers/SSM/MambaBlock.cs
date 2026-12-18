@@ -865,6 +865,18 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
     public Tensor<T> GetDParameter() => _dParam.Clone();
 
     /// <summary>
+    /// The live parameter tensors, for loading <c>mamba_ssm.Mamba</c> weights: input projection
+    /// <c>[d, 2i]</c> and bias, convolution <c>[i, k]</c> (tap 0 the newest input) and bias, x projection
+    /// <c>[i, r + 2n]</c>, dt projection <c>[r, i]</c> and bias, <c>A_log [i, n]</c>, <c>D [i]</c>, output
+    /// projection <c>[i, d]</c> and bias.
+    /// </summary>
+    internal Tensor<T>[] GetLiveParameterTensors() => new[]
+    {
+        _inputProjectionWeights, _inputProjectionBias, _convWeights, _convBias, _xProjectionWeights,
+        _dtProjectionWeights, _dtProjectionBias, _aLog, _dParam, _outputProjectionWeights, _outputProjectionBias,
+    };
+
+    /// <summary>
     /// Overwrites the D (skip-connection) parameter in place.
     /// </summary>
     /// <param name="values">The replacement values; must match the current D length.</param>
