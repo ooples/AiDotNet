@@ -466,7 +466,7 @@ namespace AiDotNet.Tokenization.Core
                 catch (DecoderFallbackException)
                 {
                     for (int i = 0; i < pending.Count; i++)
-                        result.Add("�");
+                        result.Add("\uFFFD");
                 }
 
                 pending.Clear();
