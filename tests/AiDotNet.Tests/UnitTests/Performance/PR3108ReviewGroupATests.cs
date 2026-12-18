@@ -260,6 +260,15 @@ public class PR3108ReviewGroupATests
         var directF = CvTensorOps<float>.MaxPool2x2Ceil(xf).ToArray();
         var engineF = RunFallback<float, float[]>(() => CvTensorOps<float>.MaxPool2x2Ceil(xf).ToArray());
         Assert.Equal(engineF, directF);
+
+        // Leading NaN in a full and an edge window, and an all -inf window: the engine keeps the first cell.
+        var lead = new double[] { double.NaN, 1.0, double.NaN, 2.0, 3.0, 4.0, double.NegativeInfinity, double.NegativeInfinity, 5.0 };
+        var xl = new Tensor<double>(lead, new[] { 1, 1, 3, 3 });
+        var directL = CvTensorOps<double>.MaxPool2x2Ceil(xl).ToArray();
+        Assert.Equal(RunFallback<double, double[]>(() => CvTensorOps<double>.MaxPool2x2Ceil(xl).ToArray()), directL);
+        Assert.Equal(new[] { double.NaN, double.NaN, double.NegativeInfinity, 5.0 }, directL);
+        var xlf = new Tensor<float>(lead.Select(v => (float)v).ToArray(), new[] { 1, 1, 3, 3 });
+        Assert.Equal(RunFallback<float, float[]>(() => CvTensorOps<float>.MaxPool2x2Ceil(xlf).ToArray()), CvTensorOps<float>.MaxPool2x2Ceil(xlf).ToArray());
     }
 
     [Fact]

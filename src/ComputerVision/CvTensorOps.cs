@@ -221,8 +221,8 @@ internal static class CvTensorOps<T>
     /// Implemented by replicating the last row and column when the extent is odd, then pooling in
     /// floor mode. A replicated cell duplicates a value already inside the same window, so it can
     /// never change that window's maximum - which is exactly "max over the in-bounds cells".
-    /// Like the engine's pool, the maximum starts at the type's MinValue and only a strictly greater cell
-    /// replaces it, so NaN cells never win (an all-NaN window yields MinValue) on either path.
+    /// Like the engine's pool, the maximum starts at the window's first cell and only a strictly greater cell
+    /// replaces it, so a NaN first cell propagates, a later NaN never wins, and an all -inf window stays -inf.
     /// </remarks>
     public static Tensor<T> MaxPool2x2Ceil(Tensor<T> x)
     {
@@ -259,12 +259,11 @@ internal static class CvTensorOps<T>
                         for (int ow = 0; ow < fullW; ow++)
                         {
                             int c0 = ow << 1;
-                            double m = double.MinValue;
                             double v0 = Unsafe.Add(ref src, r0 + c0);
                             double v1 = Unsafe.Add(ref src, r0 + c0 + 1);
                             double v2 = Unsafe.Add(ref src, r1 + c0);
                             double v3 = Unsafe.Add(ref src, r1 + c0 + 1);
-                            if (v0 > m) m = v0;
+                            double m = v0;
                             if (v1 > m) m = v1;
                             if (v2 > m) m = v2;
                             if (v3 > m) m = v3;
@@ -274,10 +273,9 @@ internal static class CvTensorOps<T>
                         if ((w & 1) != 0)
                         {
                             int c0 = fullW << 1;
-                            double m = double.MinValue;
                             double v0 = Unsafe.Add(ref src, r0 + c0);
                             double v2 = Unsafe.Add(ref src, r1 + c0);
-                            if (v0 > m) m = v0;
+                            double m = v0;
                             if (v2 > m) m = v2;
                             Unsafe.Add(ref dst, dr + fullW) = m;
                         }
@@ -300,12 +298,11 @@ internal static class CvTensorOps<T>
                         for (int ow = 0; ow < fullW; ow++)
                         {
                             int c0 = ow << 1;
-                            float m = float.MinValue;
                             float v0 = Unsafe.Add(ref src, r0 + c0);
                             float v1 = Unsafe.Add(ref src, r0 + c0 + 1);
                             float v2 = Unsafe.Add(ref src, r1 + c0);
                             float v3 = Unsafe.Add(ref src, r1 + c0 + 1);
-                            if (v0 > m) m = v0;
+                            float m = v0;
                             if (v1 > m) m = v1;
                             if (v2 > m) m = v2;
                             if (v3 > m) m = v3;
@@ -315,10 +312,9 @@ internal static class CvTensorOps<T>
                         if ((w & 1) != 0)
                         {
                             int c0 = fullW << 1;
-                            float m = float.MinValue;
                             float v0 = Unsafe.Add(ref src, r0 + c0);
                             float v2 = Unsafe.Add(ref src, r1 + c0);
-                            if (v0 > m) m = v0;
+                            float m = v0;
                             if (v2 > m) m = v2;
                             Unsafe.Add(ref dst, dr + fullW) = m;
                         }
