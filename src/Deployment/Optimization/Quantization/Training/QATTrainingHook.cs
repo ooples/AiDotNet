@@ -1,7 +1,13 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Training;
@@ -369,6 +375,14 @@ public class QATTrainingHook<T>
             return latentWeights;
         }
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ApplyTrustRegionSteStepDirectCpu(latentWeights, gradOutput, layerName, learningRate);
+        }
+
         var w = TransformQuantizationHelper.ToDoubles(latentWeights);
         var grad = TransformQuantizationHelper.ToDoubles(gradOutput);
         double scale;
@@ -424,11 +438,22 @@ public class QATTrainingHook<T>
         double minVal = double.MaxValue;
         double maxVal = double.MinValue;
 
-        for (int i = 0; i < weights.Length; i++)
+        if (weights.Length > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            double val = Convert.ToDouble(weights[i]);
-            minVal = Math.Min(minVal, val);
-            maxVal = Math.Max(maxVal, val);
+            ComputeMinMaxDirectCpu(weights.AsSpan(), out minVal, out maxVal);
+        }
+        else
+        {
+            for (int i = 0; i < weights.Length; i++)
+            {
+                double val = Convert.ToDouble(weights[i]);
+                minVal = Math.Min(minVal, val);
+                maxVal = Math.Max(maxVal, val);
+            }
         }
 
         double scale;
@@ -929,6 +954,16 @@ public class QATTrainingHook<T>
         double qMin = state.QuantMin;
         double qMax = state.QuantMax;
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FakeQuantizeDirectCpu(input.AsSpan(), result, scale, zeroPoint, qMin, qMax);
+            return new Vector<T>(result);
+        }
+
         for (int i = 0; i < n; i++)
         {
             double val = Convert.ToDouble(input[i]);
@@ -944,6 +979,124 @@ public class QATTrainingHook<T>
         }
 
         return new Vector<T>(result);
+    }
+
+    private Vector<T> ApplyTrustRegionSteStepDirectCpu(Vector<T> latentWeights, Vector<T> gradOutput, string layerName, double learningRate)
+    {
+        int n = latentWeights.Length;
+        var wSpan = latentWeights.AsSpan();
+        var gSpan = gradOutput.AsSpan();
+        int gLen = gSpan.Length;
+        bool isDouble = typeof(T) == typeof(double);
+
+        double scale;
+        if (_twoStageStates.TryGetValue(layerName, out var state))
+        {
+            scale = state.Scale;
+        }
+        else
+        {
+            ComputeMinMaxDirectCpu(wSpan, out double minV, out double maxV);
+            double maxAbs = Math.Max(Math.Abs(minV), Math.Abs(maxV));
+            scale = maxAbs / TransformQuantizationHelper.SymmetricQMax(ResolveLayerBitWidth(layerName));
+        }
+
+        double trustBound = _config.SteTrustRegionRadius * Math.Max(scale, _config.MinScaleFactor);
+        var updated = new T[n];
+        if (isDouble)
+        {
+            ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+            ref double gRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(updated.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double g = i < gLen ? Unsafe.Add(ref gRef, i) : 0.0;
+                double delta = -learningRate * g;
+                if (delta < -trustBound) delta = -trustBound;
+                else if (delta > trustBound) delta = trustBound;
+                Unsafe.Add(ref dRef, i) = Unsafe.Add(ref wRef, i) + delta;
+            }
+        }
+        else
+        {
+            ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+            ref float gRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(updated.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double g = i < gLen ? Unsafe.Add(ref gRef, i) : 0.0;
+                double delta = -learningRate * g;
+                if (delta < -trustBound) delta = -trustBound;
+                else if (delta > trustBound) delta = trustBound;
+                Unsafe.Add(ref dRef, i) = (float)(Unsafe.Add(ref wRef, i) + delta);
+            }
+        }
+
+        return new Vector<T>(updated);
+    }
+
+    private static void ComputeMinMaxDirectCpu(ReadOnlySpan<T> span, out double min, out double max)
+    {
+        int len = span.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            double lo = src;
+            double hi = src;
+            for (int i = 1; i < len; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                if (v < lo) lo = v;
+                else if (v > hi) hi = v;
+            }
+
+            min = lo;
+            max = hi;
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            float lo = src;
+            float hi = src;
+            for (int i = 1; i < len; i++)
+            {
+                float v = Unsafe.Add(ref src, i);
+                if (v < lo) lo = v;
+                else if (v > hi) hi = v;
+            }
+
+            min = lo;
+            max = hi;
+        }
+    }
+
+    private static void FakeQuantizeDirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr, double scale, int zeroPoint, double qMin, double qMax)
+    {
+        int n = srcSpan.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zeroPoint;
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dst, i) = (q - zeroPoint) * scale;
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zeroPoint;
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dst, i) = (float)((q - zeroPoint) * scale);
+            }
+        }
     }
 }
 

@@ -1,8 +1,14 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -189,6 +195,15 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     internal Vector<T> QuantizeWithSmoothQuant(Vector<T> parameters, QuantizationConfiguration config)
     {
         int n = parameters.Length;
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return QuantizeWithSmoothQuantDirectCpu(parameters, config);
+        }
+
         int bitWidth = config.EffectiveBitWidth;
 
         double qMin = config.UseSymmetricQuantization ? -(1 << (bitWidth - 1)) : 0;
@@ -450,5 +465,165 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
             defaultScales[i] = 1.0;
         }
         return defaultScales;
+    }
+
+    private Vector<T> QuantizeWithSmoothQuantDirectCpu(Vector<T> parameters, QuantizationConfiguration config)
+    {
+        int n = parameters.Length;
+        int bitWidth = config.EffectiveBitWidth;
+        bool symmetric = config.UseSymmetricQuantization;
+        double qMin = symmetric ? -(1 << (bitWidth - 1)) : 0;
+        double qMax = symmetric ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
+        double divisor = symmetric ? ((1 << (bitWidth - 1)) - 1) : ((1 << bitWidth) - 1);
+        double minScale = config.MinScaleFactor;
+        double[]? smooth = _smoothingScales.TryGetValue("global", out var existing) && existing.Length >= n ? existing : null;
+        var srcSpan = parameters.AsSpan();
+        var result = new T[n];
+
+        if (config.Granularity == QuantizationGranularity.PerTensor)
+        {
+            ComputeSmoothedMinMax(srcSpan, smooth, 0, n, out double min, out double max);
+            double scale = symmetric
+                ? Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)) / divisor, minScale)
+                : Math.Max((max - min) / divisor, minScale);
+            int zp = symmetric ? 0 : ComputeAsymmetricZeroPoint(min, scale, qMax);
+            _scaleFactors["global"] = scale;
+            _zeroPoints["global"] = zp;
+            QuantizeSmoothedSlice(srcSpan, smooth, result, 0, n, scale, zp, qMin, qMax);
+        }
+        else if (config.Granularity == QuantizationGranularity.PerChannel)
+        {
+            int numChannels = Math.Max(1, (int)Math.Sqrt(n));
+            int channelSize = n / numChannels;
+            for (int c = 0; c < numChannels; c++)
+            {
+                int start = c * channelSize;
+                int end = (c == numChannels - 1) ? n : start + channelSize;
+                ComputeSmoothedMinMax(srcSpan, smooth, start, end, out double min, out double max);
+                double scale = symmetric
+                    ? Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)) / divisor, minScale)
+                    : Math.Max((max - min) / divisor, minScale);
+                int zp = symmetric ? 0 : ComputeAsymmetricZeroPoint(min, scale, qMax);
+                _scaleFactors[$"channel_{c}"] = scale;
+                _zeroPoints[$"channel_{c}"] = zp;
+                QuantizeSmoothedSlice(srcSpan, smooth, result, start, end, scale, zp, qMin, qMax);
+            }
+
+            double sum = 0.0;
+            foreach (var v in _scaleFactors.Values) sum += v;
+            _scaleFactors["global"] = sum / _scaleFactors.Count;
+            _zeroPoints["global"] = 0;
+        }
+        else
+        {
+            int groupSize = config.GroupSize;
+            int numGroups = (n + groupSize - 1) / groupSize;
+            for (int g = 0; g < numGroups; g++)
+            {
+                int start = g * groupSize;
+                int end = Math.Min(start + groupSize, n);
+                ComputeSmoothedMinMax(srcSpan, smooth, start, end, out double min, out double max);
+                double scale = symmetric
+                    ? Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)) / divisor, minScale)
+                    : Math.Max((max - min) / divisor, minScale);
+                int zp = symmetric ? 0 : ComputeAsymmetricZeroPoint(min, scale, qMax);
+                _scaleFactors[$"group_{g}"] = scale;
+                _zeroPoints[$"group_{g}"] = zp;
+                QuantizeSmoothedSlice(srcSpan, smooth, result, start, end, scale, zp, qMin, qMax);
+            }
+
+            double sum = 0.0;
+            foreach (var v in _scaleFactors.Values) sum += v;
+            _scaleFactors["global"] = sum / _scaleFactors.Count;
+            _zeroPoints["global"] = 0;
+        }
+
+        return new Vector<T>(result);
+    }
+
+    private static void ComputeSmoothedMinMax(ReadOnlySpan<T> srcSpan, double[]? smooth, int start, int end, out double min, out double max)
+    {
+        double lo = double.MaxValue;
+        double hi = double.MinValue;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            if (smooth is null)
+            {
+                for (int i = start; i < end; i++)
+                {
+                    double v = Unsafe.Add(ref sRef, i);
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            }
+            else
+            {
+                ref double smRef = ref MemoryMarshal.GetReference(smooth.AsSpan());
+                for (int i = start; i < end; i++)
+                {
+                    double v = Unsafe.Add(ref sRef, i) * Unsafe.Add(ref smRef, i);
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            if (smooth is null)
+            {
+                for (int i = start; i < end; i++)
+                {
+                    double v = Unsafe.Add(ref sRef, i);
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            }
+            else
+            {
+                ref double smRef = ref MemoryMarshal.GetReference(smooth.AsSpan());
+                for (int i = start; i < end; i++)
+                {
+                    double v = Unsafe.Add(ref sRef, i) * Unsafe.Add(ref smRef, i);
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            }
+        }
+
+        min = lo;
+        max = hi;
+    }
+
+    private static void QuantizeSmoothedSlice(
+        ReadOnlySpan<T> srcSpan, double[]? smooth, T[] dstArr, int start, int end, double scale, int zp, double qMin, double qMax)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = start; i < end; i++)
+            {
+                double w = smooth is null ? Unsafe.Add(ref sRef, i) : Unsafe.Add(ref sRef, i) * smooth[i];
+                double q = Math.Round(w / scale) + zp;
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dRef, i) = (q - zp) * scale;
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = start; i < end; i++)
+            {
+                double w = smooth is null ? Unsafe.Add(ref sRef, i) : Unsafe.Add(ref sRef, i) * smooth[i];
+                double q = Math.Round(w / scale) + zp;
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                Unsafe.Add(ref dRef, i) = (float)((q - zp) * scale);
+            }
+        }
     }
 }
