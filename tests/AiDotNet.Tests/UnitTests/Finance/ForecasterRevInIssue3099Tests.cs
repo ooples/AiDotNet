@@ -18,8 +18,8 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 /// </summary>
 public class ForecasterRevInIssue3099Tests
 {
-    private static NeuralNetworkArchitecture<double> Arch() => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-        NetworkComplexity.Simple, inputSize: 1, outputSize: 2);
+    private static NeuralNetworkArchitecture<double> Arch(int outputSize = 2) => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+        NetworkComplexity.Simple, inputSize: 1, outputSize: outputSize);
 
     public static IEnumerable<object[]> Models()
     {
@@ -52,8 +52,11 @@ public class ForecasterRevInIssue3099Tests
     {
         var model = create();
         model.SetTrainingMode(false);
-        var a = model.Predict(Window(S)).ToArray();
-        var b = model.Predict(Window(i => 100 * S(i) + 50)).ToArray();
+        // RevIN divides by sqrt(var + eps) (Kim et al. 2022), so the identity is exact only once eps is negligible
+        // against the window's variance. At unit scale eps/var is 2e-5, which a forecaster can carry into its output;
+        // the base window is therefore 10 S, where eps/var is 2e-7 and only a missing reverse can break the identity.
+        var a = model.Predict(Window(i => 10 * S(i))).ToArray();
+        var b = model.Predict(Window(i => 1000 * S(i) + 50)).ToArray();
 
         Assert.Equal(a.Length, b.Length);
         Assert.NotEmpty(a);
@@ -62,7 +65,8 @@ public class ForecasterRevInIssue3099Tests
                 $"{name}[{i}]: P(100x + 50) = {b[i]}, 100 P(x) + 50 = {100 * a[i] + 50}");
     }
 
-    private static TimesFM<double> TimesFm(int horizon) => new(Arch(), new TimesFMOptions<double>
+    // The architecture states the horizon it is built for; the base rejects one that disagrees with the output.
+    private static TimesFM<double> TimesFm(int horizon) => new(Arch(horizon), new TimesFMOptions<double>
     {
         ContextLength = 16, ForecastHorizon = horizon, PatchLength = 4, OutputPatchLength = 4, HiddenDimension = 8,
         NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3,
@@ -162,7 +166,7 @@ public class ForecasterRevInIssue3099Tests
     [Fact]
     public void NHiTS_KnotCounts_FollowTheConfiguredKernelSizes()
     {
-        var model = new AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>(Arch(), new NHiTSOptions<double>
+        var model = new AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<double>(Arch(4), new NHiTSOptions<double>
         {
             LookbackWindow = 16, ForecastHorizon = 4, NumStacks = 2, PoolingKernelSizes = new[] { 2, 1 }, HiddenLayerSize = 4,
             NumHiddenLayers = 1, DropoutRate = 0, Seed = 3,
