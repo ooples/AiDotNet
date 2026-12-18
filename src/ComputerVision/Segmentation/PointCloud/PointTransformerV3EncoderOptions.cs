@@ -36,6 +36,7 @@ public abstract class PointTransformerV3EncoderOptions : SegmentationModelOption
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         InputChannels = other.InputChannels;
         GridSize = other.GridSize;
         Strides = (int[])other.Strides.Clone();

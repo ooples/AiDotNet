@@ -49,6 +49,26 @@ public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions
     public double DropRate { get; set; }
 
     /// <summary>
+    /// Gets or sets the semantic label whose pixels training leaves out of the loss, or null (the default) to score every
+    /// pixel.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Some datasets mark pixels nobody could label ("void" in Cityscapes and COCO-Stuff, object
+    /// borders in Pascal VOC) with a special value, usually 255. Set this to that value and training skips those pixels
+    /// instead of rejecting the mask.
+    /// </para>
+    /// <para>
+    /// It follows the semantic head of Detectron2 and Mask2Former (<c>ignore_value</c>, 255 in their dataset configs):
+    /// the per-pixel cross-entropy is <c>F.cross_entropy(..., ignore_index=ignore_value)</c>, averaged over the scored
+    /// pixels only. A loss passed to the constructor is wrapped so it receives the prediction and the one-hot target
+    /// zeroed at the ignored pixels. The default null keeps every pixel, as the model did before.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The ignored label only changes training on targets that contain it, which the generated fixtures do not. The ignore-index loss reference test covers it.")]
+    public int? IgnoreIndex { get; set; }
+
+    /// <summary>
     /// Throws if a dimension every panoptic model requires has been left unset.
     /// </summary>
     /// <exception cref="ArgumentException">
@@ -71,5 +91,10 @@ public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions
     {
         Require(NumClasses, nameof(NumClasses));
         Require(NumQueries, nameof(NumQueries));
+        if (IgnoreIndex is int ignored && NumClasses < 2)
+            throw new ArgumentException(
+                $"{GetType().Name}.{nameof(IgnoreIndex)} is {ignored.ToString(System.Globalization.CultureInfo.InvariantCulture)}, "
+                    + "but an ignored label needs class-label targets, which need at least two classes. Leave it null.",
+                OptionsParameterName);
     }
 }
