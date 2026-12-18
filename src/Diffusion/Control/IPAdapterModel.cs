@@ -448,28 +448,28 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (guidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _baseUNet.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = _baseUNet.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _baseUNet.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (guidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = _baseUNet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _baseUNet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _baseUNet.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);

@@ -98,4 +98,27 @@ public class BatchedTimeEmbeddingTests
                 Assert.True(Math.Abs(single[j] - rows[b * single.Length + j]) <= 1e-12, $"t={timesteps[b]} j={j}");
         }
     }
+
+    [Fact]
+    public void TensorEmbedding_OfModelTimesteps_EqualsMappedIntEmbedding()
+    {
+        // A continuous map (EDM's c_noise) changes what the int overload embeds; a timestep tensor carrying the
+        // ModelTimestep values must embed the same coordinate, so training and inference condition alike.
+        var (predictor, _) = Create("DiT");
+        predictor.SetContinuousTimestepMap(t => 0.25 * Math.Log(0.002 + (t * 0.08)));
+        int[] timesteps = [0, 1, 250, 999];
+        var t = new Tensor<double>([timesteps.Length]);
+        for (int b = 0; b < timesteps.Length; b++) t[b] = predictor.ModelTimestep(timesteps[b]);
+        var rows = predictor.GetTimestepEmbedding(t);
+        for (int b = 0; b < timesteps.Length; b++)
+        {
+            Assert.Equal(0.25 * Math.Log(0.002 + (timesteps[b] * 0.08)), predictor.ModelTimestep(timesteps[b]), 12);
+            var single = predictor.GetTimestepEmbedding(timesteps[b]);
+            for (int j = 0; j < single.Length; j++)
+                Assert.True(Math.Abs(single[j] - rows[b * single.Length + j]) <= 1e-12, $"t={timesteps[b]} j={j}");
+        }
+
+        predictor.SetContinuousTimestepMap(null);
+        Assert.Equal(999.0, predictor.ModelTimestep(999));
+    }
 }

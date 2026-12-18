@@ -122,14 +122,14 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
+            options ?? CreateDefaultOptions(),
+            // fal/AuraFlow samples a rectified flow with velocity prediction (FlowMatchEulerDiscreteScheduler).
+            // The checkpoint's timestep shift (fal/AuraFlow: shift 1.73).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 1.73)
             {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
+                // The AuraFlow pipeline lets the scheduler build its own grid (set_timesteps without sigmas).
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
             },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             architecture)
     {
         _conditioner = conditioner;
@@ -201,4 +201,16 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// AuraFlow's noise process (fal/AuraFlow): a rectified flow over 1000 steps with velocity prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

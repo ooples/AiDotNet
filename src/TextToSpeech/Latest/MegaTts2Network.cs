@@ -122,8 +122,16 @@ internal sealed class MegaTts2Quantizer<T>
     {
         Tensor<T> table;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            table = Codebook.Forward(new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray())));
-        return table.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            table = Codebook.Forward(AllCodeIds());
+        return ConversionsHelper.ToDoubles<T>(table.ToArray());
+    }
+
+    // The ids 0 … Codes − 1 as a [Codes] tensor.
+    private Tensor<T> AllCodeIds()
+    {
+        var ids = new double[Codes];
+        for (int i = 0; i < Codes; i++) ids[i] = i;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { Codes });
     }
 
     // F.normalize: x / max(‖x‖, 1e-12).
@@ -196,13 +204,13 @@ internal sealed class MegaTts2Quantizer<T>
     public int[] Encode(Tensor<T> x)
     {
         int n = x.Shape[1];
-        return Nearest(Similarities(x.ToArray().Select(v => NumOps.ToDouble(v)).ToArray(), n));
+        return Nearest(Similarities(ConversionsHelper.ToDoubles<T>(x.ToArray()), n));
     }
 
     /// <summary>The codebook vectors <c>[1, N, d]</c> of codes.</summary>
     public Tensor<T> Lookup(IReadOnlyList<int> codes)
     {
-        var ids = new Tensor<T>(new[] { codes.Count }, new Vector<T>(codes.Select(c => NumOps.FromDouble(c)).ToArray()));
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(codes.Select(c => (double)c).ToArray()), new[] { codes.Count });
         return _engine.Reshape(Codebook.Forward(ids), new[] { 1, codes.Count, Dimension });
     }
 
@@ -214,7 +222,7 @@ internal sealed class MegaTts2Quantizer<T>
     public (Tensor<T> Quantized, int[] Codes, Tensor<T> Loss) Forward(Tensor<T> x, bool training, Random random)
     {
         int n = x.Shape[1];
-        var allCodeIds = new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray()));
+        var allCodeIds = AllCodeIds();
         var tableBefore = _engine.Reshape(Codebook.Forward(allCodeIds), new[] { Codes, Dimension });
         _activeRandom = random;
         var oneHot = AiDotNet.Training.CompiledStepHostValue<T>.ComputeStateful(
@@ -397,7 +405,8 @@ internal sealed class MegaTts2CrossAttention<T>
         {
             TorchParameters.Linear(_engine, layer, inputs, h, source, name, null);
             var b = layer.GetBiases();
-            for (int o = 0; o < h; o++) b[o] = NumOps.FromDouble(bias[offset + o]);
+            if (!b.IsContiguous) throw new InvalidOperationException("The projection bias is a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(bias.AsSpan(offset, h), b.AsWritableSpan().Slice(0, h));
             _engine.InvalidatePersistentTensor(b);
         }
         Projection(Query, $"{prefix}.q_proj_weight", h, 0);
@@ -649,9 +658,9 @@ internal sealed class MegaTts2Network<T>
 
     private static Tensor<T> Ones(int frames)
     {
-        var ones = new Tensor<T>(new[] { 1, frames, 1 });
-        for (int f = 0; f < frames; f++) ones[0, f, 0] = NumOps.One;
-        return ones;
+        var ones = new T[frames];
+        ones.AsSpan().Fill(NumOps.One);
+        return new Tensor<T>(ones, new[] { 1, frames, 1 });
     }
 
     /// <summary>Max pooling over time of <c>[1, T, C]</c> in windows of <paramref name="r"/>, the last window partial
@@ -684,8 +693,10 @@ internal sealed class MegaTts2Network<T>
     public Tensor<T> ProsodyAtFrames(Tensor<T> quantized, int frames)
     {
         int n = quantized.Shape[1], r = Configuration.Compression;
-        var repeat = new Tensor<T>(new[] { 1, frames, n });
-        for (int f = 0; f < frames; f++) repeat[0, f, f / r] = NumOps.One;
+        var repeatValues = new T[frames * n];
+        T one = NumOps.One;
+        for (int f = 0; f < frames; f++) repeatValues[f * n + f / r] = one;
+        var repeat = new Tensor<T>(repeatValues, new[] { 1, frames, n });
         return _engine.BatchMatMul(repeat, MegaTts3Ops.Rows(_engine, ProsodyOut, quantized));
     }
 
@@ -705,10 +716,11 @@ internal sealed class MegaTts2Network<T>
     /// <summary>The frame expansion <c>[1, F, L]</c> of a 1-based frame map (frames of no phoneme read nothing).</summary>
     public static Tensor<T> Expansion(int[] mel2ph, int phones)
     {
-        var expand = new Tensor<T>(new[] { 1, mel2ph.Length, phones });
+        var expand = new T[mel2ph.Length * phones];
+        T one = NumOps.One;
         for (int f = 0; f < mel2ph.Length; f++)
-            if (mel2ph[f] > 0) expand[0, f, mel2ph[f] - 1] = NumOps.One;
-        return expand;
+            if (mel2ph[f] > 0) expand[f * phones + mel2ph[f] - 1] = one;
+        return new Tensor<T>(expand, new[] { 1, mel2ph.Length, phones });
     }
 
     /// <summary>The decoder's mel spectrogram <c>[F, mels]</c>: the content and the MRTE's timbre expanded to the frames by

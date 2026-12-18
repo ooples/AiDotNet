@@ -1,6 +1,7 @@
 using AiDotNet.Enums;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Attributes;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -41,7 +42,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
+public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
@@ -75,6 +76,80 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
     {
         base.SetTimesteps(inferenceSteps);
         ComputeSigmas(inferenceSteps);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Sampling starts from x = sigma_max z (Song et al. 2023, Algorithm 1; diffusers' <c>init_noise_sigma</c>).</remarks>
+    public T InitialNoiseSigma => _sigmas is { Length: > 0 }
+        ? _sigmas[0]
+        : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The consistency function f(x, sigma) takes the sigma-space sample itself (its c_in preconditioning is part of
+    /// the model), so the sample is returned unchanged.
+    /// </remarks>
+    public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        if (_sigmas is null)
+            throw new InvalidOperationException("Call SetTimesteps() before scaling the model input.");
+        return sample;
+    }
+
+    /// <summary>
+    /// The noise level of integer timestep <paramref name="timestep"/>: its inference sigma when it is on the active
+    /// grid (the level <see cref="Step"/> uses), else the geometric level
+    /// exp(ln sigma_min + t / (T - 1) (ln sigma_max - ln sigma_min)) of the same sigma_min..sigma_max range.
+    /// </summary>
+    private double SigmaOf(int timestep)
+    {
+        if (_sigmas is { } sigmas)
+        {
+            int index = Array.IndexOf(Timesteps, timestep);
+            if (index >= 0 && index < sigmas.Length - 1)
+                return NumOps.ToDouble(sigmas[index]);
+        }
+
+        int last = Config.TrainTimesteps - 1;
+        if (last <= 0)
+            return _sigmaMax;
+        double position = (double)Math.Max(0, Math.Min(timestep, last)) / last;
+        double logSigmaMin = Math.Log(_sigmaMin);
+        return Math.Exp(logSigmaMin + (position * (Math.Log(_sigmaMax) - logSigmaMin)));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// 1 / (1 + sigma^2) at the scheduler's own noise level: the variance-preserving view of the sigma-space sample
+    /// x_0 + sigma n that <see cref="Step"/> consumes, so dividing <see cref="AddNoise"/>'s output by
+    /// sqrt(alpha_cumprod) recovers exactly that sample.
+    /// </remarks>
+    public override T GetAlphaCumulativeProduct(int timestep)
+    {
+        if (timestep < 0 || timestep >= Config.TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep),
+                $"Timestep must be between 0 and {Config.TrainTimesteps - 1}.");
+        double sigma = SigmaOf(timestep);
+        return NumOps.FromDouble(1.0 / (1.0 + (sigma * sigma)));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The variance-preserving sample (x_0 + sigma n) / sqrt(1 + sigma^2) at the noise level <see cref="Step"/> uses
+    /// for <paramref name="timestep"/>, as every sigma-space scheduler reports its forward process.
+    /// </remarks>
+    public override Vector<T> AddNoise(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        if (originalSample is null) throw new ArgumentNullException(nameof(originalSample));
+        if (noise is null) throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+        if (timestep < 0 || timestep >= Config.TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep));
+        double sigma = SigmaOf(timestep);
+        var sigmaSpace = Engine.Add(originalSample, Engine.Multiply(noise, NumOps.FromDouble(sigma)));
+        return Engine.Multiply(sigmaSpace, NumOps.FromDouble(1.0 / Math.Sqrt(1.0 + (sigma * sigma))));
     }
 
     /// <summary>
@@ -147,12 +222,8 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
                 break;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = AlphasCumulativeProduct[timestep];
-                T sqrtAlpha = NumOps.Sqrt(alphaCumprod);
-                T sqrtOneMinusAlpha = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-                var vX0 = Engine.Multiply(sample, sqrtAlpha);
-                var vEps = Engine.Multiply(modelOutput, sqrtOneMinusAlpha);
-                predOriginal = Engine.Subtract(vX0, vEps);
+                // The sample is in sigma space: x0 = sample / (sigma^2 + 1) - v sigma / sqrt(sigma^2 + 1).
+                predOriginal = SchedulerTensorOps.SigmaSpaceVPredictionToSample(modelOutput, sample, sigma);
                 break;
 
             default: // Epsilon
@@ -171,10 +242,11 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>
             return predOriginal;
         }
 
-        // Multi-step: add noise at sigma_next level for the next iteration
-        // x_next = pred_x0 + sigma_next * noise
+        // Multi-step: re-noise to sigma_next (Song et al. 2023, Algorithm 1):
+        // x_next = f(x, sigma) + sqrt(sigma_next^2 - sigma_min^2) z
         var stepNoise = noise ?? GenerateNoise(sample.Length);
-        var noisedSample = Engine.Add(predOriginal, Engine.Multiply(stepNoise, sigmaNext));
+        double noiseScale = Math.Sqrt(Math.Max(0.0, sigmaNextDbl * sigmaNextDbl - _sigmaMin * _sigmaMin));
+        var noisedSample = Engine.Add(predOriginal, Engine.Multiply(stepNoise, NumOps.FromDouble(noiseScale)));
 
         return noisedSample;
     }

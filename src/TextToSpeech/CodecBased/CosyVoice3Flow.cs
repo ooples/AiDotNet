@@ -110,15 +110,18 @@ internal sealed class CosyVoice3Flow<T>
         var zeroCondition = _engine.TensorMultiplyScalar(condition, NumOps.Zero);
         T guidedWeight = NumOps.FromDouble(1 + Options.DiTInferenceCfgRate), unguidedWeight = NumOps.FromDouble(Options.DiTInferenceCfgRate);
         double time = span[0];
+        // Every Euler step's dt = span[s + 1] − span[s], in T.
+        var dts = new double[steps];
+        for (int s = 0; s < steps; s++) dts[s] = span[s + 1] - span[s];
+        var stepSizes = ConversionsHelper.FromDoubles<T>(dts);
         for (int step = 0; step < steps; step++)
         {
-            double dt = span[step + 1] - time;
             var conditional = Field(x, mu, speaker, condition, time, false, null, streaming);
             var unconditional = Field(x, zeroMu, zeroSpeaker, zeroCondition, time, false, null, streaming);
             var guided = _engine.TensorSubtract(
                 _engine.TensorMultiplyScalar(conditional, guidedWeight),
                 _engine.TensorMultiplyScalar(unconditional, unguidedWeight));
-            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(guided, NumOps.FromDouble(dt)));
+            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(guided, stepSizes[step]));
             time = span[step + 1];
         }
         return x;

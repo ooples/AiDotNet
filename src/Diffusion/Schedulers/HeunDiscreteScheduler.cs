@@ -101,7 +101,7 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
 
     /// <inheritdoc />
     /// <remarks>The sample lives in k-diffusion sigma space, so unit Gaussian noise is scaled to sigma_max.</remarks>
-    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas);
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas, Config.TimestepSpacing);
 
     /// <inheritdoc />
     /// <remarks>Returns sample / sqrt(sigma_t^2 + 1), the variance-preserving input the denoiser was trained on.</remarks>
