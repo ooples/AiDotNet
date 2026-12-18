@@ -143,6 +143,7 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {
         _caviaOptions = options;
+        RequirePlainSgdInnerSteps(!options.UseFirstOrder, "second-order meta-gradients through the context updates");
 
         // Validate configuration
         if (!_caviaOptions.IsValid())
@@ -198,11 +199,10 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
         foreach (var task in taskBatch.Tasks)
         {
-            // Step 1: Initialize fresh context for this task
-            var context = CreateInitialContext();
-
-            // Step 2: Inner loop - adapt context parameters on support set
-            context = AdaptContext(context, task.SupportInput, task.SupportOutput);
+            // Step 1-2: fresh context, adapted on the support set; every context on the way is kept for the
+            // second-order backward pass.
+            var contexts = AdaptContextTrajectory(CreateInitialContext(), task.SupportInput, task.SupportOutput);
+            var context = contexts[contexts.Count - 1];
 
             // Step 3: Compute meta-loss on query set with adapted context
             var augmentedQueryInput = AugmentInput(task.QueryInput, context);
@@ -210,8 +210,13 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             T metaLoss = ComputeLossFromOutput(queryPredictions, task.QueryOutput);
             totalLoss = NumOps.Add(totalLoss, metaLoss);
 
-            // Step 4: Compute gradients w.r.t. body parameters (model parameters)
+            // Step 4: Gradient w.r.t. body parameters. First order treats the adapted context as a constant;
+            // second order (Zintgraf et al. 2019, Alg. 1) adds the path through the context updates.
             var bodyGradients = ComputeGradients(MetaModel, augmentedQueryInput, task.QueryOutput);
+            if (!_caviaOptions.UseFirstOrder)
+            {
+                bodyGradients = Engine.Add(bodyGradients, ContextPathGradient(contexts, task));
+            }
 
             // Accumulate body gradients
             if (accumulatedBodyGradients == null)
@@ -357,24 +362,90 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// </remarks>
     private Vector<T> AdaptContext(Vector<T> context, TInput supportInput, TOutput supportOutput)
     {
+        var trajectory = AdaptContextTrajectory(context, supportInput, supportOutput);
+        return trajectory[trajectory.Count - 1];
+    }
+
+    /// <summary>
+    /// Runs the context inner loop and returns every context on the way: φ₀, φ₁, …, φ_K.
+    /// </summary>
+    private List<Vector<T>> AdaptContextTrajectory(Vector<T> context, TInput supportInput, TOutput supportOutput)
+    {
+        var trajectory = new List<Vector<T>>(_caviaOptions.AdaptationSteps + 1) { context };
         for (int step = 0; step < _caviaOptions.AdaptationSteps; step++)
         {
-            // Compute context gradients using finite differences on the context vector
-            var contextGradients = ComputeContextGradients(context, supportInput, supportOutput);
-
-            // Apply L2 regularization on context if configured
-            if (_caviaOptions.UseContextRegularization)
-            {
-                // L2 regularization gradient: reg_strength * context
-                T regStrength = NumOps.FromDouble(_caviaOptions.ContextRegularizationStrength);
-                contextGradients = Engine.Add(contextGradients, Engine.Multiply(context, regStrength));
-            }
+            var contextGradients = SupportContextGradient(context, supportInput, supportOutput);
 
             // Update context: psi = psi - alpha * grad (or the supplied inner optimizer's step)
             context = ApplyInnerGradients(context, contextGradients, _caviaOptions.InnerLearningRate, step == 0);
+            trajectory.Add(context);
         }
 
-        return context;
+        return trajectory;
+    }
+
+    /// <summary>
+    /// The gradient the inner loop steps along: ∇_φ L_support(θ, φ), plus the L2 context penalty when enabled.
+    /// </summary>
+    private Vector<T> SupportContextGradient(Vector<T> context, TInput supportInput, TOutput supportOutput)
+    {
+        var gradients = ComputeContextGradients(context, supportInput, supportOutput);
+        if (_caviaOptions.UseContextRegularization)
+        {
+            gradients = Engine.Add(gradients, ScaleVector(context, _caviaOptions.ContextRegularizationStrength));
+        }
+
+        return gradients;
+    }
+
+    /// <summary>
+    /// The part of dL_query(θ, φ_K(θ))/dθ that flows through the context updates φ_{k+1} = φ_k − α G(θ, φ_k).
+    /// </summary>
+    /// <param name="contexts">The inner trajectory φ₀ … φ_K.</param>
+    /// <param name="task">The task whose support set drove the inner loop.</param>
+    /// <returns>(dφ_K/dθ)ᵀ ∇_φ L_query(θ, φ_K).</returns>
+    /// <remarks>
+    /// Reverse-mode accumulation with the context adjoint μ = ∂L/∂φ_{k+1}: each step contributes
+    /// −α (∂²L_support/∂θ∂φ) μ to the body gradient and maps μ to (I − α ∂G/∂φ) μ. Both mixed products are central
+    /// differences of the support gradients along μ: the body part of the model's analytic gradient and the
+    /// context gradient. This is what autograd with <c>create_graph=True</c> computes.
+    /// </remarks>
+    private Vector<T> ContextPathGradient(List<Vector<T>> contexts, IMetaLearningTask<T, TInput, TOutput> task)
+    {
+        int steps = contexts.Count - 1;
+        double alpha = _caviaOptions.InnerLearningRate;
+        double relative = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
+        var correction = new Vector<T>(checked((int)ParamModel.ParameterCount));
+        var adjoint = ComputeContextGradients(contexts[steps], task.QueryInput, task.QueryOutput);
+
+        for (int k = steps - 1; k >= 0; k--)
+        {
+            double adjointNorm = Math.Sqrt(L2NormSquared(adjoint));
+            if (!(adjointNorm > 0) || double.IsInfinity(adjointNorm))
+            {
+                break;
+            }
+
+            double epsilon = relative * (1.0 + Math.Sqrt(L2NormSquared(contexts[k]))) / adjointNorm;
+            var offset = ScaleVector(adjoint, epsilon);
+            var plus = Engine.Add(contexts[k], offset);
+            var minus = Engine.Subtract(contexts[k], offset);
+
+            var bodyPlus = ComputeGradients(MetaModel, AugmentInput(task.SupportInput, plus), task.SupportOutput);
+            var bodyMinus = ComputeGradients(MetaModel, AugmentInput(task.SupportInput, minus), task.SupportOutput);
+            correction = Engine.Subtract(
+                correction, ScaleVector(Engine.Subtract(bodyPlus, bodyMinus), alpha / (2.0 * epsilon)));
+
+            if (k > 0)
+            {
+                var contextPlus = SupportContextGradient(plus, task.SupportInput, task.SupportOutput);
+                var contextMinus = SupportContextGradient(minus, task.SupportInput, task.SupportOutput);
+                var curvature = ScaleVector(Engine.Subtract(contextPlus, contextMinus), 1.0 / (2.0 * epsilon));
+                adjoint = Engine.Subtract(adjoint, ScaleVector(curvature, alpha));
+            }
+        }
+
+        return correction;
     }
 
     /// <summary>
@@ -387,14 +458,14 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// <remarks>
     /// <para>
     /// Since context parameters are separate from the model's internal parameters,
-    /// we compute their gradients using finite differences:
-    /// <c>d(loss)/d(psi_i) = (L(psi + eps_i) - L(psi)) / eps</c>
+    /// we compute their gradients using central finite differences:
+    /// <c>d(loss)/d(psi_i) = (L(psi + eps_i) - L(psi - eps_i)) / (2 eps)</c>
     /// where eps_i is a small perturbation in the i-th context dimension.
     /// </para>
     /// <para>
     /// This is efficient because the context vector is small (typically 32-256 dimensions),
-    /// so we only need (context_dim + 1) forward passes per gradient computation.
-    /// For a context of size 100, that's 101 forward passes - much cheaper than backpropagating
+    /// so we only need 2 * context_dim forward passes per gradient computation.
+    /// For a context of size 100, that's 200 forward passes - much cheaper than backpropagating
     /// through the entire model.
     /// </para>
     /// <para>
@@ -414,36 +485,30 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// </remarks>
     private Vector<T> ComputeContextGradients(Vector<T> context, TInput input, TOutput expectedOutput)
     {
-        var gradients = new Vector<T>(context.Length);
-        T epsilon = NumOps.FromDouble(1e-5);
+        double epsilon = typeof(T) == typeof(double) ? 1e-5 : 1e-3;
+        double[] values = Array.ConvertAll(context.ToArray(), NumOps.ToDouble);
+        var gradients = new double[values.Length];
 
-        // Compute baseline loss with current context
-        var baseAugmented = AugmentInput(input, context);
-        var basePredictions = MetaModel.Predict(baseAugmented);
-        T baseLoss = ComputeLossFromOutput(basePredictions, expectedOutput);
-
-        // Compute gradient for each context dimension using forward finite differences
-        for (int i = 0; i < context.Length; i++)
+        // Central differences: error O(eps^2), exact (up to rounding) for losses quadratic in the context.
+        for (int i = 0; i < values.Length; i++)
         {
-            // Perturb context dimension i
-            T originalValue = context[i];
-            context[i] = NumOps.Add(originalValue, epsilon);
-
-            // Compute perturbed loss
-            var perturbedAugmented = AugmentInput(input, context);
-            var perturbedPredictions = MetaModel.Predict(perturbedAugmented);
-            T perturbedLoss = ComputeLossFromOutput(perturbedPredictions, expectedOutput);
-
-            // Gradient = (perturbed_loss - base_loss) / epsilon
-            gradients[i] = NumOps.Divide(
-                NumOps.Subtract(perturbedLoss, baseLoss),
-                epsilon);
-
-            // Restore original value
-            context[i] = originalValue;
+            double original = values[i];
+            values[i] = original + epsilon;
+            double lossPlus = ContextLoss(values, input, expectedOutput);
+            values[i] = original - epsilon;
+            double lossMinus = ContextLoss(values, input, expectedOutput);
+            values[i] = original;
+            gradients[i] = (lossPlus - lossMinus) / (2.0 * epsilon);
         }
 
-        return gradients;
+        return new Vector<T>(Array.ConvertAll(gradients, NumOps.FromDouble));
+    }
+
+    /// <summary>The loss of the body model on <paramref name="input"/> augmented with <paramref name="context"/>.</summary>
+    private double ContextLoss(double[] context, TInput input, TOutput expectedOutput)
+    {
+        var contextVector = new Vector<T>(Array.ConvertAll(context, NumOps.FromDouble));
+        return NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(AugmentInput(input, contextVector)), expectedOutput));
     }
 
     /// <summary>

@@ -147,6 +147,18 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             return;
         }
 
+        // The paper's graph attention over the TMFG graph: each firm attends to its neighbours with learned edge
+        // coefficients alpha_uv = softmax_v(LeakyReLU(a^T [W x_u || W x_v])) and aggregates F(sum_v alpha_uv W x_v),
+        // F = ReLU, with heads concatenated. The adjacency of each window is set on it before every forward
+        // (AssetTokens). It used to be the non-trainable GraphAttentionLayerCore helper that nothing called.
+        Layers.Add(new GraphAttentionLayer<T>(
+            _options.CorrelationWindow,
+            _options.AttentionFeatureDimension,
+            _options.NumHeads,
+            _options.LeakyReLUSlope,
+            _options.DropoutRate,
+            new AiDotNet.ActivationFunctions.ReLUActivation<T>(),
+            concatenateHeads: true));
         Layers.AddRange(LayerHelper<T>.CreateDefaultGraphAttentionPortfolioLayers(
             NumFeatures,
             _options.AttentionFeatureDimension * _options.NumHeads,
@@ -172,7 +184,8 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
 
         var volatility = Graph.VolatilitySeries(returnPanel);
         var dependencies = Graph.DistanceCorrelationMatrix(volatility);
-        return Graph.FilterTmfg(dependencies);
+        // Ties between equal dependencies break on each asset's own returns, so the graph permutes with the assets.
+        return Graph.FilterTmfg(dependencies, returnPanel);
     }
 
     /// <summary>
@@ -195,6 +208,68 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
 
         int assets = returnPanel.Shape[1];
         return Graph.AdjacencyMask(BuildGraph(returnPanel), assets);
+    }
+
+    /// <summary>
+    /// Scores each asset from its own graph token (see <see cref="AssetTokens"/>).
+    /// </summary>
+    /// <remarks>
+    /// The default stack used to embed each time row of the window, so it scored the assets from the oldest row,
+    /// never built the asset graph, and did not permute its weights with the assets (#3004). Custom layers receive
+    /// the same <c>[assets, features]</c> tokens.
+    /// </remarks>
+    protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
+        => ScoreAssetTokens(input, AssetTokens);
+
+    /// <summary>
+    /// The per-asset node features the network reads, <c>[assets, window]</c>, for a <c>[window, assets]</c> return
+    /// panel; the window's TMFG graph is set on the network's graph-attention layers.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A node's features are its own return history (oldest to most recent, divided by the panel's root mean square
+    /// so the network sees a stable scale), as the paper's nodes carry their return series. The graph of
+    /// <see cref="BuildAdjacency"/> (TMFG, self-loops included) is set on every graph layer, which aggregates each
+    /// node's neighbourhood with learned edge attention. A custom stack with no graph layer gets the neighbourhood's
+    /// mean history appended to each node's features instead, <c>[assets, 2 x window]</c>.
+    /// </para>
+    /// <para>
+    /// Every feature is computed per asset with the same rule, so the tokens permute with the assets. A panel of
+    /// fewer than 3 assets has no TMFG; each node is then its own only neighbour.
+    /// </para>
+    /// </remarks>
+    internal Tensor<T> AssetTokens(Tensor<T> window)
+    {
+        Guard.NotNull(window);
+        if (window.Rank != 2)
+            throw new ArgumentException($"Expected a [window, assets] return panel; got rank {window.Rank}.", nameof(window));
+        int assets = window.Shape[1];
+
+        var engine = AiDotNetEngine.Current;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var wide = window.Cast<double>();
+        double meanSquare = wide.Length > 0 ? engine.TensorSum(engine.TensorMultiply(wide, wide)) / wide.Length : 0.0;
+        double scale = meanSquare > 1e-24 && !double.IsInfinity(meanSquare) ? Math.Sqrt(meanSquare) : 1.0;
+        var own = engine.TensorTranspose(engine.TensorDivideScalar(wide, scale)).Contiguous();          // [assets, window]
+
+        var adjacency = assets >= 3
+            ? BuildAdjacency(window).Cast<double>()
+            : engine.TensorEye<double>(assets);
+
+        // The graph layers aggregate over this window's graph with learned attention; a stack without one gets the
+        // neighbourhood mean as extra features instead, so the graph still reaches it.
+        var graphLayers = Layers.OfType<IGraphConvolutionLayer<T>>().ToList();
+        if (graphLayers.Count > 0)
+        {
+            var mask = adjacency.Cast<T>();
+            foreach (var graphLayer in graphLayers)
+                graphLayer.SetAdjacencyMatrix(mask);
+            return own.Cast<T>();
+        }
+
+        var degree = engine.TensorMax(engine.ReduceSum(adjacency, new[] { 1 }, true), 1.0);              // [assets, 1]
+        var neighbours = engine.TensorDivide(engine.TensorMatMul(adjacency, own), degree);              // [assets, window]
+        return engine.TensorConcatenate(new[] { own, neighbours.Contiguous() }, 1).Cast<T>();
     }
 
     /// <summary>

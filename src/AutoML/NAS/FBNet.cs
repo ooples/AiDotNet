@@ -267,7 +267,26 @@ namespace AiDotNet.AutoML.NAS
         /// </summary>
         public T GetTemperature() => _temperature;
 
+        /// <summary>
+        /// Settings of the bilevel search. The architecture optimizer follows FBNet (Wu et al. 2019, Sec. 4.1):
+        /// Adam with learning rate 0.01 and weight decay 5e-4.
+        /// </summary>
+        internal NasGateSearchSettings SearchSettings { get; } = new NasGateSearchSettings
+        {
+            ArchitectureLearningRate = 0.01,
+            ArchitectureBeta1 = 0.9,
+            ArchitectureWeightDecay = 5e-4,
+        };
+
         /// <inheritdoc />
+        /// <remarks>
+        /// FBNet (Wu et al. 2019, Sec. 3.3): a layer-wise supernet (layer l reads layer l - 1) whose layer output is
+        /// the Gumbel-softmax-weighted sum of its candidate blocks, m_l = softmax((theta_l + g_l) / tau) (Eq. 5).
+        /// The weights are trained on training batches with the task loss, theta on validation batches with the
+        /// latency-aware loss CE * alpha * log(LAT)^beta, LAT = sum_l sum_i m_l,i LAT(b_l,i) (Eq. 2 and 4), and tau
+        /// is annealed from its initial value. The blocks are priced by the hardware cost model at the data's
+        /// feature width.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -276,6 +295,76 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
+            var search = new GatedSupernetSearch<T>(_nasSearchSpace, _numLayers,
+                _architectureParams.Select(theta => theta.AsWritableMemory()).ToList(),
+                _architectureGradients.Select(gradient => gradient.AsWritableMemory()).ToList(),
+                _architectureParams.Select(theta => new[] { 1, theta.Length }).ToList(),
+                _random, SearchSettings);
+
+            var engine = AiDotNetEngine.Current;
+            var operations = _nasSearchSpace.Operations;
+            var latency = new Vector<T>(Enumerable.Range(0, _numOperations).Select(op => operations != null && op < operations.Count
+                ? _hardwareCostModel.EstimateOperationCost(operations[op], _inputChannels, _inputChannels, _spatialSize).Latency
+                : _ops.Zero)).AsTensor().Reshape(new[] { 1, _numOperations });
+
+            // Layer l only reads node l (the previous layer's output); its other incoming edges stay switched off.
+            var active = new List<bool[,]>(_numLayers);
+            for (int layer = 0; layer < _numLayers; layer++)
+            {
+                var mask = new bool[layer + 1, _numOperations];
+                for (int op = 0; op < _numOperations; op++)
+                    mask[layer, op] = true;
+                active.Add(mask);
+            }
+
+            var softMasks = new List<Tensor<T>>(_numLayers);
+
+            NasGateSample<T> Sample(IReadOnlyList<Tensor<T>> views, bool architectureStep, double progress)
+            {
+                _temperature = _ops.FromDouble(Math.Max(_initialTemperature * Math.Pow(0.1, progress), 0.1));
+                softMasks.Clear();
+                var gates = new List<Tensor<T>>(views.Count);
+                for (int layer = 0; layer < views.Count; layer++)
+                {
+                    var view = views[layer];
+                    var noise = GatedSupernetSearch<T>.GumbelNoise(view.Shape.ToArray(), _random);
+                    var soft = engine.Softmax(engine.TensorDivideScalar(engine.TensorAdd(view, noise), _temperature), axis: 1);
+                    softMasks.Add(soft);
+                    gates.Add(layer == 0
+                        ? soft
+                        : engine.TensorConcatenate(new[] { new Tensor<T>(new[] { layer, _numOperations }), soft }, axis: 0));
+                }
+
+                return new NasGateSample<T>(gates, active);
+            }
+
+            Tensor<T> ArchitectureLoss(Tensor<T> taskLoss, IReadOnlyList<Tensor<T>> views, NasGateSample<T> sample)
+            {
+                var loss = engine.Reshape(taskLoss, new[] { 1 });
+                if (_ops.Equals(_latencyWeight, _ops.Zero))
+                    return loss;
+
+                Tensor<T>? total = null;
+                foreach (var soft in softMasks)
+                {
+                    var layerLatency = engine.Reshape(
+                        engine.ReduceSum(engine.TensorMultiply(soft, latency), null, keepDims: false), new[] { 1 });
+                    total = total is null ? layerLatency : engine.TensorAdd(total, layerLatency);
+                }
+
+                if (total is null)
+                    return loss;
+
+                // CE * alpha * log(LAT)^beta, with LAT kept above 1 ms so that log(LAT) > 0.
+                var logLatency = engine.TensorLog(engine.TensorClamp(total, _ops.FromDouble(MinLatencyMs), _ops.MaxValue));
+                var factor = engine.TensorMultiplyScalar(
+                    engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorLog(logLatency), _ops.FromDouble(LatencyExponent))),
+                    _latencyWeight);
+                return engine.TensorMultiply(loss, factor);
+            }
+
+            search.Run(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken, Sample,
+                ArchitectureLoss);
             return DeriveArchitecture();
         }
     }
