@@ -105,12 +105,14 @@ public sealed partial class RowParallelLinear<T> : LayerBase<T>, IShapeContract
     {
         double scale = System.Math.Sqrt(2.0 / (_fullInputSize + _outputSize));
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        for (int o = 0; o < _outputSize; o++)
-        {
-            for (int i = 0; i < _localInputSize; i++)
-                _weightShard[o, i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
-            _bias[o] = NumOps.Zero;
-        }
+        // Drawn row by row, in the same order as before, and converted in one pass.
+        var draws = new double[_outputSize * _localInputSize];
+        for (int k = 0; k < draws.Length; k++)
+            draws[k] = (rng.NextDouble() * 2 - 1) * scale;
+        ConversionsHelper.FromDoubles<T>(draws, _weightShard.AsWritableSpan());
+        _bias.AsWritableSpan().Fill(NumOps.Zero);
+        Engine.InvalidatePersistentTensor(_weightShard);
+        Engine.InvalidatePersistentTensor(_bias);
     }
 
     /// <inheritdoc />
@@ -129,12 +131,25 @@ public sealed partial class RowParallelLinear<T> : LayerBase<T>, IShapeContract
     /// is replicated. Used to build a parallel layer from an unsharded reference in equivalence tests.</summary>
     public void SetFromFullWeights(Tensor<T> fullWeight, Tensor<T> fullBias)
     {
+        // Each output row contributes this rank's contiguous input-column block.
+        TensorParallelGuards.RequireShape(fullWeight, nameof(fullWeight), _outputSize, _fullInputSize);
+        TensorParallelGuards.RequireShape(fullBias, nameof(fullBias), _outputSize);
         int start = ShardStart();
-        for (int o = 0; o < _outputSize; o++)
+        try
         {
-            for (int i = 0; i < _localInputSize; i++)
-                _weightShard[o, i] = fullWeight[o, start + i];
-            _bias[o] = fullBias[o];
+            var full = TensorParallelGuards.LogicalValues(fullWeight);
+            var shard = _weightShard.AsWritableSpan();
+            for (int o = 0; o < _outputSize; o++)
+                full.Slice(o * _fullInputSize + start, _localInputSize).CopyTo(shard.Slice(o * _localInputSize, _localInputSize));
+            TensorParallelGuards.LogicalValues(fullBias).Slice(0, _outputSize).CopyTo(_bias.AsWritableSpan());
+        }
+        finally
+        {
+            // Span writes do not bump Version; signal the change once per tensor, even after a partial copy.
+            _weightShard.IncrementVersion();
+            _bias.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_weightShard);
+            Engine.InvalidatePersistentTensor(_bias);
         }
     }
 

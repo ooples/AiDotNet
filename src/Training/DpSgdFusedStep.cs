@@ -91,6 +91,7 @@ public sealed class DpSgdFusedStep<T> : IDisposable
     /// returns false.</param>
     /// <returns>True when the fused compiled DP-SGD path ran; false to fall
     /// back to eager.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Per-example orchestration: the element work is engine ops; the loop reads one reduced scalar per parameter.")]
     public bool TryStep(
         IReadOnlyList<Tensor<T>> parameters,
         Func<int, IReadOnlyList<Tensor<T>>> perExampleSlotData,

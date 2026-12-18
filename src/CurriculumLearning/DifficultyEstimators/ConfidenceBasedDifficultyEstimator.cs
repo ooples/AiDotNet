@@ -183,27 +183,8 @@ public class ConfidenceBasedDifficultyEstimator<T, TInput, TOutput>
             return logits;
         }
 
-        // Find max for numerical stability
-        var max = logits.Max();
-
-        // Compute exp(x - max) for each element
-        var expValues = new Vector<T>(logits.Length);
-        var sum = NumOps.Zero;
-
-        for (int i = 0; i < logits.Length; i++)
-        {
-            var shifted = NumOps.Subtract(logits[i], max);
-            expValues[i] = NumOps.Exp(shifted);
-            sum = NumOps.Add(sum, expValues[i]);
-        }
-
-        // Normalize
-        for (int i = 0; i < expValues.Length; i++)
-        {
-            expValues[i] = NumOps.Divide(expValues[i], sum);
-        }
-
-        return expValues;
+        // Max-shifted softmax, as one engine op.
+        return AiDotNetEngine.Current.Softmax(logits);
     }
 
     /// <summary>
@@ -266,28 +247,24 @@ public class ConfidenceBasedDifficultyEstimator<T, TInput, TOutput>
         if (probabilities.Length == 0)
             return NumOps.Zero;
 
-        // Calculate entropy: -sum(p * log(p))
-        var entropy = NumOps.Zero;
-        var epsilon = NumOps.FromDouble(1e-10); // Avoid log(0)
-
-        foreach (var p in probabilities)
+        // H = −Σ p log p over p > ε, in double; ε goes through T so the cut-off is unchanged.
+        double epsilon = NumOps.ToDouble(NumOps.FromDouble(1e-10)); // Avoid log(0)
+        double entropy = 0.0;
+        foreach (double p in ConversionsHelper.ToDoubles<T>(probabilities.AsSpan()))
         {
-            if (NumOps.Compare(p, epsilon) > 0)
+            if (p.CompareTo(epsilon) > 0)
             {
-                var logP = NumOps.Log(p);
-                entropy = NumOps.Add(entropy, NumOps.Multiply(p, logP));
+                entropy += p * Math.Log(p);
             }
         }
 
-        entropy = NumOps.Negate(entropy);
+        entropy = -entropy;
 
-        // Normalize by maximum possible entropy (uniform distribution)
-        var maxEntropy = NumOps.Log(NumOps.FromDouble(probabilities.Length));
-        if (NumOps.Compare(maxEntropy, NumOps.Zero) > 0)
+        // Normalize by maximum entropy (log of number of classes)
+        double maxEntropy = Math.Log(probabilities.Length);
+        if (maxEntropy > 0)
         {
-            var normalizedEntropy = NumOps.Divide(entropy, maxEntropy);
-            // Confidence = 1 - normalized entropy
-            return NumOps.Subtract(NumOps.One, normalizedEntropy);
+            return NumOps.FromDouble(1.0 - entropy / maxEntropy);
         }
 
         return NumOps.One;
