@@ -895,7 +895,8 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         }
 
         // [B, D * forecast segments, seg] -> [B, D, forecast segments * seg] -> [B, forecast segments * seg, D].
-        var values = Engine.Reshape(prediction!, new[] { batch, dims, forecastSegments * segment });
+        var summed = prediction ?? throw new InvalidOperationException("Crossformer has no decoder layers.");
+        var values = Engine.Reshape(summed, new[] { batch, dims, forecastSegments * segment });
         return Engine.TensorPermute(values, new[] { 0, 2, 1 });
     }
 
