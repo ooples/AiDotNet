@@ -120,7 +120,7 @@ public class YoloSegmentationReferenceTests
     // Default options (the paper's default scale: n, or c for YOLOv9; YOLOv9SegE is the e scale) with the fixture's
     // class count.
     private static (Func<Tensor<double>, Tensor<double>> Predict, YoloSegmentationNetwork<double> Network, long Parameters,
-        Action<TorchTensorSource> Load, Func<Tensor<double>, InstanceSegmentationResult<double>> Detect) Build(string model, int size, int classes)
+        Action<TorchTensorSource> Load, Func<Tensor<double>, InstanceSegmentationResult<double>> Detect, Action<bool> SetTrainingMode) Build(string model, int size, int classes)
     {
         var arch = Architecture(size, classes);
         switch (model)
@@ -128,32 +128,32 @@ public class YoloSegmentationReferenceTests
             case "YOLOv9SegE":
             {
                 var m = new YOLOv9Seg<double>(arch, options: new YOLOv9SegOptions { NumClasses = classes, ModelSize = YOLOv9SegModelSize.E });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             case "YOLOv8Seg":
             {
                 var m = new YOLOv8Seg<double>(arch, options: new YOLOv8SegOptions { NumClasses = classes });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             case "YOLOv9Seg":
             {
                 var m = new YOLOv9Seg<double>(arch, options: new YOLOv9SegOptions { NumClasses = classes });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             case "YOLO11Seg":
             {
                 var m = new YOLO11Seg<double>(arch, options: new YOLO11SegOptions { NumClasses = classes });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             case "YOLOv12Seg":
             {
                 var m = new YOLOv12Seg<double>(arch, options: new YOLOv12SegOptions { NumClasses = classes });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             case "YOLO26Seg":
             {
                 var m = new YOLO26Seg<double>(arch, options: new YOLO26SegOptions { NumClasses = classes });
-                return (m.Predict, m.Network, m.ParameterCount, m.LoadTorchWeights, m.DetectInstances);
+                return (m.Predict, m.Network, m.TrainableParameterCount, m.LoadTorchWeights, m.DetectInstances, m.SetTrainingMode);
             }
             default:
                 throw new ArgumentOutOfRangeException(nameof(model), model, "Not a YOLO segmenter.");
@@ -204,6 +204,9 @@ public class YoloSegmentationReferenceTests
         AssertSum(expected.GetProperty("prediction_sum").GetDouble(), predictions, false, $"{model} prediction sum");
         AssertSum(expected.GetProperty("prediction_abs_sum").GetDouble(), predictions, true, $"{model} prediction |sum|");
 
+        // The network runs in evaluation mode (batch-norm running statistics), as Predict runs it; a training-mode
+        // forward would normalize with the batch's own statistics and update the running ones.
+        built.SetTrainingMode(false);
         var prototypes = built.Network.Forward(image).Prototypes;
         Assert.Equal(expected.GetProperty("prototype_shape").EnumerateArray().Select(v => v.GetInt32()).ToArray(), prototypes.Shape.ToArray());
         AssertSampled(expected, "prototypes", prototypes, Data.Value.GetProperty("prototype_stride").GetInt32(), $"{model} prototypes");
@@ -385,8 +388,10 @@ public class YoloSegmentationReferenceTests
         {
             double x1 = instance.Box.X1, y1 = instance.Box.Y1, x2 = instance.Box.X2, y2 = instance.Box.Y2;
             Assert.True(x1 >= 0 && y1 >= 0 && x2 <= size && y2 <= size && x2 > x1 && y2 > y1, $"Box ({x1}, {y1}, {x2}, {y2}) is not a clipped box inside the image.");
+            // The same detection in the padded image: its box there, clipped to the original image, is this box.
             var twin = large.Instances.FirstOrDefault(other => other.ClassId == instance.ClassId && other.Confidence == instance.Confidence
-                && other.Box.X1 == x1 && other.Box.Y1 == y1 && other.Box.X2 == x2 && other.Box.Y2 == y2);
+                && Math.Min(other.Box.X1, size) == x1 && Math.Min(other.Box.Y1, size) == y1
+                && Math.Min(other.Box.X2, size) == x2 && Math.Min(other.Box.Y2, size) == y2);
             if (twin is null) continue;
             matched++;
             for (int y = 0; y < size; y++)

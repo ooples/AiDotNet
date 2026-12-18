@@ -123,7 +123,7 @@ public class FastSAMReferenceTests
     {
         var expected = Model(checkpoint);
         var model = Build(checkpoint);
-        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), model.ParameterCount);
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), model.TrainableParameterCount);
         var image = YoloSegmentationReferenceTests.Image(expected.GetProperty("size").GetInt32());
         int predictionStride = Data.Value.GetProperty("prediction_stride").GetInt32();
         int prototypeStride = Data.Value.GetProperty("prototype_stride").GetInt32();
@@ -134,6 +134,8 @@ public class FastSAMReferenceTests
         AssertSum(expected.GetProperty("prediction_sum").GetDouble(), predictions, false, $"{checkpoint} prediction sum");
         AssertSum(expected.GetProperty("prediction_abs_sum").GetDouble(), predictions, true, $"{checkpoint} prediction |sum|");
 
+        // Evaluation mode, as Predict runs the network (batch-norm running statistics).
+        model.SetTrainingMode(false);
         var prototypes = model.Network.Forward(image).Prototypes;
         Assert.Equal(Ints(expected.GetProperty("prototype_shape")), prototypes.Shape.ToArray());
         AssertSampled(Values(expected.GetProperty("prototypes")), prototypes, prototypeStride, $"{checkpoint} prototypes");
