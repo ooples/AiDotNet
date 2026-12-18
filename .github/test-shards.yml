@@ -1603,8 +1603,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.QuantizationAwareTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.TemporalVAEDecodeChannelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ArchitectureLayerAgreementTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MeshCnnReferenceTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VolumeAndSpiralMeshModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SuperNetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.OptionsSeedReassignmentTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyLayerSeedSequenceTests.|
@@ -1881,6 +1879,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionAttentionSingleWeightSetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionBlockInitializationTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ImageGenerationReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.UNetRound4ContractTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.S4LayerReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.APNet2NetworkGradientTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ArenaLazyWeightPinningTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ChainedForwardForTrainingTapeTests.|

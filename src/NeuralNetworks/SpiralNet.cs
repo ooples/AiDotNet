@@ -90,18 +90,6 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
     private readonly List<int[,]> _spiralIndicesPerLevel;
 
     /// <summary>
-    /// The mesh hierarchy derived from the spiral indices and <see cref="SpiralNetOptions.PoolRatios"/>:
-    /// <c>_poolKeptVertices[p]</c> lists the vertices of level p kept by pool p (the rows of SpiralNet++'s
-    /// selection down-transform), and <c>_levelSpirals[l]</c> the spiral indices used at level l.
-    /// </summary>
-    private readonly List<int[]> _poolKeptVertices = new();
-
-    private readonly List<int[,]> _levelSpirals = new();
-
-    /// <summary>The spiral-index list the hierarchy was last built from (rebuilt when it changes).</summary>
-    private int[,]? _hierarchySource;
-
-    /// <summary>
     /// Gets the number of output classes for classification.
     /// </summary>
     public int NumClasses => _options.NumClasses;
@@ -257,15 +245,6 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
             throw new ArgumentException("ConvChannels must not be empty.", nameof(options));
         if (options.PoolRatios == null)
             throw new ArgumentException("PoolRatios must not be null.", nameof(options));
-        if (options.PoolRatios.Length > options.ConvChannels.Length)
-            throw new ArgumentException(
-                "PoolRatios must have at most ConvChannels.Length elements: pool p follows spiral block p.",
-                nameof(options));
-        foreach (double ratio in options.PoolRatios)
-        {
-            if (!(ratio > 0.0 && ratio <= 1.0))
-                throw new ArgumentException("Every PoolRatios entry must be in (0, 1].", nameof(options));
-        }
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(options));
     }
@@ -336,8 +315,6 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         _spiralIndicesPerLevel.Clear();
         _spiralIndicesPerLevel.Add(spiralIndices);
-        // New topology: the cached pooling hierarchy no longer applies, even when level 0 is the same array.
-        _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
     }
@@ -357,8 +334,6 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         _spiralIndicesPerLevel.Clear();
         _spiralIndicesPerLevel.AddRange(spiralIndicesPerLevel);
-        // New topology: the cached pooling hierarchy no longer applies, even when level 0 is the same array.
-        _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
     }
@@ -370,244 +345,20 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
     {
         if (_spiralIndicesPerLevel.Count == 0) return;
 
-        EnsureMeshHierarchy();
+        int levelIndex = 0;
 
-        // Spiral block k runs after min(k, pool count) pools, so it convolves on that level's mesh.
-        int convIndex = 0;
         foreach (var layer in Layers)
         {
             if (layer is SpiralConvLayer<T> convLayer)
             {
-                int level = Math.Min(convIndex, _poolKeptVertices.Count);
-                convLayer.SetSpiralIndices(_levelSpirals[level]);
-                convIndex++;
+                int idx = Math.Min(levelIndex, _spiralIndicesPerLevel.Count - 1);
+                convLayer.SetSpiralIndices(_spiralIndicesPerLevel[idx]);
             }
-        }
-    }
-
-    /// <summary>
-    /// Builds the down-sampling hierarchy from the level-0 spiral indices and the pool ratios.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SpiralNet++ (Gong et al. 2019) and CoMA (Ranjan et al. 2018) pool with a precomputed sparse
-    /// down-transform <c>D</c>: <c>Pool(x, D) = D x</c>, where <c>D</c> selects the vertices the mesh
-    /// simplification keeps. The spirals carry the connectivity here but no vertex positions, so the kept set
-    /// is chosen on the spiral graph: a greedy maximal independent set over each vertex's spiral
-    /// neighborhood (the standard graph-coarsening choice, so kept vertices are spread over the surface),
-    /// trimmed or filled evenly to exactly <c>ceil(ratio * V)</c> vertices. The coarse spirals are the fine
-    /// spirals with every vertex mapped to the kept vertex that represents it. When the caller supplied
-    /// multi-resolution spirals through <see cref="SetMultiResolutionSpiralIndices"/> with the matching
-    /// vertex count for a level, those are used for that level (coarse vertex i is the i-th kept vertex in
-    /// ascending fine order).
-    /// </para>
-    /// </remarks>
-    private void EnsureMeshHierarchy()
-    {
-        var level0 = _spiralIndicesPerLevel[0];
-        int numPools = Math.Min(_options.PoolRatios.Length, CountSpiralConvLayers());
-        if (ReferenceEquals(level0, _hierarchySource) && _poolKeptVertices.Count == numPools
-            && _levelSpirals.Count == numPools + 1)
-        {
-            return;
-        }
-
-        _poolKeptVertices.Clear();
-        _levelSpirals.Clear();
-        _levelSpirals.Add(level0);
-        var current = level0;
-        for (int p = 0; p < numPools; p++)
-        {
-            int numVertices = current.GetLength(0);
-            int keep = Math.Max(1, Math.Min(numVertices, (int)Math.Ceiling(_options.PoolRatios[p] * numVertices)));
-            var kept = SelectKeptVertices(current, keep);
-            var coarse = p + 1 < _spiralIndicesPerLevel.Count && _spiralIndicesPerLevel[p + 1].GetLength(0) == kept.Length
-                ? _spiralIndicesPerLevel[p + 1]
-                : CoarsenSpirals(current, kept);
-            _poolKeptVertices.Add(kept);
-            _levelSpirals.Add(coarse);
-            current = coarse;
-        }
-
-        _hierarchySource = level0;
-    }
-
-    private int CountSpiralConvLayers()
-    {
-        int count = 0;
-        foreach (var layer in Layers)
-        {
-            if (layer is SpiralConvLayer<T>) count++;
-        }
-
-        return count;
-    }
-
-    /// <summary>Greedy maximal independent set over the spiral neighborhoods, resized evenly to <paramref name="keep"/>.</summary>
-    private static int[] SelectKeptVertices(int[,] spirals, int keep)
-    {
-        int numVertices = spirals.GetLength(0);
-        int length = spirals.GetLength(1);
-        var blocked = new bool[numVertices];
-        var independent = new List<int>();
-        for (int v = 0; v < numVertices; v++)
-        {
-            if (blocked[v]) continue;
-            independent.Add(v);
-            blocked[v] = true;
-            for (int s = 0; s < length; s++)
+            else if (layer is GlobalPoolingLayer<T>)
             {
-                int w = spirals[v, s];
-                if (w >= 0 && w < numVertices) blocked[w] = true;
+                levelIndex++;
             }
         }
-
-        var chosen = new SortedSet<int>();
-        if (independent.Count >= keep)
-        {
-            // Evenly spaced picks keep the coverage of the independent set.
-            for (int i = 0; i < keep; i++)
-            {
-                chosen.Add(independent[(int)((long)i * independent.Count / keep)]);
-            }
-        }
-        else
-        {
-            foreach (int v in independent) chosen.Add(v);
-            var rest = new List<int>();
-            for (int v = 0; v < numVertices; v++)
-            {
-                if (!chosen.Contains(v)) rest.Add(v);
-            }
-
-            int missing = keep - chosen.Count;
-            for (int i = 0; i < missing; i++)
-            {
-                chosen.Add(rest[(int)((long)i * rest.Count / missing)]);
-            }
-        }
-
-        var kept = new int[chosen.Count];
-        chosen.CopyTo(kept);
-        return kept;
-    }
-
-    /// <summary>
-    /// Spirals of the coarse mesh: each kept vertex's fine spiral with every vertex replaced by its
-    /// representative kept vertex (itself if kept, otherwise the first kept vertex on its own spiral),
-    /// duplicates dropped, extended through the neighbors' spirals and padded with -1 (a zero neighbor).
-    /// </summary>
-    private static int[,] CoarsenSpirals(int[,] spirals, int[] kept)
-    {
-        int numVertices = spirals.GetLength(0);
-        int length = spirals.GetLength(1);
-        var coarseIndex = new int[numVertices];
-        for (int v = 0; v < numVertices; v++) coarseIndex[v] = -1;
-        for (int i = 0; i < kept.Length; i++) coarseIndex[kept[i]] = i;
-
-        var representative = new int[numVertices];
-        for (int v = 0; v < numVertices; v++)
-        {
-            representative[v] = coarseIndex[v];
-            for (int s = 0; s < length && representative[v] < 0; s++)
-            {
-                int w = spirals[v, s];
-                if (w >= 0 && w < numVertices && coarseIndex[w] >= 0) representative[v] = coarseIndex[w];
-            }
-        }
-
-        var coarse = new int[kept.Length, length];
-        for (int i = 0; i < kept.Length; i++)
-        {
-            var sequence = new List<int> { i };
-            var seen = new HashSet<int> { i };
-            for (int cursor = 0; cursor < sequence.Count && sequence.Count < length; cursor++)
-            {
-                int fine = kept[sequence[cursor]];
-                for (int s = 0; s < length && sequence.Count < length; s++)
-                {
-                    int w = spirals[fine, s];
-                    if (w < 0 || w >= numVertices) continue;
-                    int r = representative[w];
-                    if (r >= 0 && seen.Add(r)) sequence.Add(r);
-                }
-            }
-
-            for (int s = 0; s < length; s++)
-            {
-                coarse[i, s] = s < sequence.Count ? sequence[s] : -1;
-            }
-        }
-
-        return coarse;
-    }
-
-    /// <summary>
-    /// SpiralNet++ <c>Pool(x, down_transform)</c> with a selection transform: gathers the kept vertices along
-    /// the vertex axis (axis 0 of [V, C], axis 1 of [B, V, C]). The gather is recorded on the gradient tape.
-    /// </summary>
-    private Tensor<T> PoolVertices(Tensor<T> x, int pool)
-    {
-        var kept = _poolKeptVertices[pool];
-        int vertexAxis = x.Rank >= 3 ? x.Rank - 2 : 0;
-        return Engine.TensorGather(x, new Tensor<int>((int[])kept.Clone(), [kept.Length]), vertexAxis);
-    }
-
-    /// <summary>
-    /// Runs the layers with the mesh pooling between spiral blocks: pool p is applied after spiral block p
-    /// (its convolution and normalization), before the next spiral convolution or the global pooling.
-    /// </summary>
-    private Tensor<T> WalkLayersWithPooling(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
-    {
-        int numPools = _poolKeptVertices.Count;
-        int poolsDone = 0;
-        int convsSeen = 0;
-        Tensor<T> output = input;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            if ((layer is SpiralConvLayer<T> || layer is GlobalPoolingLayer<T>)
-                && poolsDone < numPools && convsSeen > poolsDone)
-            {
-                output = PoolVertices(output, poolsDone);
-                poolsDone++;
-            }
-
-            if (layer is SpiralConvLayer<T>) convsSeen++;
-            output = layer.Forward(output);
-            if (activations is not null)
-                activations[$"Layer_{i}_{layer.GetType().Name}"] = output.Clone();
-        }
-
-        return output;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>Training takes the same pooled path as inference.</remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
-
-    /// <inheritdoc />
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        var activations = new Dictionary<string, Tensor<T>>();
-        if (_spiralIndicesPerLevel.Count > 0)
-        {
-            // Record what Predict computes: run in inference mode (as PredictCore does) so BatchNorm
-            // uses its running statistics without updating them and Dropout is inactive.
-            bool wasTraining = IsTrainingMode;
-            if (wasTraining) SetTrainingMode(false);
-            try
-            {
-                PropagateSpiralIndicesToLayers();
-                WalkLayersWithPooling(input, activations);
-            }
-            finally
-            {
-                if (wasTraining) SetTrainingMode(true);
-            }
-        }
-
-        return activations;
     }
 
     /// <summary>
@@ -638,7 +389,11 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         PropagateSpiralIndicesToLayers();
 
-        return WalkLayersWithPooling(input, activations: null);
+        Tensor<T> output = input;
+        foreach (var layer in Layers)
+            output = layer.Forward(output);
+
+        return output;
     }
 
     /// <summary>

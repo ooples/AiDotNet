@@ -293,14 +293,6 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         // 1x1x1 output projection.
         features = Layers[li++].Forward(features);
 
-        // Multi-class segmentation: per-voxel class probabilities, softmax over the class channels
-        // (axis 1 of [B, C, D, H, W], torch.softmax(logits, dim=1)). The projection emits logits because
-        // a layer activation would normalize the last (W) axis instead.
-        if (Architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            features = Engine.Softmax(features, channelAxis);
-        }
-
         return unbatched
             ? Engine.Reshape(features, new[] { features.Shape[1], features.Shape[2], features.Shape[3], features.Shape[4] })
             : features;

@@ -2497,7 +2497,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.StyleGAN`1::DiscriminatorChannels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.StyleGAN`1::EnableStyleMixing", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.StyleGAN`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.StyleGAN`1::GeneratorChannels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.StyleGAN`1::ImageChannels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.StyleGAN`1::InitialLearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.StyleGAN`1::LatentSize", OptionSensitivityOutcome.Insensitive },

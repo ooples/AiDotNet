@@ -32,7 +32,7 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 1: EncodeCode runs the whole sequence as one batch item ----
 
     [Fact(Timeout = 120000)]
-    public void CodeBERT_EncodeCode_TokensSeeEachOther()
+    public async Task CodeBERT_EncodeCode_TokensSeeEachOther()
     {
         using var m = new CodeBERT<double>(CodeArch());
         m.SetTrainingMode(false);
@@ -51,7 +51,7 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 2: CodeT5 positions give different logits ----
 
     [Fact(Timeout = 120000)]
-    public void CodeT5_DifferentPositionsGiveDifferentLogits()
+    public async Task CodeT5_DifferentPositionsGiveDifferentLogits()
     {
         using var m = new CodeT5<double>(CodeArch(decoderLayers: 2));
         m.SetTrainingMode(false);
@@ -68,7 +68,7 @@ public class DocumentAiIssue3009Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void CodeT5_DecoderIsCausalOverTheDecoderStream()
+    public async Task CodeT5_DecoderIsCausalOverTheDecoderStream()
     {
         // The decoder input is the input shifted right; changing the LAST input token changes the encoder memory,
         // so every position may move, but the decoder self-attention must be causal. With no encoder change (same
@@ -88,7 +88,7 @@ public class DocumentAiIssue3009Tests
     [InlineData("if a: return b", "if a return b")]
     [InlineData("my_var", "myvar")]
     [InlineData("a ? b : c", "a b c")]
-    public void CodeTokenizer_DifferentCodeGetsDifferentIds(string a, string b)
+    public async Task CodeTokenizer_DifferentCodeGetsDifferentIds(string a, string b)
     {
         var tk = ProgramSynthesisTokenizerFactory.CreateDefault(ProgramLanguage.Python, true);
         Assert.NotEqual(tk.Encode(a).TokenIds, tk.Encode(b).TokenIds);
@@ -98,7 +98,7 @@ public class DocumentAiIssue3009Tests
     [Theory(Timeout = 120000)]
     [InlineData("def add(a, b):\n    return a + b\n")]
     [InlineData("for my_var2 in xs:\n\tprint(f\"{my_var2}\")  # done @x $y ? `z`\n")]
-    public void CodeTokenizer_DecodeOfEncodeIsTheInput(string code)
+    public async Task CodeTokenizer_DecodeOfEncodeIsTheInput(string code)
     {
         var tk = ProgramSynthesisTokenizerFactory.CreateDefault(ProgramLanguage.Python, true);
         Assert.Equal(code, tk.Decode(tk.Encode(code).TokenIds));
@@ -107,12 +107,12 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 4: GraphCodeBERT data flow is a graph-guided attention mask ----
 
     [Fact(Timeout = 120000)]
-    public void GraphCodeBERT_DataFlowGraphMasksAttention()
+    public async Task GraphCodeBERT_DataFlowGraphMasksAttention()
     {
         using var m = new GraphCodeBERT<double>(CodeArch(dataFlow: true));
         m.SetTrainingMode(false);
         const int seq = 6;
-        var ids = new Tensor<double>(new[] { 1, seq });
+        using var ids = new Tensor<double>(new[] { 1, seq });
         for (int i = 0; i < seq; i++) ids[0, i] = 5 + (7 * i);
         using var changed = new Tensor<double>(new[] { 1, seq });
         for (int i = 0; i < seq; i++) changed[0, i] = ids[0, i];
@@ -146,7 +146,7 @@ public class DocumentAiIssue3009Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void ABINet_RecognizeText_DecodesMaxLengthStepsWithProbabilities()
+    public async Task ABINet_RecognizeText_DecodesMaxLengthStepsWithProbabilities()
     {
         using var m = new ABINet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 128, inputDepth: 3),
@@ -174,7 +174,7 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 6: SVTR caches probabilities and attention maps ----
 
     [Fact(Timeout = 300000)]
-    public void SVTR_ProbabilitiesAndAttentionAreTheLastRecognitions()
+    public async Task SVTR_ProbabilitiesAndAttentionAreTheLastRecognitions()
     {
         using var m = new SVTR<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 128, inputDepth: 3));
@@ -204,7 +204,7 @@ public class DocumentAiIssue3009Tests
             DecoderHeads = 2, NumDecoderLayers = 1, MaxGenerationLength = 24 });
 
     [Fact(Timeout = 300000)]
-    public void Donut_GenerationWorksOnAFreshModelAndDoesNotEchoThePrompt()
+    public async Task Donut_GenerationWorksOnAFreshModelAndDoesNotEchoThePrompt()
     {
         using var m = SmallDonut();
         using var page = Crop(64, 64, 7);
@@ -223,7 +223,7 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 8: the conv-to-sequence reshape keeps the batch ----
 
     [Fact(Timeout = 300000)]
-    public void Dessurt_BatchOfTwoMatchesSinglePages()
+    public async Task Dessurt_BatchOfTwoMatchesSinglePages()
     {
         using var m = new Dessurt<double>(
             new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
@@ -246,7 +246,7 @@ public class DocumentAiIssue3009Tests
     // ---- Bug 9: Pix2Struct normalizes then resizes; MATCHA honours its patch budget ----
 
     [Fact(Timeout = 120000)]
-    public void Pix2Struct_Preprocessing_MatchesHuggingFaceProcessor()
+    public async Task Pix2Struct_Preprocessing_MatchesHuggingFaceProcessor()
     {
         // transformers Pix2StructImageProcessor(is_vqa=False), max_patches=16, on a 3 x 50 x 70 page
         // x[c, y, x] = ((7c + 3y + 5x) mod 17) / 16, channels_last input, do_convert_rgb=False: grid 3 x 4 (48 x 64);
@@ -275,7 +275,7 @@ public class DocumentAiIssue3009Tests
     [Theory(Timeout = 120000)]
     [InlineData(120, 200, 48, 80)]
     [InlineData(70, 50, 64, 48)]
-    public void MATCHA_Preprocessing_RescalesToThePatchBudget(int h, int w, int expectedH, int expectedW)
+    public async Task MATCHA_Preprocessing_RescalesToThePatchBudget(int h, int w, int expectedH, int expectedW)
     {
         // Pix2StructImageProcessor grid with max_patches = 16, patch 16 (Pix2Struct, as in the test above).
         using var m = new MATCHA<double>(

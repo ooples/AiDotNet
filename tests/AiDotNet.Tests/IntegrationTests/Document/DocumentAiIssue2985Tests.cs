@@ -25,7 +25,7 @@ public class DocumentAiIssue2985Tests
     // ---- Bug 1: PSENet kernel maps are upsampled to the page before the expansion ----
 
     [Fact(Timeout = 120000)]
-    public void PSENet_ProbabilityMap_IsAtPageResolution()
+    public async Task PSENet_ProbabilityMap_IsAtPageResolution()
     {
         using var pse = new PSENet<double>(Arch(64), options: new PSENetOptions { ImageSize = 64 });
         using var page = new Tensor<double>(new[] { 1, 3, 64, 64 });
@@ -34,7 +34,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void PSENet_UpsampleToInput_MatchesTorchBilinear()
+    public async Task PSENet_UpsampleToInput_MatchesTorchBilinear()
     {
         // torch: x = sin(0.7 * arange(32, float64)).reshape(1, 2, 4, 4)
         //        y = F.interpolate(x, size=(16, 16), mode='bilinear', align_corners=False)
@@ -55,7 +55,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void PSENet_RegionBox_IsInPagePixels()
+    public async Task PSENet_RegionBox_IsInPagePixels()
     {
         // One text blob at map rows 3-5, columns 2-10 of a 14 x 14 head output for a 224 x 224 page: after the
         // reference upsampling (bilinear to the page), the region spans page pixels, not map indices.
@@ -107,7 +107,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void PSENet_RotatedText_ConvexHullMatchesScipy()
+    public async Task PSENet_RotatedText_ConvexHullMatchesScipy()
     {
         // scipy.spatial.ConvexHull(points): 237 points, 4 vertices [[7,12],[12,7],[33,28],[28,33]], volume 210.0
         var pixels = RotatedBar();
@@ -118,7 +118,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void PSENet_RotatedText_MinAreaRectMatchesOpenCv()
+    public async Task PSENet_RotatedText_MinAreaRectMatchesOpenCv()
     {
         // cv2.minAreaRect(points.astype(float32)) = ((20, 20), (7.0710664, 29.698484), -45), area 209.99995;
         // cv2.boxPoints = [[28, 33], [7, 12], [12, 7], [33, 28]]
@@ -155,7 +155,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void PICK_SerializeRoundTrip_ReproducesPredictions()
+    public async Task PICK_SerializeRoundTrip_ReproducesPredictions()
     {
         using var pick = new PICK<double>(Arch());
         using var x = PackedRows(6, 1);
@@ -170,7 +170,7 @@ public class DocumentAiIssue2985Tests
     [Theory(Timeout = 120000)]
     [InlineData(16, 2)]
     [InlineData(64, 4)]
-    public void LiLT_SerializeRoundTrip_HiddenDimNotMultipleOfSix(int hidden, int heads)
+    public async Task LiLT_SerializeRoundTrip_HiddenDimNotMultipleOfSix(int hidden, int heads)
     {
         using var lilt = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = hidden, NumHeads = heads, NumLayers = 1 });
         using var x = PackedRows(6, 1);
@@ -197,8 +197,8 @@ public class DocumentAiIssue2985Tests
 
     private static void AssertBatchMatchesSingles(Func<Tensor<double>, Tensor<double>> predict, int seq = 6)
     {
-        var a = PackedRows(seq, 1);
-        var b = PackedRows(seq, 2);
+        using var a = PackedRows(seq, 1);
+        using var b = PackedRows(seq, 2);
         var ya = predict(a).ToArray();
         var yb = predict(b).ToArray();
         using var stacked = Stack(a, b);
@@ -213,7 +213,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutLM_BatchedPackedInput_MatchesPerDocument()
+    public async Task LayoutLM_BatchedPackedInput_MatchesPerDocument()
     {
         using var m = new LayoutLM<double>(Arch(), new LayoutLMOptions { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
         m.SetTrainingMode(false);
@@ -221,7 +221,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LiLT_BatchedPackedInput_MatchesPerDocument()
+    public async Task LiLT_BatchedPackedInput_MatchesPerDocument()
     {
         using var m = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
         m.SetTrainingMode(false);
@@ -229,7 +229,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutLMv2_BatchedPackedInput_MatchesPerDocument()
+    public async Task LayoutLMv2_BatchedPackedInput_MatchesPerDocument()
     {
         using var m = new LayoutLMv2<double>(Arch(32), new LayoutLMv2Options
         { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, VisualBackboneChannels = 8 });
@@ -238,7 +238,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutXLM_BatchedPackedInput_MatchesPerDocument()
+    public async Task LayoutXLM_BatchedPackedInput_MatchesPerDocument()
     {
         using var m = new LayoutXLM<double>(Arch(32), new LayoutXLMOptions
         { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, VisualBackboneChannels = 8 });
@@ -247,7 +247,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutLMv3_BatchedPackedInput_MatchesPerDocument()
+    public async Task LayoutLMv3_BatchedPackedInput_MatchesPerDocument()
     {
         using var m = new LayoutLMv3<double>(Arch(32), new LayoutLMv3Options
         { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
@@ -257,7 +257,7 @@ public class DocumentAiIssue2985Tests
 
     // A one-token packed batch [2, 1, 5]: the split token IDs must keep their sequence axis.
     [Fact(Timeout = 120000)]
-    public void LiLT_BatchedSingleTokenPackedInput_MatchesPerDocument()
+    public async Task LiLT_BatchedSingleTokenPackedInput_MatchesPerDocument()
     {
         using var m = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000 });
         m.SetTrainingMode(false);
@@ -269,9 +269,11 @@ public class DocumentAiIssue2985Tests
     {
         double[] first = { 500, 900, 800, 100, 50 };
         double[] second = { 7, 600, 300, 20, 10 };
-        var batch = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(first.Concat(second).ToArray()));
-        var ya = predict(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(first))).ToArray();
-        var yb = predict(new Tensor<double>(new[] { 1, 5 }, new Vector<double>(second))).ToArray();
+        using var batch = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(first.Concat(second).ToArray()));
+        using var single1 = new Tensor<double>(new[] { 1, 5 }, new Vector<double>(first));
+        using var single2 = new Tensor<double>(new[] { 1, 5 }, new Vector<double>(second));
+        var ya = predict(single1).ToArray();
+        var yb = predict(single2).ToArray();
         var batched = predict(batch);
         Assert.Equal(2, batched.Shape[0]);
         var y = batched.ToArray();
@@ -283,7 +285,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutLMv3_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    public async Task LayoutLMv3_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
     {
         using var m = new LayoutLMv3<double>(Arch(32), new LayoutLMv3Options
         { ImageSize = 32, HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
@@ -292,7 +294,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LayoutLM_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    public async Task LayoutLM_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
     {
         using var m = new LayoutLM<double>(Arch(), new LayoutLMOptions
         { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
@@ -301,7 +303,7 @@ public class DocumentAiIssue2985Tests
     }
 
     [Fact(Timeout = 120000)]
-    public void LiLT_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
+    public async Task LiLT_PackedRowsOff_FiveTokenBatchIsNotUnpacked()
     {
         using var m = new LiLT<double>(Arch(), new LiLTOptions
         { HiddenDim = 16, NumHeads = 2, NumLayers = 1, VocabSize = 1000, PackedLayoutRows = false });
