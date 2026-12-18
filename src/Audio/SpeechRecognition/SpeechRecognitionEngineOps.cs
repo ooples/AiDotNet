@@ -222,7 +222,11 @@ internal static class SpeechRecognitionEngineOps
             && (long)numFrames * vocabSize == logits.Length
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            return CtcPrefixBeamSearchDirect(logits, numFrames, vocabSize, beamWidth, blankIndex);
+            var direct = CtcPrefixBeamSearchDirect(logits, numFrames, vocabSize, beamWidth, blankIndex);
+            if (direct != null)
+            {
+                return direct;
+            }
         }
 
         // log(0) is represented by the most negative finite value (sums are floored there again) so that
@@ -405,7 +409,19 @@ internal static class SpeechRecognitionEngineOps
         return tensor;
     }
 
-    private static List<int> CtcPrefixBeamSearchDirect<T>(
+    /// <summary>
+    /// Most prefix groups one frame of <see cref="CtcPrefixBeamSearchDirect{T}"/> may hold; a frame that
+    /// needs more (beam count times (symbols + 1)) is decoded by the engine path instead.
+    /// </summary>
+    private const long CtcDirectMaxGroups = 1L << 24;
+
+    /// <summary>
+    /// Allocation-free prefix beam search for dense float/double logits. Prefixes are nodes of a trie
+    /// (parent, symbol); after pruning, nodes no surviving prefix descends from are released once the
+    /// trie has doubled since the last release. Returns <c>null</c> when a frame's candidate groups
+    /// exceed <see cref="CtcDirectMaxGroups"/>, so the caller decodes on the engine path.
+    /// </summary>
+    private static List<int>? CtcPrefixBeamSearchDirect<T>(
         Tensor<T> logits, int numFrames, int vocabSize, int beamWidth, int blankIndex)
     {
         if (numFrames == 0)
@@ -416,12 +432,16 @@ internal static class SpeechRecognitionEngineOps
         bool isDouble = typeof(T) == typeof(double);
         double logZero = isDouble ? double.MinValue : float.MinValue;
         int charCount = Math.Min(beamWidth, vocabSize - 1);
-        int maxGroups = beamWidth * (charCount + 1) + 1;
+        // A frame that starts with one prefix produces at most charCount + 1 groups; scratch grows
+        // with the beam instead of reserving beamWidth * (charCount + 1) up front.
+        int groupCapacity = charCount + 1;
+        int initialNodes = (int)Math.Min(4096L, Math.Max(16L, (long)beamWidth * 4));
+        int compactThreshold = Math.Max(1024, initialNodes);
 
-        var nodeParent = new List<int>(Math.Max(16, beamWidth * 4)) { -1 };
-        var nodeSymbol = new List<int>(Math.Max(16, beamWidth * 4)) { -1 };
-        var edgeToNode = new Dictionary<long, int>(Math.Max(16, beamWidth * 4));
-        var nodeToGroup = new Dictionary<int, int>(maxGroups);
+        var nodeParent = new List<int>(initialNodes) { -1 };
+        var nodeSymbol = new List<int>(initialNodes) { -1 };
+        var edgeToNode = new Dictionary<long, int>(initialNodes);
+        var nodeToGroup = new Dictionary<int, int>();
 
         double[] logProbs = ArrayPool<double>.Shared.Rent(vocabSize);
         int[] topChars = charCount > 0 ? ArrayPool<int>.Shared.Rent(charCount) : Array.Empty<int>();
@@ -432,10 +452,9 @@ internal static class SpeechRecognitionEngineOps
         int[] nextNodes = ArrayPool<int>.Shared.Rent(beamWidth);
         double[] nextPb = ArrayPool<double>.Shared.Rent(beamWidth);
         double[] nextPnb = ArrayPool<double>.Shared.Rent(beamWidth);
-        int[] groupNodes = ArrayPool<int>.Shared.Rent(maxGroups);
-        double[] groupPb = ArrayPool<double>.Shared.Rent(maxGroups);
-        double[] groupPnb = ArrayPool<double>.Shared.Rent(maxGroups);
-        double[] groupTotal = ArrayPool<double>.Shared.Rent(maxGroups);
+        int[] groupNodes = ArrayPool<int>.Shared.Rent(groupCapacity);
+        double[] groupPb = ArrayPool<double>.Shared.Rent(groupCapacity);
+        double[] groupPnb = ArrayPool<double>.Shared.Rent(groupCapacity);
         int[] bestGroups = ArrayPool<int>.Shared.Rent(beamWidth);
         double[] bestTotals = ArrayPool<double>.Shared.Rent(beamWidth);
 
@@ -449,6 +468,23 @@ internal static class SpeechRecognitionEngineOps
             var span = logits.AsSpan();
             for (int t = 0; t < numFrames; t++)
             {
+                long frameGroups = (long)beamCount * (charCount + 1);
+                if (frameGroups > CtcDirectMaxGroups)
+                {
+                    return null;
+                }
+
+                if (frameGroups > groupCapacity)
+                {
+                    groupCapacity = (int)frameGroups;
+                    ArrayPool<int>.Shared.Return(groupNodes);
+                    ArrayPool<double>.Shared.Return(groupPb);
+                    ArrayPool<double>.Shared.Return(groupPnb);
+                    groupNodes = ArrayPool<int>.Shared.Rent(groupCapacity);
+                    groupPb = ArrayPool<double>.Shared.Rent(groupCapacity);
+                    groupPnb = ArrayPool<double>.Shared.Rent(groupCapacity);
+                }
+
                 int rowOff = t * vocabSize;
                 double maxLogit = double.NegativeInfinity;
                 if (isDouble)
@@ -597,7 +633,6 @@ internal static class SpeechRecognitionEngineOps
                 for (int g = 0; g < groupCount; g++)
                 {
                     double gt = LogAddExpClamped(groupPb[g], groupPnb[g], logZero, isDouble);
-                    groupTotal[g] = gt;
                     if (bestFilled < keep)
                     {
                         int pos = bestFilled;
@@ -639,6 +674,12 @@ internal static class SpeechRecognitionEngineOps
                 int[] tmpN = beamNodes; beamNodes = nextNodes; nextNodes = tmpN;
                 double[] tmpPb = beamPb; beamPb = nextPb; nextPb = tmpPb;
                 double[] tmpPnb = beamPnb; beamPnb = nextPnb; nextPnb = tmpPnb;
+
+                if (nodeParent.Count > compactThreshold)
+                {
+                    CompactPrefixTrie(nodeParent, nodeSymbol, edgeToNode, beamNodes, beamCount);
+                    compactThreshold = Math.Max(compactThreshold, 2 * nodeParent.Count);
+                }
             }
 
             var output = new List<int>();
@@ -666,9 +707,62 @@ internal static class SpeechRecognitionEngineOps
             ArrayPool<int>.Shared.Return(groupNodes);
             ArrayPool<double>.Shared.Return(groupPb);
             ArrayPool<double>.Shared.Return(groupPnb);
-            ArrayPool<double>.Shared.Return(groupTotal);
             ArrayPool<int>.Shared.Return(bestGroups);
             ArrayPool<double>.Shared.Return(bestTotals);
+        }
+    }
+
+    /// <summary>
+    /// Keeps only the root, the surviving prefixes and their ancestors, renumbers them in creation order
+    /// (a parent keeps a smaller id than its children), rebuilds the edge index and remaps the beam.
+    /// </summary>
+    private static void CompactPrefixTrie(
+        List<int> nodeParent, List<int> nodeSymbol, Dictionary<long, int> edgeToNode, int[] beamNodes, int beamCount)
+    {
+        int count = nodeParent.Count;
+        int[] remap = ArrayPool<int>.Shared.Rent(count);
+        try
+        {
+            Array.Clear(remap, 0, count);
+            const int Kept = 1;
+            remap[0] = Kept;
+            for (int b = 0; b < beamCount; b++)
+            {
+                for (int node = beamNodes[b]; node > 0 && remap[node] == 0; node = nodeParent[node])
+                {
+                    remap[node] = Kept;
+                }
+            }
+
+            edgeToNode.Clear();
+            int next = 1;
+            for (int node = 1; node < count; node++)
+            {
+                if (remap[node] == 0)
+                {
+                    remap[node] = -1;
+                    continue;
+                }
+
+                int id = next++;
+                remap[node] = id;
+                int parent = nodeParent[node] == 0 ? 0 : remap[nodeParent[node]];
+                int symbol = nodeSymbol[node];
+                nodeParent[id] = parent;
+                nodeSymbol[id] = symbol;
+                edgeToNode[((long)parent << 32) | (uint)symbol] = id;
+            }
+
+            nodeParent.RemoveRange(next, count - next);
+            nodeSymbol.RemoveRange(next, count - next);
+            for (int b = 0; b < beamCount; b++)
+            {
+                beamNodes[b] = beamNodes[b] == 0 ? 0 : remap[beamNodes[b]];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(remap);
         }
     }
 
