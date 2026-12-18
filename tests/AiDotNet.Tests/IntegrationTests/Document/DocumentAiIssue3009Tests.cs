@@ -55,7 +55,7 @@ public class DocumentAiIssue3009Tests
     {
         using var m = new CodeT5<double>(CodeArch(decoderLayers: 2));
         m.SetTrainingMode(false);
-        var ids = new Tensor<double>(new[] { 1, 8 });
+        using var ids = new Tensor<double>(new[] { 1, 8 });
         for (int i = 0; i < 8; i++) ids[0, i] = 10 + (20 * i);
         var y = m.Predict(ids);
         Assert.Equal(new[] { 1, 8, 200 }, y.Shape.ToArray());
@@ -75,7 +75,7 @@ public class DocumentAiIssue3009Tests
         // ids), predictions are deterministic.
         using var m = new CodeT5<double>(CodeArch(decoderLayers: 1));
         m.SetTrainingMode(false);
-        var ids = new Tensor<double>(new[] { 1, 5 });
+        using var ids = new Tensor<double>(new[] { 1, 5 });
         for (int i = 0; i < 5; i++) ids[0, i] = 3 + i;
         Assert.Equal(m.Predict(ids).ToArray(), m.Predict(ids).ToArray());
     }
@@ -114,12 +114,12 @@ public class DocumentAiIssue3009Tests
         const int seq = 6;
         var ids = new Tensor<double>(new[] { 1, seq });
         for (int i = 0; i < seq; i++) ids[0, i] = 5 + (7 * i);
-        var changed = new Tensor<double>(new[] { 1, seq });
+        using var changed = new Tensor<double>(new[] { 1, seq });
         for (int i = 0; i < seq; i++) changed[0, i] = ids[0, i];
         changed[0, 3] = 99;
 
         // Position 0 may attend only to itself; every other pair is allowed.
-        var graph = new Tensor<double>(new[] { seq, seq });
+        using var graph = new Tensor<double>(new[] { seq, seq });
         for (int i = 0; i < seq; i++)
             for (int j = 0; j < seq; j++)
                 graph[i, j] = i == 0 && j != 0 ? 0.0 : 1.0;
@@ -151,7 +151,7 @@ public class DocumentAiIssue3009Tests
         using var m = new ABINet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 128, inputDepth: 3),
             options: new ABINetOptions { VisionDim = 16, LanguageDim = 16, VisionLayers = 1, LanguageLayers = 1, NumIterations = 1 });
-        var img = Crop(32, 128, 3);
+        using var img = Crop(32, 128, 3);
         var y = m.Predict(img);
         Assert.Equal(m.MaxSequenceLength, y.Shape[1]);
 
@@ -178,7 +178,8 @@ public class DocumentAiIssue3009Tests
     {
         using var m = new SVTR<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 128, inputDepth: 3));
-        m.RecognizeText(Crop(32, 128, 5));
+        using var crop = Crop(32, 128, 5);
+        m.RecognizeText(crop);
         var p = m.GetCharacterProbabilities();
         var f = p.ToArray();
         int classes = p.Shape[1];
@@ -205,7 +206,7 @@ public class DocumentAiIssue3009Tests
     public void Donut_GenerationWorksOnAFreshModelAndDoesNotEchoThePrompt()
     {
         using var m = SmallDonut();
-        var page = Crop(64, 64, 7);
+        using var page = Crop(64, 64, 7);
         var answer = m.AnswerQuestion(page, "what is the total amount", 3, 0.0);
         Assert.DoesNotContain("what is the total amount", answer.Answer);
         Assert.DoesNotContain("docvqa", answer.Answer);
@@ -229,9 +230,9 @@ public class DocumentAiIssue3009Tests
             options: new DessurtOptions { ImageSize = 64, MaxSequenceLength = 8, EncoderDim = 16, DecoderDim = 16,
                 EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 32 });
         m.SetTrainingMode(false);
-        var a = Crop(64, 64, 1);
-        var b = Crop(64, 64, 2);
-        var both = new Tensor<double>(new[] { 2, 3, 64, 64 },
+        using var a = Crop(64, 64, 1);
+        using var b = Crop(64, 64, 2);
+        using var both = new Tensor<double>(new[] { 2, 3, 64, 64 },
             new AiDotNet.Tensors.LinearAlgebra.Vector<double>(a.ToArray().Concat(b.ToArray()).ToArray()));
         var ya = m.Predict(a).ToArray();
         var yb = m.Predict(b).ToArray();
@@ -255,7 +256,7 @@ public class DocumentAiIssue3009Tests
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                     data[(c * h * w) + (y * w) + x] = ((7 * c + 3 * y + 5 * x) % 17) / 16.0;
-        var page = new Tensor<double>(new[] { 1, 3, h, w }, new AiDotNet.Tensors.LinearAlgebra.Vector<double>(data));
+        using var page = new Tensor<double>(new[] { 1, 3, h, w }, new AiDotNet.Tensors.LinearAlgebra.Vector<double>(data));
         using var m = new Pix2Struct<double>(
             new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 64),
@@ -281,7 +282,8 @@ public class DocumentAiIssue3009Tests
                 inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 64),
             options: new MATCHAOptions { ImageSize = 64, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32,
                 EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPatchesPerImage = 16 });
-        var processed = m.PreprocessForInspection(Crop(h, w, 9));
+        using var crop = Crop(h, w, 9);
+        var processed = m.PreprocessForInspection(crop);
         Assert.Equal(new[] { 1, 3, expectedH, expectedW }, processed.Shape.ToArray());
     }
 }

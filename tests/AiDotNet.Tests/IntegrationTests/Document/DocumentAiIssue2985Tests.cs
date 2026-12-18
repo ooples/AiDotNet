@@ -28,7 +28,7 @@ public class DocumentAiIssue2985Tests
     public void PSENet_ProbabilityMap_IsAtPageResolution()
     {
         using var pse = new PSENet<double>(Arch(64), options: new PSENetOptions { ImageSize = 64 });
-        var page = new Tensor<double>(new[] { 1, 3, 64, 64 });
+        using var page = new Tensor<double>(new[] { 1, 3, 64, 64 });
         var map = pse.GetProbabilityMap(page);
         Assert.Equal(new[] { 64, 64 }, map.Shape.ToArray());
     }
@@ -40,12 +40,13 @@ public class DocumentAiIssue2985Tests
         //        y = F.interpolate(x, size=(16, 16), mode='bilinear', align_corners=False)
         //        y[0,0,0,0], y[0,0,5,7], y[0,1,15,15], y[0,1,9,2]
         using var pse = new PSENet<double>(Arch(64), options: new PSENetOptions { ImageSize = 64 });
-        var head = new Tensor<double>(new[] { 1, 2, 4, 4 });
+        using var head = new Tensor<double>(new[] { 1, 2, 4, 4 });
         for (int c = 0; c < 2; c++)
             for (int y = 0; y < 4; y++)
                 for (int x = 0; x < 4; x++)
                     head[0, c, y, x] = Math.Sin(0.7 * ((c * 16) + (y * 4) + x));
-        var up = pse.UpsampleToInput(head, new Tensor<double>(new[] { 1, 3, 16, 16 }));
+        using var target = new Tensor<double>(new[] { 1, 3, 16, 16 });
+        var up = pse.UpsampleToInput(head, target);
         Assert.Equal(new[] { 1, 2, 16, 16 }, up.Shape.ToArray());
         Assert.Equal(0.0, up[0, 0, 0, 0], 12);
         Assert.Equal(-0.381297915057316, up[0, 0, 5, 7], 12);
@@ -60,12 +61,13 @@ public class DocumentAiIssue2985Tests
         // reference upsampling (bilinear to the page), the region spans page pixels, not map indices.
         using var pse = new PSENet<double>(Arch(224), options: new PSENetOptions { ImageSize = 224 });
         int kernels = (int)pse.GetModelMetadata().Complexity;
-        var head = new Tensor<double>(new[] { 1, kernels, 14, 14 });
+        using var head = new Tensor<double>(new[] { 1, kernels, 14, 14 });
         for (int k = 0; k < kernels; k++)
             for (int y = 0; y < 14; y++)
                 for (int x = 0; x < 14; x++)
                     head[0, k, y, x] = y >= 3 && y <= 5 && x >= 2 && x <= 10 ? 6.0 : -6.0;
-        var up = pse.UpsampleToInput(head, new Tensor<double>(new[] { 1, 3, 224, 224 }));
+        using var target = new Tensor<double>(new[] { 1, 3, 224, 224 });
+        var up = pse.UpsampleToInput(head, target);
         var regions = pse.ParsePSENetOutput(up, 0.5);
         var region = Assert.Single(regions);
         double x0 = region.BoundingBox[0], y0 = region.BoundingBox[1], x1 = region.BoundingBox[2], y1 = region.BoundingBox[3];
@@ -156,7 +158,7 @@ public class DocumentAiIssue2985Tests
     public void PICK_SerializeRoundTrip_ReproducesPredictions()
     {
         using var pick = new PICK<double>(Arch());
-        var x = PackedRows(6, 1);
+        using var x = PackedRows(6, 1);
         var y = pick.Predict(x);
         using var copy = new PICK<double>(Arch());
         copy.Deserialize(pick.Serialize());
@@ -171,7 +173,7 @@ public class DocumentAiIssue2985Tests
     public void LiLT_SerializeRoundTrip_HiddenDimNotMultipleOfSix(int hidden, int heads)
     {
         using var lilt = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = hidden, NumHeads = heads, NumLayers = 1 });
-        var x = PackedRows(6, 1);
+        using var x = PackedRows(6, 1);
         var y = lilt.Predict(x);
         using var copy = new LiLT<double>(Arch(), new LiLTOptions { HiddenDim = hidden, NumHeads = heads, NumLayers = 1 });
         copy.Deserialize(lilt.Serialize());
@@ -199,7 +201,8 @@ public class DocumentAiIssue2985Tests
         var b = PackedRows(6, 2);
         var ya = predict(a).ToArray();
         var yb = predict(b).ToArray();
-        var batched = predict(Stack(a, b));
+        using var stacked = Stack(a, b);
+        var batched = predict(stacked);
         Assert.Equal(2, batched.Shape[0]);
         var y = batched.ToArray();
         Assert.Equal(ya.Length + yb.Length, y.Length);
