@@ -224,11 +224,9 @@ public partial class TabNet<T> : RiskModelBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultTabNetLayers(
                 Architecture,
-                _options.NumFeatures,
-                _options.HiddenDimension,
-                _options.NumDecisionSteps,
-                1,
-                _options.DropoutRate));
+                numFeatures: _options.NumFeatures,
+                numClasses: 1,
+                options: _options));
         }
     }
 
@@ -295,6 +293,15 @@ public partial class TabNet<T> : RiskModelBase<T>
     /// on the base network's fallback optimizer and a caller's optimizer was silently ignored.
     /// </remarks>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// TabNet's objective is the task loss plus <c>SparsityCoefficient * L_sparse</c>, the decision masks' entropy averaged
+    /// over the batch and the steps (Arik and Pfister 2021, sec. 3; lambda_sparse = 1e-3 by default). The encoder
+    /// produces the term on the tape during the training forward.
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss() =>
+        AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<T>.WeightedSparsityLoss(Layers, _options.SparsityCoefficient, Engine);
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
