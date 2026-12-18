@@ -10,7 +10,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// <summary>
 /// Issue #3046: tabular backbones checked against the papers' formulas, with expected values from PyTorch 2.x
 /// (float64): <c>F.scaled_dot_product_attention</c> on SAINT's concatenated rows and on TabDPT's split heads, and the
-/// GFLU recurrence of GANDALF (Joseph and Raj 2022).
+/// GFLU of GANDALF (Joseph and Raj 2022; pytorch_tabular GatedFeatureLearningUnit, issue #3101).
 /// </summary>
 public class TabularBackboneReferenceIssue3046Tests
 {
@@ -67,9 +67,10 @@ public class TabularBackboneReferenceIssue3046Tests
         var attend = block.GetType().GetMethod("ComputeAttention", Private) ?? throw new InvalidOperationException("ComputeAttention not found");
 
         var shape = new[] { 5, 8 };
-        var output = (Tensor<double>)(attend.Invoke(block, new object[] { Sine(shape, 0.6, 0.2), Sine(shape, 0.6, 0.9), Sine(shape, 0.6, 1.6), 5 })
+        var output = (Tensor<double>)(attend.Invoke(block, new object[] { Sine(shape, 0.6, 0.2), Sine(shape, 0.6, 0.9), Sine(shape, 0.6, 1.6), 1, 5 })
             ?? throw new InvalidOperationException("null output"));
 
+        // One row of 5 tokens (batch 1, sequence 5): attention stays within a row.
         // torch: q, k, v [5, 8] split into 4 heads of 2, F.scaled_dot_product_attention, heads concatenated.
         double[] expected =
         {
@@ -101,30 +102,66 @@ public class TabularBackboneReferenceIssue3046Tests
         for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], b[i], 3);
     }
 
-    [Fact]
-    public void GfluLayer_MatchesThePaperRecurrence_AndHasNoSelectorParameters()
+    // Issue #3101: the published GFLU (pytorch_tabular 1.2.0 GatedFeatureLearningUnit with t_softmax), float64,
+    // masks M[d] = 0.5 sin(0.3 + d + G k), W_in[d] = 0.4 sin(1 + d + G k) [2F, 2F] + 0.1 sin(2 + d + G k),
+    // W_out[d] = 0.4 sin(3 + d + G k) [F, 2F] + 0.1 sin(4 + d + G k), x = sin(0.5 + G k) [2, 3].
+    private static GandalfGFLULayer<double> ReferenceGflu()
     {
         var layer = new GandalfGFLULayer<double>(3, 2);
-
-        // 2 stages x (3 mask logits + Linear(3 -> 6) + Linear(3 -> 3)); the constant GLU selectors used to add 2 x 18.
-        Assert.Equal(2 * (3 + 18 + 6 + 9 + 3), layer.ParameterCount);
-
         var masks = (Tensor<double>[])Field(layer, "_maskLogits");
         var inTransform = (FullyConnectedLayer<double>[])Field(layer, "_inTransform");
-        var gateTransform = (FullyConnectedLayer<double>[])Field(layer, "_gateTransform");
+        var outTransform = (FullyConnectedLayer<double>[])Field(layer, "_outTransform");
         for (int s = 0; s < 2; s++)
         {
             var logits = SineVector(3, 0.5, 0.3 + s);
             for (int f = 0; f < 3; f++) masks[s][f] = logits[f];
-            inTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(18, 0.4, 1.0 + s), SineVector(6, 0.1, 2.0 + s) }));
-            gateTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(9, 0.4, 3.0 + s), SineVector(3, 0.1, 4.0 + s) }));
+            inTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(36, 0.4, 1.0 + s), SineVector(6, 0.1, 2.0 + s) }));
+            outTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(18, 0.4, 3.0 + s), SineVector(3, 0.1, 4.0 + s) }));
         }
 
-        var y = layer.Forward(Sine(new[] { 2, 3 }, 1.0, 0.5)).ToArray();
+        return layer;
+    }
 
-        // torch: h <- g * (z[:, :F] * sigmoid(z[:, F:])) + (1 - g) * h, z = (h * softmax(m)) W' + b, g = sigmoid((h * softmax(m)) Wg' + bg)
-        double[] expected = { 0.21058532328198729, 0.18127824654060773, 0.21165305412694013, 0.10097369788671048, -0.088589164260988104, -0.29104716583464585 };
+    private static void SetSparsity(GandalfGFLULayer<double> layer, double t0, double t1)
+    {
+        var t = (Tensor<double>)Field(layer, "_sparsity");
+        t[0] = t0;
+        t[1] = t1;
+    }
+
+    [Fact]
+    public void GfluLayer_HasThePublishedParameters()
+    {
+        // 2 stages x (W_in 6x6 + 6, W_out 3x6 + 3, 3 mask logits) + 2 sparsities t; pytorch_tabular counts 134.
+        Assert.Equal(134, new GandalfGFLULayer<double>(3, 2).ParameterCount);
+        // The issue's 4-feature, 2-stage unit: 226 in pytorch_tabular.
+        Assert.Equal(226, new GandalfGFLULayer<double>(4, 2).ParameterCount);
+    }
+
+    [Fact]
+    public void GfluLayer_MatchesPytorchTabular()
+    {
+        var layer = ReferenceGflu();
+        var x = Sine(new[] { 2, 3 }, 1.0, 0.5);
+
+        SetSparsity(layer, 0.4, 0.7);
+        var y = layer.Forward(x).ToArray();
+        double[] expected = { 0.23135554944466352, -0.3087758747437209, 0.23485972988295784, -0.20824793364522637, 0.01801566742393608, -0.19311118526535467 };
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], y[i], 12);
+
+        // A negative t is used as relu(t) = 0, which keeps only the largest mask logit.
+        SetSparsity(layer, -0.2, 0.05);
+        y = layer.Forward(x).ToArray();
+        double[] clamped = { 0.23894960864141015, -0.28002910133378633, 0.23245273481955464, -0.2159858587938947, 0.023688476476694507, -0.22135822678445022 };
+        for (int i = 0; i < clamped.Length; i++) Assert.Equal(clamped[i], y[i], 12);
+    }
+
+    [Fact]
+    public void GfluLayer_InitialSparsityMatchesRSoftmaxCalculateT()
+    {
+        // pytorch_tabular RSoftmax.calculate_t(M, r = 0.3) for the two sine mask rows above.
+        Assert.Equal(0.1657364516216293, GandalfGFLULayer<double>.InitialSparsity(SineVector(3, 0.5, 0.3).ToArray(), 0.3), 12);
+        Assert.Equal(0.15109211101169673, GandalfGFLULayer<double>.InitialSparsity(SineVector(3, 0.5, 1.3).ToArray(), 0.3), 12);
     }
 
     [Fact]

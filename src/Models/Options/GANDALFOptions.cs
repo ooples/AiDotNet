@@ -141,7 +141,7 @@ public class GANDALFOptions<T> : RiskModelOptions<T>
     public double WeightDecay { get; set; } = 1e-5;
 
     // UseResidualGating was declared here and never read. Same reason: the gated residual update
-    // h <- g*glu + (1-g)*h is the defining step of a GFLU (GandalfGFLULayer, stage (3)), not an
+    // h <- (1-z)*h + z*h_out is the defining step of a GFLU (GandalfGFLULayer), not an
     // option the layer has an alternative to.
 
     /// <summary>

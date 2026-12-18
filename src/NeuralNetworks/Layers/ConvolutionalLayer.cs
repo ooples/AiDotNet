@@ -1096,6 +1096,29 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The kernel is [outputDepth, inputDepth/groups, k, k] and holds no spatial extent, so a resolved
+    /// convolution keeps its weights at any height and width with the same channel count, and only its
+    /// output extent moves. A different channel count changes the weights and is not a rebind.
+    /// </remarks>
+    internal override bool TryRebindResolvedInputShape(int[] inputShape)
+    {
+        if (inputShape.Length != 3 && inputShape.Length != 4) return false;
+        int offset = inputShape.Length - 3;
+        int inDepth = inputShape[offset], inH = inputShape[offset + 1], inW = inputShape[offset + 2];
+        if (inDepth <= 0 || inH <= 0 || inW <= 0 || inDepth != InputDepth) return false;
+        if (inH + 2 * Padding < KernelSize || inW + 2 * Padding < KernelSize) return false;
+
+        int outH = CalculateOutputDimension(inH, KernelSize, Stride, Padding);
+        int outW = CalculateOutputDimension(inW, KernelSize, Stride, Padding);
+        // Keep the payload's rank: a batched resolution stays batched on both sides.
+        ResolveShapes(
+            (int[])inputShape.Clone(),
+            offset == 0 ? new[] { OutputDepth, outH, outW } : new[] { inputShape[0], OutputDepth, outH, outW });
+        return true;
+    }
+
+    /// <inheritdoc />
     protected override void ReconcileShapeOnlyResolution(Tensor<T> input)
     {
         // A topology-only walk can reach a convolution through an approximate sequential path,

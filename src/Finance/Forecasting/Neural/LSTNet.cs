@@ -412,7 +412,23 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
                 _hiddenSkipSize, _skipPeriod, _dropout));
 
             ExtractLayerReferences();
+            PinRecurrentInputWidths();
         }
+    }
+
+    /// <summary>
+    /// Both GRUs read the convolution's output, one step of <c>ConvolutionFilters</c> channels at a time (Lai et al.
+    /// 2018, Sec. 3.3-3.4). Left lazy, the layer-chain shape walk sized them from the series' feature count, and a GRU
+    /// keeps only the first input-size features of each step, so the recurrent components saw one filter of 100.
+    /// </summary>
+    private void PinRecurrentInputWidths()
+    {
+        int convSteps = _lookbackWindow - _convolutionKernelSize + 1;
+        if (convSteps < 1) return;
+        (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, _convolutionFilters });
+        int skipSteps = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod;
+        if (skipSteps > 0)
+            (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, _convolutionFilters });
     }
 
     /// <summary>

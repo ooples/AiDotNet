@@ -130,18 +130,23 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
     /// <summary>
     /// Gets or sets the weight for reconstruction loss relative to KL divergence.
     /// </summary>
-    /// <value>The loss weight, defaulting to 1.0.</value>
+    /// <value>The loss weight, defaulting to 2, ctgan's TVAE <c>loss_factor</c>.</value>
     /// <remarks>
+    /// <para>
+    /// The reconstruction terms (the sigma-weighted continuous values and the cross-entropy of the mode indicators
+    /// and categories) are multiplied by this factor before the KL divergence is added, as in ctgan
+    /// <c>tvae._loss_function</c>.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> This balances two competing goals:
     /// - Reconstruction: How accurately the model recreates the input (higher weight = more accurate)
     /// - KL divergence: How "normal" the latent space is (helps generation quality)
     ///
     /// Higher values emphasize reconstruction accuracy, lower values emphasize
-    /// smooth latent space (better generation diversity). Default 1.0 is usually fine.
+    /// smooth latent space (better generation diversity). The default 2 is the reference implementation's value.
     /// </para>
     /// </remarks>
-    public double LossWeight { get; set; } = 1.0;
+    public double LossWeight { get; set; } = 2.0;
 
     /// <summary>
     /// Gets or sets the number of Gaussian mixture components for VGM normalization.
