@@ -115,8 +115,11 @@ public readonly struct FastFourierTransform<T>
         return (outReal.ToArray(), outImag.ToArray());
     }
 
+    // n numeric zeros. An empty result returns before _numOps is read, so a default instance can still transform an
+    // empty input, as the earlier fill loop (which never ran for n = 0) allowed.
     private T[] Zeros(int n)
     {
+        if (n == 0) return Array.Empty<T>();
         var zeros = new T[n];
         zeros.AsSpan().Fill(_numOps.Zero);
         return zeros;

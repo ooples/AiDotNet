@@ -436,18 +436,30 @@ public class ConfusionMatrix<T> : MatrixBase<T>
                 $"Class index {classIndex} is out of range [0, {Rows - 1}]");
         }
 
-        // Every cell outside row and column classIndex, summed by the engine.
+        // Every cell outside row and column classIndex: each other row without that column, summed by the engine
+        // through one row-sized scratch buffer, then the per-row sums summed.
         var cells = CellValues();
-        var others = new List<T>();
+        var scratch = new T[Columns - 1 < 0 ? 0 : (classIndex < Columns ? Columns - 1 : Columns)];
+        var rowSums = new T[Rows - 1];
+        int kept = 0;
         for (int i = 0; i < Rows; i++)
         {
-            for (int j = 0; j < Columns; j++)
+            if (i == classIndex) continue;
+            var row = cells.Slice(i * Columns, Columns);
+            if (classIndex < Columns)
             {
-                if (i != classIndex && j != classIndex) others.Add(cells[i * Columns + j]);
+                row.Slice(0, classIndex).CopyTo(scratch);
+                row.Slice(classIndex + 1).CopyTo(scratch.AsSpan(classIndex));
             }
+            else
+            {
+                row.CopyTo(scratch);
+            }
+
+            rowSums[kept++] = SumOf(scratch);
         }
 
-        return SumOf(others.ToArray());
+        return SumOf(rowSums);
     }
 
     /// <summary>
@@ -465,10 +477,13 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     /// </remarks>
     public T GetAccuracy()
     {
-        // Trace over the total, both summed by the engine.
-        T correctPredictions = SumOf(DiagonalValues());
-        T totalPredictions = SumOf(CellValues().ToArray());
+        return AccuracyGiven(Total());
+    }
 
+    // Trace over the given total of all cells, both summed by the engine.
+    private T AccuracyGiven(T totalPredictions)
+    {
+        T correctPredictions = SumOf(DiagonalValues());
         return _numOps.Equals(totalPredictions, _numOps.Zero) ? _numOps.Zero : _numOps.Divide(correctPredictions, totalPredictions);
     }
 
@@ -810,7 +825,7 @@ public class ConfusionMatrix<T> : MatrixBase<T>
         // c = trace, s = total, pk = row sums, tk = column sums; the sums of products are engine dot products.
         var engine = AiDotNetEngine.Current;
         T c = SumOf(DiagonalValues());
-        T s = SumOf(SquareCells());
+        T s = SumOf(RowSums(ClassCount, ClassCount));
         var pk = new Vector<T>(RowSums(ClassCount));
         var tk = new Vector<T>(ColumnSums(ClassCount));
         T sumPkTk = ClassCount == 0 ? _numOps.Zero : engine.DotProduct(pk, tk);
@@ -865,15 +880,15 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     public T GetCohenKappa()
     {
         // Calculate total predictions
-        T total = SumOf(CellValues().ToArray());
+        T total = Total();
 
         if (_numOps.Equals(total, _numOps.Zero))
         {
             return _numOps.Zero;
         }
 
-        // Observed agreement (accuracy)
-        T observedAgreement = GetAccuracy();
+        // Observed agreement (accuracy), reusing the total
+        T observedAgreement = AccuracyGiven(total);
 
         // Expected agreement by chance
         // Σ_k rowSum_k·colSum_k / total, element-wise by the engine and then summed.
@@ -992,15 +1007,8 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     // The cells in row-major order.
     private ReadOnlySpan<T> CellValues() => AsSpan();
 
-    // The cells of the leading ClassCount × ClassCount block, row-major.
-    private T[] SquareCells()
-    {
-        var cells = CellValues();
-        var values = new T[ClassCount * ClassCount];
-        for (int i = 0; i < ClassCount; i++)
-            cells.Slice(i * Columns, ClassCount).CopyTo(values.AsSpan(i * ClassCount, ClassCount));
-        return values;
-    }
+    // The sum of every cell: per-row engine sums (row-sized scratch), then their sum.
+    private T Total() => SumOf(RowSums(Rows, Columns));
 
     // The diagonal entries of the leading square block.
     private T[] DiagonalValues()
@@ -1013,11 +1021,20 @@ public class ConfusionMatrix<T> : MatrixBase<T>
     }
 
     // Sum of each of the first `count` rows over all columns.
-    private T[] RowSums(int count)
+    private T[] RowSums(int count) => RowSums(count, Columns);
+
+    // Sum of each of the first `count` rows over their first `width` columns, through one row-sized scratch buffer.
+    private T[] RowSums(int count, int width)
     {
         var cells = CellValues();
         var sums = new T[count];
-        for (int r = 0; r < count; r++) sums[r] = SumOf(cells.Slice(r * Columns, Columns).ToArray());
+        var row = new T[width];
+        for (int r = 0; r < count; r++)
+        {
+            cells.Slice(r * Columns, width).CopyTo(row);
+            sums[r] = SumOf(row);
+        }
+
         return sums;
     }
 

@@ -23,14 +23,14 @@ internal static class NERTensorOps
                 $"The tensor has {width} features per position; {featureDim} were requested.");
         }
 
-        var values = source.ToArray();
+        var values = ContiguousValues(source);
         var result = new T[batch * maxLen * featureDim];
         int copyLen = Math.Min(seqLen, maxLen);
         for (int b = 0; b < batch; b++)
         {
             for (int s = 0; s < copyLen; s++)
             {
-                values.AsSpan(((b * seqLen) + s) * width, featureDim)
+                values.Slice(((b * seqLen) + s) * width, featureDim)
                     .CopyTo(result.AsSpan(((b * maxLen) + s) * featureDim, featureDim));
             }
         }
@@ -47,14 +47,19 @@ internal static class NERTensorOps
         bool batched = labels.Rank == 2;
         int batch = batched ? labels.Shape[0] : 1;
         int length = labels.Shape[batched ? 1 : 0];
-        var values = labels.ToArray();
+        var values = ContiguousValues(labels);
         var result = new T[batch * targetLen];
         int copyLen = Math.Min(length, targetLen);
         for (int b = 0; b < batch; b++)
         {
-            values.AsSpan(b * length, copyLen).CopyTo(result.AsSpan(b * targetLen, copyLen));
+            values.Slice(b * length, copyLen).CopyTo(result.AsSpan(b * targetLen, copyLen));
         }
 
         return new Tensor<T>(result, batched ? new[] { batch, targetLen } : new[] { targetLen });
     }
+
+    // The tensor's logical values in row-major order: its own storage when contiguous (no copy, so truncating a long
+    // sequence reads only the retained rows), otherwise one materialized copy of the view.
+    private static ReadOnlySpan<T> ContiguousValues<T>(Tensor<T> tensor)
+        => tensor.TryGetContiguousSpan(out var span) ? span : tensor.ToArray();
 }

@@ -195,17 +195,8 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
         if (selectedIndices.Count == 0 && lossSpan.Length > 0)
         {
             // Select the easiest sample if none qualify
-            // First smallest loss under CompareTo, on one bulk conversion.
-            var lossDoubles = ConversionsHelper.ToDoubles<T>(lossSpan);
-            int easiest = 0;
-            for (int i = 1; i < lossDoubles.Length; i++)
-            {
-                if (lossDoubles[i].CompareTo(lossDoubles[easiest]) < 0)
-                {
-                    easiest = i;
-                }
-            }
-            selectedIndices.Add(easiest);
+            // First smallest loss under NumOps.Compare, in T.
+            selectedIndices.Add(NumericOrdering.IndexOfMin<T>(lossSpan));
             weights.Add(NumOps.One);
         }
 

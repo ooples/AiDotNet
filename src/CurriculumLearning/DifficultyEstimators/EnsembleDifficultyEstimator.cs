@@ -299,21 +299,8 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
         return difficulties[ExtremeIndex(difficulties, +1)];
     }
 
-    // Index of the first largest (sign +1) or smallest (sign −1) value under CompareTo, on one bulk conversion.
-    private static int ExtremeIndex(T[] values, int sign)
-    {
-        var converted = ConversionsHelper.ToDoubles<T>(values);
-        int best = 0;
-        for (int i = 1; i < converted.Length; i++)
-        {
-            if (sign * converted[i].CompareTo(converted[best]) > 0)
-            {
-                best = i;
-            }
-        }
-
-        return best;
-    }
+    // Index of the first largest (sign +1) or smallest (sign −1) value under NumOps.Compare, in T.
+    private static int ExtremeIndex(T[] values, int sign) => NumericOrdering.IndexOfExtreme<T>(values, sign);
 
     /// <summary>
     /// Combines using minimum.

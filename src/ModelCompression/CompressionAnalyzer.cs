@@ -191,7 +191,7 @@ public class CompressionAnalyzer<T>
         result.StdDevMagnitude = NumOps.FromDouble(Math.Sqrt(variance));
 
         // Estimate unique values (sample-based for efficiency)
-        var uniqueValues = EstimateUniqueValues(weights);
+        var uniqueValues = EstimateUniqueValues(values);
         result.UniqueValues = uniqueValues;
 
         // Calculate clustering potential (lower unique values = better clustering)
@@ -211,16 +211,16 @@ public class CompressionAnalyzer<T>
     /// <summary>
     /// Estimates the number of unique values using sampling for large arrays.
     /// </summary>
-    private long EstimateUniqueValues(Vector<T> weights)
+    /// <param name="values">The weights already converted to double by <c>Analyze</c>.</param>
+    private static long EstimateUniqueValues(double[] values)
     {
         const int maxSamples = 10000;
-        var sampleSize = Math.Min(weights.Length, maxSamples);
+        var sampleSize = Math.Min(values.Length, maxSamples);
 
         var uniqueSet = new HashSet<double>();
-        var step = weights.Length / sampleSize;
-        var values = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
+        var step = values.Length / sampleSize;
 
-        for (int i = 0; i < weights.Length && uniqueSet.Count < maxSamples; i += Math.Max(1, step))
+        for (int i = 0; i < values.Length && uniqueSet.Count < maxSamples; i += Math.Max(1, step))
         {
             // Round to 4 decimal places for practical uniqueness
             var rounded = Math.Round(values[i], 4);
@@ -228,9 +228,9 @@ public class CompressionAnalyzer<T>
         }
 
         // Scale up if we sampled
-        if (weights.Length > maxSamples)
+        if (values.Length > maxSamples)
         {
-            return (long)(uniqueSet.Count * ((double)weights.Length / sampleSize));
+            return (long)(uniqueSet.Count * ((double)values.Length / sampleSize));
         }
 
         return uniqueSet.Count;

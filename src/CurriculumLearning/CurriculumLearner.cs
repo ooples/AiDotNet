@@ -575,18 +575,8 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
                 return false;
             }
 
-            // Element-wise equality under CompareTo, on bulk conversions.
-            var predicted = ConversionsHelper.ToDoubles<T>(predVec.AsSpan());
-            var expectedValues = ConversionsHelper.ToDoubles<T>(expVec.AsSpan());
-            for (int i = 0; i < predicted.Length; i++)
-            {
-                if (predicted[i].CompareTo(expectedValues[i]) != 0)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            // Element-wise equality under NumOps.Compare, in T (a double image would merge close decimals).
+            return NumericOrdering.ElementsEqual<T>(predVec.AsSpan(), expVec.AsSpan());
         }
         catch (InvalidOperationException)
         {
@@ -605,18 +595,8 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             return -1;
         }
 
-        // First index of the largest value, ordered like NumOps.Compare (CompareTo), on one bulk conversion.
-        var values = ConversionsHelper.ToDoubles<T>(vec.AsSpan());
-        int maxIdx = 0;
-        for (int i = 1; i < values.Length; i++)
-        {
-            if (values[i].CompareTo(values[maxIdx]) > 0)
-            {
-                maxIdx = i;
-            }
-        }
-
-        return maxIdx;
+        // First index of the largest value under NumOps.Compare, in T.
+        return NumericOrdering.IndexOfMax<T>(vec.AsSpan());
     }
 
     /// <summary>
@@ -724,19 +704,9 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             result.FinalTrainingLoss = result.CurriculumProgression[^1].TrainingLoss;
             result.FinalValidationLoss = result.CurriculumProgression[^1].ValidationLoss;
 
-            // The fold keeps a only while a < b (CompareTo), so ties and NaN move to the later loss.
+            // The fold keeps a only while a < b (NumOps.Compare, in T), so ties move to the later loss.
             var losses = result.CurriculumProgression.Select(p => p.TrainingLoss).ToArray();
-            var lossValues = ConversionsHelper.ToDoubles<T>(losses);
-            int best = 0;
-            for (int i = 1; i < lossValues.Length; i++)
-            {
-                if (!(lossValues[best].CompareTo(lossValues[i]) < 0))
-                {
-                    best = i;
-                }
-            }
-
-            result.BestTrainingLoss = losses[best];
+            result.BestTrainingLoss = losses[NumericOrdering.IndexOfFoldMin<T>(losses)];
 
             if (validationData != null)
             {

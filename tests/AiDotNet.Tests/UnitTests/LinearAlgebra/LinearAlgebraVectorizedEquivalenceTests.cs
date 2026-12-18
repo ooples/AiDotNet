@@ -98,4 +98,59 @@ public class LinearAlgebraVectorizedEquivalenceTests
         var restored = fft.Inverse(spectrum);
         for (int i = 0; i < n; i++) Assert.Equal(signal[i], Convert.ToDouble(restored[i]), tolerance);
     }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void InverseComplex_Double_MatchesDirectInverseDft(int n) => AssertInverseComplex<double>(n, v => v, 1e-10);
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void InverseComplex_Float_MatchesDirectInverseDft(int n) => AssertInverseComplex<float>(n, v => (float)v, 1e-4);
+
+    [Fact]
+    public void Forward_EmptyInput_OnDefaultInstance_ReturnsEmpty()
+    {
+        var spectrum = default(FastFourierTransform<double>).Forward(new Vector<double>(0));
+        Assert.Equal(0, spectrum.Length);
+    }
+
+    // A spectrum that is not conjugate-symmetric, so the inverse has a non-zero imaginary part; both parts are
+    // compared with x[t] = (1/N) Σ_k X[k]·e^{+2πikt/N}.
+    private static void AssertInverseComplex<T>(int n, Func<double, T> convert, double tolerance)
+    {
+        var rng = new Random(2491);
+        var re = new double[n];
+        var im = new double[n];
+        for (int k = 0; k < n; k++)
+        {
+            re[k] = Convert.ToDouble(convert(rng.NextDouble() * 2 - 1));
+            im[k] = Convert.ToDouble(convert(rng.NextDouble() * 2 - 1));
+        }
+
+        var spectrum = new Complex<T>[n];
+        for (int k = 0; k < n; k++) spectrum[k] = new Complex<T>(convert(re[k]), convert(im[k]));
+        var result = new FastFourierTransform<T>().InverseComplex(new Vector<Complex<T>>(spectrum));
+
+        double largestImaginary = 0;
+        for (int t = 0; t < n; t++)
+        {
+            double expectedRe = 0, expectedIm = 0;
+            for (int k = 0; k < n; k++)
+            {
+                double angle = 2 * Math.PI * k * t / n;
+                expectedRe += re[k] * Math.Cos(angle) - im[k] * Math.Sin(angle);
+                expectedIm += re[k] * Math.Sin(angle) + im[k] * Math.Cos(angle);
+            }
+
+            expectedRe /= n;
+            expectedIm /= n;
+            largestImaginary = Math.Max(largestImaginary, Math.Abs(expectedIm));
+            Assert.Equal(expectedRe, Convert.ToDouble(result[t].Real), tolerance);
+            Assert.Equal(expectedIm, Convert.ToDouble(result[t].Imaginary), tolerance);
+        }
+
+        Assert.True(largestImaginary > 0.01, "the fixture must exercise the imaginary output");
+    }
 }

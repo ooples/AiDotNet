@@ -1175,24 +1175,33 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
         var engine = AiDotNetEngine.Current;
         var baseValues = parameters.AsSpan().ToArray();
         var perturbedValues = engine.Add(parameters, Vector<T>.CreateDefault(parameters.Length, epsilon)).AsSpan().ToArray();
-        var forwardLosses = new T[baseValues.Length];
-        for (int i = 0; i < baseValues.Length; i++)
-        {
-            var work = (T[])baseValues.Clone();
-            work[i] = perturbedValues[i];
-            SetParameters(new Vector<T>(work));  // Use SetParameters, NOT UpdateCoefficients
-
-            var forwardPrediction = Predict(input);
-            Vector<T> forwardPredVec = ConvertOutputToVector(forwardPrediction);
-            forwardLosses[i] = loss.CalculateLoss(forwardPredVec, targetVec);
-        }
-
         if (baseValues.Length == 0)
         {
             return new Vector<T>(0);
         }
 
-        SetParameters(new Vector<T>(baseValues));  // Restore the original coefficients
+        // One working coefficient vector, reused as the original loop reused its parameter vector: restore the
+        // previous coordinate, perturb the next, and set it. The writable span is taken per write so each write is
+        // signalled to the vector before SetParameters reads it.
+        var forwardLosses = new T[baseValues.Length];
+        var work = new Vector<T>(baseValues);
+        try
+        {
+            for (int i = 0; i < baseValues.Length; i++)
+            {
+                if (i > 0) work.AsWritableSpan()[i - 1] = baseValues[i - 1];
+                work.AsWritableSpan()[i] = perturbedValues[i];
+                SetParameters(work);  // Use SetParameters, NOT UpdateCoefficients
+
+                var forwardPrediction = Predict(input);
+                Vector<T> forwardPredVec = ConvertOutputToVector(forwardPrediction);
+                forwardLosses[i] = loss.CalculateLoss(forwardPredVec, targetVec);
+            }
+        }
+        finally
+        {
+            SetParameters(new Vector<T>(baseValues));  // Restore the original coefficients, also after a throw
+        }
 
         var gradients = engine.Divide(engine.Subtract(new Vector<T>(forwardLosses), Vector<T>.CreateDefault(baseValues.Length, currentLoss)), epsilon);
         return gradients;

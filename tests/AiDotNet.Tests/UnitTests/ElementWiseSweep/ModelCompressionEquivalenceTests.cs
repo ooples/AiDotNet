@@ -26,6 +26,27 @@ public class ModelCompressionEquivalenceTests
     [Fact]
     public void WeightClustering_Float_MapsToNearestCentre() => AssertClustering<float>(v => (float)v);
 
+    [Fact]
+    public void WeightClustering_Double_OneClusterRestoresTheMean() => AssertSingleCluster<double>(v => v, 1e-12);
+
+    [Fact]
+    public void WeightClustering_Float_OneClusterRestoresTheMean() => AssertSingleCluster<float>(v => (float)v, 1e-6);
+
+    // With one cluster every weight is assigned to it, so the k-means update must move the centre to the weights'
+    // mean whatever its initial value; every restored weight is that mean.
+    private static void AssertSingleCluster<T>(Func<double, T> convert, double tolerance)
+    {
+        var inputs = Weights.Select(convert).ToArray();
+        double mean = inputs.Select(v => Convert.ToDouble(v)).Average();
+        var compressor = new WeightClusteringCompression<T>(numClusters: 1, randomSeed: 7);
+        var (compressed, metadata) = compressor.Compress(new Vector<T>(inputs));
+        var restored = compressor.Decompress(compressed, metadata);
+
+        Assert.NotEqual(0.0, mean);
+        for (int i = 0; i < restored.Length; i++)
+            Assert.True(Math.Abs(Convert.ToDouble(restored[i]) - mean) <= tolerance, $"weight {i}: {restored[i]} vs mean {mean}");
+    }
+
     private static void AssertSparse<T>(Func<double, T> convert)
     {
         var weights = new Vector<T>(Weights.Select(convert).ToArray());

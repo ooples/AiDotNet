@@ -195,11 +195,24 @@ public abstract class FewShotExampleSelectorBase<T> : IFewShotExampleSelector<T>
             return NumOps.Zero;
         }
 
-        // ‖a − b‖² as an engine subtract and dot product.
-        var engine = AiDotNetEngine.Current;
-        var diff = engine.Subtract(a, b);
-        return engine.DotProduct(diff, diff);
+        // ‖a − b‖² as a vectorized span subtract into a per-thread scratch buffer, then a vectorized dot product. The
+        // buffer is reused across calls (k-means++ calls this once per example-centroid pair), so no difference
+        // vector is allocated per distance.
+        var scratch = _distanceScratch;
+        if (scratch is null || scratch.Length < a.Length)
+        {
+            scratch = new T[a.Length];
+            _distanceScratch = scratch;
+        }
+
+        var diff = scratch.AsSpan(0, a.Length);
+        NumOps.Subtract(a.AsSpan(), b.AsSpan(), diff);
+        return NumOps.Dot(diff, diff);
     }
+
+    // Per-thread scratch for EuclideanDistanceSquared (one per closed generic type and thread).
+    [ThreadStatic]
+    private static T[]? _distanceScratch;
 
     /// <summary>
     /// Compares two values in descending order using <see cref="INumericOperations{T}"/> comparisons.

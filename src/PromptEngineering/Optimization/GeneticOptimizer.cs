@@ -248,18 +248,9 @@ public class GeneticOptimizer<T> : PromptOptimizerBase<T>
 
     private int FindBestIndex(T[] fitness)
     {
-        // First index of the largest fitness (strictly greater wins), on one bulk conversion.
-        var values = ConversionsHelper.ToDoubles<T>(fitness);
-        int bestIndex = 0;
-        for (int i = 1; i < values.Length; i++)
-        {
-            if (values[i] > values[bestIndex])
-            {
-                bestIndex = i;
-            }
-        }
-
-        return bestIndex;
+        // First index of the largest fitness (strictly greater wins), compared in T so decimal scores that differ
+        // below double precision stay ordered; 0 for an empty population, as before.
+        return Math.Max(0, NumericOrdering.IndexOfGreatest<T>(fitness));
     }
 
     private List<string> Evolve(List<string> population, T[] fitness)

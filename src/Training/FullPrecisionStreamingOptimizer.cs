@@ -207,22 +207,60 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             _moments[param] = moments;
         }
 
-        // Parameter and gradient converted once; each element is updated in double and the parameter is written
-        // back in one bulk copy (which also bumps its version once).
         Span<double> cur = stackalloc double[_momentCount];
         Span<double> next = stackalloc double[_momentCount];
-        var values = ConversionsHelper.ToDoubles<T>(param.ToArray());
-        var gradients = ConversionsHelper.ToDoubles<T>(grad.ToArray());
-        for (int i = 0; i < length; i++)
+
+        if (!param.IsContiguous)
         {
-            for (int m = 0; m < _momentCount; m++) cur[m] = moments[m][i];
-            double updated = UpdateElement(values[i], gradients[i], cur, next, i);
-            for (int m = 0; m < _momentCount; m++) moments[m][i] = next[m];
-            values[i] = updated;
+            // A strided view: convert it whole, update, and write it back through CopyFromArray (which bumps Version).
+            var allValues = ConversionsHelper.ToDoubles<T>(param.ToArray());
+            var allGradients = ConversionsHelper.ToDoubles<T>(ContiguousValues(grad));
+            UpdateRange(allValues, allGradients, moments, 0, cur, next);
+            param.CopyFromArray(ConversionsHelper.FromDoubles<T>(allValues));
+            return;
         }
 
-        param.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
+        // Contiguous parameter: convert, update and write back one bounded chunk at a time straight from and into
+        // its storage, so no full-parameter temporaries are allocated; Version is bumped once at the end.
+        var gradientSource = ContiguousValues(grad);
+        var target = param.AsWritableSpan();
+        int chunk = Math.Min(ApplyChunkLength, length);
+        var values = new double[chunk];
+        var gradients = new double[chunk];
+        for (int start = 0; start < length; start += chunk)
+        {
+            int count = Math.Min(chunk, length - start);
+            var valueSlice = values.AsSpan(0, count);
+            var gradientSlice = gradients.AsSpan(0, count);
+            ConversionsHelper.ToDoubles<T>(target.Slice(start, count), valueSlice);
+            ConversionsHelper.ToDoubles<T>(gradientSource.Slice(start, count), gradientSlice);
+            UpdateRange(valueSlice, gradientSlice, moments, start, cur, next);
+            ConversionsHelper.FromDoubles<T>(valueSlice, target.Slice(start, count));
+        }
+
+        param.IncrementVersion();
     }
+
+    // Elements per conversion chunk in Apply (a bounded scratch size).
+    private const int ApplyChunkLength = 4096;
+
+    // Updates values[k] (element offset + k) in place in double, reading and writing that element's moments.
+    private void UpdateRange(Span<double> values, ReadOnlySpan<double> gradients, double[][] moments, int offset,
+        Span<double> cur, Span<double> next)
+    {
+        for (int k = 0; k < values.Length; k++)
+        {
+            int i = offset + k;
+            for (int m = 0; m < _momentCount; m++) cur[m] = moments[m][i];
+            double updated = UpdateElement(values[k], gradients[k], cur, next, i);
+            for (int m = 0; m < _momentCount; m++) moments[m][i] = next[m];
+            values[k] = updated;
+        }
+    }
+
+    // A tensor's logical values: its own storage when contiguous (no copy), otherwise one materialized copy.
+    private static ReadOnlySpan<T> ContiguousValues(Tensor<T> tensor)
+        => tensor.TryGetContiguousSpan(out var span) ? span : tensor.ToArray();
 
     /// <summary>Per-element update rule. Reads the current moments, writes the next moments,
     /// and returns the new parameter value. Implementations MUST match the classic optimizer's

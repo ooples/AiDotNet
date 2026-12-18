@@ -387,17 +387,19 @@ public class ComplexityBasedDifficultyEstimator<T, TInput, TOutput> : Difficulty
         return NumOps.FromDouble(entropy);
     }
 
-    // The input's values as doubles (Vector<T> or T[] inputs), or null for other input types.
+    // The input's magnitudes |v| as doubles (Vector<T> or T[] inputs), or null for other input types. The magnitude
+    // is taken in T first (one engine op), as NumOps.Abs was, so a complex element becomes its modulus before the
+    // conversion rather than being converted directly.
     private static double[]? ComplexityValues(TInput input)
     {
         if (input is Vector<T> v)
         {
-            return ConversionsHelper.ToDoubles<T>(v.AsSpan());
+            return ConversionsHelper.ToDoubles<T>(AiDotNetEngine.Current.Abs(v).AsSpan());
         }
 
         if (input is T[] array)
         {
-            return ConversionsHelper.ToDoubles<T>(array);
+            return ConversionsHelper.ToDoubles<T>(AiDotNetEngine.Current.Abs(new Vector<T>(array)).AsSpan());
         }
 
         return null;

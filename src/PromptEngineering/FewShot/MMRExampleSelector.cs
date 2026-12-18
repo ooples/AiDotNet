@@ -119,7 +119,7 @@ public class MMRExampleSelector<T> : FewShotExampleSelectorBase<T>
     }
 
     // The largest cosine similarity between an embedding and the selected ones, or zero if none is larger
-    // (the first of equal maxima, compared in double).
+    // (the first of equal maxima, compared in T so decimals that differ below double precision stay distinct).
     private static T MaxSimilarity(Vector<T> embedding, List<Vector<T>> selectedEmbeddings)
     {
         if (selectedEmbeddings.Count == 0)
@@ -133,18 +133,7 @@ public class MMRExampleSelector<T> : FewShotExampleSelectorBase<T>
             similarities[s] = CosineSimilarity(embedding, selectedEmbeddings[s]);
         }
 
-        var values = ConversionsHelper.ToDoubles<T>(similarities);
-        int best = -1;
-        double bestValue = 0.0;
-        for (int s = 0; s < values.Length; s++)
-        {
-            if (values[s] > bestValue)
-            {
-                bestValue = values[s];
-                best = s;
-            }
-        }
-
+        int best = NumericOrdering.IndexOfGreatestAbove<T>(similarities, NumOps.Zero);
         return best < 0 ? NumOps.Zero : similarities[best];
     }
 
@@ -188,14 +177,8 @@ public class MMRExampleSelector<T> : FewShotExampleSelectorBase<T>
                 var mmr = engine.Subtract(
                     engine.Multiply(new Vector<T>(relevances), _lambda),
                     engine.Multiply(new Vector<T>(maxSimilarities), oneMinusLambda));
-                var scores = ConversionsHelper.ToDoubles<T>(mmr.AsSpan());
-                int best = 0;
-                for (int c = 1; c < scores.Length; c++)
-                {
-                    if (scores[c] > scores[best]) best = c;
-                }
-
-                bestCandidate = candidates[best];
+                // The first highest score, compared in T.
+                bestCandidate = candidates[NumericOrdering.IndexOfGreatest<T>(mmr.AsSpan())];
             }
 
             if (bestCandidate is not null)
