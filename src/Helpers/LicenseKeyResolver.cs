@@ -80,8 +80,36 @@ internal static class LicenseKeyResolver
         return null;
     }
 
+    private static readonly System.Threading.AsyncLocal<string?> HomeLicensePathOverride = new();
+
+    /// <summary>
+    /// TEST-ONLY: replaces the ~/.aidotnet/license.key location for the current flow, so a test is not
+    /// affected by a real license file on the machine running it.
+    /// </summary>
+    internal static IDisposable OverrideHomeLicensePathForTesting(string path)
+    {
+        string? previous = HomeLicensePathOverride.Value;
+        HomeLicensePathOverride.Value = path;
+        return new HomeOverrideScope(previous);
+    }
+
+    private sealed class HomeOverrideScope : IDisposable
+    {
+        private readonly string? _previous;
+
+        public HomeOverrideScope(string? previous) => _previous = previous;
+
+        public void Dispose() => HomeLicensePathOverride.Value = _previous;
+    }
+
     private static string? ReadHomeLicenseFile()
     {
+        string? overridePath = HomeLicensePathOverride.Value;
+        if (overridePath is not null)
+        {
+            return ReadLicenseFile(overridePath);
+        }
+
         string home;
         try
         {
