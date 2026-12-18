@@ -1,4 +1,9 @@
-﻿namespace AiDotNet.Helpers;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
+namespace AiDotNet.Helpers;
 
 /// <summary>
 /// Provides gradient clipping utilities to prevent exploding gradients during training.
@@ -30,11 +35,22 @@ public static class GradientClippingHelper
 
     /// <summary>Scaled L2 norm shared by every clipping path; avoids squaring the largest magnitude.</summary>
     private static double L2Norm<T>(Vector<T> gradients, INumericOperations<T> ops)
-        => L2Norm(Tensor<T>.FromVector(gradients), ops);
+    {
+        if (gradients.Length == 0) return 0.0;
+        if (typeof(T) == typeof(double)) return L2NormDouble(gradients.AsSpan());
+        if (typeof(T) == typeof(float)) return L2NormFloat(gradients.AsSpan());
+        return L2Norm(Tensor<T>.FromVector(gradients), ops);
+    }
 
     private static double L2Norm<T>(Tensor<T> gradients, INumericOperations<T> ops)
     {
         if (gradients.Length == 0) return 0.0;
+        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && gradients is not SparseTensor<T> && gradients.IsContiguous)
+        {
+            if (typeof(T) == typeof(double)) return L2NormDouble(gradients.AsSpan());
+            if (typeof(T) == typeof(float)) return L2NormFloat(gradients.AsSpan());
+        }
+
         // Reductions must not overflow merely because a Half vector has more than 65504 elements.
         if (typeof(T) == typeof(Half) || typeof(T) == typeof(AiDotNet.Tensors.NumericOperations.BFloat16))
             return L2Norm(gradients.Cast<float>(), MathHelper.GetNumericOperations<float>());
@@ -128,6 +144,16 @@ public static class GradientClippingHelper
     {
         if (gradients == null) return null;
 
+        if (typeof(T) == typeof(double))
+        {
+            return ClampDouble(gradients, -maxValue, maxValue);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ClampFloat(gradients, (float)(-maxValue), (float)maxValue);
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         T maxVal = numOps.FromDouble(maxValue);
         T minVal = numOps.FromDouble(-maxValue);
@@ -144,6 +170,18 @@ public static class GradientClippingHelper
     public static void ClipByValueInPlace<T>(Vector<T> gradients, double maxValue = DefaultMaxValue)
     {
         if (gradients == null) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ClampInPlaceDouble(gradients.AsWritableSpan(), -maxValue, maxValue);
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ClampInPlaceFloat(gradients.AsWritableSpan(), (float)(-maxValue), (float)maxValue);
+            return;
+        }
 
         var numOps = MathHelper.GetNumericOperations<T>();
         T maxVal = numOps.FromDouble(maxValue);
@@ -233,6 +271,18 @@ public static class GradientClippingHelper
         }
 
         // Scale gradients in place
+        if (typeof(T) == typeof(double))
+        {
+            ScaleInPlaceDouble(gradients.AsWritableSpan(), maxNorm / norm);
+            return true;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ScaleInPlaceFloat(gradients.AsWritableSpan(), (float)(maxNorm / norm));
+            return true;
+        }
+
         T scale = numOps.FromDouble(maxNorm / norm);
         AiDotNetEngine.Current.Multiply(gradients, scale).AsSpan().CopyTo(gradients.AsWritableSpan());
 
@@ -287,7 +337,7 @@ public static class GradientClippingHelper
 
         // Scale all gradients
         T scale = numOps.FromDouble(maxNorm / globalNorm);
-        var clippedList = new List<Vector<T>>();
+        var clippedList = new List<Vector<T>>(gradientsList.Count);
         foreach (var gradients in gradientsList)
         {
             if (gradients == null)
@@ -457,5 +507,163 @@ public static class GradientClippingHelper
         T norm = ComputeNorm(gradients);
 
         return numOps.LessThan(norm, numOps.FromDouble(threshold));
+    }
+
+    private static double L2NormDouble<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        double maxMag = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double v = Math.Abs(Unsafe.Add(ref r, i));
+            if (double.IsNaN(v)) return double.NaN;
+            if (v > maxMag) maxMag = v;
+        }
+
+        if (maxMag == 0.0 || double.IsInfinity(maxMag)) return maxMag;
+
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int j = 0;
+        int limit = n - 3;
+        for (; j < limit; j += 4)
+        {
+            double q0 = Math.Abs(Unsafe.Add(ref r, j)) / maxMag;
+            double q1 = Math.Abs(Unsafe.Add(ref r, j + 1)) / maxMag;
+            double q2 = Math.Abs(Unsafe.Add(ref r, j + 2)) / maxMag;
+            double q3 = Math.Abs(Unsafe.Add(ref r, j + 3)) / maxMag;
+            s0 += q0 * q0;
+            s1 += q1 * q1;
+            s2 += q2 * q2;
+            s3 += q3 * q3;
+        }
+
+        for (; j < n; j++)
+        {
+            double q = Math.Abs(Unsafe.Add(ref r, j)) / maxMag;
+            s0 += q * q;
+        }
+
+        return maxMag * Math.Sqrt((s0 + s1) + (s2 + s3));
+    }
+
+    private static double L2NormFloat<T>(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        double maxMag = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double v = Math.Abs((double)Unsafe.Add(ref r, i));
+            if (double.IsNaN(v)) return double.NaN;
+            if (v > maxMag) maxMag = v;
+        }
+
+        if (maxMag == 0.0 || double.IsInfinity(maxMag)) return maxMag;
+
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        int j = 0;
+        int limit = n - 3;
+        for (; j < limit; j += 4)
+        {
+            double q0 = Math.Abs((double)Unsafe.Add(ref r, j)) / maxMag;
+            double q1 = Math.Abs((double)Unsafe.Add(ref r, j + 1)) / maxMag;
+            double q2 = Math.Abs((double)Unsafe.Add(ref r, j + 2)) / maxMag;
+            double q3 = Math.Abs((double)Unsafe.Add(ref r, j + 3)) / maxMag;
+            s0 += q0 * q0;
+            s1 += q1 * q1;
+            s2 += q2 * q2;
+            s3 += q3 * q3;
+        }
+
+        for (; j < n; j++)
+        {
+            double q = Math.Abs((double)Unsafe.Add(ref r, j)) / maxMag;
+            s0 += q * q;
+        }
+
+        return maxMag * Math.Sqrt((s0 + s1) + (s2 + s3));
+    }
+
+    private static Vector<T> ClampDouble<T>(Vector<T> source, double min, double max)
+    {
+        int n = source.Length;
+        var result = new Vector<T>(n);
+        if (n == 0) return result;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(source.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        for (int i = 0; i < n; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (v < min) v = min;
+            else if (v > max) v = max;
+            Unsafe.Add(ref dst, i) = v;
+        }
+
+        return result;
+    }
+
+    private static Vector<T> ClampFloat<T>(Vector<T> source, float min, float max)
+    {
+        int n = source.Length;
+        var result = new Vector<T>(n);
+        if (n == 0) return result;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(source.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        for (int i = 0; i < n; i++)
+        {
+            float v = Unsafe.Add(ref src, i);
+            if (v < min) v = min;
+            else if (v > max) v = max;
+            Unsafe.Add(ref dst, i) = v;
+        }
+
+        return result;
+    }
+
+    private static void ClampInPlaceDouble<T>(Span<T> span, double min, double max)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            ref double cell = ref Unsafe.Add(ref r, i);
+            double v = cell;
+            if (v < min) cell = min;
+            else if (v > max) cell = max;
+        }
+    }
+
+    private static void ClampInPlaceFloat<T>(Span<T> span, float min, float max)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            ref float cell = ref Unsafe.Add(ref r, i);
+            float v = cell;
+            if (v < min) cell = min;
+            else if (v > max) cell = max;
+        }
+    }
+
+    private static void ScaleInPlaceDouble<T>(Span<T> span, double scale)
+    {
+        int n = span.Length;
+        ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref r, i) *= scale;
+        }
+    }
+
+    private static void ScaleInPlaceFloat<T>(Span<T> span, float scale)
+    {
+        int n = span.Length;
+        ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref r, i) *= scale;
+        }
     }
 }

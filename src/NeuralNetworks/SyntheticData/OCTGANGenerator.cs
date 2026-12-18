@@ -202,8 +202,13 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     // The interior points t_1..t_{m-1}; t_0 = 0 and t_m = 1 are fixed. OCT-GAN(fixed)'s t_i = i/m is also the
     // initialization of the learned points.
+    // The points are fitted state (learned parameters), so they are built outside any active tensor arena, which
+    // reissues its memory after Reset/Dispose.
     private Tensor<T> EvenlySpacedTimePoints(int m)
-        => Engine.TensorDivideScalar(Engine.TensorArange<T>(1, m, 1), NumOps.FromDouble(m));
+    {
+        using var noArena = TensorArena.Suspend();
+        return Engine.TensorDivideScalar(Engine.TensorArange<T>(1, m, 1), NumOps.FromDouble(m));
+    }
 
     #region Layer Initialization
 

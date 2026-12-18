@@ -1,3 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.WindowFunctions;
 
 /// <summary>
@@ -11,6 +20,11 @@ namespace AiDotNet.WindowFunctions;
 /// </remarks>
 internal static class WindowFunctionHelper
 {
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     /// <summary>
     /// Handles the degenerate lengths: returns true with the empty window for 0 and [1] for 1.
     /// A negative length throws from the vector constructor, as before.
@@ -34,11 +48,68 @@ internal static class WindowFunctionHelper
 
     /// <summary>The sample indices n = 0, 1, ..., M-1.</summary>
     internal static Tensor<T> SampleIndices<T>(int windowSize)
-        => AiDotNetEngine.Current.TensorArange<T>(0, windowSize, 1);
+    {
+        if (IsDirectCpu<T>() && windowSize >= 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { windowSize });
+            if (windowSize > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = i;
+                    }
+                }
+                else
+                {
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = i;
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        return AiDotNetEngine.Current.TensorArange<T>(0, windowSize, 1);
+    }
 
     /// <summary>The phase n / (M-1), running from 0 to 1.</summary>
     internal static Tensor<T> UnitPhase<T>(int windowSize)
-        => TensorCopyHelper.CastLogical<double, T>(UnitPhaseInDouble(windowSize));
+    {
+        if (IsDirectCpu<T>() && windowSize >= 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { windowSize });
+            if (windowSize > 0)
+            {
+                double denom = windowSize - 1.0;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = i / denom;
+                    }
+                }
+                else
+                {
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = (float)(i / denom);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        return TensorCopyHelper.CastLogical<double, T>(UnitPhaseInDouble(windowSize));
+    }
 
     private static Tensor<double> UnitPhaseInDouble(int windowSize)
         => AiDotNetEngine.Current.TensorDivideScalar(SampleIndices<double>(windowSize), windowSize - 1.0);
@@ -46,6 +117,33 @@ internal static class WindowFunctionHelper
     /// <summary>The centred coordinate 2n / (M-1) - 1, running from -1 to 1.</summary>
     internal static Tensor<T> SymmetricCoordinate<T>(int windowSize)
     {
+        if (IsDirectCpu<T>() && windowSize >= 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { windowSize });
+            if (windowSize > 0)
+            {
+                double denom = windowSize - 1.0;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = (i / denom) * 2.0 - 1.0;
+                    }
+                }
+                else
+                {
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < windowSize; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = (float)((i / denom) * 2.0 - 1.0);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         return TensorCopyHelper.CastLogical<double, T>(
             engine.TensorSubtractScalar(engine.TensorMultiplyScalar(UnitPhaseInDouble(windowSize), 2.0), 1.0));
@@ -57,9 +155,48 @@ internal static class WindowFunctionHelper
     /// </summary>
     internal static Vector<T> GeneralCosine<T>(int windowSize, double a0, double a1, double a2 = 0.0, double a3 = 0.0, double a4 = 0.0)
     {
-        if (TryCreateDegenerate(windowSize, out Vector<T> degenerate))
+        if (windowSize <= 1 && TryCreateDegenerate(windowSize, out Vector<T> degenerate))
         {
             return degenerate;
+        }
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var direct = new Vector<T>(windowSize);
+            double denom = windowSize - 1.0;
+            const double twoPi = 2.0 * Math.PI;
+            bool hasA2 = a2 != 0.0;
+            bool hasA3 = a3 != 0.0;
+            bool hasA4 = a4 != 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(direct.AsWritableSpan()));
+                for (int i = 0; i < windowSize; i++)
+                {
+                    double angle = (i / denom) * twoPi;
+                    double val = a0 - a1 * Math.Cos(angle);
+                    if (hasA2) val += a2 * Math.Cos(2.0 * angle);
+                    if (hasA3) val -= a3 * Math.Cos(3.0 * angle);
+                    if (hasA4) val += a4 * Math.Cos(4.0 * angle);
+                    Unsafe.Add(ref dst, i) = val;
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(direct.AsWritableSpan()));
+                for (int i = 0; i < windowSize; i++)
+                {
+                    double angle = (i / denom) * twoPi;
+                    double val = a0 - a1 * Math.Cos(angle);
+                    if (hasA2) val += a2 * Math.Cos(2.0 * angle);
+                    if (hasA3) val -= a3 * Math.Cos(3.0 * angle);
+                    if (hasA4) val += a4 * Math.Cos(4.0 * angle);
+                    Unsafe.Add(ref dst, i) = (float)val;
+                }
+            }
+
+            return direct;
         }
 
         // The whole sum is formed in double and converted once: the window is a fixed function of n, and a

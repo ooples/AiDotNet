@@ -216,8 +216,9 @@ public class SegmentationModelSizeVariationTests : IDisposable
     {
         var model = new NnUNet<float>(Arch(), options: new NnUNetOptions { NumClasses = 5, ModelSize = size });
         Assert.True(model.ParameterCount > 0);
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.True(output.Length > 0);
+        // The 3D configurations segment volumes [B, C, D, H, W].
+        var output = size == NnUNetModelSize.UNet2D ? model.Predict(Rand(1, 3, 32, 32)) : model.Predict(Rand(1, 3, 16, 32, 32));
+        Assert.Equal(size == NnUNetModelSize.UNet2D ? new[] { 1, 5, 32, 32 } : new[] { 1, 5, 16, 32, 32 }, output.Shape.ToArray());
     }
 
     [Theory]
@@ -227,10 +228,10 @@ public class SegmentationModelSizeVariationTests : IDisposable
     [InlineData(MedNeXtModelSize.Large)]
     public void MedNeXt_AllModelSizes_ConstructAndPredict(MedNeXtModelSize size)
     {
-        var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = size });
+        var model = new MedNeXt<float>(Arch(), options: new MedNeXtOptions { NumClasses = 5, ModelSize = size, SpatialDimensions = 2 });
         Assert.True(model.ParameterCount > 0);
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.True(output.Length > 0);
+        Assert.Equal(new[] { 1, 5, 32, 32 }, output.Shape.ToArray());
     }
 
     #endregion
