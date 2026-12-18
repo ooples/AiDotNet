@@ -1420,10 +1420,40 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <see cref="TryForecastTimeIndex"/>.
     /// </summary>
     /// <returns>False when the model was trained on a matrix of windows, or the input is one; the caller then reads the rows.</returns>
-    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions)
+    /// <param name="input">The time-index or window matrix.</param>
+    /// <param name="window">The lookback window length.</param>
+    /// <param name="forecastNext">The next value after a detrended window.</param>
+    /// <param name="predictions">The answers.</param>
+    /// <param name="forecastBlock">For a direct multi-horizon model: the next several values after a detrended window.
+    /// Times past training are then answered a block at a time, as <c>Forecast</c> does, instead of by repeating the
+    /// one-step forecast.</param>
+    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions,
+        Func<Vector<T>, Vector<T>>? forecastBlock = null)
     {
         predictions = new Vector<T>(0);
-        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions);
+        Func<Vector<T>, int, Vector<T>>? forecastSteps = forecastBlock is null
+            ? null
+            : (detrended, steps) => DetrendedBlocks(detrended, steps, window, forecastBlock);
+        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions, forecastSteps);
+    }
+
+    /// <summary>The <paramref name="steps"/> detrended values after <paramref name="detrended"/>, one block at a time.</summary>
+    private Vector<T> DetrendedBlocks(Vector<T> detrended, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    {
+        var history = new List<T>(detrended.ToArray());
+        var result = new List<T>(steps);
+        while (result.Count < steps)
+        {
+            T[] block = forecastBlock(LookbackWindow(history, history.Count, window)).ToArray();
+            if (block.Length == 0) throw new InvalidOperationException("A block forecast returned no values.");
+            foreach (T value in block.Take(steps - result.Count).Select(v => GuardPrediction(v)))
+            {
+                result.Add(value);
+                history.Add(value);
+            }
+        }
+
+        return new Vector<T>(result.ToArray());
     }
 
     /// <summary>
@@ -1449,6 +1479,35 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
 
         return WithTrend(new Vector<T>(forecast), end);
+    }
+
+    /// <summary>
+    /// The <paramref name="steps"/> values after <paramref name="history"/> from a direct multi-horizon model, which
+    /// forecasts a block of values from one lookback window (TiDE's H-step decoder): each block joins the history the
+    /// next one reads, so a forecast longer than the block continues from the model's own forecasts. The history is
+    /// treated as <see cref="ForecastFromWindows"/> treats it (extended to the left, fitted trend out and back in).
+    /// </summary>
+    private protected Vector<T> ForecastBlocksFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    {
+        if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (forecastBlock == null) throw new ArgumentNullException(nameof(forecastBlock));
+        if (history.Length == 0) throw new ArgumentException("History cannot be empty.", nameof(history));
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+
+        int end = EndOf(history.Length);
+        var extended = new List<T>(WithoutTrend(history, end).ToArray());
+        var forecast = new List<T>(steps);
+        while (forecast.Count < steps)
+        {
+            var block = forecastBlock(LookbackWindow(extended, extended.Count, window));
+            if (block.Length == 0) throw new InvalidOperationException("A forecast block must hold at least one value.");
+            var kept = GuardPredictions(Tensor<T>.FromVector(block.GetSubVector(0, Math.Min(block.Length, steps - forecast.Count))));
+            forecast.AddRange(kept.ToArray());
+            extended.AddRange(kept.ToArray());
+        }
+
+        return WithTrend(new Vector<T>(forecast.ToArray()), end);
     }
 
     /// <summary>

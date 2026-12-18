@@ -146,6 +146,7 @@ public sealed partial class TensorParallelAttention<T> : LayerBase<T>, IShapeCon
         // Local scaled-dot-product attention over this rank's heads, per (batch, head).
         var context = new Tensor<T>(new[] { batch * seq, localDim });
         var ctxSpan = context.AsWritableSpan();
+        var contextRow = new double[_headDim];
         var scores = new double[seq];
 
         for (int b = 0; b < batch; b++)
@@ -191,8 +192,9 @@ public sealed partial class TensorParallelAttention<T> : LayerBase<T>, IShapeCon
                             int vRow = (b * seq + j) * localDim + headOffset;
                             acc += scores[j] * inv * Convert.ToDouble(vs[vRow + d]);
                         }
-                        ctxSpan[ctxRow + d] = NumOps.FromDouble(acc);
+                        contextRow[d] = acc;
                     }
+                    ConversionsHelper.FromDoubles<T>(contextRow, ctxSpan.Slice(ctxRow, _headDim));
                 }
             }
         }

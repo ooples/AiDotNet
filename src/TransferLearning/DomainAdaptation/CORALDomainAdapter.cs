@@ -143,52 +143,45 @@ public class CORALDomainAdapter<T> : IDomainAdapter<T>
     /// <summary>
     /// Computes the mean of each feature column.
     /// </summary>
-    private Vector<T> ComputeMean(Matrix<T> data)
+    private Vector<T> ComputeMean(Matrix<T> data) => ColumnMeans(data);
+
+    // Column means of [rows, columns] data, reduced by the engine (NaN columns for no rows, as before).
+    private static Vector<T> ColumnMeans(Matrix<T> data)
     {
-        var means = new Vector<T>(data.Columns);
-        for (int j = 0; j < data.Columns; j++)
+        if (data.Rows == 0)
         {
-            T sum = _numOps.Zero;
-            for (int i = 0; i < data.Rows; i++)
-            {
-                sum = _numOps.Add(sum, data[i, j]);
-            }
-            means[j] = _numOps.Divide(sum, _numOps.FromDouble(data.Rows));
+            var ops = MathHelper.GetNumericOperations<T>();
+            var nan = new T[data.Columns];
+            if (nan.Length > 0) nan.AsSpan().Fill(ops.Divide(ops.Zero, ops.Zero));
+            return new Vector<T>(nan);
         }
-        return means;
+
+        return AiDotNetEngine.Current.ReduceMean(Tensor<T>.FromMatrix(data), new[] { 0 }, false).ToVector();
+    }
+
+    // data ± mean broadcast over the rows (sign +1 adds, −1 subtracts), as one engine op.
+    private static Matrix<T> ShiftRows(Matrix<T> data, Vector<T> mean, int sign)
+    {
+        if (data.Rows == 0 || data.Columns == 0)
+        {
+            return new Matrix<T>(data.Rows, data.Columns);
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var tiled = engine.TensorTile(Tensor<T>.FromVector(mean, new[] { 1, data.Columns }), new[] { data.Rows, 1 });
+        var x = Tensor<T>.FromMatrix(data);
+        return (sign > 0 ? engine.TensorAdd(x, tiled) : engine.TensorSubtract(x, tiled)).ToMatrix();
     }
 
     /// <summary>
     /// Centers the data by subtracting the mean.
     /// </summary>
-    private Matrix<T> CenterData(Matrix<T> data, Vector<T> mean)
-    {
-        var centered = new Matrix<T>(data.Rows, data.Columns);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++)
-            {
-                centered[i, j] = _numOps.Subtract(data[i, j], mean[j]);
-            }
-        }
-        return centered;
-    }
+    private Matrix<T> CenterData(Matrix<T> data, Vector<T> mean) => ShiftRows(data, mean, -1);
 
     /// <summary>
     /// Decenters the data by adding the mean.
     /// </summary>
-    private Matrix<T> DecenterData(Matrix<T> data, Vector<T> mean)
-    {
-        var decentered = new Matrix<T>(data.Rows, data.Columns);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++)
-            {
-                decentered[i, j] = _numOps.Add(data[i, j], mean[j]);
-            }
-        }
-        return decentered;
-    }
+    private Matrix<T> DecenterData(Matrix<T> data, Vector<T> mean) => ShiftRows(data, mean, +1);
 
     /// <summary>
     /// Computes the regularized covariance cov(D) + lambda I of the data, where cov is the unbiased sample covariance
@@ -236,33 +229,20 @@ public class CORALDomainAdapter<T> : IDomainAdapter<T>
     /// <summary>
     /// Subtracts two matrices.
     /// </summary>
-    private Matrix<T> MatrixSubtract(Matrix<T> a, Matrix<T> b)
-    {
-        var result = new Matrix<T>(a.Rows, a.Columns);
-        for (int i = 0; i < a.Rows; i++)
-        {
-            for (int j = 0; j < a.Columns; j++)
-            {
-                result[i, j] = _numOps.Subtract(a[i, j], b[i, j]);
-            }
-        }
-        return result;
-    }
+    private Matrix<T> MatrixSubtract(Matrix<T> a, Matrix<T> b) => AiDotNetEngine.Current.MatrixSubtract(a, b);
 
     /// <summary>
     /// Computes the Frobenius norm of a matrix.
     /// </summary>
     private T ComputeFrobeniusNorm(Matrix<T> matrix)
     {
-        T sum = _numOps.Zero;
-        for (int i = 0; i < matrix.Rows; i++)
+        // √(Σ m²) with the sum of squares as one engine dot product.
+        if (matrix.Rows * matrix.Columns == 0)
         {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                T val = matrix[i, j];
-                sum = _numOps.Add(sum, _numOps.Multiply(val, val));
-            }
+            return _numOps.Zero;
         }
-        return _numOps.Sqrt(sum);
+
+        var values = new Vector<T>(matrix.AsSpan().ToArray());
+        return _numOps.Sqrt(AiDotNetEngine.Current.DotProduct(values, values));
     }
 }

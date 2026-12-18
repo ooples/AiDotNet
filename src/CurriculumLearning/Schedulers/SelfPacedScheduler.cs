@@ -155,10 +155,11 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
         if (losses is null) throw new ArgumentNullException(nameof(losses));
 
         var weights = new T[losses.Length];
+        var lossValues = losses.AsSpan();
 
-        for (int i = 0; i < losses.Length; i++)
+        for (int i = 0; i < lossValues.Length; i++)
         {
-            var (isSelected, weight) = ComputeSampleWeight(losses[i]);
+            var (isSelected, weight) = ComputeSampleWeight(lossValues[i]);
             weights[i] = isSelected ? weight : NumOps.Zero;
         }
 
@@ -178,9 +179,10 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
         var selectedIndices = new List<int>();
         var weights = new List<T>();
 
-        for (int i = 0; i < losses.Length; i++)
+        var lossSpan = losses.AsSpan();
+        for (int i = 0; i < lossSpan.Length; i++)
         {
-            var (isSelected, weight) = ComputeSampleWeight(losses[i]);
+            var (isSelected, weight) = ComputeSampleWeight(lossSpan[i]);
 
             if (isSelected)
             {
@@ -189,21 +191,12 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
             }
         }
 
-        // Ensure at least some samples are selected
-        if (selectedIndices.Count == 0)
+        // Ensure at least some samples are selected (an empty loss vector selects nothing)
+        if (selectedIndices.Count == 0 && lossSpan.Length > 0)
         {
             // Select the easiest sample if none qualify
-            int easiest = 0;
-            var minLoss = losses[0];
-            for (int i = 1; i < losses.Length; i++)
-            {
-                if (NumOps.Compare(losses[i], minLoss) < 0)
-                {
-                    minLoss = losses[i];
-                    easiest = i;
-                }
-            }
-            selectedIndices.Add(easiest);
+            // First smallest loss under NumOps.Compare, in T.
+            selectedIndices.Add(NumericOrdering.IndexOfMin<T>(lossSpan));
             weights.Add(NumOps.One);
         }
 

@@ -7642,6 +7642,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
             }
+            else if (model.ClassName == "TransUNet" && model.TypeParameterCount == 1)
+            {
+                // TransUNet builds the paper's R50-ViT hybrid: the ResNetV2 stem keeps its published widths and 3 + 4 + 9
+                // units, and the options shrink only the transformer (width 32, 2 layers, 4 heads, MLP 64; the paper's
+                // ViT-B is 768 wide and 12 deep). The image is 32x32 RGB (a 2x2 patch grid) with four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions { " +
+                    "NumClasses = 4, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 })";
+            }
             else if (model.ClassName == "SegMamba" && model.TypeParameterCount == 1)
             {
                 // SegMamba keeps the paper's [48,96,192,384] widths, [2,2,2,2]
@@ -8299,16 +8311,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EncoderDim = 8, NumEncoderLayers = 1, DecoderDim = 8, NumDecoderLayers = 1, NumAttentionHeads = 2, " +
                     "NumMels = 16, VocabSize = 16, MaxTextLength = 6, Seed = 5 })";
             }
-            else if (model.ClassName == "MedSegDiffV2" && model.TypeParameterCount == 1)
+            else if ((model.ClassName == "MedSegDiffV2" || model.ClassName == "MedSegDiffV2Segmentation") && model.TypeParameterCount == 1)
             {
-                // MedSegDiffV2 (Wu et al. 2023): diffusion medical segmentation — production U-Net over large
-                // images OOMs. It sizes from Architecture.InputHeight, so a 32x32 input exercises the full
-                // diffusion U-Net + head at bounded scale. Paper defaults unchanged. (#1789)
+                // MedSegDiff-V2 (Wu et al. 2024): the repository's diffusion UNet (128 channels, six levels at 256
+                // pixels, 1000 steps, a five-sample ensemble) is far beyond a unit-test budget. A 32x32 input with a
+                // 32-channel, two-level UNet, 21 diffusion steps
+                // (the linear schedule's minimum) and one sample runs the same network and sampler.
+                string options = model.ClassName == "MedSegDiffV2"
+                    ? "AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options"
+                    : "AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
-                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options { NumClasses = 2 })";
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    $"options: new {options} {{ NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] {{ 1, 2 }}, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 }})";
             }
             else if (model.ClassName == "MoG" && model.TypeParameterCount == 1)
             {
@@ -15743,6 +15759,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 36, 2048 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName == "TransUNet"
+            && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+        {
+            // Keep in lockstep with the constructor above: a 32x32 RGB image and four class-logit maps at the image's
+            // resolution. A step runs the full ResNetV2 stem (16 bottleneck units), so the multi-iteration training
+            // invariants run at smoke counts.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
         else if (model.ClassName == "SegMamba")
         {
             // SegMamba (Xing et al. 2024) is a 3D volumetric segmentation model: it
@@ -19044,6 +19075,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             sb.AppendLine("    protected override int MoreDataShortIterations => 10;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 40;");
+        }
+
+        if (model.ClassName is "MedSegDiffV2" or "MedSegDiffV2Segmentation"
+            && model.FullyQualifiedName.IndexOf("Segmentation.", System.StringComparison.Ordinal) >= 0)
+        {
+            // MedSegDiff's UNet zero-initializes its output convolutions (guided-diffusion's zero_module), so an
+            // untrained model predicts zero noise whatever the image and its seeded sample ignores the input. One
+            // training step opens the path before the input-sensitivity probes.
+            sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 1;");
         }
 
         // xLSTM keeps its residual sLSTM/mLSTM block stack and exponential-gating memory

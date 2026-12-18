@@ -825,12 +825,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
             int seqLen3 = rawEmbeddings.Shape[1];
             if (seqLen3 <= maxLen) return rawEmbeddings;
 
-            var truncated3 = new Tensor<T>([batch, maxLen, embDim]);
-            for (int b = 0; b < batch; b++)
-                for (int s = 0; s < maxLen; s++)
-                    for (int d = 0; d < embDim; d++)
-                        truncated3[b, s, d] = rawEmbeddings[b, s, d];
-            return truncated3;
+            return NERTensorOps.FitSequence(rawEmbeddings, maxLen, embDim);
         }
 
         // Rank-2 [seqLen, embDim]
@@ -838,12 +833,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         if (seqLen <= maxLen)
             return rawEmbeddings;
 
-        var truncated = new Tensor<T>([maxLen, embDim]);
-        for (int s = 0; s < maxLen; s++)
-            for (int d = 0; d < embDim; d++)
-                truncated[s, d] = rawEmbeddings[s, d];
-
-        return truncated;
+        return NERTensorOps.FitSequence(rawEmbeddings, maxLen, embDim);
     }
 
     /// <summary>

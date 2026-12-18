@@ -398,6 +398,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         return _signedMoments[moment] ? (q - 128) * scale : q * scale;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Memory-bounded streaming norm that skips non-finite elements without an O(n) staging buffer.")]
     protected double L2Norm(Tensor<T> tensor)
     {
         double sum = 0.0;
@@ -549,6 +550,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         if (paramArr is not null) param.IncrementVersion();
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Memory-bounded block update: the live-array path is raw indexing, and views or device tensors fall back to the indexer per element so no O(n) staging buffer is allocated.")]
     private void ApplyOneBlock(
         int b, Tensor<T> param, Tensor<T> grad, T[]? paramArr, T[]? gradArr,
         QuantizedState state, int length, int momentCount,

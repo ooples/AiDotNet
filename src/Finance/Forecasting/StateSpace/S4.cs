@@ -252,8 +252,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, warmupStepsOverride: _options.WarmupSteps)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, BuildDefaultOptimizerOptions(_options));
+            ?? CreateRecipeOptimizer(_options.LearningRate, _options.WarmupSteps);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -291,8 +290,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, warmupStepsOverride: _options.WarmupSteps)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, BuildDefaultOptimizerOptions(_options));
+            ?? CreateRecipeOptimizer(_options.LearningRate, _options.WarmupSteps);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -393,43 +391,6 @@ public partial class S4<T> : ForecastingModelBase<T>
     /// mismatched shape.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Builds the option set for the optimizer the model creates when the caller supplies none.
-    /// </summary>
-    /// <remarks>
-    /// Constructed with no options at all, Adam ran at the framework default rate and started at its
-    /// peak immediately. Adam's first update displaces every parameter by exactly the learning rate
-    /// whatever the gradient magnitude (the bias-corrected m/sqrt(v) is +/-1 on step one), and across
-    /// the stack of pre-norm residual blocks this model emits that one coordinated move compounds
-    /// layer over layer: the loss rose by more than an order of magnitude on the first step and only
-    /// recovered several steps later. Ramping the rate in over the first few steps is the standard
-    /// remedy for deep residual sequence models and is what the reference S4 implementation does.
-    /// Both the peak rate and the ramp length come from <see cref="S4Options{T}"/>, so a caller who
-    /// wants the paper's long warmup for a full training run, or none at all, can say so.
-    /// </remarks>
-    private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> BuildDefaultOptimizerOptions(S4Options<T> options)
-    {
-        var adamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        {
-            InitialLearningRate = options.LearningRate,
-        };
-
-        if (options.WarmupSteps > 0)
-        {
-            // The ramp starts at one increment rather than at zero. LinearWarmupScheduler publishes its
-            // starting rate before the first update and only advances afterwards, so a zero start makes
-            // the very first optimizer step a no-op: parameters do not move at all and anything checking
-            // that training changed the model, or that gradients reached the parameters, sees nothing.
-            adamOptions.LearningRateScheduler = new LinearWarmupScheduler(
-                options.LearningRate,
-                options.WarmupSteps,
-                warmupInitLr: options.LearningRate / options.WarmupSteps);
-            adamOptions.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
-        }
-
-        return adamOptions;
-    }
-
     private void BuildResidualBlockLayout()
     {
         const int EmbeddingLayers = 1;        // Dense(features -> modelDim)
