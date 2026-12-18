@@ -193,7 +193,8 @@ namespace AiDotNet.AutoML.NAS
         /// path, following DARTS' cell derivation).
         /// </summary>
         public Architecture<T> DeriveArchitecture()
-            => GatedSupernetSearch<T>.DeriveTopEdges(_nasSearchSpace, _architectureParams, edgesPerNode: 2);
+            => GatedSupernetSearch<T>.DeriveTopEdges(_nasSearchSpace, _architectureParams, edgesPerNode: 2,
+                temperature: _ops.ToDouble(_binarizationTemperature));
 
         /// <summary>
         /// Estimates the final architecture's hardware cost

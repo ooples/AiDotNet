@@ -184,8 +184,10 @@ internal static class AutoMLParameterSampler
             // Uniform over the grid points min + k*step, k = 0..floor((max-min)/step)
             // (Optuna widens the bounds by half a step and rounds, which is equivalent).
             double step = range.Step.Value;
-            int count = (int)Math.Floor(((max - min) / step) + 1e-9) + 1;
-            return Math.Min(max, min + (random.Next(count) * step));
+            // The grid index stays a double: a fine step over a wide range has more points than an int holds.
+            double maxIndex = Math.Floor(((max - min) / step) + 1e-9);
+            double index = Math.Min(Math.Floor(random.NextDouble() * (maxIndex + 1.0)), maxIndex);
+            return Math.Min(max, min + (index * step));
         }
 
         return min + ((max - min) * random.NextDouble());

@@ -101,22 +101,25 @@ public class EnsembleImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
             if (classifiers[i] is null) throw new ArgumentException($"Classifier at index {i} is null.", nameof(classifiers));
         }
 
-        double weightSum = 0;
+        // Scale by the largest weight before summing, so large finite weights cannot overflow the sum to infinity.
+        double scale = 0;
         for (int i = 0; i < weights.Length; i++)
         {
             if (weights[i] < 0 || double.IsNaN(weights[i]) || double.IsInfinity(weights[i]))
             {
                 throw new ArgumentException($"Weight at index {i} must be a finite non-negative value.", nameof(weights));
             }
-            weightSum += weights[i];
+            scale = Math.Max(scale, weights[i]);
         }
-        if (weightSum <= 0) throw new ArgumentException("Weights must sum to a positive value.", nameof(weights));
+        if (scale <= 0) throw new ArgumentException("Weights must sum to a positive value.", nameof(weights));
+        double weightSum = 0;
+        for (int i = 0; i < weights.Length; i++) weightSum += weights[i] / scale;
 
         _classifiers = classifiers;
         // Normalize weights to sum to 1.0 (as the text ensembles do) so the ensemble score
         // stays a weighted mean of member confidences in [0, 1].
         var normalized = new double[weights.Length];
-        for (int i = 0; i < weights.Length; i++) normalized[i] = weights[i] / weightSum;
+        for (int i = 0; i < weights.Length; i++) normalized[i] = (weights[i] / scale) / weightSum;
         _weights = normalized;
         _threshold = threshold;
     }

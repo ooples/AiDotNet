@@ -77,6 +77,22 @@ public class EnsembleAndImageSafetyRegressionTests
         Assert.Equal(0.95, finding.Confidence, 12);
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void Image_ensemble_normalizes_huge_equal_weights_without_overflow()
+    {
+        // double.MaxValue + double.MaxValue overflowed the sum to infinity and normalized every weight to 0.
+        var ensemble = new EnsembleImageSafetyClassifier<double>(
+            new IImageSafetyModule<double>[]
+            {
+                new FakeImage(Finding(SafetyCategory.ViolenceGraphic, 0.9)),
+                new FakeImage(Finding(SafetyCategory.ViolenceGraphic, 0.9))
+            },
+            new[] { double.MaxValue, double.MaxValue }, threshold: 0.6);
+        var finding = Assert.Single(ensemble.EvaluateImage(new Tensor<double>(new[] { 1, 3, 4, 4 })));
+        Assert.Equal(0.9, finding.Confidence, 12);
+    }
+
     private static double[] Solid(double r, double g, double b) => new[] { r, g, b };
 
     /// <summary>[1, 3, 64, 64] image: a solid colour, or uniform noise in [0, 1] when <paramref name="colour"/> is null.</summary>

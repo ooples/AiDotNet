@@ -104,25 +104,25 @@ namespace AiDotNet.AutoML.NAS
 
             if (_useSandwichSampling)
             {
-                // 1. Largest sub-network (teacher)
+                // 1. Largest sub-network (teacher): by value, since the option lists need not be sorted
                 samples.Add(new BigNASConfig
                 {
-                    Depth = _elasticDepths[_elasticDepths.Count - 1],
-                    WidthMultiplier = _elasticWidthMultipliers[_elasticWidthMultipliers.Count - 1],
-                    KernelSize = _elasticKernelSizes[_elasticKernelSizes.Count - 1],
-                    ExpansionRatio = _elasticExpansionRatios[_elasticExpansionRatios.Count - 1],
-                    Resolution = _elasticResolutions[_elasticResolutions.Count - 1],
+                    Depth = _elasticDepths.Max(),
+                    WidthMultiplier = _elasticWidthMultipliers.Max(),
+                    KernelSize = _elasticKernelSizes.Max(),
+                    ExpansionRatio = _elasticExpansionRatios.Max(),
+                    Resolution = _elasticResolutions.Max(),
                     IsTeacher = true
                 });
 
                 // 2. Smallest sub-network
                 samples.Add(new BigNASConfig
                 {
-                    Depth = _elasticDepths[0],
-                    WidthMultiplier = _elasticWidthMultipliers[0],
-                    KernelSize = _elasticKernelSizes[0],
-                    ExpansionRatio = _elasticExpansionRatios[0],
-                    Resolution = _elasticResolutions[0],
+                    Depth = _elasticDepths.Min(),
+                    WidthMultiplier = _elasticWidthMultipliers.Min(),
+                    KernelSize = _elasticKernelSizes.Min(),
+                    ExpansionRatio = _elasticExpansionRatios.Min(),
+                    Resolution = _elasticResolutions.Min(),
                     IsTeacher = false
                 });
 

@@ -39,6 +39,24 @@ public class AutoMLSamplingAndSelectionRegressionTests
         Assert.Equal(new[] { 0.0, 0.6 }, seen.OrderBy(v => v).ToArray());
     }
 
+    [Fact]
+    public void SteppedFloat_WithMoreGridPointsThanAnIntHolds_StillSamplesOnTheGrid()
+    {
+        // [0, 1] at step 1e-10 has 10,000,000,001 grid points: an int point count overflowed.
+        var fine = new Dictionary<string, ParameterRange>
+        {
+            ["f"] = new() { Type = ParameterType.Float, MinValue = 0.0, MaxValue = 1.0, Step = 1e-10 }
+        };
+        var random = new Random(11);
+        for (int i = 0; i < 200; i++)
+        {
+            double v = (double)AutoMLParameterSampler.Sample(random, fine)["f"];
+            Assert.InRange(v, 0.0, 1.0);
+            double k = v / 1e-10;
+            Assert.True(Math.Abs(k - Math.Round(k)) < 1e-3, $"{v} is not on the 1e-10 grid");
+        }
+    }
+
     [Theory]
     [InlineData(0.95, 0.6)]
     [InlineData(1.0, 0.6)]

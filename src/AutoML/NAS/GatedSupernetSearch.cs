@@ -277,7 +277,7 @@ namespace AiDotNet.AutoML.NAS
         /// strongest incoming edges (DARTS Sec. 2.4, followed by GDAS and ProxylessNAS).
         /// </summary>
         internal static Architecture<T> DeriveTopEdges(SearchSpaceBase<T> searchSpace, IReadOnlyList<Matrix<T>> alphas,
-            int edgesPerNode)
+            int edgesPerNode, double temperature = 1.0)
         {
             var names = SuperNet<T>.OperationNamesOf(searchSpace);
             int columns = alphas.Count == 0 ? names.Count : alphas[0].Columns;
@@ -292,7 +292,12 @@ namespace AiDotNet.AutoML.NAS
             var candidateIndex = new Tensor<int>(candidates, new[] { candidates.Length });
             for (int nodeIdx = 0; nodeIdx < alphas.Count; nodeIdx++)
             {
-                var probabilities = engine.TensorSoftmax(Tensor<T>.FromMatrix(alphas[nodeIdx]), 1);
+                // A temperature (ProxylessNAS) ranks edges by softmax(alpha / temperature): it does not change the best
+                // operation within an edge, but it does change the order between edges.
+                var logits = Tensor<T>.FromMatrix(alphas[nodeIdx]);
+                if (temperature != 1.0)
+                    logits = engine.TensorDivideScalar(logits, MathHelper.GetNumericOperations<T>().FromDouble(temperature));
+                var probabilities = engine.TensorSoftmax(logits, 1);
                 var candidateWeights = engine.TensorIndexSelect(probabilities, candidateIndex, 1);
                 int[] best = NasSamplingHelper.ArgMaxRows(candidateWeights, out T[] bestWeights);
 

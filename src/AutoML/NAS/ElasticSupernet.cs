@@ -216,7 +216,12 @@ namespace AiDotNet.AutoML.NAS
                 int hidden = Math.Max(1, Math.Min(subnet.HiddenAt(layer), _maxHidden));
                 int kernel = ResolveKernel(subnet.KernelAt(layer));
                 var taps = KernelTaps(layer, kernel);
-                var convolved = engine.Reshape(engine.Conv1D(engine.Reshape(x, new[] { batch, 1, _features }),
+                var convInput = engine.Reshape(x, new[] { batch, 1, _features });
+                // Symmetric (k - 1) / 2 padding keeps an odd kernel's width; an even kernel needs one more zero, on
+                // the right as PyTorch's padding='same' places it, so the residual still sees _features positions.
+                if (kernel % 2 == 0)
+                    convInput = engine.TensorConcatenate(new[] { convInput, new Tensor<T>(new[] { batch, 1, 1 }) }, axis: 2);
+                var convolved = engine.Reshape(engine.Conv1D(convInput,
                     engine.Reshape(taps, new[] { 1, 1, kernel }), stride: 1, padding: (kernel - 1) / 2),
                     new[] { batch, _features });
                 var w1 = engine.TensorSlice(_views[InKey(layer)], new[] { 0, 0 }, new[] { _features, hidden });

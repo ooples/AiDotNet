@@ -515,7 +515,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         }
 
         // Extract decoder layers
-        int decoderLayersPerBlock = 9; // Self-Attn, LN, Cross-Attn, LN, Dense, Dense, Dropout, LN
+        int decoderLayersPerBlock = 8; // Self-Attn, LN, Cross-Attn, LN, Dense, Dense, Dropout, LN
         for (int i = 0; i < _numDecoderLayers && layerIndex + decoderLayersPerBlock <= Layers.Count; i++)
         {
             for (int j = 0; j < decoderLayersPerBlock; j++)
@@ -897,9 +897,12 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
         Tensor<T>? mean = null;
         Tensor<T>? std = null;
-        var current = _useSeriesStationarization
+        // De-stationary attention reads the series' raw statistics even when the input itself is not normalized,
+        // so the statistics are computed whenever either feature is on.
+        var normalized = _useSeriesStationarization || _useDeStationaryAttention
             ? NormalizePerInstanceFeatureOnTape(x, _numFeatures, DefaultRevInEpsilon, out mean, out std)
             : x;
+        var current = _useSeriesStationarization ? normalized : x;
 
         current = _inputProjection?.Forward(current) ?? current;
 
@@ -951,7 +954,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
             output = Engine.Reshape(last, new[] { x.Shape[0], _predictionHorizon, _numFeatures });
         }
 
-        if (mean is not null && std is not null && output.Length % (x.Shape[0] * _numFeatures) == 0)
+        if (_useSeriesStationarization && mean is not null && std is not null && output.Length % (x.Shape[0] * _numFeatures) == 0)
         {
             output = DenormalizePerInstanceFeature(output, mean, std);
         }

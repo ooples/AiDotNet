@@ -120,17 +120,17 @@ namespace AiDotNet.AutoML.NAS
             // Stage 2+: Add elastic depth
             config.Depth = (_currentTrainingStage >= 2)
                 ? _elasticDepths[_random.Next(_elasticDepths.Count)]
-                : _elasticDepths[_elasticDepths.Count - 1];  // Largest depth
+                : _elasticDepths.Max();  // Largest depth
 
             // Stage 3+: Add elastic expansion ratio
             config.ExpansionRatio = (_currentTrainingStage >= 3)
                 ? _elasticExpansionRatios[_random.Next(_elasticExpansionRatios.Count)]
-                : _elasticExpansionRatios[_elasticExpansionRatios.Count - 1];  // Largest expansion
+                : _elasticExpansionRatios.Max();  // Largest expansion
 
             // Stage 4: Add elastic width
             config.WidthMultiplier = (_currentTrainingStage >= 4)
                 ? _elasticWidths[_random.Next(_elasticWidths.Count)]
-                : _elasticWidths[_elasticWidths.Count - 1];  // Largest width
+                : _elasticWidths.Max();  // Largest width
 
             return config;
         }

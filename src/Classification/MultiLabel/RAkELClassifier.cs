@@ -257,10 +257,13 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         var result = new List<int[]>();
         if (numLabels <= 0 || size <= 0 || count <= 0) return result;
 
-        long total = BinomialSaturating(numLabels, size, EnumerationLimit + 1);
+        // Saturate no lower than the request, so a request above the enumeration cutoff is not truncated to it.
+        long total = BinomialSaturating(numLabels, size, Math.Max(EnumerationLimit + 1, (long)count));
         int target = (int)Math.Min(count, total);
 
-        if (total <= EnumerationLimit)
+        // Enumerate only when the request is at least half the population: a sparse request is cheaper to
+        // rejection-sample (fewer than two draws per accepted set on average) than to materialize every subset.
+        if (total <= EnumerationLimit && target >= total - target)
         {
             // Enumerate every k-subset, then a partial Fisher-Yates shuffle picks the first `target`.
             var all = new List<int[]>((int)total);
@@ -286,7 +289,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
             return result;
         }
 
-        // C(L, k) is huge relative to the request: rejection-sample a uniform k-subset until it is new.
+        // The request is sparse relative to C(L, k): rejection-sample a uniform k-subset until it is new.
         var seen = new HashSet<string>();
         while (result.Count < target)
         {

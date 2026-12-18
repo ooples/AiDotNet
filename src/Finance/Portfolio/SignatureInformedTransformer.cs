@@ -244,7 +244,7 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         var bias = Attention.ComputeBias(
             Engine.Reshape(queries, new[] { assets, heads, dBeta }),
             Engine.Reshape(relational, new[] { assets, assets, heads, dBeta }));                   // [heads, assets, assets]
-        var gamma = Engine.TensorLog1p(Engine.TensorExp(_gammaLogit));                             // softplus, [1]
+        var gamma = Engine.Softplus(_gammaLogit);                                                  // stable softplus, [1]
         var gated = Engine.TensorMultiply(bias, Engine.TensorBroadcastTo(Engine.Reshape(gamma, new[] { 1, 1, 1 }), bias._shape));
         var batched = Engine.Reshape(gated, new[] { 1, heads, assets, assets });
         foreach (var attention in attentionLayers)
