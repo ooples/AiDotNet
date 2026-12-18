@@ -663,7 +663,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     }
 
     /// <summary>
-    /// The [n, length] global input ids of rows start..start+n-1: BOS at position 0 and, at position p, the token of
+    /// The flat [n * length] global input ids (row r * length + p) of rows start..start+n-1: BOS at position 0 and, at position p, the token of
     /// column p - 1. Position c therefore carries only the columns before c.
     /// </summary>
     private Tensor<int> InputIds(int[] tokens, int start, int n, int length)
@@ -678,7 +678,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
         }
 
-        return new Tensor<int>(ids, new[] { n, length });
+        return new Tensor<int>(ids, new[] { n * length });
     }
 
     #endregion
@@ -688,7 +688,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     private int NumHeads => _options.NumHeads > 0 && _embDim % _options.NumHeads == 0 ? _options.NumHeads : 1;
 
     /// <summary>
-    /// The causal transformer over [n, length] input ids: learned token + position embeddings, then per block
+    /// The causal transformer over flat [n * length] input ids (row r * length + p): learned token + position embeddings, then per block
     /// x += Attn(x) and x += Dropout(FFN(x)). Returns the [n * length, d] states, row r * length + p for position p.
     /// </summary>
     private Tensor<T> HiddenStates(Tensor<int> ids, int n, int length)
@@ -699,7 +699,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
         var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
-            tokenEmbedding.GetMaterializedEmbeddingTable(), ids.Reshape(new[] { n * length }));
+            tokenEmbedding.GetMaterializedEmbeddingTable(), ids);
         var positionRows = Engine.TensorEmbeddingLookup<T, int>(
             positionEmbedding.GetMaterializedEmbeddingTable(),
             new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));
