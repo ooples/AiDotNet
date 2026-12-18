@@ -196,7 +196,8 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: flow_shift 3.0 (HiDream-I1-Full scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0),
             architecture)
     {
         _conditioner = conditioner;

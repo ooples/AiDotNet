@@ -254,6 +254,11 @@ public partial class EQVAEModel<T> : VAEModelBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>This autoencoder is deterministic: its encoding has no learned variance (the log-variance it reports is
+    /// a constant zero), so training reconstructs the encoding itself, without a posterior sample or a KL term.</remarks>
+    protected override bool HasLearnedPosteriorVariance => false;
+
+    /// <inheritdoc />
     public override (Tensor<T> Mean, Tensor<T> LogVariance) EncodeWithDistribution(Tensor<T> image)
     {
         var mean = Encode(image, sampleMode: false);

@@ -14,8 +14,18 @@ namespace AiDotNet.Audio.Speaker;
 /// does. Input features are 24-dimensional log-mel filterbanks over 25 ms frames, mean-normalized over a sliding window
 /// of up to 3 seconds (section 3.2).
 /// </summary>
-internal sealed class XVectorNetwork<T>
+/// <remarks>
+/// The layers it builds are added to the owning model's canonical <c>Layers</c> list and held here by name, so it
+/// implements <see cref="ILayerAliasOwner{T}"/>: a deserialize or clone replaces every canonical layer, and the
+/// generated rebinding repoints these references at the restored layers (without it, a restored speaker model kept
+/// running the constructor's layers).
+/// </remarks>
+internal sealed class XVectorNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly MelSpectrogram<T> _mel;

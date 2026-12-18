@@ -181,7 +181,7 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     /// <param name="architecture">Optional neural network architecture.</param>
     /// <param name="options">Configuration options. If null, uses SANA flow matching defaults.</param>
-    /// <param name="scheduler">Custom noise scheduler. If null, uses flow-matching DDIM.</param>
+    /// <param name="scheduler">Custom noise scheduler. If null, uses the flow-matching Euler scheduler with shift 3.0.</param>
     /// <param name="predictor">Custom linear DiT noise predictor.</param>
     /// <param name="vae">Custom DC-AE (32x compression). If null, creates default DC-AE.</param>
     /// <param name="conditioner">Text encoder module. If null, no built-in conditioner.</param>
@@ -204,7 +204,8 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: flow_shift 3.0 (Sana_1600M_1024px scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0),
             architecture)
     {
         _conditioner = conditioner;

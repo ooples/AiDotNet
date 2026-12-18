@@ -182,6 +182,15 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     public bool UseCausalMask { get; set; }
 
     /// <summary>
+    /// An additive logit mask the owning model sets for the duration of one forward: <c>[seqQ, seqKv]</c>
+    /// (shared by every batch item) or <c>[batch, seqQ, seqKv]</c>, 0 where a query may attend to a key and
+    /// <c>-inf</c> where it may not. Shared by every head, added to <c>QK^T / sqrt(d)</c> before the softmax
+    /// (the <c>attn_mask</c> of PyTorch's <c>scaled_dot_product_attention</c>). GraphCodeBERT's graph-guided
+    /// attention is the user. Null, the default, masks nothing. Transient: never serialized.
+    /// </summary>
+    internal Tensor<T>? AdditiveAttentionMask { get; set; }
+
+    /// <summary>
     /// Gets the positional encoding type used by this attention layer.
     /// </summary>
     public PositionalEncodingType PositionalEncoding { get; private set; } = PositionalEncodingType.None;
@@ -1430,6 +1439,41 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     private Tensor<T>? AttentionDropoutLogitBias(int batchHeads, int seqQ, int seqKv)
     {
+        var positional = PositionalLogitBias(batchHeads, seqQ, seqKv);
+        var mask = AdditiveAttentionMask;
+        if (mask is null)
+            return positional;
+
+        var tiledMask = TileAdditiveMask(mask, batchHeads, seqQ, seqKv);
+        return positional is null ? tiledMask : Engine.TensorAdd(positional, tiledMask);
+    }
+
+    /// <summary>
+    /// <see cref="AdditiveAttentionMask"/> as <c>[batch * heads, seqQ, seqKv]</c>, batch-major so slice
+    /// <c>b * H + h</c> gets batch item b's mask.
+    /// </summary>
+    private Tensor<T> TileAdditiveMask(Tensor<T> mask, int batchHeads, int seqQ, int seqKv)
+    {
+        if (mask.Rank < 2 || mask.Shape[mask.Rank - 2] != seqQ || mask.Shape[mask.Rank - 1] != seqKv)
+            throw new ArgumentException(
+                $"The attention mask must be [{seqQ}, {seqKv}] or [batch, {seqQ}, {seqKv}]; got [{string.Join(", ", mask.Shape.ToArray())}].");
+
+        int maskBatch = mask.Length / (seqQ * seqKv);
+        if (maskBatch == 1)
+            return Engine.TensorTile(Engine.Reshape(mask, [1, seqQ, seqKv]), [batchHeads, 1, 1]);
+
+        if (batchHeads % maskBatch != 0)
+            throw new ArgumentException(
+                $"The attention mask has {maskBatch} batch items, which does not divide the {batchHeads} (batch x head) slices.");
+
+        int heads = batchHeads / maskBatch;
+        var perHead = Engine.TensorTile(Engine.Reshape(mask, [maskBatch, 1, seqQ, seqKv]), [1, heads, 1, 1]);
+        return Engine.Reshape(perHead, [batchHeads, seqQ, seqKv]);
+    }
+
+    /// <summary>The ALiBi / causal part of <see cref="AttentionDropoutLogitBias"/>.</summary>
+    private Tensor<T>? PositionalLogitBias(int batchHeads, int seqQ, int seqKv)
+    {
         Tensor<T> plane;
         int planes;
         if (_alibiLayer != null)
@@ -1511,6 +1555,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // differentiable path explicitly while recording.
         if (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null) return false;
         if (_ropeLayer != null || _alibiLayer != null || UseCausalMask) return false;
+        if (AdditiveAttentionMask is not null) return false;
         if (DeStationaryTau is not null || DeStationaryDelta is not null || AdditiveLogitBias is not null) return false;
         if (!ReferenceEquals(query, key) || !ReferenceEquals(key, value)) return false;
 
@@ -1837,7 +1882,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             keyMaskBias = keyMaskBias is null ? reshaped : Engine.TensorAdd(keyMaskBias, reshaped);
         }
 
+        // An additive mask (e.g. a data-flow graph) is not expressible by the fused op either.
         if (keyMaskBias is null && typeof(T) == typeof(float) && !attentionDropoutActive && !deStationary
+            && AdditiveAttentionMask is null
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss
             && (!cacheForManualBackward || !IsTrainingMode || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
         {
@@ -1933,6 +1980,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         bool scoresNeeded = cacheForManualBackward || (UseAuxiliaryLoss && IsTrainingMode);
 
         if ((attentionDropoutActive && _attentionDropout is not null)
+            || AdditiveAttentionMask is not null
             || keyMaskBias is not null
             || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             || deStationary)

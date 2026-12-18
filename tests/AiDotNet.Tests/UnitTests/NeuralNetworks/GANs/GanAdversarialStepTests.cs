@@ -133,7 +133,10 @@ public class GanAdversarialStepTests
         await Task.Yield();
         var stylegan = new StyleGAN<double>(
             Dense(NeuralNetworkTaskType.Regression, 16, 16, 8, new IdentityActivation<double>()),
-            Dense(NeuralNetworkTaskType.Generative, 8, 16, 4, new TanhActivation<double>()),
+            // StyleGAN builds its own style-modulated synthesis network (Karras et al. 2019); its architecture
+            // only sets the output size.
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Generative, inputSize: 8, outputSize: 4),
             Dense(NeuralNetworkTaskType.Regression, 4, 16, 1, new IdentityActivation<double>()),
             latentSize: 16,
             intermediateLatentSize: 8,
