@@ -781,7 +781,10 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             current = ApplyPointwise(layer, current);
             current = Engine.Sigmoid(current);
         }
-        if (_recoveryOutput is not null) current = ApplyPointwise(_recoveryOutput, current);
+        // The recovered data lives in the min-max unit scale, so the reference recovery head is a sigmoid
+        // (Yoon et al. 2019, timegan.py: fully_connected(r_outputs, dim, activation_fn=tf.nn.sigmoid)). An identity
+        // head decoded unbounded values outside the column's [min, max].
+        if (_recoveryOutput is not null) current = Engine.Sigmoid(ApplyPointwise(_recoveryOutput, current));
         return current;
     }
 
