@@ -45,7 +45,7 @@ jobs:
     # budget, so a slice is guaranteed to finish five classes even if every one ran to the cap.
     #
     # FOUR SLICES (#1622). Thirty were sized for the 220 classes the lane once held. Once the generated classes with
-    # bounded CI fixtures moved back to the PR gate it held ten (nine after CascadeRCNN followed), and on the green runs of 2026-12-14 and 2026-12-15
+    # bounded CI fixtures moved back to the PR gate it held ten (eight after CascadeRCNN and KMaXDeepLab followed), and on the green runs of 2026-12-14 and 2026-12-15
     # their test hosts took 9-697 s each, about 40 minutes in all (NewConditionerContractTests, FastGenContractTests
     # and KMaXDeepLabTests the longest). Round-robin over the sorted names, four slices take at most about 17 minutes
     # of tests each, plus the build every slice repeats, which thirty slices ran thirty times. Four slices also

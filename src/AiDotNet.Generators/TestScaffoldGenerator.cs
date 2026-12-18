@@ -985,9 +985,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // gives it the same budget. These twenty-two classes were removed from this set and run in
         // the default lane again, with unchanged fixtures, iteration counts and timeouts; the per-entry
         // notes below record why each was tagged at paper scale (CascadeRCNN, graduated later, has its own).
-        // The entries that remain were not graduated because a test with a fixed budget reached 113-143 s
-        // in the same runs (KMaXDeepLab's TrainingStep_ShouldDependOnTheTarget) or because those runs did
-        // not report them (METER, MedSAM2, LISA).
+        // KMaXDeepLab, whose TrainingStep_ShouldDependOnTheTarget reached 113-143 s of its 120 s in those runs,
+        // graduated after its kMaX loss, Predict and clone fixes (its entry below has the re-timing). The three
+        // entries that remain (METER, MedSAM2, LISA) were not reported by those runs, so nothing measures them yet.
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
