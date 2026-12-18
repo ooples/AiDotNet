@@ -21,7 +21,8 @@ internal static class TensorReductionHelper
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
 
-        return engine.TensorSumOfSquares(tensor);
+        // The CPU engine reads the storage as one span on some targets (net471), which a strided view cannot give.
+        return engine.TensorSumOfSquares(tensor.IsContiguous ? tensor : tensor.Contiguous());
     }
 
     /// <summary>
