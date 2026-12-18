@@ -29277,7 +29277,6 @@ AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.Neura
 AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
-override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.ArchitectureInputSizesFromOptions.get -> System.Collections.Generic.IReadOnlyCollection<int>?
 override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

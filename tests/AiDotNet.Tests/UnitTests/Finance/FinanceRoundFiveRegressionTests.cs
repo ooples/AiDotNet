@@ -8,6 +8,7 @@ using AiDotNet.Finance.Graph;
 using AiDotNet.Finance.Probabilistic;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -222,5 +223,91 @@ public sealed class FinanceRoundFiveRegressionTests
         }
 
         Assert.True(otherGap > 0, $"{name}: Seed = 43 gave the same weights as Seed = 42.");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepFactor_float_extreme_upper_quantile_stays_finite()
+    {
+        // 0.99999999 rounds to 1 in float, where the inverse normal CDF is +infinity; the level is inverted in double.
+        var model = new DeepFactor<float>(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 4),
+            new DeepFactorOptions<float>
+            {
+                LookbackWindow = 12, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 5,
+                LocalHiddenDimension = 3, DropoutRate = 0, Seed = 7,
+            });
+        var x = new Tensor<float>(new[] { 1, 12, 1 });
+        for (int t = 0; t < 12; t++) x[0, t, 0] = (float)(Math.Sin(2 * Math.PI * t / 12) + 0.05 * t);
+        var mean = model.Forecast(x);
+        var bands = model.Forecast(x, new[] { 0.5, 0.99999999 });
+        for (int h = 0; h < mean.Length; h++)
+        {
+            float upper = bands.GetFlat(h * 2 + 1);
+            Assert.True(!float.IsNaN(upper) && !float.IsInfinity(upper), $"the 0.99999999 quantile at step {h} is {upper}.");
+            Assert.True(upper > mean.GetFlat(h), $"the 0.99999999 quantile at step {h} is not above the mean.");
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void DeepFactor_custom_layers_must_cover_every_role_the_extraction_binds()
+    {
+        // NumFactorLayers = 2, NumLocalLayers = 1, no dropout: input projection, 2 RNN, generation, loading, local
+        // projection, 1 local dense and the noise-scale layer, 8 in all.
+        static DeepFactor<double> Build(int count)
+        {
+            var arch = Arch(1, 4);
+            for (int i = 0; i < count; i++)
+                arch.Layers.Add(new DenseLayer<double>(4, (AiDotNet.Interfaces.IActivationFunction<double>)new AiDotNet.ActivationFunctions.IdentityActivation<double>()));
+            return new DeepFactor<double>(arch, new DeepFactorOptions<double>
+            {
+                LookbackWindow = 12, ForecastHorizon = 4, NumFactorLayers = 2, NumLocalLayers = 1, DropoutRate = 0, Seed = 7,
+            });
+        }
+
+        var error = Assert.Throws<ArgumentException>(() => Build(7));
+        Assert.Contains("at least 8 layers", error.Message);
+        Assert.NotNull(Build(8));
+    }
+
+    private static NBEATSFinance<double> SmallNBeats(int architectureInputSize) =>
+        new(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: architectureInputSize, outputSize: 5),
+            new NBEATSModelOptions<double>
+            {
+                LookbackWindow = 10, ForecastHorizon = 5, NumStacks = 1, NumBlocksPerStack = 1,
+                HiddenLayerSize = 8, NumHiddenLayers = 1, Seed = 3,
+            });
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NBeats_contract_takes_a_flat_window_and_pins_a_third_axis_to_one_feature()
+    {
+        var constraint = SmallNBeats(10).GetInputShapeConstraint();
+        Assert.Equal(new[] { 1, 10, 1 }, InputContractShapeResolver.Conform(new[] { 1, 10, 2 }, constraint));
+        Assert.Equal(new[] { 1, 10, 1 }, InputContractShapeResolver.Conform(new[] { 1, 10, 1 }, constraint));
+        Assert.Equal(new[] { 4, 10 }, InputContractShapeResolver.Conform(new[] { 4, 10 }, constraint));
+    }
+
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(1)]
+    [InlineData(10)]
+    public void NBeats_architecture_may_state_the_feature_count_or_the_lookback(int inputSize)
+    {
+        var model = SmallNBeats(inputSize);
+        var window = new Tensor<double>(new[] { 1, 10 });
+        for (int t = 0; t < 10; t++) window[0, t] = Math.Sin(0.4 * t);
+        Assert.Equal(5, model.Forecast(window).Length);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NBeats_architecture_stating_another_size_is_refused()
+    {
+        var model = SmallNBeats(7);
+        var window = new Tensor<double>(new[] { 1, 10 });
+        Assert.Throws<ArgumentException>(() => model.Forecast(window));
     }
 }

@@ -11,6 +11,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tokenization;
 using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Models;
 using Xunit;
@@ -163,6 +164,35 @@ namespace AiDotNet.Tests.Audio
             var error = Assert.Throws<ArgumentException>(build);
             Assert.Contains($"{name}Options.", error.Message);
             Assert.Contains($"{Width}-wide", error.Message);
+        }
+
+        [Fact(Timeout = 120000)]
+        public async Task DualConditioner_IsRejectedEvenWhenItsWidthsAgree()
+        {
+            await Task.Yield();
+            // CLIP ViT-L/14 and T5-Base are both 768 wide, so a width check alone would accept the pair and pool CLIP's
+            // projection of a T5 state.
+            var dual = new DualTextConditioner<double>(
+                new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(),
+                    options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
+                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5),
+                    options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
+            Assert.Equal(dual.CLIPEmbeddingDimension, dual.EmbeddingDimension);
+
+            var error = Assert.Throws<ArgumentException>(
+                () => AudioPromptConditioning.Validate(dual, dual.EmbeddingDimension, "TestOptions.Width", "TestModel"));
+            Assert.Contains("DualTextConditioner", error.Message);
+        }
+
+        [Fact(Timeout = 120000)]
+        public async Task QwenTextTokenizer_DecodeKeepsAddedTokensWhenAskedTo()
+        {
+            await Task.Yield();
+            var tokenizer = Qwen.Value;
+            var ids = tokenizer.Encode("hello").TokenIds;
+            ids.Add(tokenizer.Vocabulary.GetTokenId("<|endoftext|>"));
+            Assert.EndsWith("<|endoftext|>", tokenizer.Decode(ids, skipSpecialTokens: false));
+            Assert.DoesNotContain("<|endoftext|>", tokenizer.Decode(ids, skipSpecialTokens: true));
         }
     }
 }

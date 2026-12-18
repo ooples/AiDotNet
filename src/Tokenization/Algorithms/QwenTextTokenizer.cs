@@ -37,6 +37,15 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <inheritdoc />
         protected override string CleanupTokens(List<string> tokens) => _qwen.Decode(ConvertTokensToIds(tokens));
 
+        /// <summary>
+        /// Decodes through the Qwen tokenizer, forwarding <paramref name="skipSpecialTokens"/> as its skip-added-tokens
+        /// flag: the base path decodes with Qwen's default, which drops added tokens even when the caller keeps them.
+        /// </summary>
+        public override string Decode(List<int> tokenIds, bool skipSpecialTokens = true) =>
+            tokenIds is null || tokenIds.Count == 0
+                ? string.Empty
+                : _qwen.Decode(tokenIds, skipAdded: skipSpecialTokens);
+
         private static global::AiDotNet.Tokenization.Vocabulary.Vocabulary BuildVocabulary(QwenTokenizer qwen)
         {
             if (qwen is null) throw new System.ArgumentNullException(nameof(qwen));

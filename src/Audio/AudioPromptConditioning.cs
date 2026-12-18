@@ -30,12 +30,14 @@ internal static class AudioPromptConditioning
     internal static void Validate<T>(IConditioningModule<T>? conditioner, int promptWidth, string widthSetting, string model)
     {
         if (conditioner is null) return;
-        // A dual conditioner encodes the prompt with T5 but pools with CLIP, which accepts only CLIP-wide states.
-        if (conditioner is DualTextConditioner<T> dual && dual.EmbeddingDimension != dual.CLIPEmbeddingDimension)
+        // A dual conditioner encodes the prompt with T5 but pools with CLIP. Even when the two widths agree (CLIP
+        // ViT-L/14 and T5-Base are both 768 wide) the pooled vector would be CLIP's projection of T5's last state, which
+        // is neither encoder's prompt embedding, and no width check can tell. Only a single text encoder is accepted.
+        if (conditioner is DualTextConditioner<T>)
         {
             throw new ArgumentException(
-                $"{model} cannot pool a DualTextConditioner whose T5 width ({dual.EmbeddingDimension}) differs from its " +
-                $"CLIP width ({dual.CLIPEmbeddingDimension}): every prompt would fail. Pass a single text encoder.",
+                $"{model} cannot pool a DualTextConditioner: it encodes with T5 and pools with CLIP, so its pooled " +
+                "embedding belongs to neither encoder. Pass the single text encoder you intend instead.",
                 nameof(conditioner));
         }
 

@@ -73,6 +73,12 @@ public abstract partial class NeuralNetworkBase<T>
         for (int i = 0; i < parameters.Length; i++) parameters[i] = selectedParameters[i];
         if (!SameParameterSet(parameters)) ResetAccumulationPlans(parameters);
 
+        // Every label is checked before the first micro-batch runs. Checked inside the loop, an invalid label in a later
+        // micro-batch failed after earlier forwards had drawn their dropout masks and filled layer buffers, and the
+        // eager fallback then ran those micro-batches again on advanced state.
+        foreach (var (_, target) in microBatches)
+            loss.ValidateIndexTargetOutsidePlan(target);
+
         var mpCtx = _mixedPrecisionContext;
         IDisposable? autocast = null;
         double lossScale = 1.0;
@@ -97,7 +103,6 @@ public abstract partial class NeuralNetworkBase<T>
         {
             foreach (var (input, target) in microBatches)
             {
-                loss.ValidateIndexTargetOutsidePlan(target);
                 var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters, planFamily, scaled: mpCtx is not null,
                     out bool tracedNow);
                 // The trace captured each stochastic layer's draw (a dropout mask) by reference. The micro-batch the

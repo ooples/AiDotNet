@@ -10509,6 +10509,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 {
                     RestoreSingleParameterMaster(sources[i]);
                 }
+                // CPU BF16 autocast keeps no master snapshots to copy back; its scope is what must end here, or the
+                // finally below (which sees mpRestored) would leave later CPU products in BF16 outside the step.
+                (mpSnapshots as AutocastWorkingWeights)?.Dispose();
                 mpRestored = true;
 
                 streamingOptimizer.EndStep();

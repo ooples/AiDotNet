@@ -455,11 +455,19 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 6)
+        // ExtractLayerReferences consumes, in order: the input projection, NumFactorLayers RNN layers (each followed
+        // by a dropout layer when DropoutRate > 0), factor generation, factor loading, the local input projection,
+        // NumLocalLayers dense layers (each with its dropout), and the local noise-scale layer last. Fewer layers
+        // would bind a later role to an earlier one's layer.
+        int perLayer = _dropout > 0 ? 2 : 1;
+        int required = 5 + perLayer * (_numFactorLayers + _numLocalLayers);
+        if (layers.Count < required)
         {
             throw new ArgumentException(
-                "DeepFactor requires at least 6 layers: input projection, factor RNN, factor generation, factor loading, " +
-                "local input projection and the local noise-scale layer.",
+                $"DeepFactor with {_numFactorLayers} factor layer(s), {_numLocalLayers} local layer(s) and " +
+                $"dropout {(_dropout > 0 ? "on" : "off")} requires at least {required} layers: input projection, " +
+                "factor RNN layers, factor generation, factor loading, local input projection, local dense layers " +
+                $"and the local noise-scale layer; got {layers.Count}.",
                 nameof(layers));
         }
     }
@@ -599,16 +607,20 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
         }
 
         var (mean, scale) = Forward(historicalData);
-        var standardNormal = new AiDotNet.Distributions.NormalDistribution<T>();
+        // The inverse CDF runs in double: a level such as 0.99999999 rounds to 1 in float, where the inverse CDF is
+        // +infinity. Only the resulting z-score is converted to T.
+        var standardNormal = new AiDotNet.Distributions.NormalDistribution<double>();
         var outputs = new Tensor<T>[quantiles.Length];
         var expandedShape = new int[mean.Rank + 1];
         for (int d = 0; d < mean.Rank; d++) expandedShape[d] = mean.Shape[d];
         expandedShape[mean.Rank] = 1;
-        // Convert the quantile levels to T in one bulk cast rather than one numeric call per level.
-        T[] levels = new Tensor<double>(new[] { quantiles.Length }, new Vector<double>(quantiles)).Cast<T>().ToArray();
+        var zScores = new double[quantiles.Length];
+        for (int k = 0; k < quantiles.Length; k++) zScores[k] = standardNormal.InverseCdf(quantiles[k]);
+        // Convert the z-scores to T in one bulk cast rather than one numeric call per level.
+        T[] levels = new Tensor<double>(new[] { zScores.Length }, new Vector<double>(zScores)).Cast<T>().ToArray();
         for (int k = 0; k < levels.Length; k++)
         {
-            var z = standardNormal.InverseCdf(levels[k]);
+            var z = levels[k];
             var quantile = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(scale, z));
             outputs[k] = Engine.Reshape(quantile, expandedShape);
         }

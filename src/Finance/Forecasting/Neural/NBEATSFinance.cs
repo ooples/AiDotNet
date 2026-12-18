@@ -215,17 +215,16 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// <remarks>
     /// The base contract publishes [batch, SequenceLength, NumFeatures] at exactly rank 3, which refused the [batch,
     /// lookback] window the forward pass is built around (Oreshkin et al. 2020 feed the lookback as a flat vector).
+    /// The axis rules are [batch, lookback, 1]: a rank-2 input is checked on its first two axes only, so [batch,
+    /// lookback] is accepted, while a rank-3 input must carry one feature. A conformed shape is [batch, lookback, 1].
+    /// The rules keep three axes, so the base class still checks the architecture against the lookback and the
+    /// single feature (an InputSize of 1 or of the lookback).
     /// </remarks>
     public override ModelInputShapeConstraint GetInputShapeConstraint()
         => _lookbackWindow < 1
             ? base.GetInputShapeConstraint()
             : new ModelInputShapeConstraint(MinimumRank: 2, MinimumElementCount: 0, MaximumRank: 3,
-                ExactAxisSizes: new[] { 0, _lookbackWindow });
-
-    /// <inheritdoc/>
-    /// <remarks>The architecture's flat input size is the lookback window of the univariate series.</remarks>
-    protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions =>
-        _lookbackWindow > 0 ? new[] { _lookbackWindow } : null;
+                ExactAxisSizes: new[] { 0, _lookbackWindow, 1 });
 
     /// <inheritdoc/>
     public override int Stride => 1;
