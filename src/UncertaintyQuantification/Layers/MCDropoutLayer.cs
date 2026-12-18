@@ -53,9 +53,6 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
         get => unchecked((long)_trainingDraws);
         set => _trainingDraws = unchecked((ulong)(value ?? 0L));
     }
-    [Scratch]
-    private readonly ThreadLocal<Tensor<T>?> _lastInput = new(() => null);
-    private readonly ThreadLocal<Vector<T>?> _dropoutMask = new(() => null);
     private bool _mcMode; // Monte Carlo mode - always apply dropout
 
     /// <summary>
@@ -115,8 +112,6 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
     /// <returns>The output tensor with dropout applied if in training or MC mode.</returns>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        _lastInput.Value = input;
-
         // Apply dropout if in training mode OR Monte Carlo mode
         if (!IsTrainingMode && !_mcMode)
             return input;
@@ -142,15 +137,20 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
             // A compiled training plan captures the mask by reference: every replay refills it in place from the
             // advancing counter, as DropoutLayer's mask is, instead of replaying the traced step's mask forever.
             CompiledStepRandom<T>.RecordCustom(trainingMask, RefreshTrainingMask, onDevice: true);
-            _dropoutMask.Value = trainingMask.ToVector();
             return Engine.TensorMultiply(input, trainingMask);
         }
 
+        // The mask is not copied out to a vector: nothing reads it back (the tape holds the multiply's operands for
+        // the backward pass), and a Monte Carlo prediction draws NumSamples masks per call (#1622).
         var mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, NextSampleSeed());
-
-        _dropoutMask.Value = mask.ToVector();
         return Engine.TensorMultiply(input, mask);
     }
+
+    /// <summary>
+    /// Its forward reads only its input and a freshly drawn mask, and keeps neither, so an inference call may free its
+    /// intermediates as it returns. Only this exact type has been checked: a derived layer may keep more.
+    /// </summary>
+    protected internal override bool KeepsResultsBetweenCalls => GetType() != typeof(MCDropoutLayer<T>);
 
     private ulong AdvanceTrainingDraws() => unchecked(_trainingDraws++);
 
@@ -187,8 +187,6 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public override void ResetState()
     {
-        _lastInput.Value = null;
-        _dropoutMask.Value = null;
         _trainingDraws = 0;
     }
 
