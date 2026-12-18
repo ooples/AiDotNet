@@ -314,10 +314,13 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         // This is parameter selection, not a replacement objective: the candidate
         // step is still computed by the configured optimizer and quantile loss.
         var parametersBefore = GetParameters();
-        double lossBefore = NumOps.ToDouble(
-            _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
+        bool jointObjective = HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+        // The iterate is selected on the objective the step optimized. Judging a joint step by the VaR head's
+        // quantile loss alone rejected (or shrank to nothing) every step that moved the expected-shortfall head once
+        // the VaR head had converged, so the ES head stopped training far from the analytic shortfall.
+        double lossBefore = TrainingObjectiveValue(input, target, jointObjective);
 
-        if (HasShortfallHead(InInferenceMode(() => ForwardHeads(input))))
+        if (jointObjective)
         {
             // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
             // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
@@ -332,8 +335,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
             TrainStandardStep(input, target);
         }
 
-        double lossAfter = NumOps.ToDouble(
-            _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
+        double lossAfter = TrainingObjectiveValue(input, target, jointObjective);
         if (double.IsNaN(lossAfter) || double.IsInfinity(lossAfter) || lossAfter > lossBefore)
         {
             var candidateParameters = GetParameters();
@@ -352,7 +354,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
                 // before + direction * scale, with the step halved each round.
                 step = Engine.Multiply(step, half);
                 UpdateParameters(Engine.Add(parametersBefore, step));
-                if (ImprovesOn(_lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()), lossBefore))
+                if (ImprovesOn(TrainingObjectiveValue(input, target, jointObjective), lossBefore))
                 {
                     accepted = true;
                     break;
@@ -367,11 +369,16 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
     }
 
     /// <summary>True when a trial loss is finite and strictly below the loss before the step.</summary>
-    private bool ImprovesOn(T trialLoss, double lossBefore)
-    {
-        double trial = NumOps.ToDouble(trialLoss);
-        return !double.IsNaN(trial) && !double.IsInfinity(trial) && trial < lossBefore;
-    }
+    private static bool ImprovesOn(double trial, double lossBefore)
+        => !double.IsNaN(trial) && !double.IsInfinity(trial) && trial < lossBefore;
+
+    // The value of the objective a training step descends: the joint quantile + expected-shortfall loss when the
+    // network carries both heads, otherwise the configured quantile loss on the VaR prediction.
+    private double TrainingObjectiveValue(Tensor<T> input, Tensor<T> target, bool jointObjective)
+        => jointObjective
+            ? NumOps.ToDouble(InInferenceMode(
+                () => JointQuantileShortfallLoss(ForwardHeads(input), target, _lossFunction, _shortfallLoss)).GetFlat(0))
+            : NumOps.ToDouble(_lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
