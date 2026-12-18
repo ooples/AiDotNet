@@ -765,18 +765,8 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        var h = input;
-        int numHidden = Layers.Count - 1;
-        for (int i = 0; i < numHidden; i++)
-        {
-            if (i > 0) h = Engine.TensorConcatenate([h, input], axis: 1);
-            h = Layers[i].Forward(h);
-            if (i < _genBNLayers.Count) h = _genBNLayers[i].Forward(h);
-            h = Engine.ReLU(h);
-        }
-        h = Engine.TensorConcatenate([h, input], axis: 1);
-        h = Layers[^1].Forward(h);
-        return h;
+
+        return SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input);
     }
 
     private Tensor<T> DiscriminatorForwardBatched(Tensor<T> input, bool isTraining)
@@ -813,30 +803,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     private Tensor<T> GeneratorForwardWithResidual(Tensor<T> input)
     {
-        var inputTensor = input;
-        var current = input;
-
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0)
-            {
-                current = ConcatTensors(current, inputTensor);
-            }
-
-            current = Layers[i].Forward(current);
-
-            if (i < _genBNLayers.Count)
-            {
-                current = _genBNLayers[i].Forward(current);
-            }
-
-            current = ApplyReLU(current);
-        }
-
-        current = ConcatTensors(current, inputTensor);
-        current = Layers[^1].Forward(current);
-
-        return ApplyOutputActivations(current);
+        return ApplyOutputActivations(SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input));
     }
 
     #endregion

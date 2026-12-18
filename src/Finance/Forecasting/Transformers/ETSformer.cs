@@ -636,12 +636,65 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
+        if (input.Rank == 3 && IsDefaultBlockLayout())
+            return ForwardBlocks(input);
+
         var current = input;
         foreach (var layer in Layers)
         {
             current = layer.Forward(current);
         }
         return ReshapeOutput(current);
+    }
+
+    // Layers per attention block of the default topology: attention, norm, dense, dense, dropout, norm.
+    private const int LayersPerBlock = 6;
+
+    /// <summary>
+    /// Whether <see cref="NeuralNetworkBase{T}.Layers"/> is the default topology of
+    /// <c>LayerHelper.CreateDefaultETSformerLayers</c>:
+    /// an embedding, the attention blocks and the output projection.
+    /// </summary>
+    private bool IsDefaultBlockLayout()
+    {
+        int blocks = _numEncoderLayers + _numDecoderLayers;
+        if (Layers.Count != 2 + blocks * LayersPerBlock) return false;
+        for (int b = 0; b < blocks; b++)
+        {
+            int start = 1 + b * LayersPerBlock;
+            if (Layers[start] is not MultiHeadAttentionLayer<T>
+                || Layers[start + 1] is not LayerNormalizationLayer<T>
+                || Layers[start + 5] is not LayerNormalizationLayer<T>)
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The default topology's forward: every attention and feed-forward sub-block is residual and post-normalized,
+    /// <c>x = LN(x + Attention(x))</c>, <c>x = LN(x + Dropout(FFN(x)))</c>, as in the ETSformer encoder and decoder
+    /// (Woo et al. 2022), and the forecast is read from the representation of the latest step, where ETSformer's
+    /// level, growth and seasonal components are extrapolated from.
+    /// </summary>
+    /// <remarks>
+    /// Run as one plain chain, the stack had no identity path: after the second attention layer every step held
+    /// the same vector, and the head read step 0, so the forecast ignored the order of the window (#3099).
+    /// </remarks>
+    private Tensor<T> ForwardBlocks(Tensor<T> input)
+    {
+        var current = Layers[0].Forward(input);
+        int blocks = _numEncoderLayers + _numDecoderLayers;
+        for (int b = 0; b < blocks; b++)
+        {
+            int start = 1 + b * LayersPerBlock;
+            current = Layers[start + 1].Forward(Engine.TensorAdd(current, Layers[start].Forward(current)));
+            var feedForward = Layers[start + 4].Forward(Layers[start + 3].Forward(Layers[start + 2].Forward(current)));
+            current = Layers[start + 5].Forward(Engine.TensorAdd(current, feedForward));
+        }
+
+        var latest = Engine.TensorSliceAxis(current, 1, current.Shape[1] - 1);   // [batch, modelDim]
+        return ReshapeOutput(Layers[Layers.Count - 1].Forward(latest));
     }
 
     /// <summary>

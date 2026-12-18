@@ -355,13 +355,14 @@ public class AudioProcessingTests : DiffusionUnitTestBase
         var melSpec = new MelSpectrogram<float>(
             sampleRate: 16000,
             nMels: 40,
-            nFft: 512);
+            nFft: 512,
+            normalization: MelFilterNormalization.UnitSum);
 
         // Act
         var filterbank = melSpec.GetFilterbank();
         int numFreqs = filterbank.Shape[1];
 
-        // Assert - Each row should sum to ~1 (Slaney normalization)
+        // Assert - Each row should sum to ~1 (unit-sum normalization; the Slaney default scales by area instead)
         for (int mel = 0; mel < 40; mel++)
         {
             float rowSum = 0;
