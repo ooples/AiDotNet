@@ -75,7 +75,7 @@ internal static class TieBreakArgMax
         }
 
         var engine = AiDotNetEngine.Current;
-        if (engine is CpuEngine && !GraphMode.IsActive && scores is not SparseTensor<T> && scores.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && scores is not SparseTensor<T> && scores.IsContiguous && !scores.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -170,7 +170,7 @@ internal static class TieBreakArgMax
         }
 
         var engine = AiDotNetEngine.Current;
-        if (engine is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -249,7 +249,7 @@ internal static class TieBreakArgMax
             return new Tensor<int>(new[] { rows, k });
         }
 
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -285,7 +285,7 @@ internal static class TieBreakArgMax
             return new Tensor<int>(new[] { 0 });
         }
 
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
@@ -428,7 +428,7 @@ internal static class TieBreakArgMax
             throw new ArgumentNullException(nameof(values));
         }
 
-        if (values.Length > 0 && AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous)
+        if (values.Length > 0 && AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && values is not SparseTensor<T> && values.IsContiguous && !values.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {

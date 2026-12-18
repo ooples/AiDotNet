@@ -238,7 +238,7 @@ public static class NumericalStabilityHelper
     public static bool ContainsNaN<T>(Tensor<T> tensor)
     {
         if (tensor == null || tensor.Length == 0) return false;
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double)) return ContainsNaNDouble(tensor.AsSpan());
             if (typeof(T) == typeof(float)) return ContainsNaNFloat(tensor.AsSpan());
@@ -256,7 +256,7 @@ public static class NumericalStabilityHelper
     public static bool ContainsInfinity<T>(Tensor<T> tensor)
     {
         if (tensor == null || tensor.Length == 0) return false;
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double)) return ContainsInfinityDouble(tensor.AsSpan());
             if (typeof(T) == typeof(float)) return ContainsInfinityFloat(tensor.AsSpan());
@@ -274,7 +274,7 @@ public static class NumericalStabilityHelper
     public static bool ContainsNonFinite<T>(Tensor<T> tensor)
     {
         if (tensor == null || tensor.Length == 0) return false;
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double)) return ContainsNonFiniteDouble(tensor.AsSpan());
             if (typeof(T) == typeof(float)) return ContainsNonFiniteFloat(tensor.AsSpan());

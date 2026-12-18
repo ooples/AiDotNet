@@ -27,7 +27,7 @@ internal static class BatchCosineSimilarity
         if (query is null) throw new ArgumentNullException(nameof(query));
         if (candidates is null) throw new ArgumentNullException(nameof(candidates));
 
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
         {
             if (typeof(T) == typeof(double))
             {
@@ -76,7 +76,7 @@ internal static class BatchCosineSimilarity
         if (count == 0 || query.Length == 0)
             return new Tensor<T>(new[] { count });
 
-        if (AiDotNetEngine.Current is CpuEngine && !GraphMode.IsActive && rows is not SparseTensor<T> && rows.IsContiguous)
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && rows is not SparseTensor<T> && rows.IsContiguous && !rows.HasPendingGpuData)
         {
             if (typeof(T) == typeof(double))
             {
