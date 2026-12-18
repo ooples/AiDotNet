@@ -373,7 +373,8 @@ public class CvTensorOpsEquivalenceTests
         return output;
     }
 
-    private static Tensor<double> RefPatchMerge(Tensor<double> xs, int h, int w) // Swin PatchMergingBlock, seq layout
+    // Swin PatchMergingBlock, seq layout, in Swin's channel order x0 = (r0,c0), x1 = (r1,c0), x2 = (r0,c1), x3 = (r1,c1).
+    private static Tensor<double> RefPatchMerge(Tensor<double> xs, int h, int w)
     {
         int batch = xs.Shape[0], dim = xs.Shape[2];
         int hPad = h + (h & 1), wPad = w + (w & 1);
@@ -395,8 +396,8 @@ public class CvTensorOpsEquivalenceTests
                     int i2 = (2 * i + 1) * wPad + (2 * j), i3 = (2 * i + 1) * wPad + (2 * j + 1);
                     for (int d = 0; d < dim; d++)
                     {
-                        S3(merged, n, ni, d, G3(src, n, i0, d)); S3(merged, n, ni, dim + d, G3(src, n, i1, d));
-                        S3(merged, n, ni, 2 * dim + d, G3(src, n, i2, d)); S3(merged, n, ni, 3 * dim + d, G3(src, n, i3, d));
+                        S3(merged, n, ni, d, G3(src, n, i0, d)); S3(merged, n, ni, dim + d, G3(src, n, i2, d));
+                        S3(merged, n, ni, 2 * dim + d, G3(src, n, i1, d)); S3(merged, n, ni, 3 * dim + d, G3(src, n, i3, d));
                     }
                 }
         return merged;
@@ -583,6 +584,17 @@ public class CvTensorOpsEquivalenceTests
                     CvTensorOps<double>.MultiHeadAttention(q, k, v, heads, 1.0 / Math.Sqrt(c / heads), scoreBias: bias), 1e-12);
             }
         AssertNoFailures();
+    }
+
+    /// <summary>One 2x2 quad of one-channel tokens a=(0,0), b=(0,1), c=(1,0), d=(1,1) merges to [a, c, b, d].</summary>
+    [Fact]
+    public void PatchMerging_UsesSwinsChannelOrder()
+    {
+        var x = new Tensor<double>(new[] { 1, 2, 2, 1 });
+        x[0] = 1; x[1] = 2; x[2] = 3; x[3] = 4;   // row-major: (0,0)=1, (0,1)=2, (1,0)=3, (1,1)=4
+        var merged = CvTensorOps<double>.PatchMerge2x2(x);
+        Assert.Equal(new[] { 1, 1, 4 }, merged.Shape.ToArray());
+        Assert.Equal(new[] { 1.0, 3.0, 2.0, 4.0 }, merged.ToArray());
     }
 
     /// <summary>Swin 2x2 patch merging, including odd grids.</summary>
