@@ -43,6 +43,27 @@ public class OnlineLicenseServicesTests
         Assert.Throws<AiDotNet.Exceptions.LicenseRequiredException>(ModelPersistenceGuard.EnforceBeforeLoad);
     }
 
+    private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
+    {
+        internal string? Response { get; set; } = """{"valid":true}""";
+        internal Func<string, string?>? ResponseFor { get; set; }
+        internal int Calls { get; private set; }
+        internal Task? HoldResponse { get; set; }
+
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
+            string? response = ResponseFor is null ? Response : ResponseFor(request.RequestUri?.ToString() ?? string.Empty);
+            if (response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(response)
+            };
+        }
+    }
+
 #if !NET471
     [Fact(Timeout = 60000)]
     public async Task OnlineCache_RefreshesAfterOneHour_AndRemembersRevocationAcrossOutages()
@@ -103,26 +124,6 @@ public class OnlineLicenseServicesTests
         Assert.Equal(3, server.Calls);
     }
 
-    private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
-    {
-        internal string? Response { get; set; } = """{"valid":true}""";
-        internal Func<string, string?>? ResponseFor { get; set; }
-        internal int Calls { get; private set; }
-        internal Task? HoldResponse { get; set; }
-
-        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
-            System.Threading.CancellationToken cancellationToken)
-        {
-            Calls++;
-            if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
-            string? response = ResponseFor is null ? Response : ResponseFor(request.RequestUri?.ToString() ?? string.Empty);
-            if (response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
-            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
-            {
-                Content = new System.Net.Http.StringContent(response)
-            };
-        }
-    }
 
     [Theory(Timeout = 60000)]
     [InlineData(false)]
