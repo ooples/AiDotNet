@@ -126,9 +126,9 @@ internal static class DiffusionModelCatalog
     /// = 4 attention pairs at 320 channels + GroupNorm(320); SD 1.5 itself -42,776,960, its 1280-channel level-3
     /// attention moving to level 0; SDXL family [4, 2] from sgm sd_xl_base.yaml: +20,327,040 = 4 pairs at 640 channels,
     /// context 2048, + GroupNorm(320); DDPM +256 = GroupNorm(128), diffusers google/ddpm-cifar10-32 conv_norm_out).</item>
-    /// <item>SDXL, DALL-E 2 (unCLIP decoder), Kandinsky 2.1, AudioLDM and AudioLDM 2 declared another model's layout and
+    /// <item>SDXL, DALL-E 2 (unCLIP decoder), Kandinsky 2.1, Imagen, AudioLDM and AudioLDM 2 declared another model's layout and
     /// now declare their diffusers configs (stable-diffusion-xl-base-1.0, karlo-v1-alpha, kandinsky-2-1,
-    /// audioldm-l-full, audioldm2).</item>
+    /// audioldm-l-full, audioldm2; Imagen from its App. F via imagen-pytorch BaseUnet64/SRUnet256).</item>
     /// </list>
     /// </remarks>
     internal static readonly IReadOnlyDictionary<string, long> PaperParameterCounts = new Dictionary<string, long>(StringComparer.Ordinal)
