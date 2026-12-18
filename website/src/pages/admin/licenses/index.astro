@@ -834,7 +834,9 @@ const productsJson = JSON.stringify(PRODUCTS);
       tbody.querySelectorAll('.suspend-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
           const id = (btn as HTMLElement).dataset.id;
-          if (!id || !confirm('Suspend this license? The user will lose access until reactivated.')) return;
+          if (!id || !confirm('Suspend this license? Online use stops until it is reactivated.\n\n'
+            + 'Offline license files issued for it stay valid until they expire: revoke them separately '
+            + '(Revoke offline file) if access must end now.')) return;
           await updateLicenseStatus(id, 'suspended');
         });
       });

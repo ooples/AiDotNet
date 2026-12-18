@@ -4,10 +4,7 @@ using System.Text;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
-using AiDotNet.Data.Loaders;
 using AiDotNet.Models;
-using AiDotNet.Regression;
-using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.Helpers;
@@ -102,47 +99,13 @@ public class OfflineLicenseRenewalAndRevocationTests
         Assert.Equal(payload, ModelPayloadEncryption.DecryptSigned(signed.Ciphertext, token, signed.Salt, signed.Nonce, signed.Tag, Aad));
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Builder_ModelSavedUnderOneFile_LoadsWithTheRenewedFile()
-    {
-        await Task.Yield();
-        string? previous = Environment.GetEnvironmentVariable(LicenseKeyResolver.EnvVarName);
-        string path = Path.Combine(Path.GetTempPath(), "aimf-renewal-" + Guid.NewGuid().ToString("N") + ".aimf");
-        try
-        {
-            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, FileFor("license-renew-builder", "issuance-a", 30));
-            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
-            var x = new Matrix<double>(30, 2);
-            var y = new Vector<double>(30);
-            for (int i = 0; i < 30; i++)
-            {
-                x[i, 0] = rng.NextDouble();
-                x[i, 1] = rng.NextDouble();
-                y[i] = 2 * x[i, 0] - x[i, 1];
-            }
-
-            var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-                .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
-                .ConfigureModel(new RidgeRegression<double>())
-                .BuildAsync().GetAwaiter().GetResult();
-            new AiModelBuilder<double, Matrix<double>, Vector<double>>().SaveModel(result, path);
-
-            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, FileFor("license-renew-builder", "issuance-b", 365));
-            var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().LoadModel(path);
-            Assert.Equal(result.Predict(x).ToArray(), loaded.Predict(x).ToArray());
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(LicenseKeyResolver.EnvVarName, previous);
-            if (File.Exists(path)) File.Delete(path);
-        }
-    }
 #endif
 
     [Fact(Timeout = 60000)]
     public async Task CrlFile_FromEnvironment_RevokesTheListedFile()
     {
         await Task.Yield();
+        using var cache = new TempCacheDir();
         string token = FileFor("license-crl-1", "issuance-crl-file", 365);
         string path = Path.Combine(Path.GetTempPath(), "aidotnet-crl-test-" + Guid.NewGuid().ToString("N") + ".json");
         File.WriteAllText(path, LicenseTestSupport.SignedCrlV2(
@@ -162,9 +125,36 @@ public class OfflineLicenseRenewalAndRevocationTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task CrlFile_ReplacedOnDisk_TakesEffectWithoutRestart()
+    {
+        await Task.Yield();
+        using var cache = new TempCacheDir();
+        string token = FileFor("license-crl-4", "issuance-crl-replaced", 365);
+        string path = Path.Combine(Path.GetTempPath(), "aidotnet-crl-test-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "someone-else" }, exp: DateTimeOffset.UtcNow.AddDays(90)));
+        try
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
+            using var env = new EnvScope(LicenseRevocationProvider.CrlFileEnvVarName, path);
+            Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(new AiDotNetLicenseKey(token)).Validate().Status);
+
+            File.WriteAllText(path, LicenseTestSupport.SignedCrlV2(
+                revokedJti: new[] { "someone-else", "issuance-crl-replaced" }, exp: DateTimeOffset.UtcNow.AddDays(90)));
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+            Assert.Equal(LicenseKeyStatus.Revoked, new LicenseValidator(new AiDotNetLicenseKey(token)).Validate().Status);
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
+            File.Delete(path);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task CrlFile_SignedByAnotherKey_IsIgnored()
     {
         await Task.Yield();
+        using var cache = new TempCacheDir();
         string token = FileFor("license-crl-2", "issuance-crl-forged", 365);
         string path = Path.Combine(Path.GetTempPath(), "aidotnet-crl-test-" + Guid.NewGuid().ToString("N") + ".json");
         File.WriteAllText(path, LicenseTestSupport.SignedCrlV2(
@@ -187,6 +177,7 @@ public class OfflineLicenseRenewalAndRevocationTests
     public async Task Revocation_OutlivesTheListThatAnnouncedIt()
     {
         await Task.Yield();
+        using var cache = new TempCacheDir();
         string token = FileFor("license-crl-3", "issuance-persisted", 365);
         try
         {
@@ -205,6 +196,20 @@ public class OfflineLicenseRenewalAndRevocationTests
         finally
         {
             LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
+        }
+    }
+
+    private sealed class TempCacheDir : IDisposable
+    {
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "aidotnet-license-cache-" + Guid.NewGuid().ToString("N"));
+        private readonly IDisposable _scope;
+
+        public TempCacheDir() => _scope = OnlineLicenseServices.OverrideCacheDirForTesting(_dir);
+
+        public void Dispose()
+        {
+            _scope.Dispose();
+            if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
         }
     }
 

@@ -47,7 +47,7 @@ async function testSigningKey() {
   return { pkcs8, publicKey: pair.publicKey };
 }
 
-function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [] } = {}) {
+function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [], maxRows = Infinity } = {}) {
   const logs = [];
   const capture = (...args) => logs.push(args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   const recorded = [];
@@ -78,7 +78,10 @@ function fixture({ license, recordError, revokeError, signingKey, user = 'admin'
           const q = {
             select: () => q,
             order: (col) => { assert.equal(col, 'id'); return q; },
-            range: async (from, to) => { ranges.push([from, to]); return { data: revocations.slice(from, to + 1), error: null }; },
+            range: async (from, to) => {
+              ranges.push([from, to]);
+              return { data: revocations.slice(from, Math.min(to + 1, from + maxRows)), error: null };
+            },
           };
           return q;
         }
@@ -326,7 +329,8 @@ test('export_crl signs every revocation across pages, with a bounded lifetime', 
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.revoked_tokens, 2500);
-  assert.deepEqual(f.ranges, [[0, 999], [1000, 1999], [2000, 2999]]);
+  assert.equal(f.ranges.length, 4); // three full-or-short pages, then the empty page that ends paging
+
 
   const env = JSON.parse(body.crl_file);
   assert.equal(env.kid, 'test-kid-offline');
@@ -351,4 +355,17 @@ test('the per-license offline seat limit is reported as a conflict', async () =>
   const body = await res.json();
   assert.equal(body.error, 'offline_seat_limit');
   assert.equal(body.license_file, undefined);
+});
+
+test('export_crl pages correctly when the server caps rows below the page size', async () => {
+  const key = await testSigningKey();
+  const revocations = Array.from({ length: 2500 }, (_, i) => ({ id: String(i), jti: `jti-${i}`, kid: null }));
+  const f = fixture({ signingKey: key, revocations, maxRows: 500 });
+  const res = await f.send({ action: 'export_crl' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.revoked_tokens, 2500);
+  const payload = JSON.parse(b64urlDecode(JSON.parse(body.crl_file).payload).toString('utf8'));
+  assert.equal(new Set(payload.rjti).size, 2500);
+  assert.equal(payload.exp - payload.iat, 90 * DAY);
 });

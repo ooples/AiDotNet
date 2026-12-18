@@ -63,8 +63,11 @@ Use either of these:
 
 Files expire after at most a year and never outlive the license. Ask for a new file before then. Model files
 are encrypted with a key derived from the license id, not from the token, so models saved under the old file
-open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, still
-open: the old derivation is tried when the new one fails.
+open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, open
+only with that same token, because the old derivation is retried with the token you load with. So
+**before replacing a token or a legacy key, load each model it saved and save it again under the new file.**
+Files saved under a legacy `aidn.` key need that key; it still validates online, so do this on a connected
+machine before you switch that host to an offline file.
 
 ### Revocation
 

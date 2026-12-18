@@ -161,6 +161,9 @@ public class OfflineLicenseFileTests
     {
         await Task.Yield();
         using var _ = LicenseTestSupport.WithLicensePublicKeys(KeysWithGolden());
+        // The revocation is recorded durably; keep that record out of the collection's shared cache so the
+        // other golden-token tests still see an unrevoked token.
+        using var cache = new TempCacheDir();
         try
         {
             LicenseRevocationProvider.OverrideForTesting(
@@ -230,6 +233,20 @@ public class OfflineLicenseFileTests
         string hash = AiDotNetLicenseKey.GetMachineIdHash();
         Assert.Matches(new Regex("^[0-9a-f]{64}$", RegexOptions.None, TimeSpan.FromSeconds(1)), hash);
         Assert.Equal(LicenseValidator.GetMachineIdHash(), hash);
+    }
+
+    private sealed class TempCacheDir : IDisposable
+    {
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "aidotnet-license-cache-" + Guid.NewGuid().ToString("N"));
+        private readonly IDisposable _scope;
+
+        public TempCacheDir() => _scope = OnlineLicenseServices.OverrideCacheDirForTesting(_dir);
+
+        public void Dispose()
+        {
+            _scope.Dispose();
+            if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+        }
     }
 
     private sealed class EnvScope : IDisposable

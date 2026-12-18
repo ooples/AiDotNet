@@ -12,6 +12,8 @@
 --   * license_keys.status set to 'revoked' or 'expired'  - every file of that license (triggers below);
 --                                                         'expired' is what a Stripe cancellation sets.
 --   * license_keys.tier changed away from 'enterprise'   - every file of that license (downgrade).
+--   * license_keys.product changed                       - every file of that license.
+--   * license_keys.expires_at shortened (or newly set)   - the files that would outlive it.
 --   * license_keys row deleted                           - every file of that license (trigger below).
 -- Suspending a license does NOT revoke its offline files (suspension is reversible; a CRL entry is not).
 -- Re-activating or upgrading a license later does not restore revoked files: issue new ones.
@@ -148,15 +150,23 @@ as $$
 declare
     v_license_key_id uuid;
 begin
-    update public.offline_license_issuances
-       set revoked_at = coalesce(revoked_at, now()),
-           revoke_reason = coalesce(revoke_reason, p_reason)
-     where id = p_id
-     returning license_key_id into v_license_key_id;
-
+    select license_key_id into v_license_key_id
+      from public.offline_license_issuances
+     where id = p_id;
     if not found then
         raise exception 'offline_license_not_found' using errcode = 'P0002';
     end if;
+
+    -- Lock the parent license before the issuance row, the same order every license_keys trigger uses
+    -- (the license row is locked by its UPDATE/DELETE, then the issuances), so the two cannot deadlock.
+    if v_license_key_id is not null then
+        perform 1 from public.license_keys where id = v_license_key_id for update;
+    end if;
+
+    update public.offline_license_issuances
+       set revoked_at = coalesce(revoked_at, now()),
+           revoke_reason = coalesce(revoke_reason, p_reason)
+     where id = p_id;
 
     insert into public.revocations (license_key_id, jti, reason)
     select v_license_key_id, p_id::text, coalesce(p_reason, 'offline license file revoked')
@@ -240,7 +250,9 @@ create trigger license_keys_deleted_to_crl
     execute function public.license_keys_deleted_to_crl();
 
 -- Losing the enterprise entitlement without a revoke also ends the offline files: a Stripe cancellation sets
--- status 'expired' (stripe-webhook), and a plan change can move the tier off 'enterprise'.
+-- status 'expired' (stripe-webhook), a plan change can move the tier off 'enterprise', and a product change
+-- moves the license off AiDotNet. Shortening the license's expiry revokes only the files that would now
+-- outlive it.
 create or replace function public.license_keys_entitlement_lost_to_crl()
 returns trigger
 language plpgsql
@@ -248,9 +260,30 @@ security definer
 set search_path = public
 as $$
 begin
-    perform public.revoke_offline_license_issuances_for(
-        new.id,
-        case when new.status = 'expired' then 'license expired' else 'license no longer enterprise' end);
+    if new.status = 'expired' or new.tier is distinct from 'enterprise' or new.product is distinct from old.product then
+        perform public.revoke_offline_license_issuances_for(
+            new.id,
+            case when new.status = 'expired' then 'license expired'
+                 when new.tier is distinct from 'enterprise' then 'license no longer enterprise'
+                 else 'license product changed' end);
+        return new;
+    end if;
+
+    -- Expiry shortened (or set where there was none): revoke the files that end after the new expiry.
+    update public.offline_license_issuances
+       set revoked_at = coalesce(revoked_at, now()),
+           revoke_reason = coalesce(revoke_reason, 'license expiry shortened')
+     where license_key_id = new.id
+       and expires_at > new.expires_at;
+
+    insert into public.revocations (license_key_id, jti, reason)
+    select new.id, i.id::text, 'license expiry shortened: offline license file'
+      from public.offline_license_issuances i
+     where i.license_key_id = new.id
+       and i.expires_at > new.expires_at
+    on conflict (license_key_id, jti)
+        where license_key_id is not null and jti is not null
+        do nothing;
     return new;
 end;
 $$;
@@ -259,8 +292,10 @@ revoke execute on function public.license_keys_entitlement_lost_to_crl() from pu
 
 drop trigger if exists license_keys_entitlement_lost_to_crl on public.license_keys;
 create trigger license_keys_entitlement_lost_to_crl
-    after update of status, tier on public.license_keys
+    after update of status, tier, product, expires_at on public.license_keys
     for each row
     when ((new.status = 'expired' and old.status is distinct from 'expired')
-          or (old.tier = 'enterprise' and new.tier is distinct from 'enterprise'))
+          or (old.tier = 'enterprise' and new.tier is distinct from 'enterprise')
+          or (new.product is distinct from old.product)
+          or (new.expires_at is not null and (old.expires_at is null or new.expires_at < old.expires_at)))
     execute function public.license_keys_entitlement_lost_to_crl();

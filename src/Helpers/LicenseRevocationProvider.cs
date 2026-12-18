@@ -53,8 +53,16 @@ internal static class LicenseRevocationProvider
     /// </summary>
     internal const string CrlFileEnvVarName = "AIDOTNET_LICENSE_CRL_FILE";
 
+    /// <summary>Upper bound on a CRL file. A real list is kilobytes; anything far larger is rejected unread.</summary>
+    private const long MaxCrlFileBytes = 16L * 1024 * 1024;
+
+    // CRL loaded from AIDOTNET_LICENSE_CRL_FILE (verified on load), and the file state it was loaded from.
+    // Guarded by _fileGate, never by _lock, so file I/O and verification never block other revocation checks.
+    private static readonly object _fileGate = new();
     private static string? _fileCrlPath;
-    private static Crl? _fileCrl;      // CRL loaded from AIDOTNET_LICENSE_CRL_FILE (verified on load)
+    private static DateTime _fileCrlWriteTimeUtc;
+    private static long _fileCrlLength = -1;
+    private static Crl? _fileCrl;
 
     /// <summary>
     /// Returns true when a valid (signature-verified, unexpired) CRL revokes this token by its
@@ -127,8 +135,13 @@ internal static class LicenseRevocationProvider
             _diskCacheLoaded = true;
             _embedded = null;
             _fetched = crlJson is null ? null : ParseAndVerify(crlJson, nowUtc);
+        }
+
+        lock (_fileGate)
+        {
             // Re-read AIDOTNET_LICENSE_CRL_FILE on next use (normally unset in tests).
             _fileCrlPath = null;
+            _fileCrlLength = -1;
             _fileCrl = null;
         }
     }
@@ -139,25 +152,27 @@ internal static class LicenseRevocationProvider
     /// each denial durably (see LicenseValidator).</summary>
     private static List<Crl> Effective()
     {
+        var now = DateTimeOffset.UtcNow;
+        Crl? fileCrl = CurrentFileCrl(now);
         lock (_lock)
         {
             EnsureEmbeddedLoadedNoLock();
             EnsureDiskCacheLoadedNoLock();
-            var now = DateTimeOffset.UtcNow;
-            EnsureFileCrlLoadedNoLock(now);
             var result = new List<Crl>(3);
             if (IsCurrentlyValid(_embedded, now) && _embedded is not null) result.Add(_embedded);
             if (IsCurrentlyValid(_fetched, now) && _fetched is not null) result.Add(_fetched);
-            if (IsCurrentlyValid(_fileCrl, now) && _fileCrl is not null) result.Add(_fileCrl);
+            if (IsCurrentlyValid(fileCrl, now) && fileCrl is not null) result.Add(fileCrl);
             return result;
         }
     }
 
     /// <summary>
-    /// Loads the CRL named by <see cref="CrlFileEnvVarName"/>, re-reading it whenever the variable changes.
-    /// A missing, unreadable, unsigned or expired file revokes nothing and is reported as a trace warning.
+    /// Returns the CRL named by <see cref="CrlFileEnvVarName"/>, re-reading the file whenever the variable, the
+    /// file's write time or its length changes (so a replaced list takes effect without a restart, and a file
+    /// that was missing or invalid is retried once it changes). A missing, oversized, unreadable, unsigned or
+    /// expired file revokes nothing and is reported as a trace warning.
     /// </summary>
-    private static void EnsureFileCrlLoadedNoLock(DateTimeOffset now)
+    private static Crl? CurrentFileCrl(DateTimeOffset now)
     {
         string? path;
         try
@@ -171,36 +186,70 @@ internal static class LicenseRevocationProvider
             path = null;
         }
 
-        if (path is null || path.Length == 0)
+        lock (_fileGate)
         {
-            _fileCrlPath = null;
-            _fileCrl = null;
-            return;
-        }
-
-        if (string.Equals(path, _fileCrlPath, StringComparison.Ordinal)) return;
-        _fileCrlPath = path;
-        _fileCrl = null;
-        try
-        {
-            if (!File.Exists(path))
+            if (path is null || path.Length == 0)
             {
-                System.Diagnostics.Trace.TraceWarning(
-                    "LicenseRevocationProvider: " + CrlFileEnvVarName + " names a file that does not exist.");
-                return;
+                _fileCrlPath = null;
+                _fileCrlLength = -1;
+                _fileCrl = null;
+                return null;
             }
 
-            _fileCrl = ParseAndVerify(File.ReadAllText(path), now);
-            if (_fileCrl is null)
+            try
             {
-                System.Diagnostics.Trace.TraceWarning(
-                    "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is not a valid, unexpired, signed revocation list.");
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                {
+                    if (_fileCrlLength != -2 || !string.Equals(path, _fileCrlPath, StringComparison.Ordinal))
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            "LicenseRevocationProvider: " + CrlFileEnvVarName + " names a file that does not exist.");
+                    }
+
+                    _fileCrlPath = path;
+                    _fileCrlLength = -2;
+                    _fileCrl = null;
+                    return null;
+                }
+
+                if (string.Equals(path, _fileCrlPath, StringComparison.Ordinal)
+                    && info.LastWriteTimeUtc == _fileCrlWriteTimeUtc
+                    && info.Length == _fileCrlLength)
+                {
+                    return _fileCrl;
+                }
+
+                _fileCrlPath = path;
+                _fileCrlWriteTimeUtc = info.LastWriteTimeUtc;
+                _fileCrlLength = info.Length;
+                _fileCrl = null;
+                if (info.Length > MaxCrlFileBytes)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is too large to be a revocation list.");
+                    return null;
+                }
+
+                _fileCrl = ParseAndVerify(File.ReadAllText(path), now);
+                if (_fileCrl is null)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is not a valid, unexpired, signed revocation list.");
+                }
+
+                return _fileCrl;
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                "LicenseRevocationProvider: failed to read the " + CrlFileEnvVarName + " file: " + ex.GetType().Name + ": " + ex.Message);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                                           or ArgumentException or NotSupportedException)
+            {
+                // Forget the file state so the next check retries the read.
+                _fileCrlLength = -1;
+                _fileCrl = null;
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: failed to read the " + CrlFileEnvVarName + " file: " + ex.GetType().Name + ": " + ex.Message);
+                return null;
+            }
         }
     }
 
