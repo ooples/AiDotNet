@@ -250,8 +250,12 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IAux
         }
         else
         {
-            EnsureLayerRandomSeedsWired();
-            output = ForwardMaskingDecoderInput(input);
+            // The capsule layers run through the base training forward (gradient-checkpointed when configured); the
+            // mask goes between them and the decoder.
+            int reconstruction = ReconstructionLayerIndex();
+            output = MaskToLongestCapsule(ForwardForTrainingPrefix(input, reconstruction));
+            for (int i = reconstruction; i < Layers.Count; i++)
+                output = Layers[i].Forward(output);
         }
 
         _lastCapsuleOutputs = output;

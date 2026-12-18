@@ -112,6 +112,10 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         _cls6 = new Conv2D<T>(h / 32, h / 32, kernelSize: 1);
         _regionHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
         _affinityHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
+
+        // Every layer, the new decoder norms included, starts in inference mode, as the backbone does: prediction
+        // must not read or update batch statistics. Training switches the mode and restores it.
+        SetTrainingMode(false);
     }
 
     private static int GetHiddenDim(ModelSize size) => size switch
@@ -182,6 +186,26 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// <summary>Loads a CRAFT-pytorch state dict straight from <paramref name="source"/> into the layers.</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
     {
+        // Preflight before any live weight changes: a checkpoint of another decoder width must be rejected before the
+        // backbone is overwritten. The first decoder kernel, upconv1.conv.0 [h, c4 + c3, 1, 1], fixes the width.
+        var outputChannels = EnsureBackbone.OutputChannels;
+        var firstKernel = new[] { _hiddenDim, outputChannels[4] + outputChannels[3], 1, 1 };
+        var recorded = source.ShapeOf("upconv1.conv.0.weight");
+        if (recorded is not null)
+        {
+            if (!recorded.Select(d => (int)d).SequenceEqual(firstKernel))
+                throw new System.IO.InvalidDataException(
+                    $"The checkpoint's upconv1.conv.0.weight is [{string.Join(", ", recorded)}], but this CRAFT expects "
+                    + $"[{string.Join(", ", firstKernel)}] (decoder width {_hiddenDim}); choose the matching model size.");
+        }
+        else
+        {
+            // Without shape metadata, reading the kernel at the expected shape checks its value count (and throws
+            // InvalidDataException on a mismatch) before anything is copied.
+            if (source.TryRead("upconv1.conv.0.weight", firstKernel) is null)
+                throw new System.IO.InvalidDataException("The checkpoint has no upconv1.conv.0.weight.");
+        }
+
         // The lazy convolutions size themselves on their first forward.
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             Forward(new Tensor<T>(new[] { 1, 3, 32, 32 }));
@@ -369,15 +393,16 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         // Find connected components
         var components = FindConnectedComponents(textMask, scoreH, scoreW);
 
-        // Convert components to text regions
-        var regions = new List<TextRegion<T>>();
+        // Convert components to text regions; the raw mean region score ranks them for the detection limit.
+        var regions = new List<(TextRegion<T> Region, double RawScore)>();
 
         foreach (var component in components)
         {
             if (component.Count < 10) // Filter very small regions
                 continue;
 
-            // The reported confidence is the component's mean region score.
+            // The reported confidence is the component's mean region score, bounded to [0, 1]: the scores are raw
+            // conv outputs (the reference thresholds read them directly), but a confidence is a unit-range value.
             var (_, _, _, _, avgConfidence) = GetComponentStats(
                 component, regionScore, scaleX, scaleY);
 
@@ -403,23 +428,19 @@ public partial class CRAFT<T> : TextDetectorBase<T>
             {
                 var region = TextRegion<T>.FromPolygon(
                     polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                    NumOps.FromDouble(avgConfidence));
+                    NumOps.FromDouble(Math.Min(1.0, Math.Max(0.0, avgConfidence))));
 
                 region.RegionType = TextRegionType.Word;
-                regions.Add(region);
+                regions.Add((region, avgConfidence));
             }
         }
 
         // Limit to max detections
+        IEnumerable<(TextRegion<T> Region, double RawScore)> kept = regions;
         if (regions.Count > Options.MaxDetections)
-        {
-            regions = regions
-                .OrderByDescending(r => NumOps.ToDouble(r.Confidence))
-                .Take(Options.MaxDetections)
-                .ToList();
-        }
+            kept = regions.OrderByDescending(r => r.RawScore).Take(Options.MaxDetections);
 
-        return regions;
+        return kept.Select(r => r.Region).ToList();
     }
 
     /// <inheritdoc/>
@@ -534,8 +555,9 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     private Tensor<T> BilinearUpsample(Tensor<T> x, int targetH, int targetW)
         // craft.py's F.interpolate(mode='bilinear', align_corners=False): the half-pixel source mapping
         // (dst + 0.5) * in / out - 0.5, not the asymmetric dst * in / out, which shifted every heat map by half
-        // an input pixel per upsampling.
-        => AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(Engine, x, targetH, targetW);
+        // an input pixel per upsampling. The engine's tape-visible bilinear interpolation blends the two neighbours per
+        // axis, instead of a dense [out, in] interpolation matrix per axis.
+        => Engine.Interpolate(x, new[] { targetH, targetW }, InterpolateMode.Bilinear, alignCorners: false);
 
     private List<List<(int H, int W)>> FindConnectedComponents(bool[,] mask, int height, int width)
     {

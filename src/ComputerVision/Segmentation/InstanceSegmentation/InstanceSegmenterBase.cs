@@ -552,9 +552,11 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
 
         var rows = new Tensor<T>[n];
         for (int i = 0; i < n; i++) rows[i] = Engine.Reshape(sorted[i].Mask, new[] { 1, sorted[i].Mask.Length });
-        var masks = Engine.TensorConcatenate(rows, axis: 0);
-        var inter = Engine.TensorMatMul(masks, Engine.TensorTranspose(masks)).Cast<double>().ToArray();
-        var area = Engine.ReduceSum(masks, new[] { 1 }, keepDims: false).Cast<double>().ToArray();
+        // The pixel counts are accumulated in double: a narrow T (Half tops out at 65504) would overflow the
+        // intersections and areas of large masks to infinity, and the decay would then spare exact duplicates.
+        var masks = Engine.TensorConcatenate(rows, axis: 0).Cast<double>();
+        var inter = Engine.TensorMatMul(masks, Engine.TensorTranspose(masks)).ToArray();
+        var area = Engine.ReduceSum(masks, new[] { 1 }, keepDims: false).ToArray();
 
         // iou[i, j] for i < j and the same class (the upper triangle of iou * label in matrix_nms), zero elsewhere.
         var iou = new double[n, n];

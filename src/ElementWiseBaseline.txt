@@ -1843,7 +1843,7 @@
 2	ADNELEM002|AiDotNet.ComputerVision.Detection.PostProcessing.SoftNMS<T>.Apply(System.Collections.Generic.List<AiDotNet.ComputerVision.Detection.ObjectDetection.Detection<T>>, double, double, AiDotNet.ComputerVision.Detection.PostProcessing.SoftNMS<T>.DecayMethod, double)
 1	ADNELEM002|AiDotNet.ComputerVision.Detection.PostProcessing.SoftNMS<T>.ApplyClassAware(System.Collections.Generic.List<AiDotNet.ComputerVision.Detection.ObjectDetection.Detection<T>>, double, double, AiDotNet.ComputerVision.Detection.PostProcessing.SoftNMS<T>.DecayMethod, double)
 1	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.CRAFT<T>.GetComponentStats(System.Collections.Generic.List<(int H, int W)>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, double, double)
-6	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.CRAFT<T>.PostProcess(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, int, int, double)
+5	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.CRAFT<T>.PostProcess(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, int, int, double)
 1	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.DBNet<T>.ApplyPolygonNMS(System.Collections.Generic.List<AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>>, double)
 5	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.DBNet<T>.PostProcess(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, int, int, double)
 1	ADNELEM002|AiDotNet.ComputerVision.Detection.TextDetection.EAST<T>.ApplyTextNMS(System.Collections.Generic.List<AiDotNet.ComputerVision.Detection.TextDetection.TextRegion<T>>, double)

@@ -608,14 +608,18 @@ internal class SwinTransformerBlock<T>
         int wp = (w + _windowSize - 1) / _windowSize * _windowSize;
         bool padded = hp != h || wp != w;
         if (padded) spatial = CvTensorOps<T>.ZeroPadBottomRight(spatial, hp - h, wp - w);
-        if (_shiftSize > 0) spatial = CyclicShift(spatial, -_shiftSize);
+
+        // A grid that fits in one window is not shifted (the reference block sets shift_size = 0 when
+        // min(input_resolution) <= window_size): shifting a single window would only mask tokens from each other.
+        int shift = Math.Min(h, w) <= _windowSize ? 0 : _shiftSize;
+        if (shift > 0) spatial = CyclicShift(spatial, -shift);
 
         var (windows, numWindowsH, numWindowsW) = WindowPartition(spatial);
-        var shiftMask = _shiftSize > 0 ? ShiftedWindowMask(hp, wp, numWindowsH, numWindowsW, batch) : null;
+        var shiftMask = shift > 0 ? ShiftedWindowMask(hp, wp, numWindowsH, numWindowsW, batch) : null;
         var attnOut = WindowedSelfAttention(windows, shiftMask);
         var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, hp, wp);
 
-        if (_shiftSize > 0) merged = CyclicShift(merged, _shiftSize);
+        if (shift > 0) merged = CyclicShift(merged, shift);
         if (padded)
             merged = AiDotNetEngine.Current.TensorSlice(merged, new[] { 0, 0, 0, 0 }, new[] { batch, h, w, _dim });
         return ReshapeToSequence(merged);

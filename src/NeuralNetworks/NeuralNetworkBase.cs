@@ -8141,7 +8141,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _deferLazyShapeResolutionToForward = true;
         try
         {
-            if (wasTraining) SetTrainingMode(false);
+            // A model that cannot be trained always reports eval mode, so wasTraining never triggers for it; a layer
+            // added after construction (AddDropoutLayer) would then keep LayerBase's training default. Such models
+            // propagate eval mode on every prediction; trainable models in eval mode are already propagated.
+            if (wasTraining || !SupportsTraining) SetTrainingMode(false);
         }
         finally
         {
@@ -11496,13 +11499,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>The training forward through every layer but the last: the input of a fused readout.</summary>
-    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input)
+    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) => ForwardForTrainingPrefix(input, Layers.Count - 1);
+
+    /// <summary>
+    /// The training forward through the first <paramref name="prefixCount"/> layers, gradient-checkpointed when
+    /// checkpointing is configured, as <see cref="ForwardForTraining"/> runs the whole stack: for a model that
+    /// transforms the activation between that prefix and the rest of its layers.
+    /// </summary>
+    private protected Tensor<T> ForwardForTrainingPrefix(Tensor<T> input, int prefixCount)
     {
         // As ForwardForTraining: a failed earlier step's checkpoint auxiliary term must not reach this forward's objective.
         _checkpointAuxiliaryLoss = null;
         EnsureLayerRandomSeedsWired();
         RefreshAutomaticGradientCheckpointing(input);
-        int prefixCount = Layers.Count - 1;
         int segmentSize = GetEffectiveCheckpointSegmentSize(prefixCount);
         if (segmentSize > 0 && prefixCount > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
