@@ -17,7 +17,10 @@ public class SDXLModelTests : DiffusionModelTestBase<float>
             inputChannels: 4, outputChannels: 4,
             baseChannels: 64, channelMultipliers: [1, 2, 4],
             numResBlocks: 1, attentionResolutions: [1, 2],
-            contextDim: 0, numHeads: 4, inputHeight: 16, seed: 42);
+            contextDim: 0, numHeads: 4, inputHeight: 16, seed: 42,
+            // SDXL's add-embedding: the pooled text (with no conditioner, the token mean of the 1280 columns after
+            // CLIP ViT-L's 768) plus six Fourier-embedded micro-conditions of one fifth of the 256-wide time embedding.
+            addEmbeddingInputDim: 1280 + (6 * SDXLModel<float>.AdditionTimeEmbedDim(256)));
 
         var vae = new StandardVAE<float>(
             inputChannels: 3, latentChannels: 4,
