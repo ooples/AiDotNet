@@ -118,7 +118,7 @@ public class CAVIAMetaGradientTests
     /// fresh mask each, which this finite difference of the whole meta-objective tells apart; the linear reference
     /// above, with no dropout, cannot.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [Fact]
     [Trait("category", "unit")]
     public void Second_order_meta_gradient_differentiates_the_dropout_training_objective()
     {

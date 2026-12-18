@@ -297,7 +297,7 @@ namespace AiDotNet.AutoML.NAS
         {
             var engine = AiDotNetEngine.Current;
             int depth = Math.Max(1, Math.Min(subnet.Depth, _maxDepth));
-            var sampleShape = targets.Shape.Skip(1).ToArray();
+            var sampleShape = targets.Shape.ToArray().Skip(1).ToArray();
             var hidden = new int[depth];
             var kernels = new int[depth];
             var pieces = new List<Tensor<T>>();

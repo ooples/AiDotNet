@@ -94,5 +94,39 @@ namespace AiDotNet.Tests.UnitTests.AutoML.NAS
             Assert.True(Math.Abs(returnedLoss - winner) <= 1e-9 * Math.Max(1.0, winner),
                 $"{name}: returned model's validation loss {returnedLoss}, trained winner's {winner}.");
         }
+
+        [Theory(Timeout = 300000)]
+        [Trait("category", "unit")]
+        [MemberData(nameof(Searches))]
+        public async Task TrainedSubnet_SerializeDeserializeIntoFreshInstance_PredictsIdentically(string name,
+            Func<NasAutoMLModelBase<double>> create, Func<NasAutoMLModelBase<double>, IEnumerable<double>> validationLosses)
+        {
+            _ = validationLosses;
+            var rng = new Random(23);
+            var (x, y) = Data(rng, 32);
+            var (xv, yv) = Data(rng, 16);
+            var nas = create();
+            var returned = await nas.SearchAsync(x, y, xv, yv, TimeSpan.FromSeconds(30), CancellationToken.None);
+            var subnet = Assert.IsType<ElasticSubnetModel<double>>(returned);
+            var expected = subnet.Predict(xv);
+
+            // The model on its own: its bytes restore into an empty instance.
+            var fresh = new ElasticSubnetModel<double>();
+            fresh.Deserialize(subnet.Serialize());
+            var direct = fresh.Predict(xv);
+
+            // Through the AutoML restore path: a new search object of the same kind takes the saved search's bytes.
+            var reloadedSearch = create();
+            reloadedSearch.Deserialize(nas.Serialize());
+            var viaAutoMl = Assert.IsType<ElasticSubnetModel<double>>(reloadedSearch.BestModel).Predict(xv);
+
+            Assert.Equal(expected.Shape.ToArray(), direct.Shape.ToArray());
+            Assert.Equal(expected.Shape.ToArray(), viaAutoMl.Shape.ToArray());
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.True(expected.GetFlat(i) == direct.GetFlat(i), $"{name}: prediction {i} changed after the model's own round trip.");
+                Assert.True(expected.GetFlat(i) == viaAutoMl.GetFlat(i), $"{name}: prediction {i} changed after the AutoML restore.");
+            }
+        }
     }
 }
