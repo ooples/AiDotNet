@@ -578,8 +578,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Add noise to latents at starting timestep, in the scheduler's sampling coordinates
         var rng = CreateInferenceRng(seed);
         var noise = SampleNoiseTensor(latentShape, rng);
-        var noisyLatents = Scheduler.AddNoise(latents.ToVector(), noise.ToVector(), startTimestep);
-        latents = new Tensor<T>(latentShape, ToSchedulerSampleSpace(noisyLatents, startTimestep));
+        latents = NoiseToTimestep(latents, noise, startTimestep);
 
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startIndex))
@@ -1104,8 +1103,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // This ensures the same noise is used for the same timestep during denoising
         var seededRng = RandomHelper.CreateSeededRandom(timestep);
         var noise = SampleNoiseTensor(original._shape, seededRng);
-        var noisyOriginal = ToSchedulerSampleSpace(
-            Scheduler.AddNoise(original.ToVector(), noise.ToVector(), timestep), timestep);
+        var noisyOriginal = NoiseToTimestep(original, noise, timestep).ToVector();
 
         // Blend: mask * generated + (1 - mask) * noisy_original, with the [B, 1, H, W] mask expanded to every
         // latent channel

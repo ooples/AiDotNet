@@ -160,4 +160,78 @@ public class SchedulerCorrectness3094Tests
             Assert.Equal(1.0 - tNext, x[0], 12);
         }
     }
+    [Fact]
+    public void ZeroTerminalSnr_WithEpsilonPrediction_IsRejectedForDdimAndDdpm()
+    {
+        var epsilon = new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear, false,
+            DiffusionPredictionType.Epsilon) { RescaleBetasZeroSnr = true };
+        Assert.Throws<ArgumentException>(() => new DDIMScheduler<double>(epsilon));
+        Assert.Throws<ArgumentException>(() => new DDPMScheduler<double>(epsilon));
+
+        foreach (var prediction in new[] { DiffusionPredictionType.VPrediction, DiffusionPredictionType.Sample })
+        {
+            var valid = new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear, false, prediction)
+            { RescaleBetasZeroSnr = true };
+            Assert.Equal(0.0, new DDIMScheduler<double>(valid).GetAlphaCumulativeProduct(999));
+        }
+
+        // Schedulers that clamp the terminal alpha_cumprod away from zero still accept epsilon prediction.
+        Assert.NotEqual(0.0, new EulerDiscreteScheduler<double>(epsilon).GetAlphaCumulativeProduct(999));
+    }
+
+    [Theory]
+    [InlineData(TimestepSpacing.Leading, 0)]
+    [InlineData(TimestepSpacing.Leading, 1)]
+    [InlineData(TimestepSpacing.Linspace, 0)]
+    public void ExtraStepGrid_AtFullResolution_UsesEveryTrainingTimestepOnce(TimestepSpacing spacing, int offset)
+    {
+        var config = new SchedulerConfig<double>(10, 0.00085, 0.012, BetaSchedule.ScaledLinear)
+        { TimestepSpacing = spacing, StepsOffset = offset };
+        INoiseScheduler<double>[] schedulers =
+        {
+            new DPMSolverMultistepScheduler<double>(config),
+            new DEISMultistepScheduler<double>(config),
+            new UniPCMultistepScheduler<double>(config),
+            new SASolverScheduler<double>(config),
+        };
+        foreach (var scheduler in schedulers)
+        {
+            scheduler.SetTimesteps(10);
+            Assert.Equal(Enumerable.Range(0, 10).Reverse().ToArray(), scheduler.Timesteps);
+        }
+
+        // Ordinary extra-step grids are unchanged (diffusers: leading 10 // 5 = 2 -> [8, 6, 4, 2]).
+        var ordinary = new DPMSolverMultistepScheduler<double>(
+            new SchedulerConfig<double>(10, 0.00085, 0.012, BetaSchedule.ScaledLinear) { TimestepSpacing = TimestepSpacing.Leading });
+        ordinary.SetTimesteps(4);
+        Assert.Equal(new[] { 8, 6, 4, 2 }, ordinary.Timesteps);
+    }
+
+    [Fact]
+    public void EulerFractionalLinspace_ImageToImageStart_UsesTheInterpolatedSigma()
+    {
+        var linspace = new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear)
+        { TimestepSpacing = TimestepSpacing.Linspace };
+        foreach (var scheduler in new NoiseSchedulerBase<double>[]
+                 {
+                     new EulerDiscreteScheduler<double>(linspace), new EulerAncestralDiscreteScheduler<double>(linspace),
+                 })
+        {
+            // Five linspace steps: 999, 749.25, 499.5, 249.75, 0 exposed as 999, 749, 500, 250, 0.
+            scheduler.SetTimesteps(5);
+            int start = scheduler.Timesteps[1];
+            Assert.Equal(749, start);
+
+            double a749 = scheduler.GetAlphaCumulativeProduct(749), a750 = scheduler.GetAlphaCumulativeProduct(750);
+            double s749 = Math.Sqrt((1 - a749) / a749), s750 = Math.Sqrt((1 - a750) / a750);
+            double interpolated = s749 + (0.25 * (s750 - s749));
+
+            var clean = new Vector<double>(new[] { 0.5 });
+            var noise = new Vector<double>(new[] { 1.0 });
+            Assert.Equal(0.5 + interpolated, scheduler.AddNoiseOnSchedule(clean, noise, start)[0], 12);
+
+            // Training-time noising stays on the integer table.
+            Assert.Equal(Math.Sqrt(a749) * 0.5 + Math.Sqrt(1 - a749), scheduler.AddNoise(clean, noise, start)[0], 12);
+        }
+    }
 }

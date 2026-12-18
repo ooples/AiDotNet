@@ -174,6 +174,14 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
             abar[steps - 1] = 0.0;
         }
 
+        // DDIM and DDPM keep alpha_cumprod = 0 at the last training step, where an epsilon prediction carries no
+        // information about x_0 (x_0 = (x - sqrt(1 - a) eps) / sqrt(a) divides by zero on the first trailing step).
+        if (rescale && KeepsZeroTerminalSnr && Config.PredictionType == DiffusionPredictionType.Epsilon)
+            throw new ArgumentException(
+                "Zero terminal SNR (RescaleBetasZeroSnr) leaves alpha_cumprod = 0 at the last timestep, where an "
+                + "epsilon prediction cannot recover the clean sample; use VPrediction or Sample prediction.",
+                nameof(Config));
+
         for (int i = 0; i < steps; i++)
         {
             double alpha = i == 0 ? abar[0] : abar[i] / abar[i - 1];
@@ -341,6 +349,19 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         int n = inferenceSteps;
         _fractionalTimesteps = null;
         int[] grid;
+        if (SpacesOverExtraStep && n == trainSteps
+            && Config.TimestepSpacing is TimestepSpacing.Linspace or TimestepSpacing.Leading)
+        {
+            // Spread over N + 1 points, a full-resolution grid has a stride below one training step: leading's
+            // integer stride T / (T + 1) is 0 (every timestep collapses onto the offset) and the rounded linspace
+            // repeats entries, so first-match lookups would never advance. The only N distinct training timesteps
+            // are all of them.
+            grid = new int[n];
+            for (int i = 0; i < n; i++)
+                grid[i] = trainSteps - 1 - i;
+            return grid;
+        }
+
         switch (Config.TimestepSpacing)
         {
             case TimestepSpacing.Linspace:
@@ -470,14 +491,7 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
             // diffusers' Euler family: np.interp of the training sigma table at the fractional linspace timesteps.
             var interpolated = new Vector<T>(timesteps.Length + 1);
             for (int i = 0; i < fractional.Length; i++)
-            {
-                double t = fractional[i];
-                int lo = Math.Max(0, Math.Min((int)Math.Floor(t), AlphasCumulativeProduct.Length - 1));
-                int hi = Math.Min(lo + 1, AlphasCumulativeProduct.Length - 1);
-                double w = t - lo;
-                double sLo = SigmaAt(lo), sHi = SigmaAt(hi);
-                interpolated[i] = NumOps.FromDouble(sLo + (w * (sHi - sLo)));
-            }
+                interpolated[i] = NumOps.FromDouble(InterpolatedSigma(fractional[i]));
             return interpolated;
         }
 
@@ -486,6 +500,18 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         var oneMinusAlpha = Engine.Subtract(DiffusionVectorOps.Ones<T>(timesteps.Length), alphaCumprod);
         var sigmas = Engine.Sqrt(Engine.Divide(oneMinusAlpha, alphaCumprod));
         return Vector<T>.Concatenate(sigmas, new Vector<T>(1));
+    }
+
+    /// <summary>
+    /// diffusers' <c>np.interp</c> of the training sigma table at a fractional timestep.
+    /// </summary>
+    private double InterpolatedSigma(double t)
+    {
+        int lo = Math.Max(0, Math.Min((int)Math.Floor(t), AlphasCumulativeProduct.Length - 1));
+        int hi = Math.Min(lo + 1, AlphasCumulativeProduct.Length - 1);
+        double w = t - lo;
+        double sLo = SigmaAt(lo), sHi = SigmaAt(hi);
+        return sLo + (w * (sHi - sLo));
     }
 
     private double SigmaAt(int timestep)
@@ -585,6 +611,39 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         var signalPart = Engine.Multiply(originalSample, sqrtAlphaCumprod);
         var noisePart = Engine.Multiply(noise, sqrtOneMinusAlphaCumprod);
         return Engine.Add(signalPart, noisePart);
+    }
+
+    /// <summary>
+    /// Forward-noises <paramref name="originalSample"/> to the noise level the current inference schedule samples
+    /// from at <paramref name="timestep"/>, in the scheduler's sampling coordinates (the start of an image-to-X
+    /// loop, diffusers' <c>add_noise</c> / <c>scale_noise</c> at the step index).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="AddNoise"/> stays the training-time forward process on the integer training table. A schedule
+    /// whose noise level at a grid timestep is not that table entry (the Euler family's interpolated sigma at a
+    /// fractional linspace timestep exposed as its rounded label) starts from the level its own steps consume, so a
+    /// correct prediction lands on the clean sample. Off the grid, or without such a level, this is
+    /// <see cref="AddNoise"/> converted to the sampling coordinates.
+    /// </remarks>
+    internal virtual Vector<T> AddNoiseOnSchedule(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        var fractional = _fractionalTimesteps;
+        int index = fractional is not null && fractional.Length == _timesteps.Length && this is INoiseSchedulerInputScaling<T>
+            ? Array.IndexOf(_timesteps, timestep)
+            : -1;
+        if (index < 0)
+            return DiffusionSamplingSteps.ToSchedulerSampleSpace(this, AddNoise(originalSample, noise, timestep), timestep);
+
+        if (originalSample == null)
+            throw new ArgumentNullException(nameof(originalSample));
+        if (noise == null)
+            throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+
+        // Sigma space (x0 + sigma eps), the sampling coordinates of every interpolating scheduler.
+        T sigma = NumOps.FromDouble(InterpolatedSigma(fractional![index]));
+        return Engine.Add(originalSample, Engine.Multiply(noise, sigma));
     }
 
     /// <inheritdoc />

@@ -1,3 +1,4 @@
+using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion;
@@ -69,6 +70,8 @@ internal static class DiffusionSamplingSteps
         if (scheduler is null) throw new ArgumentNullException(nameof(scheduler));
         if (clean is null) throw new ArgumentNullException(nameof(clean));
         if (noise is null) throw new ArgumentNullException(nameof(noise));
+        if (scheduler is NoiseSchedulerBase<T> scheduled)
+            return new Tensor<T>(clean._shape, scheduled.AddNoiseOnSchedule(clean.ToVector(), noise.ToVector(), timestep));
         var noisy = scheduler.AddNoise(clean.ToVector(), noise.ToVector(), timestep);
         return new Tensor<T>(clean._shape, ToSchedulerSampleSpace(scheduler, noisy, timestep));
     }

@@ -414,6 +414,30 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// The target matches how <see cref="Step"/> reads the model output for x_t = (1 - t) x_0 + t noise: the velocity
     /// noise - x_0 for v-prediction (rectified flow), the noise for epsilon prediction and x_0 for sample prediction.
     /// </remarks>
+    /// <summary>
+    /// Forward-noises to the exact (shifted) schedule time the sampler steps from at <paramref name="timestep"/>,
+    /// so an image-to-X start lies on the trajectory <see cref="Step"/> integrates (diffusers' <c>scale_noise</c>
+    /// at the step index); <see cref="AddNoise"/> stays on the training table.
+    /// </summary>
+    internal override Vector<T> AddNoiseOnSchedule(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        int index = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        if (index < 0)
+            return AddNoise(originalSample, noise, timestep);
+
+        if (originalSample == null)
+            throw new ArgumentNullException(nameof(originalSample));
+        if (noise == null)
+            throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+
+        T t = NumOps.FromDouble(_scheduleTimes![index]);
+        var signalPart = Engine.Multiply(originalSample, NumOps.Subtract(NumOps.One, t));
+        var noisePart = Engine.Multiply(noise, t);
+        return Engine.Add(signalPart, noisePart);
+    }
+
     public Vector<T> GetTrainingTarget(Vector<T> originalSample, Vector<T> noise, int timestep)
     {
         if (originalSample == null)
@@ -444,7 +468,49 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         state["max_image_seq_len"] = _maxImageSequenceLength;
         state["dynamic_shift_rule"] = _dynamicShiftRule.ToString();
         if (_shiftTerminal is double terminal) state["shift_terminal"] = terminal;
+        if (_scheduleTimes is not null) state["schedule_times"] = (double[])_scheduleTimes.Clone();
         return state;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The exact (shifted) schedule times are restored with the timestep IDs they belong to, and the sigmas are
+    /// rebuilt from them. A state without <c>schedule_times</c> (an unshifted schedule, or one saved before they
+    /// were checkpointed) samples on the training table at the restored IDs.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The schedule times are not a double array of finite values in [0, 1]
+    /// one longer than the restored timesteps.</exception>
+    public override void LoadState(Dictionary<string, object> state)
+    {
+        if (state is null)
+            throw new ArgumentNullException(nameof(state));
+        if (!state.TryGetValue("timesteps", out var timestepsObj) || timestepsObj is not int[] timesteps)
+        {
+            base.LoadState(state);
+            return;
+        }
+
+        double[]? times = null;
+        if (state.TryGetValue("schedule_times", out var timesObj))
+        {
+            if (timesObj is not double[] saved)
+                throw new ArgumentException("The checkpointed schedule_times must be a double array.", nameof(state));
+            if (saved.Length != timesteps.Length + 1)
+                throw new ArgumentException(
+                    $"The checkpoint has {saved.Length} schedule times for {timesteps.Length} timesteps; expected "
+                    + $"{timesteps.Length + 1}.", nameof(state));
+            foreach (double value in saved)
+            {
+                if (!(value >= 0.0 && value <= 1.0))
+                    throw new ArgumentException(
+                        $"The checkpointed schedule time {value:R} is not a finite value in [0, 1].", nameof(state));
+            }
+            times = (double[])saved.Clone();
+        }
+
+        base.LoadState(state);
+        _scheduleTimes = times;
+        _sigmas = ComputeSigmas(Timesteps.Length);
     }
 
     /// <summary>
@@ -457,28 +523,50 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         int last = Config.TrainTimesteps - 1;
         int n = timesteps.Count;
         var times = new double[n + 1];
+        // 1 - shifted t, formed from the unshifted t: subtracting an already-shifted t from 1 cancels to 0 once a
+        // large shift (e.g. dynamic mu ~ 178 at LTX-Video's default token count) rounds every shifted t to 1.
+        var complements = new double[n];
         for (int i = 0; i < n; i++)
         {
             double t = BaseGridTime(i, n, shift);
-            // Fixed shift and exponential time shift (shift = e^mu): shift t / (1 + (shift - 1) t). Linear time shift
-            // (diffusers' _time_shift_linear, shift = mu): mu / (mu + 1 / t - 1).
+            // Fixed shift and exponential time shift (shift = e^mu): shift t / (1 + (shift - 1) t), complement
+            // (1 - t) / (1 + (shift - 1) t). Linear time shift (diffusers' _time_shift_linear, shift = mu):
+            // mu / (mu + 1 / t - 1) = mu t / (mu t + 1 - t), complement (1 - t) / (mu t + 1 - t).
             times[i] = linearTimeShift
                 ? shift / (shift + (1.0 / t) - 1.0)
                 : shift * t / (1.0 + (shift - 1.0) * t);
+            complements[i] = linearTimeShift
+                ? (1.0 - t) / ((shift * t) + 1.0 - t)
+                : (1.0 - t) / (1.0 + ((shift - 1.0) * t));
         }
 
-        if (_shiftTerminal is double terminal && n > 0)
+        if (_shiftTerminal is double terminal && n > 1)
         {
-            // diffusers' stretch_shift_to_terminal: 1 - t scaled so the last step lands on shift_terminal.
-            double scale = (1.0 - times[n - 1]) / (1.0 - terminal);
+            // diffusers' stretch_shift_to_terminal: 1 - t scaled so the last step lands on shift_terminal. A single
+            // step (n == 1) has only t = 1 and stays the pure-noise-to-clean update (stretching it is 0 / 0).
+            double lastComplement = complements[n - 1];
+            if (!(lastComplement > 0))
+                throw new InvalidOperationException(
+                    $"The timestep shift {shift:R} is too large to stretch the schedule to the terminal shift {terminal:R}.");
             for (int i = 0; i < n; i++)
-                times[i] = 1.0 - ((1.0 - times[i]) / scale);
+                times[i] = 1.0 - (complements[i] / lastComplement * (1.0 - terminal));
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsNaN(times[i]) || double.IsInfinity(times[i]))
+                throw new InvalidOperationException(
+                    $"The timestep shift {shift:R} produces a non-finite noise level at step {i} of {n}.");
         }
 
         for (int i = 0; i < n; i++)
         {
             int timestep = (int)Math.Round(times[i] * last);
             if (i > 0) timestep = Math.Min(timestep, timesteps[i - 1] - 1);
+            // Leave room for the remaining entries: a shift below 1 crowds the tail toward t = 0, and rounded IDs
+            // that collapse onto 0 would make the first-match lookup in Step repeat an interval and skip the
+            // terminal one. n <= TrainTimesteps, so n - 1 - i never exceeds the previous ID minus one.
+            timestep = Math.Max(timestep, n - 1 - i);
             timesteps[i] = Math.Max(0, Math.Min(timestep, last));
         }
         return times;

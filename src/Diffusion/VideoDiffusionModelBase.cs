@@ -545,8 +545,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
                 $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
         var image = Engine.TensorBroadcastTo(
             Engine.Reshape(imageLatent.Contiguous(), new[] { shape[0], 1, shape[2], shape[3], shape[4] }), shape).Contiguous();
-        return new Tensor<T>(shape, ToSchedulerSampleSpace(
-            Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep), timestep));
+        return NoiseToTimestep(image, noise.Contiguous(), timestep);
     }
 
     /// <summary>
