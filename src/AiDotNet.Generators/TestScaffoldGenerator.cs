@@ -23311,11 +23311,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // numFeatures=7.
             "PatchTST" => "1, 96, 7",
 
-            // TSMixer (Chen et al. 2023) mixes along time with Linear(L) and along channels with Linear(C) over
-            // [batch, L, C] and applies RevIN per instance and channel; options defaults L = 96, C = 7. The family
-            // fallback emitted a flat [512] vector, which reached the model as one step of 512 channels.
-            "TSMixer" => "1, 96, 7",
-
             // Crossformer (Zhang & Yan 2023) dimension-segment embedding +
             // two-stage attention over [batch, seqLen, features]; options defaults
             // SequenceLength=96, NumFeatures=7.
