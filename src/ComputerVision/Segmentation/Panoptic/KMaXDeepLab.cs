@@ -552,9 +552,16 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         int b = classLogits.Shape[0], n = classLogits.Shape[1];
         var classProbabilities = Engine.TensorSlice(
             Engine.TensorSoftmax(classLogits, 2), new[] { 0, 0, 0 }, new[] { b, n, _numClasses });
-        var maskProbabilities = Engine.TensorSoftmax(maskLogits, 1);
+        var maskProbabilities = SoftmaxOverClusters(maskLogits);
         return Common.MaskClassificationOps.SemanticLogScores(classProbabilities, maskProbabilities, h, w);
     }
+
+    /// <summary>
+    /// Softmax of mask logits <c>[B, N, HW]</c> over the clusters (axis 1), computed over the last axis of the
+    /// <c>[B, HW, N]</c> permutation, where the engine walks contiguous rows rather than striding the block per pixel.
+    /// </summary>
+    private Tensor<T> SoftmaxOverClusters(Tensor<T> maskLogits)
+        => Engine.TensorPermute(Engine.TensorSoftmax(Engine.TensorPermute(maskLogits, new[] { 0, 2, 1 }), 2), new[] { 0, 2, 1 });
 
     private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(KMaXDeepLabModelSize modelSize) => modelSize switch
     {
@@ -705,7 +712,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         var (classLogits, maskLogits, h, w) = Heads(batched);
         int clusters = classLogits.Shape[1]; // an ONNX graph may decode a different query count than the options
         var classProbabilities = Engine.Reshape(Engine.TensorSoftmax(classLogits, 2), new[] { clusters, _numClasses + 1 });
-        var maskProbabilities = Engine.Reshape(Engine.TensorSoftmax(maskLogits, 1), new[] { clusters, h, w });
+        var maskProbabilities = Engine.Reshape(SoftmaxOverClusters(maskLogits), new[] { clusters, h, w });
         var settings = new Common.KMaXPanopticSettings(
             _options.ClassThresholdThing, _options.ClassThresholdStuff, _options.PixelConfidenceThreshold,
             _options.OverlapThreshold, _options.ReorderClassWeight, _options.ReorderMaskWeight);

@@ -91,7 +91,8 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     // Latent codes every query's search starts from (the score is the best over them)
     private const int LatentRestarts = 8;
 
-    // Normalization parameters
+    // Per-feature scaling into [-1, 1]: _dataMeans holds each feature's center (max + min) / 2 and _dataStds its
+    // half-range (max - min) / 2 (the names are kept for saved models).
     [Buffer]
     private Vector<T>? _dataMeans;
     [Buffer]
@@ -207,14 +208,22 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
     private (Matrix<T> normalized, Vector<T> means, Vector<T> stds) NormalizeData(Matrix<T> data)
     {
-        // Per-feature mean and population std (std below 1e-10 replaced by 1), then (x - mean) / std
+        // Per-feature min-max scaling into the generator's tanh range [-1, 1], as DCGAN (which AnoGAN, Schlegl et al.
+        // 2017, trains with) scales its data: (x - center) / halfRange with center = (max + min) / 2 and
+        // halfRange = (max - min) / 2 (below 1e-10 replaced by 1). Standardizing instead put about a third of normal
+        // values outside [-1, 1], where no latent code can reach them, so a normal row's score grew with its spread.
         var engine = Engine;
         var values = AnomalyTensorOps.ToTensor(data);
-        var (std, mean) = engine.TensorStdMean(values, new[] { 0 }, 0, false);
-        var tiny = engine.TensorLessThan(std, NumOps.FromDouble(1e-10));
-        var stds = engine.TensorWhere(tiny, Tensor<T>.CreateOnes(new[] { data.Columns }), std);
-        var normalized = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(values, mean), stds);
-        return (normalized.ToMatrix(), mean.ToVector(), stds.ToVector());
+        var axis0 = new[] { 0 };
+        var max = engine.ReduceMax(values, axis0, keepDims: false, out _);
+        var min = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(values), axis0, keepDims: false, out _));
+        var half = NumOps.FromDouble(0.5);
+        var center = engine.TensorMultiplyScalar(engine.TensorAdd(max, min), half);
+        var halfRange = engine.TensorMultiplyScalar(engine.TensorSubtract(max, min), half);
+        var tiny = engine.TensorLessThan(halfRange, NumOps.FromDouble(1e-10));
+        var scales = engine.TensorWhere(tiny, Tensor<T>.CreateOnes(new[] { data.Columns }), halfRange);
+        var normalized = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(values, center), scales);
+        return (normalized.ToMatrix(), center.ToVector(), scales.ToVector());
     }
 
     /// <inheritdoc/>
@@ -429,10 +438,16 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var dRealOut = Engine.TensorSubtractScalar(realOut, NumOps.One);
         var dFakeOut = fakeOut;
 
-        // Backprop through discriminator for real data
-        BackpropDiscriminator(w, realData, realH1, realH2, dRealOut, lr);
-        // Backprop through discriminator for fake data
-        BackpropDiscriminator(w, fakeData, fakeH1, fakeH2, dFakeOut, lr);
+        // DCGAN's step (errD_real.backward(); errD_fake.backward(); optimizerD.step()): both rows' gradients at the
+        // same weights, summed, one step. Backpropagating the fake row after the real row's step used the new W3
+        // with activations from the old weights.
+        var engine = Engine;
+        BackpropDiscriminator(w,
+            engine.TensorConcatenate(new[] { realData, fakeData }, 0),
+            engine.TensorConcatenate(new[] { realH1, fakeH1 }, 0),
+            engine.TensorConcatenate(new[] { realH2, fakeH2 }, 0),
+            engine.TensorConcatenate(new[] { dRealOut, dFakeOut }, 0),
+            lr);
     }
 
     // Gradients of the discriminator output (seed dOut, [rows, 1]) computed with the current weights,
