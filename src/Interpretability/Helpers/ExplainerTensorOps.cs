@@ -962,8 +962,21 @@ internal static class ExplainerTensorOps<T>
                             int cHi = colHi[j];
                             double cf = colFrac[j];
                             double cc = 1.0 - cf;
-                            double top = cc * Unsafe.Add(ref src, rowLoOff + cLo) + cf * Unsafe.Add(ref src, rowLoOff + cHi);
-                            double bot = cc * Unsafe.Add(ref src, rowHiOff + cLo) + cf * Unsafe.Add(ref src, rowHiOff + cHi);
+                            // Where both neighbours on an axis are the same sample, that sample is used as is:
+                            // splitting it into two weighted halves would round a subnormal to zero and turn
+                            // an infinity into NaN (0 * inf), unlike weights that sum to one first.
+                            double top = cLo == cHi
+                                ? Unsafe.Add(ref src, rowLoOff + cLo)
+                                : cc * Unsafe.Add(ref src, rowLoOff + cLo) + cf * Unsafe.Add(ref src, rowLoOff + cHi);
+                            if (rLo == rHi)
+                            {
+                                Unsafe.Add(ref dst, dstOff + j) = top;
+                                continue;
+                            }
+
+                            double bot = cLo == cHi
+                                ? Unsafe.Add(ref src, rowHiOff + cLo)
+                                : cc * Unsafe.Add(ref src, rowHiOff + cLo) + cf * Unsafe.Add(ref src, rowHiOff + cHi);
                             Unsafe.Add(ref dst, dstOff + j) = rComp * top + rFrac * bot;
                         }
                     }
@@ -1014,8 +1027,21 @@ internal static class ExplainerTensorOps<T>
                             int cHi = colHi[j];
                             float cf = colFrac[j];
                             float cc = 1.0f - cf;
-                            float top = cc * Unsafe.Add(ref src, rowLoOff + cLo) + cf * Unsafe.Add(ref src, rowLoOff + cHi);
-                            float bot = cc * Unsafe.Add(ref src, rowHiOff + cLo) + cf * Unsafe.Add(ref src, rowHiOff + cHi);
+                            // Where both neighbours on an axis are the same sample, that sample is used as is:
+                            // splitting it into two weighted halves would round a subnormal to zero and turn
+                            // an infinity into NaN (0 * inf), unlike weights that sum to one first.
+                            float top = cLo == cHi
+                                ? Unsafe.Add(ref src, rowLoOff + cLo)
+                                : cc * Unsafe.Add(ref src, rowLoOff + cLo) + cf * Unsafe.Add(ref src, rowLoOff + cHi);
+                            if (rLo == rHi)
+                            {
+                                Unsafe.Add(ref dst, dstOff + j) = top;
+                                continue;
+                            }
+
+                            float bot = cLo == cHi
+                                ? Unsafe.Add(ref src, rowHiOff + cLo)
+                                : cc * Unsafe.Add(ref src, rowHiOff + cLo) + cf * Unsafe.Add(ref src, rowHiOff + cHi);
                             Unsafe.Add(ref dst, dstOff + j) = rComp * top + rFrac * bot;
                         }
                     }

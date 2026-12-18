@@ -397,11 +397,15 @@ public static class PolicyDistributionHelper<T>
         var gaussianLogProb = ComputeGaussianLogProb(engine, means, logStds, preSquashActions);
 
         // -sum_i log(1 - tanh^2(u_i)). The epsilon keeps a saturated tanh from producing log(0).
-        var squashed = engine.TensorTanh(preSquashActions);
-        var oneMinusSquared = engine.TensorAddScalar(
-            engine.TensorNegate(engine.TensorSquare(squashed)), NumOps.One);
+        // 1 - tanh^2(u) is evaluated as sech^2(u) = 4e / (1 + e)^2 with e = exp(-2|u|): no cancellation, so a
+        // float tensor gets it to float accuracy even where tanh rounds to 1 (|u| >~ 9), and the eager CPU path
+        // (SquashJacobianTerm) gives the same value. e lies in (0, 1], so neither pass overflows.
+        var e = engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorAbs(preSquashActions), NumOps.FromDouble(-2.0)));
+        var onePlusE = engine.TensorAddScalar(e, NumOps.One);
+        var sechSquared = engine.TensorDivide(
+            engine.TensorMultiplyScalar(e, NumOps.FromDouble(4.0)), engine.TensorSquare(onePlusE));
         var logJacobian = engine.TensorLog(
-            engine.TensorAddScalar(oneMinusSquared, NumOps.FromDouble(1e-6)));
+            engine.TensorAddScalar(sechSquared, NumOps.FromDouble(1e-6)));
 
         var summedJacobian = logJacobian.Shape.Length > 1
             ? engine.ReduceSum(logJacobian, [1], keepDims: false)
@@ -600,6 +604,17 @@ public static class PolicyDistributionHelper<T>
         return result;
     }
 
+    /// <summary>
+    /// log(1 - tanh^2(u) + 1e-6), with 1 - tanh^2(u) taken as sech^2(u) = 4e / (1 + e)^2, e = exp(-2|u|):
+    /// the same cancellation-free form the engine path uses.
+    /// </summary>
+    private static double SquashJacobianTerm(double u)
+    {
+        double e = Math.Exp(-2.0 * Math.Abs(u));
+        double onePlusE = 1.0 + e;
+        return Math.Log(4.0 * e / (onePlusE * onePlusE) + 1e-6);
+    }
+
     private static Tensor<T> ComputeGaussianLogProbCpu(
         Tensor<T> means, Tensor<T> logStds, Tensor<T> actions, int batch, int actionSize, double scaleTerm, bool squashed)
     {
@@ -625,8 +640,7 @@ public static class PolicyDistributionHelper<T>
                     sum += -0.5 * z * z - ls;
                     if (squashed)
                     {
-                        double th = Math.Tanh(a);
-                        sum -= Math.Log(1.0 - th * th + 1e-6);
+                        sum -= SquashJacobianTerm(a);
                     }
                 }
                 Unsafe.Add(ref rd, b) = sum;
@@ -652,8 +666,7 @@ public static class PolicyDistributionHelper<T>
                     sum += -0.5 * z * z - ls;
                     if (squashed)
                     {
-                        double th = Math.Tanh(a);
-                        sum -= Math.Log(1.0 - th * th + 1e-6);
+                        sum -= SquashJacobianTerm(a);
                     }
                 }
                 Unsafe.Add(ref rd, b) = (float)sum;
