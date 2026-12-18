@@ -89,6 +89,19 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly List<UNetBlock> _decoderBlocks;
 
     /// <summary>
+    /// The block lists exactly as the caller passed them to the constructor (null when the caller passed none).
+    /// </summary>
+    /// <remarks>
+    /// These, not <see cref="_encoderBlocks"/>/<see cref="_middleBlocks"/>/<see cref="_decoderBlocks"/>, are what a
+    /// clone replays into the constructor. The built lists always hold blocks, so replaying them turned every
+    /// default-architecture U-Net into a "caller-supplied blocks" one on clone, which switches the decoder to the
+    /// residual-blocks-only skip policy (see <see cref="KeepsSkip"/>) that the default decoder was not built for.
+    /// </remarks>
+    private readonly List<UNetBlock>? _suppliedEncoderBlocks;
+    private readonly List<UNetBlock>? _suppliedMiddleBlocks;
+    private readonly List<UNetBlock>? _suppliedDecoderBlocks;
+
+    /// <summary>
     /// Input convolution.
     /// </summary>
     private ConvolutionalLayer<T>? _inputConv;
@@ -338,6 +351,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _encoderBlocks = new List<UNetBlock>();
         _middleBlocks = new List<UNetBlock>();
         _decoderBlocks = new List<UNetBlock>();
+        _suppliedEncoderBlocks = encoderBlocks;
+        _suppliedMiddleBlocks = middleBlocks;
+        _suppliedDecoderBlocks = decoderBlocks;
 
         bool hasCustomBlocks =
             encoderBlocks is { Count: > 0 } &&
