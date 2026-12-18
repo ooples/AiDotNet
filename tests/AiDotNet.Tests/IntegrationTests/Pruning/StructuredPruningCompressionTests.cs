@@ -400,4 +400,150 @@ public class StructuredPruningCompressionTests
         Assert.Equal(teacher.Predict(x).Shape[0], embedding.Shape[0]);
         AssertFinite(embedding);
     });
+
+    private static SAM<float> SmallSamTeacher() => new(ImageArchitecture(), options: new SAMOptions
+    {
+        NumClasses = 1, EncoderDim = 32, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+    });
+
+    private static SlimSAMOptions SmallSlimOptions(int dim = 32, int mlp = 64) => new()
+    {
+        EncoderDim = dim, MlpDim = mlp, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+    };
+
+    private static Tensor<float> SamImages(int images)
+        => AiDotNetEngine.Current.TensorAddScalar(Tensor(5, 127.5, images, 3, 32, 32), 127.5f);
+
+    /// <summary>The parameters of the ViT trunk the slimming narrows: patch projection, position table and blocks.</summary>
+    private static long TrunkParameters(SamViTImageEncoder<float> encoder)
+    {
+        long count = encoder.PatchProjection.ParameterCount + encoder.PositionTable.ParameterCount;
+        foreach (var block in encoder.Blocks)
+        {
+            count += block.Norm1.ParameterCount + block.Qkv.ParameterCount + block.Projection.ParameterCount
+                + block.Norm2.ParameterCount + block.Mlp1.ParameterCount + block.Mlp2.ParameterCount
+                + (block.RelativeHeight?.ParameterCount ?? 0) + (block.RelativeWidth?.ParameterCount ?? 0);
+        }
+        return count;
+    }
+
+    /// <summary>Mean squared error between the student's and the teacher's image embeddings: the feature
+    /// distillation loss SlimSAM recovers with.</summary>
+    private static double EmbeddingLoss(SlimSAM<float> student, SAM<float> teacher, Tensor<float> x)
+    {
+        Tensor<float> Embedding(Func<Tensor<float>> predict)
+        {
+            using var tap = new DistillationFeatureTap<float>(copy: true);
+            _ = predict();
+            return tap.Features["image_encoder"];
+        }
+        var s = Embedding(() => student.Predict(x)).ToArray();
+        var t = Embedding(() => teacher.Predict(x)).ToArray();
+        Assert.Equal(t.Length, s.Length);
+        double sum = 0;
+        for (int i = 0; i < s.Length; i++) sum += (s[i] - (double)t[i]) * (s[i] - t[i]);
+        return sum / s.Length;
+    }
+
+    [Fact(Timeout = 300000)]
+    public Task SlimSam_alternates_embedding_and_bottleneck_prunings_and_ends_at_the_target_ratio() => WithCpuEngine(() =>
+    {
+        // SlimSAM's alternate slimming: step 1 prunes the embedding width (bottlenecks untouched), step 2 the bottlenecks
+        // (attention head dimensions and MLP width; embedding untouched), and so on, each kind reaching its share of the
+        // target ratio. Four prunings: embedding, bottleneck, embedding, bottleneck.
+        const double target = 0.5;
+        var student = new SlimSAM<float>(ImageArchitecture(), options: SmallSlimOptions());
+        var x = SamImages(2);
+        _ = student.Predict(x);
+        var encoder = Assert.IsType<SamViTImageEncoder<float>>(student.Network.ImageEncoder);
+        Assert.Equal((32, 32, 64), encoder.Widths);
+        long trunkBefore = TrunkParameters(encoder);
+
+        var options = new StructuredPruningOptions
+        {
+            TargetRatio = target, ImportanceSteps = 1, StepsBetweenPrunings = 1, PruningIterations = 4,
+        };
+        var schedule = new NetworkPruningSchedule<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, options), options);
+        schedule.Attach(student);
+        var widths = new List<(int Embedding, int Attention, int Mlp)>();
+        for (int step = 0; step < 4; step++)
+        {
+            schedule.AfterOptimizerStep(student);
+            Assert.Equal(step + 1, schedule.Prunings);
+            widths.Add(encoder.Widths);
+        }
+        schedule.Complete(student);
+
+        // Head dimension 16 at a quarter then half the target: 12 then 8 per head (two heads); the MLP 48 then 32.
+        Assert.Equal(new[] { (24, 32, 64), (24, 24, 48), (16, 24, 48), (16, 16, 32) }, widths);
+
+        // Every narrowed width ends at (1 - TargetRatio) of SAM's, so each trunk weight matrix keeps at most that share
+        // of its parameters (a quarter of each width-by-width matrix): the trunk drops by at least TargetRatio.
+        long trunkAfter = TrunkParameters(encoder);
+        Assert.True(trunkAfter <= (1 - target) * trunkBefore, $"Trunk parameters {trunkBefore} -> {trunkAfter}.");
+
+        // The slimmed model has exactly the parameters of a SlimSAM built at the pruned widths, and its options say so.
+        var fresh = new SlimSAM<float>(ImageArchitecture(), options: SmallSlimOptions(16, 32));
+        _ = fresh.Predict(x);
+        Assert.Equal(TrunkParameters((SamViTImageEncoder<float>)fresh.Network.ImageEncoder), trunkAfter);
+        Assert.Equal(fresh.GetParameterCount(), student.GetParameterCount());
+        AssertFinite(student.Predict(x));
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 300000)]
+    public Task SlimSam_recovery_distillation_lowers_the_loss_against_the_teacher() => WithCpuEngine(async () =>
+    {
+        var teacher = SmallSamTeacher();
+        var student = new SlimSAM<float>(ImageArchitecture(), options: SmallSlimOptions());
+        const int images = 4;
+        var x = SamImages(images);
+        var y = new Tensor<float>(new[] { images, 1, 32, 32 });
+
+        KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>> Distill(int epochs) => new()
+        {
+            TeacherModel = teacher,
+            FeatureLayerPairs = new Vector<string>(new[] { "image_encoder:image_encoder" }),
+            FeatureWeight = 1.0,
+            BatchSize = 2,
+            Epochs = epochs,
+            FreezeTeacher = true,
+            ValidateAfterEpoch = false,
+            UseEarlyStopping = false,
+        };
+        AdamWOptimizer<float, Tensor<float>, Tensor<float>> Optimizer(int steps) => new(student,
+            new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3, MaxIterations = steps });
+
+        // Both prunings inside one epoch of two steps: the embedding pruning after step 1, the bottleneck pruning after
+        // step 2, the last step, so the model leaves training freshly pruned.
+        var options = new StructuredPruningOptions
+        {
+            TargetRatio = 0.5, ImportanceSteps = 1, StepsBetweenPrunings = 1, PruningIterations = 2, UseTaylorImportance = true,
+        };
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(Optimizer(2))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureKnowledgeDistillation(Distill(1))
+            .ConfigureModelCompressionStrategy(new PruningCompressionStrategy<float>(
+                new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, options), options))
+            .BuildAsync(x, y);
+        var encoder = Assert.IsType<SamViTImageEncoder<float>>(student.Network.ImageEncoder);
+        Assert.Equal((16, 16, 32), encoder.Widths);
+        double pruned = EmbeddingLoss(student, teacher, x);
+
+        // Recovery: distill the slimmed student from SAM's image embedding.
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(Optimizer(8))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureKnowledgeDistillation(Distill(4))
+            .BuildAsync(x, y);
+        Assert.Equal((16, 16, 32), encoder.Widths);
+        double recovered = EmbeddingLoss(student, teacher, x);
+
+        Assert.True(!double.IsNaN(pruned + recovered) && !double.IsInfinity(pruned + recovered), $"Losses {pruned} -> {recovered}.");
+        Assert.True(recovered < pruned, $"Recovery distillation did not lower the embedding loss: {pruned} -> {recovered}.");
+    });
 }
