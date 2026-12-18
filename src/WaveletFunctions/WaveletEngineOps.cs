@@ -222,6 +222,7 @@ internal static class WaveletEngineOps<T>
                     for (int i = 0; i < count; i++)
                     {
                         int baseIdx = (startIdx + (int)(((long)stride * i) % n)) % n;
+                        if (baseIdx < 0) baseIdx += n;
                         double acc = 0.0;
                         int idx = baseIdx;
                         for (int j = 0; j < length; j++)

@@ -56,7 +56,11 @@ internal static class TimeSeriesEngineOps<T>
             return new Matrix<T>(Math.Max(count, 0), Math.Max(p, 0));
         }
 
-        if (IsDirectCpu() && stride >= 0 && start - p * stride >= 0 && start - stride + count - 1 < y.Length)
+        // Reject a [count, p] shape whose element count does not fit an int before either path sizes a buffer,
+        // and evaluate the window bounds in long so a wrapped lag offset cannot enter the unchecked span loop.
+        _ = checked(count * p);
+        if (IsDirectCpu() && stride >= 0 && (long)start - (long)p * stride >= 0
+            && (long)start - stride + count - 1 < y.Length)
         {
             var result = new Matrix<T>(count, p);
             ref T src = ref MemoryMarshal.GetReference(y.AsSpan());
@@ -662,6 +666,8 @@ internal static class TimeSeriesEngineOps<T>
             return new Matrix<T>(0, 0);
         }
 
+        // A p x p matrix past int.MaxValue elements cannot be allocated: fail before either path sizes a buffer.
+        _ = checked(p * p);
         if (IsDirectCpu() && p <= values.Length)
         {
             var result = new Matrix<T>(p, p);
@@ -757,39 +763,14 @@ internal static class TimeSeriesEngineOps<T>
             {
                 ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(v.AsSpan()));
                 ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                if (size <= 32)
-                {
-                    for (int k = 0; k < count; k++)
-                    {
-                        double sum = 0.0;
-                        for (int i = 0; i < size; i++)
-                            sum += Unsafe.Add(ref src, k + i);
-                        Unsafe.Add(ref dst, k) = sum;
-                    }
-                }
-                else
+                // Every window is summed on its own, like the engine's unfold + reduce: a rolling
+                // "sum += entering - leaving" update cancels catastrophically once a large value leaves the window.
+                for (int k = 0; k < count; k++)
                 {
                     double sum = 0.0;
-                    for (int k = 0; k < count; k++)
-                    {
-                        if ((k & 31) == 0 || double.IsNaN(sum) || double.IsInfinity(sum))
-                        {
-                            sum = 0.0;
-                            for (int i = 0; i < size; i++)
-                                sum += Unsafe.Add(ref src, k + i);
-                        }
-                        else
-                        {
-                            sum += Unsafe.Add(ref src, k + size - 1) - Unsafe.Add(ref src, k - 1);
-                            if (double.IsNaN(sum) || double.IsInfinity(sum))
-                            {
-                                sum = 0.0;
-                                for (int i = 0; i < size; i++)
-                                    sum += Unsafe.Add(ref src, k + i);
-                            }
-                        }
-                        Unsafe.Add(ref dst, k) = sum;
-                    }
+                    for (int i = 0; i < size; i++)
+                        sum += Unsafe.Add(ref src, k + i);
+                    Unsafe.Add(ref dst, k) = sum;
                 }
             }
             else

@@ -203,6 +203,8 @@ internal static class RegressionEngineOps
                     return (-1, Unsafe.As<double, T>(ref minVal));
 
                 ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                // Seeded from position 0's usable value (not a sentinel), like the engine's first-max TensorArgMax,
+                // so an eligible -Infinity is returned as itself.
                 double best = double.MinValue;
                 int bestIdx = 0;
                 if (mask is not null)
@@ -213,7 +215,7 @@ internal static class RegressionEngineOps
                         double v = Unsafe.Add(ref src, i);
                         bool ok = !double.IsNaN(v) && Unsafe.Add(ref m, i) != 0.0 && (allowed is null || allowed[i]);
                         double u = ok ? v : double.MinValue;
-                        if (u > best)
+                        if (i == 0 || u > best)
                         {
                             best = u;
                             bestIdx = i;
@@ -231,7 +233,7 @@ internal static class RegressionEngineOps
                         double v = Unsafe.Add(ref src, i);
                         bool ok = !double.IsNaN(v) && (allowed is null || allowed[i]);
                         double u = ok ? v : double.MinValue;
-                        if (u > best)
+                        if (i == 0 || u > best)
                         {
                             best = u;
                             bestIdx = i;
@@ -252,6 +254,8 @@ internal static class RegressionEngineOps
                     return (-1, Unsafe.As<float, T>(ref minVal));
 
                 ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                // Seeded from position 0's usable value (not a sentinel), like the engine's first-max TensorArgMax,
+                // so an eligible -Infinity is returned as itself.
                 float best = float.MinValue;
                 int bestIdx = 0;
                 if (mask is not null)
@@ -262,7 +266,7 @@ internal static class RegressionEngineOps
                         float v = Unsafe.Add(ref src, i);
                         bool ok = !float.IsNaN(v) && Unsafe.Add(ref m, i) != 0.0f && (allowed is null || allowed[i]);
                         float u = ok ? v : float.MinValue;
-                        if (u > best)
+                        if (i == 0 || u > best)
                         {
                             best = u;
                             bestIdx = i;
@@ -280,7 +284,7 @@ internal static class RegressionEngineOps
                         float v = Unsafe.Add(ref src, i);
                         bool ok = !float.IsNaN(v) && (allowed is null || allowed[i]);
                         float u = ok ? v : float.MinValue;
-                        if (u > best)
+                        if (i == 0 || u > best)
                         {
                             best = u;
                             bestIdx = i;

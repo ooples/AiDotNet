@@ -424,6 +424,9 @@ internal static class SafetyTensorOps<T>
             if (f == 0) return pitchOut;
 
             var prefix = ArrayPool<double>.Shared.Rent(n + 1);
+            // Tail energies come from their own suffix sums: running - prefix[lag] cancels when the head holds a
+            // large sample, so small tail squares (1 + 1e-16 == 1) vanish and the lag looks silent.
+            var suffix = ArrayPool<double>.Shared.Rent(n + 1);
             try
             {
                 if (typeof(T) == typeof(double))
@@ -441,6 +444,15 @@ internal static class SafetyTensorOps<T>
                             running += v * v;
                             prefix[i + 1] = running;
                         }
+
+                        suffix[n] = 0.0;
+                        double tailRunning = 0.0;
+                        for (int i = n - 1; i >= 0; i--)
+                        {
+                            double v = Unsafe.Add(ref src, off + i);
+                            tailRunning += v * v;
+                            suffix[i] = tailRunning;
+                        }
                         double bestNorm = 0.0;
                         int bestIdx = -1;
                         int lagCount = maxLag - minLag;
@@ -449,7 +461,7 @@ internal static class SafetyTensorOps<T>
                             int lag = minLag + li;
                             int len = n - lag;
                             double hSum = prefix[len];
-                            double tSum = running - prefix[lag];
+                            double tSum = suffix[lag];
                             double denomD = Math.Sqrt(hSum * tSum);
                             if (denomD > 1e-10)
                             {
@@ -487,6 +499,15 @@ internal static class SafetyTensorOps<T>
                             running += v * v;
                             prefix[i + 1] = running;
                         }
+
+                        suffix[n] = 0.0;
+                        double tailRunning = 0.0;
+                        for (int i = n - 1; i >= 0; i--)
+                        {
+                            double v = Unsafe.Add(ref src, off + i);
+                            tailRunning += v * v;
+                            suffix[i] = tailRunning;
+                        }
                         double bestNorm = 0.0;
                         int bestIdx = -1;
                         int lagCount = maxLag - minLag;
@@ -495,7 +516,7 @@ internal static class SafetyTensorOps<T>
                             int lag = minLag + li;
                             int len = n - lag;
                             double hSum = prefix[len];
-                            double tSum = running - prefix[lag];
+                            double tSum = suffix[lag];
                             double denomD = Math.Sqrt(hSum * tSum);
                             if (denomD > 1e-10)
                             {
@@ -523,6 +544,7 @@ internal static class SafetyTensorOps<T>
             finally
             {
                 ArrayPool<double>.Shared.Return(prefix);
+                ArrayPool<double>.Shared.Return(suffix);
             }
         }
 

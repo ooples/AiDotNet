@@ -277,11 +277,12 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual List<TokenizationResult> EncodeBatch(List<string> texts, EncodingOptions? options = null)
         {
-            var resolvedOptions = options ?? DefaultEncodingOptions;
+            // Pass the caller's options through unchanged (null included): resolving null to the shared static
+            // defaults here would hand that mutable instance to Encode overrides.
             var results = new List<TokenizationResult>(texts.Count);
             for (int i = 0; i < texts.Count; i++)
             {
-                results.Add(Encode(texts[i], resolvedOptions));
+                results.Add(Encode(texts[i], options));
             }
             return results;
         }
