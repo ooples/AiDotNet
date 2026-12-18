@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
@@ -144,4 +144,40 @@ test('offline path: a lapsed activation lease does not hold a seat', () => {
     validate('m1'),
     `update public.license_activations set last_seen_at = now() - interval '8 days';`,
   ].join('\n'), ['m2']), ['ok']);
+});
+
+test('issuance and a first-time online activation cannot deadlock', async () => {
+  // validate_license_key takes the license's advisory lock, then its activation insert takes a KEY SHARE
+  // lock on the license row (foreign key). Session A replays that order by hand, pausing between the two;
+  // session B issues an offline file in between. B must wait on the advisory lock without holding the row.
+  const license = '99999999-9999-4999-8999-999999999999';
+  sql(`insert into public.license_keys(id, user_id, license_key, tier, status, product, max_activations)
+       values ('${license}', '${owner}', 'AIDN-DEADLOCK-TEST', 'enterprise', 'active', 'aidotnet', 5);`);
+  const run = (input) => new Promise((resolve) => {
+    const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-Atq'],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => resolve({ code, out }));
+    child.stdin.end(input);
+  });
+  try {
+    const a = run(`begin;
+      select pg_advisory_xact_lock(hashtextextended('${license}', 0));
+      select pg_sleep(1.5);
+      insert into public.license_activations(license_key_id, machine_id_hash, last_seen_at)
+      values ('${license}', '${M.m1}', now());
+      commit;`);
+    await setTimeout(500);
+    const b = run(`select public.record_offline_license_issuance(gen_random_uuid(), '${license}', '${owner}',
+      now() + interval '30 days', '${M.f1}', 'kid', '${SHA}');`);
+    const [ra, rb] = await Promise.all([a, b]);
+    assert.equal(ra.code, 0, ra.out);
+    assert.equal(rb.code, 0, rb.out);
+    assert.doesNotMatch(ra.out + rb.out, /deadlock/);
+    assert.equal(sql(`select count(*) from public.offline_license_issuances where license_key_id = '${license}';`), '1');
+  } finally {
+    sql(`delete from public.license_keys where id = '${license}';`);
+  }
 });

@@ -160,8 +160,9 @@ grant execute on function public.license_seats_in_use(uuid, timestamptz, timesta
 -- new row and puts it on the CRL. Without the lock such a change racing an issue could miss the new file.
 -- The expiry is re-checked against the LOCKED row (a concurrent shortening of the license's expiry cannot
 -- leave a file that outlives it), and the seats in use - online activation leases and live offline files
--- together - are capped at the license's max_activations. FOR UPDATE serialises two concurrent issuances;
--- the license's advisory lock (the one validate_license_key takes) serialises an issuance with activations.
+-- together - are capped at the license's max_activations. The license's advisory lock (the one
+-- validate_license_key takes, always before the row) serialises an issuance with activations and with
+-- other issuances.
 create or replace function public.record_offline_license_issuance(
     p_id              uuid,
     p_license_key_id  uuid,
@@ -183,6 +184,11 @@ declare
     v_ephemeral_cutoff timestamptz;
     v_seats int;
 begin
+    -- The license's advisory lock FIRST, then its row: validate_license_key holds the advisory lock while its
+    -- activation insert takes a KEY SHARE lock on this row (foreign key), so taking the row lock first here
+    -- would deadlock against a first-time online activation.
+    perform pg_advisory_xact_lock(hashtextextended(p_license_key_id::text, 0));
+
     select id, tier, status, product, expires_at, max_activations, activation_lease, ephemeral_activation_lease
       into v_license
       from public.license_keys
@@ -211,7 +217,6 @@ begin
     -- Offline files and online activations share max_activations. A bound file takes its machine's seat (no
     -- extra seat when that machine already holds an activation lease or another live file); an unbound file
     -- always takes a seat of its own. An admin frees a seat by revoking a file or deactivating a machine.
-    perform pg_advisory_xact_lock(hashtextextended(p_license_key_id::text, 0));
     v_now := clock_timestamp();
     v_cutoff := v_now - v_license.activation_lease;
     v_ephemeral_cutoff := v_now - least(v_license.ephemeral_activation_lease, v_license.activation_lease);
