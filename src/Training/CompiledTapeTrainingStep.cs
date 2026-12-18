@@ -3043,8 +3043,8 @@ public static partial class CompiledTapeTrainingStep<T>
 
             var paramSpan = parameters[i].Data.Span;
             var gradSpan = gradients[i].AsSpan();
-            for (int j = 0; j < paramSpan.Length; j++)
-                paramSpan[j] = numOps.Subtract(paramSpan[j], numOps.Multiply(learningRate, gradSpan[j]));
+            // p <- p + g * (-lr), one vectorized pass.
+            numOps.MultiplyAdd(paramSpan, gradSpan.Slice(0, paramSpan.Length), numOps.Negate(learningRate), paramSpan);
         }
     }
 

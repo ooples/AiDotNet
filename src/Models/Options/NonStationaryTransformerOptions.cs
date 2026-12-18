@@ -124,16 +124,18 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
     public bool UseDeStationaryAttention { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of projection dimensions for stationarization.
-    /// Default: 64.
+    /// Gets or sets the hidden width of the projector MLPs that learn the de-stationary factors tau and delta.
+    /// Default: 128, the paper's and the reference code's <c>p_hidden_dims = [128, 128]</c>.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This controls the dimensionality of the learnable
-    /// projections used in the de-stationarization process.
+    /// <b>For Beginners:</b> Normalizing each window removes its level and scale, and with them information the
+    /// attention needs. Two small networks (projectors) read the raw window together with its standard deviation
+    /// or mean and learn how to put that information back into the attention scores; this sets how wide their
+    /// two hidden layers are.
     /// </para>
     /// </remarks>
-    public int ProjectionDimension { get; set; } = 64;
+    public int ProjectionDimension { get; set; } = 128;
 
     #endregion
 
@@ -213,7 +215,8 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
     /// <para>
     /// <b>For Beginners:</b> Label length determines how much of the historical
     /// sequence is fed to the decoder as context. This helps the decoder
-    /// understand the recent trend before making predictions.
+    /// understand the recent trend before making predictions. A label longer than the window uses the whole
+    /// window, as in the reference implementation.
     /// </para>
     /// </remarks>
     public int LabelLength { get; set; } = 48;
@@ -256,8 +259,9 @@ public class NonStationaryTransformerOptions<T> : ModelOptions
             errors.Add("NumFeatures must be at least 1.");
         if (LabelLength < 0)
             errors.Add("LabelLength must be non-negative.");
-        if (LabelLength > SequenceLength)
-            errors.Add("LabelLength cannot exceed SequenceLength.");
+        // No upper bound: a label longer than the window feeds the decoder the whole window, as the reference
+        // does by slicing x_enc[:, -label_len:]. The paper's own settings (label 48 over a 96-step window) are
+        // just one case, and the default of 48 must not reject a shorter window.
 
         return errors;
     }

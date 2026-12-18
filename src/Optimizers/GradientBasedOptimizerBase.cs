@@ -5025,7 +5025,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
             double effective = inherited;
             var segments = owner.OwnParameterLearningRateSegments;
-            bool hasSegments = segments is { Count: > 0 };
+            var segmentCaps = owner.OwnParameterMaxLearningRates;
+            bool hasSegments = segments is { Count: > 0 } || segmentCaps is { Count: > 0 };
             if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue || hasSegments)
             {
                 foundAnyDeclaringLayer = true;
@@ -5045,7 +5046,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     // that live storage whichever way it is represented.
                     groups ??= new List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>();
                     groups.Add((owner, owner.GetParameters(), relative,
-                        hasSegments && segments is not null ? CapSegments(segments, effective, owner.MaxLearningRate, baseRate) : null));
+                        hasSegments ? CapSegments(WithSegmentCaps(segments, segmentCaps, effective, baseRate), effective, owner.MaxLearningRate, baseRate) : null));
                 }
             }
 
@@ -5060,6 +5061,22 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _lrGroupPolicyEpoch = policyEpoch;
         _lrGroupHasAnyPolicy = foundAnyDeclaringLayer;
         return groups;
+    }
+
+    /// <summary>
+    /// Appends a segment for each of the layer's <see cref="LayerBase{T}.OwnParameterMaxLearningRates"/> caps whose
+    /// factor keeps that slice's final rate (<c>baseRate * effective * factor</c>) at or below its cap.
+    /// </summary>
+    private static IReadOnlyList<(int Offset, int Length, double Factor)> WithSegmentCaps(
+        IReadOnlyList<(int Offset, int Length, double Factor)>? segments,
+        IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? caps, double effective, double baseRate)
+    {
+        var combined = new List<(int Offset, int Length, double Factor)>();
+        if (segments is not null) combined.AddRange(segments);
+        if (caps is null || baseRate <= 0 || effective <= 0) return combined;
+        foreach (var (offset, length, cap) in caps)
+            combined.Add((offset, length, Math.Min(1.0, cap / (baseRate * effective))));
+        return combined;
     }
 
     /// <summary>

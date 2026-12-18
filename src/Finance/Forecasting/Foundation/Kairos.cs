@@ -269,7 +269,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        var prepared = PrepareNativeInput(input, out _);
+        var prepared = PrepareNativeInput(input, out _, out _, out _);
         return base.GetNamedLayerActivations(prepared);
     }
 
@@ -354,7 +354,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
+        => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -385,19 +385,21 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         // the router and per-path Dense embeddings are all trainable and
         // gradient-connected via Engine-ops in
         // KairosMultiSizePatchLayer.Forward.
-        var current = PrepareNativeInput(input, out bool addedBatchDim);
+        var current = PrepareNativeInput(input, out bool addedBatchDim, out var revinMean, out var revinStd);
 
         foreach (var layer in Layers)
             current = layer.Forward(current);
 
+        // RevIN is reversible (Kim et al. 2022): the forecast goes back onto the window's own scale.
+        current = DenormalizeInstance(current, revinMean, revinStd);
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
         return current;
     }
 
-    private Tensor<T> PrepareNativeInput(Tensor<T> input, out bool addedBatchDim)
+    private Tensor<T> PrepareNativeInput(Tensor<T> input, out bool addedBatchDim, out Vector<T> revinMean, out Vector<T> revinStd)
     {
-        var current = ApplyInstanceNormalization(input);
+        var current = NormalizeInstanceReversibly(input, out revinMean, out revinStd);
         addedBatchDim = current.Rank == 1;
         if (addedBatchDim)
             current = Engine.Reshape(current, new[] { 1, current.Length });

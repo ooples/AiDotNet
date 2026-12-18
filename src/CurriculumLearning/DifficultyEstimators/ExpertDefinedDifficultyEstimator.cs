@@ -174,17 +174,16 @@ public partial class ExpertDefinedDifficultyEstimator<T, TInput, TOutput> : Diff
         int totalSamples,
         bool ascending = true)
     {
-        var difficulties = new T[totalSamples];
-        var numOps = MathHelper.GetNumericOperations<T>();
-
+        // Normalized positions computed in double and converted in one pass.
+        var positions = new double[totalSamples];
         for (int i = 0; i < totalSamples; i++)
         {
             var normalizedIndex = (double)i / (totalSamples - 1);
-            difficulties[i] = numOps.FromDouble(ascending ? normalizedIndex : 1.0 - normalizedIndex);
+            positions[i] = ascending ? normalizedIndex : 1.0 - normalizedIndex;
         }
 
         return new ExpertDefinedDifficultyEstimator<T, TInput, TOutput>(
-            new Vector<T>(difficulties),
+            new Vector<T>(ConversionsHelper.FromDoubles<T>(positions)),
             normalize: false);
     }
 
@@ -199,16 +198,16 @@ public partial class ExpertDefinedDifficultyEstimator<T, TInput, TOutput> : Diff
         int? seed = null)
     {
         var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.Shared;
-        var difficulties = new T[totalSamples];
-        var numOps = MathHelper.GetNumericOperations<T>();
 
+        // The same draws, converted in one pass.
+        var draws = new double[totalSamples];
         for (int i = 0; i < totalSamples; i++)
         {
-            difficulties[i] = numOps.FromDouble(random.NextDouble());
+            draws[i] = random.NextDouble();
         }
 
         return new ExpertDefinedDifficultyEstimator<T, TInput, TOutput>(
-            new Vector<T>(difficulties),
+            new Vector<T>(ConversionsHelper.FromDoubles<T>(draws)),
             normalize: false);
     }
 }
@@ -291,25 +290,13 @@ public class ComplexityBasedDifficultyEstimator<T, TInput, TOutput> : Difficulty
     /// </summary>
     private T CalculateMagnitudeComplexity(TInput input)
     {
-        if (input is Vector<T> vector)
+        // L2 norm as one engine dot product.
+        Vector<T>? vector = input is Vector<T> v ? v : input is T[] array ? new Vector<T>(array) : null;
+        if (vector != null)
         {
-            // L2 norm
-            var sumSquares = NumOps.Zero;
-            foreach (var value in vector)
-            {
-                sumSquares = NumOps.Add(sumSquares, NumOps.Multiply(value, value));
-            }
-            return NumOps.Sqrt(sumSquares);
-        }
-
-        if (input is T[] array)
-        {
-            var sumSquares = NumOps.Zero;
-            foreach (var value in array)
-            {
-                sumSquares = NumOps.Add(sumSquares, NumOps.Multiply(value, value));
-            }
-            return NumOps.Sqrt(sumSquares);
+            return vector.Length == 0
+                ? NumOps.Sqrt(NumOps.Zero)
+                : NumOps.Sqrt(AiDotNetEngine.Current.DotProduct(vector, vector));
         }
 
         if (input is T scalar)
@@ -325,32 +312,17 @@ public class ComplexityBasedDifficultyEstimator<T, TInput, TOutput> : Difficulty
     /// </summary>
     private T CalculateVarianceComplexity(TInput input)
     {
-        Vector<T>? vector = null;
-
-        if (input is Vector<T> v)
-        {
-            vector = v;
-        }
-        else if (input is T[] array)
-        {
-            vector = new Vector<T>(array);
-        }
-
+        Vector<T>? vector = input is Vector<T> v ? v : input is T[] array ? new Vector<T>(array) : null;
         if (vector == null || vector.Length == 0)
         {
             return NumOps.Zero;
         }
 
+        // Population variance: Σ (v − mean)² / n, as an engine subtract and dot product.
         var mean = ComputeMean(vector);
-        var variance = NumOps.Zero;
-
-        foreach (var value in vector)
-        {
-            var diff = NumOps.Subtract(value, mean);
-            variance = NumOps.Add(variance, NumOps.Multiply(diff, diff));
-        }
-
-        return NumOps.Divide(variance, NumOps.FromDouble(vector.Length));
+        var engine = AiDotNetEngine.Current;
+        var diff = engine.Subtract(vector, Vector<T>.CreateDefault(vector.Length, mean));
+        return NumOps.Divide(engine.DotProduct(diff, diff), NumOps.FromDouble(vector.Length));
     }
 
     /// <summary>
@@ -358,36 +330,24 @@ public class ComplexityBasedDifficultyEstimator<T, TInput, TOutput> : Difficulty
     /// </summary>
     private T CalculateSparsityComplexity(TInput input)
     {
-        Vector<T>? vector = null;
-
-        if (input is Vector<T> v)
-        {
-            vector = v;
-        }
-        else if (input is T[] array)
-        {
-            vector = new Vector<T>(array);
-        }
-
-        if (vector == null || vector.Length == 0)
+        var values = ComplexityValues(input);
+        if (values == null || values.Length == 0)
         {
             return NumOps.Zero;
         }
 
-        // Count non-zero elements
+        // Fraction of entries with |v| > ε; ε goes through T so the cut-off is unchanged.
+        double epsilon = NumOps.ToDouble(NumOps.FromDouble(1e-10));
         var nonZeroCount = 0;
-        var epsilon = NumOps.FromDouble(1e-10);
-
-        foreach (var value in vector)
+        foreach (double value in values)
         {
-            if (NumOps.Compare(NumOps.Abs(value), epsilon) > 0)
+            if (Math.Abs(value).CompareTo(epsilon) > 0)
             {
                 nonZeroCount++;
             }
         }
 
-        // Dense vectors are more complex
-        return NumOps.FromDouble((double)nonZeroCount / vector.Length);
+        return NumOps.FromDouble((double)nonZeroCount / values.Length);
     }
 
     /// <summary>
@@ -395,48 +355,54 @@ public class ComplexityBasedDifficultyEstimator<T, TInput, TOutput> : Difficulty
     /// </summary>
     private T CalculateEntropyComplexity(TInput input)
     {
-        Vector<T>? vector = null;
-
-        if (input is Vector<T> v)
-        {
-            vector = v;
-        }
-        else if (input is T[] array)
-        {
-            vector = new Vector<T>(array);
-        }
-
-        if (vector == null || vector.Length == 0)
+        var values = ComplexityValues(input);
+        if (values == null || values.Length == 0)
         {
             return NumOps.Zero;
         }
 
-        // Normalize to get distribution
-        var sum = NumOps.Zero;
-        foreach (var value in vector)
+        // Normalized-magnitude entropy −Σ p log p over p > ε, with p = |v| / Σ|v|, in double.
+        double sum = 0.0;
+        foreach (double value in values)
         {
-            sum = NumOps.Add(sum, NumOps.Abs(value));
+            sum += Math.Abs(value);
         }
 
-        if (NumOps.Compare(sum, NumOps.Zero) == 0)
+        if (sum == 0.0)
         {
             return NumOps.Zero;
         }
 
-        // Calculate entropy
-        var entropy = NumOps.Zero;
-        var epsilon = NumOps.FromDouble(1e-10);
-
-        foreach (var value in vector)
+        double epsilon = NumOps.ToDouble(NumOps.FromDouble(1e-10));
+        double entropy = 0.0;
+        foreach (double value in values)
         {
-            var p = NumOps.Divide(NumOps.Abs(value), sum);
-            if (NumOps.Compare(p, epsilon) > 0)
+            double p = Math.Abs(value) / sum;
+            if (p.CompareTo(epsilon) > 0)
             {
-                entropy = NumOps.Subtract(entropy, NumOps.Multiply(p, NumOps.Log(p)));
+                entropy -= p * Math.Log(p);
             }
         }
 
-        return entropy;
+        return NumOps.FromDouble(entropy);
+    }
+
+    // The input's magnitudes |v| as doubles (Vector<T> or T[] inputs), or null for other input types. The magnitude
+    // is taken in T first (one engine op), as NumOps.Abs was, so a complex element becomes its modulus before the
+    // conversion rather than being converted directly.
+    private static double[]? ComplexityValues(TInput input)
+    {
+        if (input is Vector<T> v)
+        {
+            return ConversionsHelper.ToDoubles<T>(AiDotNetEngine.Current.Abs(v).AsSpan());
+        }
+
+        if (input is T[] array)
+        {
+            return ConversionsHelper.ToDoubles<T>(AiDotNetEngine.Current.Abs(new Vector<T>(array)).AsSpan());
+        }
+
+        return null;
     }
 }
 

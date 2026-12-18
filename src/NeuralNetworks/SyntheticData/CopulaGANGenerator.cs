@@ -813,18 +813,8 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        var h = input;
-        int numHidden = Layers.Count - 1;
-        for (int i = 0; i < numHidden; i++)
-        {
-            if (i > 0) h = Engine.TensorConcatenate([h, input], axis: 1);
-            h = Layers[i].Forward(h);
-            if (i < _genBNLayers.Count) h = _genBNLayers[i].Forward(h);
-            h = Engine.ReLU(h);
-        }
-        h = Engine.TensorConcatenate([h, input], axis: 1);
-        h = Layers[^1].Forward(h);
-        return h;
+
+        return SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input);
     }
 
     /// <summary>
@@ -873,36 +863,11 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     /// <summary>
     /// Generator forward pass with CTGAN-style residual connections:
-    /// Each hidden layer receives [previous_output, original_input].
+    /// Each hidden layer receives the input concatenated with every earlier hidden output (ctgan Residual).
     /// </summary>
     private Tensor<T> GeneratorForwardWithResidual(Tensor<T> input)
     {
-        var inputTensor = input;
-        var current = input;
-
-        // Hidden layers with residual connections + BN + ReLU
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0)
-            {
-                current = ConcatTensors(current, inputTensor);
-            }
-
-            current = Layers[i].Forward(current);
-
-            if (i < _genBNLayers.Count)
-            {
-                current = _genBNLayers[i].Forward(current);
-            }
-
-            current = ApplyReLU(current);
-        }
-
-        // Output layer with residual connection
-        current = ConcatTensors(current, inputTensor);
-        current = Layers[^1].Forward(current);
-
-        return ApplyOutputActivations(current);
+        return ApplyOutputActivations(SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input));
     }
 
     #endregion

@@ -155,10 +155,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = _options.LearningRate });
+            ?? CreateRecipeOptimizer(_options.LearningRate);
     }
 
     /// <summary>
@@ -184,10 +181,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = _options.LearningRate });
+            ?? CreateRecipeOptimizer(_options.LearningRate);
         InitializeLayers();
     }
 

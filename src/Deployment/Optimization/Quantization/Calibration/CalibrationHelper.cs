@@ -343,13 +343,14 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
         int n = parameters.Length;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Use parameter magnitudes as activation proxies
         var paramStats = new LayerActivationStats<T> { LayerName = "parameters_estimated" };
 
         for (int i = 0; i < n; i++)
         {
-            double val = Convert.ToDouble(parameters[i]);
+            double val = values[i];
             double absVal = Math.Abs(val);
 
             paramStats.MinValue = Math.Min(paramStats.MinValue, val);
@@ -375,6 +376,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
         int n = parameters.Length;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Initialize global arrays
         stats.GlobalActivationMagnitudes = new double[n];
@@ -403,7 +405,7 @@ public class CalibrationHelper<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         // Combine parameter magnitude with layer importance
-                        double paramMag = Math.Abs(Convert.ToDouble(parameters[i]));
+                        double paramMag = Math.Abs(values[i]);
                         stats.GlobalActivationMagnitudes[i] = paramMag * (1.0 + layerImportance);
                         stats.GlobalMaxAbsActivations[i] = Math.Max(paramMag, layerStat.MaxAbsValue / paramsPerLayer);
                     }
@@ -441,10 +443,11 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         int n = parameters.Length;
         double maxMag = 0;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         for (int i = 0; i < n; i++)
         {
-            double absVal = Math.Abs(Convert.ToDouble(parameters[i]));
+            double absVal = Math.Abs(values[i]);
             (stats.GlobalMaxAbsActivations ?? throw new InvalidOperationException("GlobalMaxAbsActivations has not been initialized."))[i] = absVal;
             (stats.GlobalActivationMagnitudes ?? throw new InvalidOperationException("GlobalActivationMagnitudes has not been initialized."))[i] = absVal;
             maxMag = Math.Max(maxMag, absVal);
@@ -562,12 +565,7 @@ public class CalibrationHelper<T, TInput, TOutput>
 
         if (output is Vector<T> vector)
         {
-            var result = new double[vector.Length];
-            for (int i = 0; i < vector.Length; i++)
-            {
-                result[i] = Convert.ToDouble(vector[i]);
-            }
-            return result;
+            return ConversionsHelper.ToDoubles<T>(vector.AsSpan());
         }
 
         if (output is Matrix<T> matrix)
