@@ -210,4 +210,29 @@ public class S4LayerReferenceTests
         Assert.Equal(expected, caps.ToList());
         Assert.Equal(offset, layer.ParameterCount);
     }
+
+    [Fact]
+    public void Clone_KeepsTheStateSpaceLearningRateCap()
+    {
+        var layer = new S4Layer<double>(8, 2, 4) { StateSpaceMaxLearningRate = 0.001 };
+        var copy = (S4Layer<double>)layer.Clone();
+        Assert.Equal(0.001, copy.StateSpaceMaxLearningRate);
+        Assert.Equal(layer.OwnParameterMaxLearningRates?.ToList(), copy.OwnParameterMaxLearningRates?.ToList());
+    }
+
+    [Fact]
+    public void SeedAssignedAfterConstruction_RedrawsUntouchedParameters_AndKeepsSetOnes()
+    {
+        var a = new S4Layer<double>(8, 2, 4);
+        var b = new S4Layer<double>(8, 2, 4);
+        a.RandomSeed = 11;
+        b.RandomSeed = 11;
+        Assert.Equal(a.GetParameters().ToArray(), b.GetParameters().ToArray());
+
+        var set = new S4Layer<double>(8, 2, 4);
+        var chosen = new Vector<double>(Enumerable.Range(0, (int)set.ParameterCount).Select(i => 0.01 * i).ToArray());
+        set.SetParameters(chosen);
+        set.RandomSeed = 11;
+        Assert.Equal(chosen.ToArray(), set.GetParameters().ToArray());
+    }
 }

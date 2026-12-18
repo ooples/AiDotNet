@@ -28900,7 +28900,7 @@ override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>
-AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.S4Layer(int sequenceLength, int modelDimension = 256, int stateDimension = 64, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, bool useLowRankCorrection = true, int lowRankRank = 1, double dtMin = 0.001, double dtMax = 0.1, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.S4Layer(int sequenceLength, int modelDimension = 256, int stateDimension = 64, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, bool useLowRankCorrection = true, int lowRankRank = 1, double dtMin = 0.001, double dtMax = 0.1, double? stateSpaceMaxLearningRate = null) -> void
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.SequenceLength.get -> int
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ModelDimension.get -> int
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateDimension.get -> int
@@ -28936,3 +28936,4 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLaye
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OnRandomSeedAssigned() -> void

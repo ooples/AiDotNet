@@ -168,7 +168,9 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// <param name="lowRankRank">Rank r of the correction (1 by default; <see cref="S4HippoMethod.LegT"/> needs 2).</param>
     /// <param name="dtMin">Lower end of the log-uniform step-size initialization. Paper default: 0.001.</param>
     /// <param name="dtMax">Upper end of the log-uniform step-size initialization. Paper default: 0.1.</param>
-    /// <param name="initializationStrategy">Initialization strategy; eager by default.</param>
+    /// <param name="stateSpaceMaxLearningRate">
+    /// The largest learning rate for the state space parameters; see <see cref="StateSpaceMaxLearningRate"/>.
+    /// </param>
     public S4Layer(
         [LayerState] int sequenceLength,
         [LayerState] int modelDimension = 256,
@@ -179,7 +181,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         [LayerState] int lowRankRank = 1,
         [LayerState] double dtMin = 0.001,
         [LayerState] double dtMax = 0.1,
-        IInitializationStrategy<T>? initializationStrategy = null)
+        [LayerState] double? stateSpaceMaxLearningRate = null)
         : base([sequenceLength, modelDimension], [sequenceLength, modelDimension])
     {
         if (sequenceLength <= 0)
@@ -210,7 +212,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         _lowRankRank = lowRankRank;
         _dtMin = dtMin;
         _dtMax = dtMax;
-        InitializationStrategy = initializationStrategy ?? InitializationStrategies<T>.Eager;
+        StateSpaceMaxLearningRate = stateSpaceMaxLearningRate;
 
         int h = modelDimension, n = stateDimension;
         _normalA = new Tensor<T>([h, n, n]);
@@ -222,7 +224,30 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         _outputWeights = new Tensor<T>([h, 2 * h]);
         _outputBias = new Tensor<T>([2 * h]);
 
-        InitializeParameters();
+        InitializeParameters(Random);
+        // A seed assigned after construction (a caller-built layer adopted by a seeded network) redraws these.
+        NoteConstructorInitialization(ConstructionTensors());
+    }
+
+    // The tensors the constructor fills, in the order it fills them.
+    private Tensor<T>[] ConstructionTensors() => _lowRankP is null
+        ? new[] { _normalA, _inputMatrix, _outputMatrix, _skip, _logStep, _outputWeights, _outputBias }
+        : new[] { _normalA, _lowRankP, _inputMatrix, _outputMatrix, _skip, _logStep, _outputWeights, _outputBias };
+
+    /// <summary>
+    /// Redoes the constructor's draw from a seed assigned after construction, so two untouched layers given the same
+    /// seed hold the same initial weights. Parameters trained, loaded or set since construction are kept.
+    /// </summary>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before this layer's tensors exist.
+        if (_normalA is null) return;
+        var drawn = ConstructionTensors();
+        if (TryBeginSeededReinitialization(drawn, out var random))
+        {
+            InitializeParameters(random);
+            CompleteSeededReinitialization(drawn);
+        }
     }
 
     /// <summary>
@@ -325,7 +350,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return p;
     }
 
-    private void InitializeParameters()
+    private void InitializeParameters(Random random)
     {
         int h = _modelDimension, n = _stateDimension, r = _lowRankRank;
         var (a, b) = HippoTransition(_hippoMethod, n);
@@ -345,19 +370,19 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         CopyInto(_inputMatrix, Repeat(b, h), [h, n]);
 
         // C ~ N(0, 1) and D ~ N(0, 1), as torch.randn in the reference.
-        CopyInto(_outputMatrix, Normal(h * n), [h, n]);
-        CopyInto(_skip, Normal(h), [h]);
+        CopyInto(_outputMatrix, Normal(h * n, random), [h, n]);
+        CopyInto(_skip, Normal(h, random), [h]);
 
         // log dt ~ U[log dtMin, log dtMax].
         double logMin = Math.Log(_dtMin), logMax = Math.Log(_dtMax);
         var logStep = new double[h];
-        for (int i = 0; i < h; i++) logStep[i] = logMin + Random.NextDouble() * (logMax - logMin);
+        for (int i = 0; i < h; i++) logStep[i] = logMin + random.NextDouble() * (logMax - logMin);
         CopyInto(_logStep, logStep, [h]);
 
         // nn.Linear default: weight and bias ~ U(-1/sqrt(fan_in), 1/sqrt(fan_in)).
         double bound = 1.0 / Math.Sqrt(h);
-        CopyInto(_outputWeights, Uniform(h * 2 * h, bound), [h, 2 * h]);
-        CopyInto(_outputBias, Uniform(2 * h, bound), [2 * h]);
+        CopyInto(_outputWeights, Uniform(h * 2 * h, bound, random), [h, 2 * h]);
+        CopyInto(_outputBias, Uniform(2 * h, bound, random), [2 * h]);
     }
 
     private static double[] Repeat(double[] block, int times)
@@ -367,23 +392,23 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return result;
     }
 
-    private double[] Normal(int count)
+    private static double[] Normal(int count, Random random)
     {
         var result = new double[count];
         for (int i = 0; i < count; i++)
         {
-            double u1 = 1.0 - Random.NextDouble();
-            double u2 = Random.NextDouble();
+            double u1 = 1.0 - random.NextDouble();
+            double u2 = random.NextDouble();
             result[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
         }
 
         return result;
     }
 
-    private double[] Uniform(int count, double bound)
+    private static double[] Uniform(int count, double bound, Random random)
     {
         var result = new double[count];
-        for (int i = 0; i < count; i++) result[i] = (2.0 * Random.NextDouble() - 1.0) * bound;
+        for (int i = 0; i < count; i++) result[i] = (2.0 * random.NextDouble() - 1.0) * bound;
         return result;
     }
 
