@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -165,6 +172,17 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         // d/dx GELU(x) = 0.5 * tanh(0.0356774 * x^3 + 0.797885 * x) +
         //                (0.0535161 * x^3 + 0.398942 * x) * sech^2(0.0356774 * x^3 + 0.797885 * x) + 0.5
         var engine = Engine;
@@ -187,6 +205,46 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 engine.TensorMultiplyScalar(tanhTerm, NumOps.FromDouble(0.5)),
                 engine.TensorMultiply(term2, sech2Term)),
             NumOps.FromDouble(0.5));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double x3 = x * x * x;
+                double term1 = 0.0356774 * x3 + 0.797885 * x;
+                double term2 = 0.0535161 * x3 + 0.398942 * x;
+                double tanhTerm = Math.Tanh(term1);
+                double sech2 = 1.0 - tanhTerm * tanhTerm;
+                Unsafe.Add(ref outRef, i) = 0.5 * tanhTerm + term2 * sech2 + 0.5;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double x3 = x * x * x;
+                double term1 = 0.0356774 * x3 + 0.797885 * x;
+                double term2 = 0.0535161 * x3 + 0.398942 * x;
+                double tanhTerm = Math.Tanh(term1);
+                double sech2 = 1.0 - tanhTerm * tanhTerm;
+                Unsafe.Add(ref outRef, i) = (float)(0.5 * tanhTerm + term2 * sech2 + 0.5);
+            }
+        }
+
+        return output;
     }
 
     #region GPU Training Support

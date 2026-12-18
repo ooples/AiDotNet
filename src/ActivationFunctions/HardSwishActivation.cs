@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -106,6 +113,46 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
     /// <returns>A new vector with the Hard Swish function applied to each element.</returns>
     public override Vector<T> Activate(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var inSpan = input.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                var arr = new double[n];
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                const double invSix = 1.0 / 6.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    double c = x + 3.0;
+                    if (c < 0.0) c = 0.0;
+                    else if (c > 6.0) c = 6.0;
+                    Unsafe.Add(ref outRef, i) = x * (c * invSix);
+                }
+
+                return new Vector<T>(Unsafe.As<double[], T[]>(ref arr));
+            }
+            else
+            {
+                var arr = new float[n];
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                const float invSix = 1.0f / 6.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float x = Unsafe.Add(ref inRef, i);
+                    float c = x + 3.0f;
+                    if (c < 0.0f) c = 0.0f;
+                    else if (c > 6.0f) c = 6.0f;
+                    Unsafe.Add(ref outRef, i) = x * (c * invSix);
+                }
+
+                return new Vector<T>(Unsafe.As<float[], T[]>(ref arr));
+            }
+        }
+
         return input.Transform(x =>
         {
             T xPlusThree = NumOps.Add(x, _three);
@@ -148,6 +195,14 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             return new Tensor<T>(input._shape);
         }
 
+        if (CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         // x <= -3: 0; x >= 3: 1; otherwise (2x + 3) / 6
         var engine = Engine;
         var middle = engine.TensorMultiplyScalar(
@@ -160,6 +215,46 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             engine.TensorLessEqual(input, engine.TensorFullLike(input, _negThree)),
             engine.TensorZerosLike(input),
             upper);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            const double invSix = 1.0 / 6.0;
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x <= -3.0 ? 0.0 : (x >= 3.0 ? 1.0 : (2.0 * x + 3.0) * invSix);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            const float invSix = 1.0f / 6.0f;
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x <= -3.0f ? 0.0f : (x >= 3.0f ? 1.0f : (2.0f * x + 3.0f) * invSix);
+            }
+        }
+
+        return output;
     }
 
     #region GPU Training Support
