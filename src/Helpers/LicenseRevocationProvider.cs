@@ -65,20 +65,130 @@ internal static class LicenseRevocationProvider
     private static Crl? _fileCrl;
 
     /// <summary>
-    /// Returns true when a valid (signature-verified, unexpired) CRL revokes this token by its
-    /// <paramref name="kid"/> or <paramref name="jti"/>. Every currently valid CRL is consulted (the
-    /// release-embedded copy, the online-fetched copy and the AIDOTNET_LICENSE_CRL_FILE copy); revocation is
-    /// additive, so a denial in any of them applies. Fails open (returns false) when no valid CRL is present.
+    /// Returns true when this token is revoked: a valid (signature-verified, unexpired) CRL denies its
+    /// <paramref name="kid"/> or <paramref name="jti"/>, or one did earlier on this machine. Every currently
+    /// valid CRL is consulted (the release-embedded copy, the online-fetched copy and the
+    /// AIDOTNET_LICENSE_CRL_FILE copy); revocation is additive, so a denial in any of them applies.
     /// </summary>
-    internal static bool IsRevoked(string? kid, string? jti)
+    /// <remarks>
+    /// A denial is recorded durably by token id (<c>jti</c>, until the token's own <paramref name="exp"/>) or by
+    /// signing-key id (<c>kid</c>, permanently), never by the token's text, so it outlives the list that
+    /// announced it and cannot be escaped by presenting the same signed claims in a different encoding.
+    /// </remarks>
+    internal static bool IsRevoked(string? kid, string? jti, long exp)
     {
         foreach (var crl in Effective())
         {
-            if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid)) return true;
-            if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti)) return true;
+            if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid))
+            {
+                RecordDenial("kid", kid, 0);
+                return true;
+            }
+
+            if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti))
+            {
+                RecordDenial("jti", jti, exp);
+                return true;
+            }
         }
 
-        return false;
+        return IsRecordedDenial(kid, jti);
+    }
+
+    // ───────────── durable denials (revoked-tokens.txt: "kind<TAB>id<TAB>exp" per line) ─────────────
+
+    private static readonly object _denialGate = new();
+    private static string? _denialPath;
+    private static DateTime _denialWriteTimeUtc;
+    private static Dictionary<string, long> _denials = new(StringComparer.Ordinal);
+
+    private static bool IsRecordedDenial(string? kid, string? jti)
+    {
+        lock (_denialGate)
+        {
+            var denials = LoadDenialsNoLock();
+            return (kid is { Length: > 0 } && denials.ContainsKey("kid\t" + kid))
+                || (jti is { Length: > 0 } && denials.ContainsKey("jti\t" + jti));
+        }
+    }
+
+    private static Dictionary<string, long> LoadDenialsNoLock()
+    {
+        string path = OnlineLicenseServices.RevokedTokensPath;
+        try
+        {
+            var info = new FileInfo(path);
+            DateTime stamp = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            if (string.Equals(path, _denialPath, StringComparison.Ordinal) && stamp == _denialWriteTimeUtc) return _denials;
+
+            var loaded = new Dictionary<string, long>(StringComparer.Ordinal);
+            if (info.Exists && info.Length <= MaxCrlFileBytes)
+            {
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    string[] parts = line.Split('\t');
+                    if (parts.Length != 3 || (parts[0] != "jti" && parts[0] != "kid") || parts[1].Length == 0) continue;
+                    if (!long.TryParse(parts[2], System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out long exp)) continue;
+                    loaded[parts[0] + "\t" + parts[1]] = exp;
+                }
+            }
+
+            _denialPath = path;
+            _denialWriteTimeUtc = stamp;
+            _denials = loaded;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: failed to read recorded revocations: " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        return _denials;
+    }
+
+    private static void RecordDenial(string kind, string id, long exp)
+    {
+        // An id that would corrupt the line format is still refused now (the caller returns true); it is
+        // only not recorded. Signed ids are UUIDs or short key names in practice.
+        if (id.IndexOfAny(new[] { '\t', '\n', '\r' }) >= 0) return;
+        try
+        {
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-denials");
+            lock (_denialGate)
+            {
+                // Force a fresh read so a denial another process just recorded is not lost.
+                _denialPath = null;
+                var denials = new Dictionary<string, long>(LoadDenialsNoLock(), StringComparer.Ordinal);
+                string key = kind + "\t" + id;
+                if (denials.TryGetValue(key, out long existing) && (existing == 0 || existing >= exp)) return;
+                denials[key] = exp;
+
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var sb = new System.Text.StringBuilder();
+                foreach (var entry in denials)
+                {
+                    // Drop jti denials whose token has expired anyway; kid denials (exp 0) are kept.
+                    if (entry.Value > 0 && entry.Value < now) continue;
+                    sb.Append(entry.Key).Append('\t')
+                      .Append(entry.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+                }
+
+                string path = OnlineLicenseServices.RevokedTokensPath;
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temp, sb.ToString());
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+                _denialPath = null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: failed to record a revocation: " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     /// <summary>
