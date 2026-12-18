@@ -135,6 +135,10 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     private PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
 
+    // The fitted pipeline as JSON: generated model state persists it, and a restored instance rebuilds its pipeline
+    // from it on first use, so a model persisted directly keeps the preprocessing its expression was fitted on.
+    private string? _fittedPipelineJson;
+
     /// <summary>
     /// The component that detects when a satisfactory model has been found.
     /// </summary>
@@ -380,6 +384,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         // outlier removal first, then the preprocessing pipeline (fitted here, applied again in Predict).
         var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
         var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
+        _fittedPipelineJson = _preprocessingPipeline?.ToJson();
         Evolve(trainX, cleanY);
 
         // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
@@ -392,7 +397,13 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>The fit detector's diagnosis of the last trained expression on its training data.</summary>
     internal FitDetectorResult<T>? FitDetection { get; private set; }
 
-    private Matrix<T> Preprocess(Matrix<T> x) => _preprocessingPipeline is null ? x : _preprocessingPipeline.Transform(x);
+    private Matrix<T> Preprocess(Matrix<T> x)
+    {
+        // A restored model carries its fitted pipeline as JSON only; rebuild it once before the first transform.
+        if (_fittedPipelineJson is { Length: > 0 } json && _preprocessingPipeline is not { IsFitted: true })
+            _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
+        return _preprocessingPipeline is null ? x : _preprocessingPipeline.Transform(x);
+    }
 
     private void Evolve(Matrix<T> x, Vector<T> y)
     {
@@ -718,7 +729,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc/>
     protected override T PredictSingle(Vector<T> input)
     {
-        if (_preprocessingPipeline is null) return Expression().Evaluate(input);
+        if (_preprocessingPipeline is null && _fittedPipelineJson is not { Length: > 0 }) return Expression().Evaluate(input);
         return Expression().Predict(Preprocess(Matrix<T>.FromRowVectors(new List<Vector<T>> { input })))[0];
     }
 
@@ -745,38 +756,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// You generally won't need to call this method directly in your code.
     /// </para>
     /// </remarks>
-
-    /// <summary>
-    /// Serializes the model: the base payload, then the fitted preprocessing pipeline (empty when none), which the
-    /// generated model state does not carry.
-    /// </summary>
-    public override byte[] Serialize()
-    {
-        var core = base.Serialize();
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
-        writer.Write(core.Length);
-        writer.Write(core);
-        writer.Write(_preprocessingPipeline is null ? string.Empty : _preprocessingPipeline.ToJson());
-        writer.Flush();
-        return ms.ToArray();
-    }
-
-    /// <summary>Restores a model written by <see cref="Serialize"/>, its fitted preprocessing pipeline included.</summary>
-    public override void Deserialize(byte[] modelData)
-    {
-        if (modelData is null) throw new ArgumentNullException(nameof(modelData));
-        using var ms = new MemoryStream(modelData);
-        using var reader = new BinaryReader(ms);
-        int coreLength = reader.ReadInt32();
-        if (coreLength < 0 || coreLength > modelData.Length - sizeof(int))
-            throw new InvalidOperationException("The symbolic regression payload is malformed.");
-        base.Deserialize(reader.ReadBytes(coreLength));
-        string pipelineJson = reader.ReadString();
-        _preprocessingPipeline = pipelineJson.Length == 0
-            ? null
-            : PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(pipelineJson);
-    }
 
     /// <summary>
     /// Creates a new instance of the Symbolic Regression model with the same configuration.

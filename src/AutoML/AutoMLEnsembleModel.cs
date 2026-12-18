@@ -178,13 +178,11 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
     /// </summary>
     private bool IsHardLabels(Vector<T> prediction)
     {
-        for (int i = 0; i < prediction.Length; i++)
-        {
-            if (!NumOps.Equals(prediction[i], NumOps.Zero) && !NumOps.Equals(prediction[i], NumOps.One))
-                return false;
-        }
-
-        return true;
+        // x (x - 1) is zero exactly at 0 and 1.
+        var engine = AiDotNetEngine.Current;
+        var values = prediction.AsTensor();
+        var offLabel = engine.TensorAbs(engine.TensorMultiply(values, engine.TensorSubtractScalar(values, NumOps.One)));
+        return NumOps.Equals(engine.TensorSum(offLabel), NumOps.Zero);
     }
 
     /// <summary>

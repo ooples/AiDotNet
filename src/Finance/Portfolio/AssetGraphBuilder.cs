@@ -453,12 +453,14 @@ public class AssetGraphBuilder<T>
             return rank;
         }
 
+        // Each asset's series as one row ([assets, steps]), read once.
+        var rows = AiDotNetEngine.Current.TensorTranspose(series.Cast<double>()).Contiguous().ToArray();
         int steps = series.Shape[0];
         int CompareAssets(int a, int b)
         {
             for (int t = 0; t < steps; t++)
             {
-                int c = NumOps.ToDouble(series[(t * n) + a]).CompareTo(NumOps.ToDouble(series[(t * n) + b]));
+                int c = rows[(a * steps) + t].CompareTo(rows[(b * steps) + t]);
                 if (c != 0) return c;
             }
 
