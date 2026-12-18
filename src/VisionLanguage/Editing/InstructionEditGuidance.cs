@@ -53,6 +53,9 @@ internal sealed class InstructionEditGuidance<T>
         if (taskCount > 0)
         {
             TaskClassifier = new DenseLayer<T>(taskCount, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.IdentityActivation<T>());
+            // The classifier reads the mean instruction token [1, width]; resolving it here gives the owning model a
+            // countable parameter layout before its first edit instead of a shape-deferred one.
+            TaskClassifier.ResolveFromShape(new[] { 1, width });
             TaskEmbedding = new EmbeddingLayer<T>(taskCount, width);
         }
     }

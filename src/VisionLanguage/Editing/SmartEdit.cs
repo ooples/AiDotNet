@@ -197,8 +197,8 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
             RegisterParameterComponent(block);
         }
 
-        RegisterParameterComponent(_guidance.TaskClassifier);
-        RegisterParameterComponent(_guidance.TaskEmbedding);
+        // SmartEdit's guidance has no task classifier or task embedding (taskCount 0); registering those null slots
+        // left the whole parameter layout shape-deferred.
     }
 
     #endregion
