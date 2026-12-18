@@ -222,13 +222,44 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
 
     /// <summary>
     /// The tokenizer that matches the instruction embeddings, or null for the default lossless UTF-8 byte tokenizer
-    /// (which needs <c>VocabSize</c> of at least 257). Set it after construction, and again after loading, when the
-    /// embeddings were trained with another tokenizer.
+    /// (which needs <c>VocabSize</c> of at least 257). It is saved with the model: a reloaded or cloned model
+    /// tokenizes, and so edits, exactly as this one does.
     /// </summary>
+    /// <remarks>
+    /// The tokenizer is saved as its vocabulary, special tokens and settings, so it must be a
+    /// <c>WordPieceTokenizer</c>, <c>SentencePieceTokenizer</c> or <c>CharacterTokenizer</c>; any other type is
+    /// rejected when set, rather than saved in a form that could not be restored.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The tokenizer's type cannot be saved with the model.</exception>
     public ITokenizer? InstructionTokenizer
     {
-        get => _guidance.Tokenizer;
-        set => _guidance.Tokenizer = value;
+        get
+        {
+            SyncInstructionTokenizer();
+            return _guidance.Tokenizer;
+        }
+        set
+        {
+            _instructionTokenizerState = value is null ? null : InstructionTokenizerState.From(value);
+            _guidance.Tokenizer = value;
+            _appliedTokenizerState = _instructionTokenizerState;
+        }
+    }
+
+    // The saved form of InstructionTokenizer: carried by the generated model state, so it travels with Serialize,
+    // Deserialize and Clone.
+    private InstructionTokenizerState? _instructionTokenizerState;
+
+    // The state the guidance's tokenizer was built from; a restore replaces _instructionTokenizerState, and the next
+    // use rebuilds the tokenizer from it.
+    [Scratch]
+    private InstructionTokenizerState? _appliedTokenizerState;
+
+    private void SyncInstructionTokenizer()
+    {
+        if (ReferenceEquals(_appliedTokenizerState, _instructionTokenizerState)) return;
+        _guidance.Tokenizer = _instructionTokenizerState?.ToTokenizer();
+        _appliedTokenizerState = _instructionTokenizerState;
     }
 
     // The source latent and instruction of the edit being trained; null outside TrainEdit.
@@ -252,6 +283,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         if (sourceImage is null) throw new ArgumentNullException(nameof(sourceImage));
         if (instruction is null) throw new ArgumentNullException(nameof(instruction));
         if (editedImage is null) throw new ArgumentNullException(nameof(editedImage));
+        SyncInstructionTokenizer();
         _guidance.Tokenize(instruction);
 
         Tensor<T> sourceLatent;
@@ -290,6 +322,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         // tokenized and sampling started from noise alone, so every image and instruction gave the same result.
         // The whole edit, instruction encoding included, runs with dropout off; the previous modes come back even if
         // encoding or sampling throws.
+        SyncInstructionTokenizer();
         using var evaluation = _guidance.EvaluationMode();
         var sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, image, _editOptions.OutputImageSize);
         var (guidance, nullGuidance) = _guidance.Encode(Engine, instruction, sourceLatent.Shape[0]);

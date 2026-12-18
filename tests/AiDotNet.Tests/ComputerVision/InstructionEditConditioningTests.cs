@@ -116,4 +116,61 @@ public class InstructionEditConditioningTests
         Assert.NotEqual(tokens, guidance.TokenEmbedding.GetParameters().ToArray());
         Assert.NotEqual(block, guidance.Blocks[0].GetParameters().ToArray());
     }
+
+    // A word-level vocabulary distinct from the byte ids: "1" and "2" are their own tokens, everything else unknown.
+    private static AiDotNet.Tokenization.Algorithms.WordPieceTokenizer CustomTokenizer()
+    {
+        var ids = new System.Collections.Generic.Dictionary<string, int>
+        {
+            ["[UNK]"] = 0, ["[PAD]"] = 1, ["[CLS]"] = 2, ["[SEP]"] = 3, ["[MASK]"] = 4,
+            ["make"] = 10, ["the"] = 11, ["digit"] = 12, ["1"] = 13, ["2"] = 14, ["sky"] = 15, ["red"] = 16,
+        };
+        return new AiDotNet.Tokenization.Algorithms.WordPieceTokenizer(
+            new AiDotNet.Tokenization.Vocabulary.Vocabulary(ids, "[UNK]"),
+            AiDotNet.Tokenization.Models.SpecialTokens.Bert());
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task CustomInstructionTokenizer_SurvivesSaveAndLoad(bool emu)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        AiDotNet.Diffusion.LatentDiffusionModelBase<double> Build() => emu
+            ? new EmuEdit<double>(options: EmuOptions(8), seed: 3)
+            : new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        void SetTokenizer(object m, AiDotNet.Tokenization.Interfaces.ITokenizer t)
+        {
+            if (m is EmuEdit<double> e) e.InstructionTokenizer = t;
+            else ((SmartEdit<double>)m).InstructionTokenizer = t;
+        }
+        AiDotNet.Tokenization.Interfaces.ITokenizer? GetTokenizer(object m) =>
+            m is EmuEdit<double> e ? e.InstructionTokenizer : ((SmartEdit<double>)m).InstructionTokenizer;
+        Tensor<double> Edit(object m) => m is EmuEdit<double> e
+            ? e.EditImage(Image(1), "make the digit 1")
+            : ((SmartEdit<double>)m).EditImage(Image(1), "make the digit 1");
+
+        var model = Build();
+        SetTokenizer(model, CustomTokenizer());
+        var expectedIds = Guidance(model).Tokenize("make the digit 1");
+        Assert.NotEqual(Guidance(Build()).Tokenize("make the digit 1"), expectedIds);
+        var expectedEdit = Edit(model);
+
+        var restored = Build();
+        restored.Deserialize(model.Serialize());
+
+        Assert.NotNull(GetTokenizer(restored));
+        Assert.Equal(expectedIds, Guidance(restored).Tokenize("make the digit 1"));
+        Assert.Equal(0.0, MaxAbsDiff(expectedEdit, Edit(restored)));
+    }
+
+    [Fact(Timeout = 60000)]
+    public void InstructionTokenizer_RejectsATypeItCannotSave()
+    {
+        var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        var bpe = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(
+            AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
+        Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = bpe);
+        Assert.Null(model.InstructionTokenizer);
+    }
 }
