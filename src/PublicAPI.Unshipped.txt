@@ -28955,7 +28955,7 @@ static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOut
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 *REMOVED*AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null) -> void
-AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true) -> void
+AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true, AiDotNet.Diffusion.Audio.MelFilterNormalization normalization = AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney) -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
 AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.set -> void
 AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.get -> int
@@ -28979,3 +28979,65 @@ AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.Neura
 AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
 AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNHiTSLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 48, int forecastHorizon = 24, int numStacks = 3, int numBlocksPerStack = 1, int hiddenSize = 512, int numHiddenLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNHiTSLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 48, int forecastHorizon = 24, int numStacks = 3, int numBlocksPerStack = 1, int hiddenSize = 512, int numHiddenLayers = 2, double dropout = 0.1, int[]? poolingKernelSizes = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.None = 2 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney = 0 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
+AiDotNet.Diffusion.Audio.MelFilterNormalization.UnitSum = 1 -> AiDotNet.Diffusion.Audio.MelFilterNormalization
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.S4Layer(int sequenceLength, int modelDimension = 256, int stateDimension = 64, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, bool useLowRankCorrection = true, int lowRankRank = 1, double dtMin = 0.001, double dtMax = 0.1, double? stateSpaceMaxLearningRate = null) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.SequenceLength.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ModelDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.DiscretizationMethod.get -> AiDotNet.Enums.S4Discretization
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.UseLowRankCorrection.get -> bool
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.LowRankRank.get -> int
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateSpaceMaxLearningRate.get -> double?
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateSpaceMaxLearningRate.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LegS = 0 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LegT = 1 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LagT = 2 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.Fourier = 3 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4Discretization
+AiDotNet.Enums.S4Discretization.Bilinear = 0 -> AiDotNet.Enums.S4Discretization
+AiDotNet.Enums.S4Discretization.ZOH = 1 -> AiDotNet.Enums.S4Discretization
+*REMOVED*AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> string!
+AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+*REMOVED*AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> string!
+AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+*REMOVED*AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> string!
+AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> AiDotNet.Enums.S4Discretization
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 64, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 64, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNonStationaryTransformerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 4, int projectionDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.ReleasesInferenceIntermediates.get -> bool
+override AiDotNet.UncertaintyQuantification.Layers.MCDropoutLayer<T>.KeepsResultsBetweenCalls.get -> bool
