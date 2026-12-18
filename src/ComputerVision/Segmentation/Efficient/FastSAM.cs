@@ -86,6 +86,7 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     // FastSAMPredictor: box sides this close to the border move onto it; a box this similar to the image becomes it.
     private const double BorderSnap = 20.0;
     private const double FullImageIoU = 0.9;
+    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
     private readonly FastSAMOptions _options;
     private YoloSegmentationRuntime<T>? _runtime;
@@ -287,13 +288,14 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     // FastSAMPredictor.finalize_results: adjust_bboxes_to_image_border writes into the result's boxes (every side
     // within 20 pixels of its border moves onto it), then the boxes whose IoU with the whole image exceeds 0.9 become
     // the whole image. The masks were cropped before and keep their pixels.
+    [AiDotNet.Attributes.ScalarKernel("Four box corners per detected instance, not per tensor element.")]
     private static void AdjustBoxesToImageBorder(InstanceSegmentationResult<T> result)
     {
         double h = result.ImageHeight, w = result.ImageWidth;
         foreach (var instance in result.Instances)
         {
-            double x1 = NumOps.ToDouble(instance.Box.X1), y1 = NumOps.ToDouble(instance.Box.Y1);
-            double x2 = NumOps.ToDouble(instance.Box.X2), y2 = NumOps.ToDouble(instance.Box.Y2);
+            double x1 = Ops.ToDouble(instance.Box.X1), y1 = Ops.ToDouble(instance.Box.Y1);
+            double x2 = Ops.ToDouble(instance.Box.X2), y2 = Ops.ToDouble(instance.Box.Y2);
             if (x1 < BorderSnap) x1 = 0;
             if (y1 < BorderSnap) y1 = 0;
             if (x2 > w - BorderSnap) x2 = w;
@@ -302,8 +304,8 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
             double inter = Math.Max(Math.Min(w, x2) - Math.Max(0, x1), 0) * Math.Max(Math.Min(h, y2) - Math.Max(0, y1), 0);
             double iou = inter / (w * h + (x2 - x1) * (y2 - y1) - inter + 1e-7);
             if (iou > FullImageIoU) (x1, y1, x2, y2) = (0, 0, w, h);
-            instance.Box = new BoundingBox<T>(NumOps.FromDouble(x1), NumOps.FromDouble(y1), NumOps.FromDouble(x2),
-                NumOps.FromDouble(y2), BoundingBoxFormat.XYXY);
+            instance.Box = new BoundingBox<T>(Ops.FromDouble(x1), Ops.FromDouble(y1), Ops.FromDouble(x2),
+                Ops.FromDouble(y2), BoundingBoxFormat.XYXY);
         }
     }
 
@@ -356,13 +358,13 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
         int height = result.ImageHeight, width = result.ImageWidth;
         var pixels = coords.Select(p => (X: Clamp((long)p[0], width - 1), Y: Clamp((long)p[1], height - 1))).ToArray();
         // torch.as_tensor(labels, dtype=torch.int32): fractions truncate; a label is foreground when it is 1.
-        var label = Enumerable.Range(0, labels.Length).Select(i => (int)NumOps.ToDouble(labels[i])).ToArray();
+        var label = labels.Contiguous().Cast<double>().ToArray().Select(v => (int)v).ToArray();
         bool allBackground = label.Sum() == 0;
         var selected = new List<int>();
         for (int m = 0; m < result.Instances.Count; m++)
         {
-            var mask = result.Instances[m].Mask;
-            bool In(int i) => NumOps.ToDouble(mask[pixels[i].Y * width + pixels[i].X]) > 0.5;
+            var mask = result.Instances[m].Mask.Contiguous().Cast<double>().ToArray();
+            bool In(int i) => mask[pixels[i].Y * width + pixels[i].X] > 0.5;
             bool keep = allBackground || Enumerable.Range(0, pixels.Length).Any(i => label[i] == 1 && In(i));
             if (keep && !Enumerable.Range(0, pixels.Length).Any(i => label[i] == 0 && In(i))) selected.Add(m);
         }
@@ -437,19 +439,23 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     }
 
     // result[idx]: the selected masks [k, H, W] and their confidences, in the result's order.
+    [AiDotNet.Attributes.ScalarKernel("One confidence conversion per selected mask, not per pixel; the masks are copied as whole arrays.")]
     private static PromptedSegmentationResult<T> Select(InstanceSegmentationResult<T> result, List<int> selected)
     {
         int height = result.ImageHeight, width = result.ImageWidth, plane = height * width;
-        var masks = new Tensor<T>(new[] { selected.Count, height, width });
+        var data = new T[selected.Count * plane];
         var scores = new double[selected.Count];
         for (int k = 0; k < selected.Count; k++)
         {
             var instance = result.Instances[selected[k]];
-            var mask = instance.Mask.Contiguous();
-            for (int i = 0; i < plane; i++) masks[k * plane + i] = mask[i];
-            scores[k] = NumOps.ToDouble(instance.Confidence);
+            Array.Copy(instance.Mask.Contiguous().ToArray(), 0, data, k * plane, plane);
+            scores[k] = Ops.ToDouble(instance.Confidence);
         }
-        return new PromptedSegmentationResult<T> { Masks = masks, Scores = scores };
+        return new PromptedSegmentationResult<T>
+        {
+            Masks = new Tensor<T>(new[] { selected.Count, height, width }, new Vector<T>(data)),
+            Scores = scores,
+        };
     }
 
     #endregion
