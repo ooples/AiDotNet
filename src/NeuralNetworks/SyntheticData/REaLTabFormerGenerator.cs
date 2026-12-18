@@ -197,8 +197,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
             for (int l = 0; l < _options.NumLayers; l++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                Layers.Add(new FullyConnectedLayer<T>(d, identity));
+                Layers.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
             _usingCustomLayers = false;
         }
@@ -223,10 +223,10 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, identity));
+            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
 
             // FFN layers reference the Layers list for user-overridable layers
             if (!_usingCustomLayers && Layers.Count >= (l + 1) * 2)
@@ -236,8 +236,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
             else
             {
-                _ffnLayer1s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                _ffnLayer2s.Add(new FullyConnectedLayer<T>(d, identity));
+                _ffnLayer1s.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                _ffnLayer2s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
 
             _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
@@ -254,7 +254,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int col = 0; col < _seqLength; col++)
         {
-            _outputHeads.Add(new FullyConnectedLayer<T>(_vocabSizes[col], identity));
+            _outputHeads.Add(new FullyConnectedLayer<T>(_embDim, _vocabSizes[col], identity));
         }
     }
 
@@ -346,8 +346,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-            Layers.Add(new FullyConnectedLayer<T>(_embDim, identity));
+            Layers.Add(new FullyConnectedLayer<T>(_embDim, _options.FeedForwardDimension, relu));
+            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, _embDim, identity));
         }
     }
 
