@@ -150,7 +150,7 @@ public class MissingLayersIntegrationTests
         int numEdges = 6;
         int inputChannels = 4;
         int targetEdges = 3;
-        int numNeighbors = 4; // MeshCNN's one-ring (a, b, c, d)
+        int numNeighbors = 2;
 
         var layer = new MeshPoolLayer<float>(inputChannels, targetEdges, numNeighbors);
         layer.SetEdgeAdjacency(CreateEdgeAdjacency(numEdges, numNeighbors));

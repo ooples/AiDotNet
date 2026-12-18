@@ -22,7 +22,7 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 /// <para>
 /// Conv3DLayer had exactly this defect and its generated model-family test caught it
 /// (<c>Serialize_Deserialize_ShouldPreserveBehavior</c>, expected 56 parameters and got 0).
-/// ConvolutionalLayer does it correctly and carries a comment explaining why. The three layers below
+/// ConvolutionalLayer does it correctly and carries a comment explaining why. The four layers below
 /// have no generated coverage, which is why they went unnoticed, so they are pinned here.
 /// </para>
 /// </remarks>
@@ -105,6 +105,16 @@ public class LayerDeserializeReregistersParametersTests
             layer => layer.SetEdgeAdjacency(RingAdjacency(6, 4)),
             Ramp(6, 3),
             nameof(MeshEdgeConvLayer<double>));
+    }
+
+    [Fact]
+    public void MeshPoolLayer_RoundTripsItsParameters()
+    {
+        AssertRoundTripPreservesParameters(
+            () => new MeshPoolLayer<double>(inputChannels: 3, targetEdges: 4, numNeighbors: 4),
+            layer => layer.SetEdgeAdjacency(RingAdjacency(8, 4)),
+            Ramp(8, 3),
+            nameof(MeshPoolLayer<double>));
     }
 
     [Fact]
