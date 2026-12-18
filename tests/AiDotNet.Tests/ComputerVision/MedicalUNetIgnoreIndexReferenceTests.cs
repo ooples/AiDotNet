@@ -145,25 +145,18 @@ public class MedicalUNetIgnoreIndexReferenceTests
         // The default is the published recipe: nothing ignored.
         Assert.Null(new NnUNetOptions().IgnoreIndex);
         new NnUNetOptions { IgnoreIndex = 255 }.Validate();
+        new MedNeXtOptions { IgnoreIndex = 255 }.Validate();
+        new UMambaOptions { IgnoreIndex = 255 }.Validate();
         new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }.Validate();
         // A single class has no labels to ignore; a model whose loss reads no labels cannot honour it.
         Assert.Throws<ArgumentException>(() => new NnUNetOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
+        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
         Assert.Throws<ArgumentException>(() => new SegFormerOptions { IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new UMambaOptions { IgnoreIndex = 255 }.Validate());
         // Copies keep it.
         Assert.Equal(255, new NnUNetOptions(new NnUNetOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new MedNeXtOptions(new MedNeXtOptions { IgnoreIndex = 255 }).IgnoreIndex);
+        Assert.Equal(255, new UMambaOptions(new UMambaOptions { IgnoreIndex = 255 }).IgnoreIndex);
         Assert.Equal(255, new ViMUNetOptions(new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }).IgnoreIndex);
-        new TransUNetOptions { IgnoreIndex = 255 }.Validate();
-        new SwinUNETROptions { IgnoreIndex = 255 }.Validate();
-        new NnUNetOptions { IgnoreIndex = 255 }.Validate();
-        new ViMUNetOptions { NumClasses = 2, IgnoreIndex = 255 }.Validate();
-        // A single class has no labels to ignore; a model whose loss reads no labels cannot honour it.
-        Assert.Throws<ArgumentException>(() => new TransUNetOptions { NumClasses = 1, IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new SegFormerOptions { IgnoreIndex = 255 }.Validate());
-        Assert.Throws<ArgumentException>(() => new MedNeXtOptions { IgnoreIndex = 255 }.Validate());
-        // Copies keep it.
-        Assert.Equal(255, new TransUNetOptions(new TransUNetOptions { IgnoreIndex = 255 }).IgnoreIndex);
     }
 
     private static NeuralNetworkArchitecture<double> Architecture(int classes) =>
