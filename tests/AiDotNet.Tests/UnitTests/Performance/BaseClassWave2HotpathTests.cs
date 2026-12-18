@@ -31,6 +31,27 @@ public class BaseClassWave2HotpathTests
         _output = output;
     }
 
+    // net471 lacks GC.GetAllocatedBytesForCurrentThread: the allocation column reads 0 (unavailable) there.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
+    // Process-wide counter for the streaming workload, which crosses await and runs on worker threads, so a
+    // thread-local counter would miss most of its allocations. net471 lacks GC.GetTotalAllocatedBytes: reads 0.
+    private static long GetProcessAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetTotalAllocatedBytes(precise: false);
+#else
+        return 0;
+#endif
+    }
+
     private sealed class TestClassificationLoss<T> : LossFunctionBase<T>
     {
         public override T CalculateLoss(Vector<T> predicted, Vector<T> actual) => NumOps.Zero;
@@ -255,19 +276,31 @@ public class BaseClassWave2HotpathTests
         await loader.LoadAsync();
         Assert.Equal(7, loader.BatchCount);
 
-        var unshuffled = loader.GetBatches(batchSize: 16, shuffle: false).SelectMany(b => b.Features).ToArray();
-        Assert.Equal(Enumerable.Range(0, 100).ToArray(), unshuffled);
+        var expectedBatchSizes = new[] { 16, 16, 16, 16, 16, 16, 4 };
+        var identity = Enumerable.Range(0, 100).ToArray();
 
-        var shuf1 = loader.GetBatches(batchSize: 16, shuffle: true, seed: 42).SelectMany(b => b.Features).ToArray();
+        var unshuffledBatches = loader.GetBatches(batchSize: 16, shuffle: false).ToList();
+        Assert.Equal(expectedBatchSizes, unshuffledBatches.Select(b => b.Features.Length).ToArray());
+        var unshuffled = unshuffledBatches.SelectMany(b => b.Features).ToArray();
+        Assert.Equal(identity, unshuffled);
+
+        var shuf1Batches = loader.GetBatches(batchSize: 16, shuffle: true, seed: 42).ToList();
+        Assert.Equal(expectedBatchSizes, shuf1Batches.Select(b => b.Features.Length).ToArray());
+        var shuf1 = shuf1Batches.SelectMany(b => b.Features).ToArray();
         var shuf2 = loader.GetBatches(batchSize: 16, shuffle: true, seed: 42).SelectMany(b => b.Features).ToArray();
         Assert.Equal(shuf1, shuf2);
-        Assert.Equal(Enumerable.Range(0, 100).ToArray(), shuf1.OrderBy(x => x).ToArray());
+        Assert.Equal(identity, shuf1.OrderBy(x => x).ToArray());
+        // shuffle: true must actually permute: seed 42 over 100 samples is not the identity order.
+        Assert.NotEqual(identity, shuf1);
 
         var asyncShuf = new List<int>();
+        var asyncBatchSizes = new List<int>();
         await foreach (var b in loader.GetBatchesAsync(batchSize: 16, shuffle: true, seed: 42))
         {
+            asyncBatchSizes.Add(b.Features.Length);
             asyncShuf.AddRange(b.Features);
         }
+        Assert.Equal(expectedBatchSizes, asyncBatchSizes.ToArray());
         Assert.Equal(shuf1, asyncShuf.ToArray());
 
         // StreamingDataLoaderBase parity between 1 worker and 4 workers
@@ -276,16 +309,34 @@ public class BaseClassWave2HotpathTests
         await stream1.LoadAsync();
         await stream4.LoadAsync();
 
-        var s1Sync = stream1.GetBatches(shuffle: true, seed: 123).SelectMany(b => b.Inputs).ToArray();
-        var s4Async = new List<int>();
-        await foreach (var b in stream4.GetBatchesAsync(shuffle: true, seed: 123))
+        var s1Batches = stream1.GetBatches(shuffle: true, seed: 123).ToList();
+        Assert.Equal(expectedBatchSizes, s1Batches.Select(b => b.Inputs.Length).ToArray());
+        foreach (var b in s1Batches)
         {
+            Assert.Equal(b.Inputs.Length, b.Outputs.Length);
             for (int i = 0; i < b.Inputs.Length; i++)
             {
                 Assert.Equal(b.Inputs[i] * 2, b.Outputs[i]);
             }
+        }
+        var s1Sync = s1Batches.SelectMany(b => b.Inputs).ToArray();
+        // Every ID 0..99 delivered exactly once (an empty stream would fail here).
+        Assert.Equal(identity, s1Sync.OrderBy(x => x).ToArray());
+
+        var s4Async = new List<int>();
+        var s4BatchSizes = new List<int>();
+        await foreach (var b in stream4.GetBatchesAsync(shuffle: true, seed: 123))
+        {
+            Assert.Equal(b.Inputs.Length, b.Outputs.Length);
+            for (int i = 0; i < b.Inputs.Length; i++)
+            {
+                Assert.Equal(b.Inputs[i] * 2, b.Outputs[i]);
+            }
+            s4BatchSizes.Add(b.Inputs.Length);
             s4Async.AddRange(b.Inputs);
         }
+        Assert.Equal(expectedBatchSizes, s4BatchSizes.ToArray());
+        Assert.Equal(identity, s4Async.OrderBy(x => x).ToArray());
         Assert.Equal(s1Sync, s4Async.ToArray());
     }
 
@@ -325,11 +376,11 @@ public class BaseClassWave2HotpathTests
             long allocTotal = 0;
             for (int r = 0; r < runs; r++)
             {
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                long allocBefore = GetThreadAllocatedBytes();
                 long t0 = Stopwatch.GetTimestamp();
                 action();
                 long t1 = Stopwatch.GetTimestamp();
-                long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+                long allocAfter = GetThreadAllocatedBytes();
                 times[r] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
                 allocTotal += (allocAfter - allocBefore);
             }
@@ -415,11 +466,11 @@ public class BaseClassWave2HotpathTests
         }
         for (int r = 0; r < 5; r++)
         {
-            long a0 = GC.GetTotalAllocatedBytes(precise: false);
+            long a0 = GetProcessAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             await foreach (var _ in streamLoader.GetBatchesAsync(shuffle: true, seed: 42)) { }
             long t1 = Stopwatch.GetTimestamp();
-            long a1 = GC.GetTotalAllocatedBytes(precise: false);
+            long a1 = GetProcessAllocatedBytes();
             streamTimes[r] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             streamAllocTotal += (a1 - a0);
         }
@@ -443,6 +494,93 @@ public class BaseClassWave2HotpathTests
                 _ = opt.ShouldEarlyStop();
             }
         }, warmup: 2, runs: 5);
+
+        // Untimed validation of every benchmarked workload against independent references.
+        // 1. One-hot: each (b, t) row has exactly one 1 at target % 128; validation accepts the valid targets.
+        var benchOneHot = loss.InvokeEnsureTargetMatchesPredicted(pred, target);
+        Assert.Equal(new[] { 32, 64, 128 }, benchOneHot.Shape.ToArray());
+        var benchOneHotSpan = benchOneHot.AsSpan();
+        for (int i = 0; i < target.Length; i++)
+        {
+            int hot = i % 128;
+            for (int c = 0; c < 128; c++)
+            {
+                Assert.Equal(c == hot ? 1f : 0f, benchOneHotSpan[i * 128 + c]);
+            }
+        }
+        loss.InvokeValidateIndexTargetOutsidePlan(target);
+
+        // 2. Activation: x^3, 3x^2 (diagonal Jacobian for vectors), 3x^2 * g.
+        var benchActVec = act.Activate(actVec);
+        var benchJac = act.Derivative(actVec);
+        for (int i = 0; i < actVec.Length; i++)
+        {
+            float x = actVec[i];
+            Assert.Equal(x * x * x, benchActVec[i], 4);
+            Assert.Equal(3f * x * x, benchJac[i, i], 4);
+        }
+        Assert.Equal(0f, benchJac[1, 0]);
+        Assert.Equal(0f, benchJac[0, actVec.Length - 1]);
+        var benchActT = act.Activate(actTensor);
+        var benchDerT = act.Derivative(actTensor);
+        var benchBwdT = act.Backward(actTensor, actGrad);
+        for (int i = 0; i < actTensor.Length; i++)
+        {
+            float x = actTensor.AsSpan()[i];
+            float g = actGrad.AsSpan()[i];
+            Assert.Equal(x * x * x, benchActT.AsSpan()[i], 4);
+            Assert.Equal(3f * x * x, benchDerT.AsSpan()[i], 4);
+            Assert.Equal(3f * x * x * g, benchBwdT.AsSpan()[i], 4);
+        }
+
+        // 3. In-memory loader: 1024 batches of 64, every sample exactly once, unshuffled in order, shuffled permuted.
+        var ioIdentity = Enumerable.Range(0, 65536).ToArray();
+        var ioUnshufBatches = ioLoader.GetBatches(batchSize: 64, shuffle: false).ToList();
+        Assert.Equal(1024, ioUnshufBatches.Count);
+        Assert.All(ioUnshufBatches, b => Assert.Equal(64, b.Features.Length));
+        Assert.Equal(ioIdentity, ioUnshufBatches.SelectMany(b => b.Features).ToArray());
+        var ioShufBatches = ioLoader.GetBatches(batchSize: 64, shuffle: true, seed: 42).ToList();
+        Assert.Equal(1024, ioShufBatches.Count);
+        Assert.All(ioShufBatches, b => Assert.Equal(64, b.Features.Length));
+        var ioShufFlat = ioShufBatches.SelectMany(b => b.Features).ToArray();
+        Assert.NotEqual(ioIdentity, ioShufFlat);
+        Assert.Equal(ioIdentity, ioShufFlat.OrderBy(x => x).ToArray());
+
+        // 4. Streaming loader: 64 batches of 64, every ID 0..4095 exactly once, outputs = 2 * inputs.
+        var streamIds = new List<int>();
+        int streamBatchCount = 0;
+        await foreach (var b in streamLoader.GetBatchesAsync(shuffle: true, seed: 42))
+        {
+            streamBatchCount++;
+            Assert.Equal(64, b.Inputs.Length);
+            Assert.Equal(64, b.Outputs.Length);
+            for (int i = 0; i < b.Inputs.Length; i++)
+            {
+                Assert.Equal(b.Inputs[i] * 2, b.Outputs[i]);
+            }
+            streamIds.AddRange(b.Inputs);
+        }
+        Assert.Equal(64, streamBatchCount);
+        Assert.Equal(Enumerable.Range(0, 4096).ToArray(), streamIds.OrderBy(x => x).ToArray());
+
+        // 5. Early stop decision at the benchmark's patience (20): a window shorter than the patience never stops,
+        // and a 20-iteration plateau after the best fitness stops.
+        var shortOpt = new TestEarlyStopOptimizer(new OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>>
+        {
+            UseEarlyStopping = true,
+            EarlyStoppingPatience = 20,
+            BadFitPatience = 10
+        });
+        for (int i = 0; i < 19; i++)
+        {
+            shortOpt.AddHistory(100.0 - i * 0.1, FitType.GoodFit);
+        }
+        Assert.False(shortOpt.ShouldEarlyStop());
+        for (int i = 0; i < 20; i++)
+        {
+            shortOpt.AddHistory(100.0, FitType.GoodFit);
+        }
+        Assert.True(shortOpt.ShouldEarlyStop());
 
         _output.WriteLine($"BENCH_RESULT|LossOneHot(20x)|{lossOneHot.MedianMs:F3} ms|{lossOneHot.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|LossValidate(200x)|{lossValidate.MedianMs:F3} ms|{lossValidate.AllocBytes:N0} B");

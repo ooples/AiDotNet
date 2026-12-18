@@ -24,6 +24,15 @@ public class BaseClassWave10HotpathTests
         _output = output;
     }
 
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -36,11 +45,11 @@ public class BaseClassWave10HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -215,6 +224,38 @@ public class BaseClassWave10HotpathTests
         AssertClose(eMm, aMm, 1e-9);
         AssertClose(eMs, aMs, 1e-9);
 
+        // Independent check (the tape does not change MaskedColumnMoments' body): column [1, 3, 100] with
+        // mask [1, 1, 0] has masked mean 2 and masked sum of squared deviations (1-2)^2 + (3-2)^2 = 2.
+        var mmX = new Tensor<double>(new[] { 1.0, 3.0, 100.0 }, new[] { 3, 1 });
+        var mmMask = new Tensor<double>(new[] { 1.0, 1.0, 0.0 }, new[] { 3 });
+        var (mmMean, mmSs) = FilterStatisticTensorOps.MaskedColumnMoments(mmX, mmMask, 2);
+        AssertClose(new Tensor<double>(new[] { 2.0 }, new[] { 1 }), mmMean, 1e-12);
+        AssertClose(new Tensor<double>(new[] { 2.0 }, new[] { 1 }), mmSs, 1e-12);
+
+        // And on the random fixture, against a brute-force masked mean / sum of squares.
+        var xDArr = xD.ToArray();
+        int mmCols = xD.Shape[1];
+        var refMean = new double[mmCols];
+        var refSs = new double[mmCols];
+        for (int j = 0; j < mmCols; j++)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < 48; i++) if (maskData[i] != 0.0) sum += xDArr[i * mmCols + j];
+            refMean[j] = sum / maskCount;
+            double ss = 0.0;
+            for (int i = 0; i < 48; i++)
+            {
+                if (maskData[i] == 0.0) continue;
+                double d = xDArr[i * mmCols + j] - refMean[j];
+                ss += d * d;
+            }
+
+            refSs[j] = ss;
+        }
+
+        AssertClose(new Tensor<double>(refMean, new[] { mmCols }), aMm, 1e-9);
+        AssertClose(new Tensor<double>(refSs, new[] { mmCols }), aMs, 1e-9);
+
         // GuardedDivide & SeparationAwareRatio
         var num = new Tensor<double>(new[] { 1.0, 2.0, 0.0, -3.0, 1e-12 }, new[] { 5 });
         var den = new Tensor<double>(new[] { 2.0, 0.0, 0.0, 0.0, 0.0 }, new[] { 5 });
@@ -231,6 +272,8 @@ public class BaseClassWave10HotpathTests
         var aCi = FilterStatisticTensorOps.ClassIndex(target, out int cc);
         Assert.Equal(3, cc);
         Assert.Equal(eCi, aCi);
+        // Independent: rounded labels [2, 0, 2, 1, 0, 1] indexed into the sorted distinct labels [0, 1, 2].
+        Assert.Equal(new[] { 2, 0, 2, 1, 0, 1 }, aCi);
     }
 
     // -------------------------------------------------------------------------
@@ -639,5 +682,246 @@ public class BaseClassWave10HotpathTests
         var difStd = new Tensor<double>(MakeRandomDoubles(8 * 1024, 24), new[] { 8, 1024 });
         var r25 = Measure(() => { if (DiffusionVectorOps.Std(difStd, new[] { 1 }).Length == 0) throw new InvalidOperationException(); });
         _output.WriteLine($"BENCH|DiffusionVectorOps.Std(8x1024)|{r25.MedianMs:F4}|{r25.AllocBytes}");
+
+        // ---------------------------------------------------------------------
+        // Untimed validation of every benchmarked workload (outside Measure).
+        // Independent brute-force references where practical; the rest are compared
+        // with the tape-forced fallback (an active GradientTape routes each helper
+        // through its separate engine-composed implementation).
+        // ---------------------------------------------------------------------
+
+        // FirstArgMax: brute-force first strict maximum.
+        var argArr = argVals.ToArray();
+        int refArg = 0;
+        for (int i = 1; i < argArr.Length; i++) if (argArr[i] > argArr[refArg]) refArg = i;
+        Assert.Equal(refArg, FilterStatisticTensorOps.FirstArgMax(argVals));
+
+        // CenteredCrossSums & AnovaSums: brute-force per-column sums.
+        int bn = 1024, bp = 64, bk = 8;
+        var fsXArr = fsX.ToArray();
+        var fsYArr = fsY.ToArray();
+        double yMean = 0.0;
+        for (int i = 0; i < bn; i++) yMean += fsYArr[i];
+        yMean /= bn;
+        double refSyy = 0.0;
+        for (int i = 0; i < bn; i++) refSyy += (fsYArr[i] - yMean) * (fsYArr[i] - yMean);
+        var colMean = new double[bp];
+        var refSxx = new double[bp];
+        var refSxy = new double[bp];
+        for (int j = 0; j < bp; j++)
+        {
+            double m = 0.0;
+            for (int i = 0; i < bn; i++) m += fsXArr[i * bp + j];
+            m /= bn;
+            colMean[j] = m;
+            for (int i = 0; i < bn; i++)
+            {
+                double dx = fsXArr[i * bp + j] - m;
+                refSxx[j] += dx * dx;
+                refSxy[j] += dx * (fsYArr[i] - yMean);
+            }
+        }
+
+        var (vSxx, vSxy, vSyy) = FilterStatisticTensorOps.CenteredCrossSums(fsX, fsY);
+        AssertClose(new Tensor<double>(refSxx, new[] { bp }), vSxx, 1e-9);
+        AssertClose(new Tensor<double>(refSxy, new[] { bp }), vSxy, 1e-9);
+        Assert.True(Math.Abs(refSyy - vSyy) <= 1e-9 * Math.Max(1.0, refSyy), $"Syy expected {refSyy}, got {vSyy}");
+
+        var cls = new int[bn];
+        for (int i = 0; i < bn; i++)
+            for (int c = 0; c < bk; c++)
+                if (ohData[i * bk + c] == 1.0) cls[i] = c;
+        var refSsb = new double[bp];
+        var refSsw = new double[bp];
+        for (int j = 0; j < bp; j++)
+        {
+            var cSum = new double[bk];
+            var cCount = new int[bk];
+            for (int i = 0; i < bn; i++) { cSum[cls[i]] += fsXArr[i * bp + j]; cCount[cls[i]]++; }
+            for (int c = 0; c < bk; c++)
+            {
+                if (cCount[c] == 0) continue;
+                double cm = cSum[c] / cCount[c];
+                refSsb[j] += cCount[c] * (cm - colMean[j]) * (cm - colMean[j]);
+            }
+
+            for (int i = 0; i < bn; i++)
+            {
+                double r = fsXArr[i * bp + j] - cSum[cls[i]] / cCount[cls[i]];
+                refSsw[j] += r * r;
+            }
+        }
+
+        var (vSsb, vSsw) = FilterStatisticTensorOps.AnovaSums(fsX, fsOh);
+        AssertClose(new Tensor<double>(refSsb, new[] { bp }), vSsb, 1e-9);
+        AssertClose(new Tensor<double>(refSsw, new[] { bp }), vSsw, 1e-9);
+
+        // AverageRanks: continuous random data has no ties, so rank = 1 + number of smaller entries in the column.
+        int rn = 512, rp = 32;
+        var rkArr = rkX.ToArray();
+        var refRanks = new double[rn * rp];
+        for (int j = 0; j < rp; j++)
+            for (int i = 0; i < rn; i++)
+            {
+                int less = 0;
+                for (int t = 0; t < rn; t++) if (rkArr[t * rp + j] < rkArr[i * rp + j]) less++;
+                refRanks[i * rp + j] = less + 1;
+            }
+
+        AssertClose(new Tensor<double>(refRanks, new[] { rn, rp }), SelectorTensorOps.AverageRanks(rkX), 1e-12);
+
+        // StableOrder (descending): LINQ OrderByDescending is a stable sort.
+        var soArr = soX.ToArray();
+        var refOrder = new int[soArr.Length];
+        for (int i = 0; i < refOrder.Length; i++) refOrder[i] = i;
+        refOrder = refOrder.OrderByDescending(i => soArr[i]).ToArray();
+        Assert.Equal(refOrder, FeatureSelectionTensorOps.StableOrder(soX, true));
+
+        // MaxPool2x2Ceil on 33x33: 17x17 output, each cell the max over the in-bounds part of its 2x2 window.
+        var poolIn = cvOdd.ToArray();
+        var refPool = new double[2 * 16 * 17 * 17];
+        for (int bc = 0; bc < 2 * 16; bc++)
+            for (int oh = 0; oh < 17; oh++)
+                for (int ow = 0; ow < 17; ow++)
+                {
+                    double mx = double.NegativeInfinity;
+                    for (int dh = 0; dh < 2; dh++)
+                        for (int dw = 0; dw < 2; dw++)
+                        {
+                            int ih = oh * 2 + dh, iw = ow * 2 + dw;
+                            if (ih < 33 && iw < 33) mx = Math.Max(mx, poolIn[(bc * 33 + ih) * 33 + iw]);
+                        }
+
+                    refPool[(bc * 17 + oh) * 17 + ow] = mx;
+                }
+
+        AssertClose(new Tensor<double>(refPool, new[] { 2, 16, 17, 17 }), CvTensorOps<double>.MaxPool2x2Ceil(cvOdd), 0.0);
+
+        // GreedyWithProbabilities: first argmax per row and probability 1 / sum exp(l - max).
+        int gRows = 64, gVocab = 512;
+        var glArr = docLogits.ToArray();
+        var refTok = new int[gRows];
+        var refProb = new double[gRows];
+        for (int r = 0; r < gRows; r++)
+        {
+            int best = 0;
+            for (int c = 1; c < gVocab; c++) if (glArr[r * gVocab + c] > glArr[r * gVocab + best]) best = c;
+            double mx = glArr[r * gVocab + best];
+            double se = 0.0;
+            for (int c = 0; c < gVocab; c++) se += Math.Exp(glArr[r * gVocab + c] - mx);
+            refTok[r] = best;
+            refProb[r] = 1.0 / se;
+        }
+
+        var (vTok, vProb) = DocumentTensorOps.GreedyWithProbabilities(engine, docLogits);
+        Assert.Equal(refTok, vTok);
+        Assert.Equal(refProb, vProb.ToArray(), new RelativeComparer(1e-10));
+
+        // SpanAnswer: brute-force best span, softmax confidence and greedy tokens.
+        var (refSpanTok, refSpanConf) = SpanAnswerReference(docSpan.ToArray(), 128, 64, 64, 64, 30);
+        var (vSpanTok, vSpanConf) = DocumentTensorOps.SpanAnswer(engine, docSpan, 64, 64, 30);
+        Assert.NotEmpty(refSpanTok);
+        Assert.True(refSpanConf > 0.0);
+        Assert.Equal(refSpanTok, vSpanTok);
+        Assert.True(Math.Abs(refSpanConf - vSpanConf) <= 1e-10 * Math.Max(1e-300, refSpanConf), $"SpanAnswer confidence expected {refSpanConf}, got {vSpanConf}");
+
+        // Remaining workloads: compare contents with the tape-forced fallback implementation.
+        AssertClose(RunFallback<double, Tensor<double>>(() => FilterStatisticTensorOps.FSurvival(fVals, 4.0, 100.0)),
+            FilterStatisticTensorOps.FSurvival(fVals, 4.0, 100.0), 1e-9);
+        AssertClose(RunFallback<double, Tensor<double>>(() => SelectorTensorOps.ColumnEntropyBits(entW, 1e-10, 1e-10)),
+            SelectorTensorOps.ColumnEntropyBits(entW, 1e-10, 1e-10), 1e-9);
+        AssertClose(RunFallback<double, Tensor<double>>(() => SelectorTensorOps.KendallTau(ktX, ktY, true)),
+            SelectorTensorOps.KendallTau(ktX, ktY, true), 1e-9);
+        Tensor<double> bScW = new Tensor<double>(new[] { 1 });
+        var bScB = RunFallback<double, Tensor<double>>(() => SelectorTensorOps.ClassScatter(fsX, clsIdxT, 8, out bScW));
+        var vScB = SelectorTensorOps.ClassScatter(fsX, clsIdxT, 8, out var vScW);
+        AssertClose(bScB, vScB, 1e-9);
+        AssertClose(bScW, vScW, 1e-9);
+        AssertClose(RunFallback<double, Tensor<double>>(() => SelectorTensorOps.StandardizeColumns(fsX, true)),
+            SelectorTensorOps.StandardizeColumns(fsX, true), 1e-9);
+        Tensor<double> bReach = new Tensor<double>(new[] { 1 });
+        var bDist = RunFallback<double, Tensor<double>>(() => FeatureSelectionTensorOps.ShortestPaths(gLenT, gEdgeT, out bReach));
+        var vDist = FeatureSelectionTensorOps.ShortestPaths(gLenT, gEdgeT, out var vReach);
+        AssertClose(bDist, vDist, 1e-10);
+        AssertClose(bReach, vReach);
+        AssertClose(RunFallback<double, Tensor<double>>(() => FeatureSelectionTensorOps.SlidingMax(smX, 8)),
+            FeatureSelectionTensorOps.SlidingMax(smX, 8));
+        AssertClose(RunFallback<double, Tensor<double>>(() => FeatureSelectionTensorOps.AbsDifferenceSums(adsX, adsW1, adsW2)),
+            FeatureSelectionTensorOps.AbsDifferenceSums(adsX, adsW1, adsW2), 1e-9);
+        AssertClose(RunFallback<double, Tensor<double>>(() => CvTensorOps<double>.ResizeBilinearAsymmetric(cvImg, 64, 64)),
+            CvTensorOps<double>.ResizeBilinearAsymmetric(cvImg, 64, 64), 1e-10);
+        AssertClose(RunFallback<double, Tensor<double>>(() => CvTensorOps<double>.BatchStatisticsNorm(cvImg, 1e-5)),
+            CvTensorOps<double>.BatchStatisticsNorm(cvImg, 1e-5), 1e-9);
+        var (bWin, bWh, bWw) = RunFallback<double, (Tensor<double>, int, int)>(() => CvTensorOps<double>.WindowPartition(cvNhwc, 8));
+        var (vWin, vWh, vWw) = CvTensorOps<double>.WindowPartition(cvNhwc, 8);
+        Assert.Equal(bWh, vWh);
+        Assert.Equal(bWw, vWw);
+        AssertClose(bWin, vWin);
+        AssertClose(RunFallback<double, Tensor<double>>(() => DocumentTensorOps.NormalizeChannels(engine, docImg, DocumentTensorOps.ImageNetMean, DocumentTensorOps.ImageNetStd)),
+            DocumentTensorOps.NormalizeChannels(engine, docImg, DocumentTensorOps.ImageNetMean, DocumentTensorOps.ImageNetStd), 1e-10);
+        AssertClose(RunFallback<double, Tensor<double>>(() => DocumentTensorOps.StandardizePerImage(engine, docImg)),
+            DocumentTensorOps.StandardizePerImage(engine, docImg), 1e-9);
+        Assert.Equal(RunFallback<double, double>(() => DiffusionVectorOps.PseudoHuberSum(difA, difB, 0.5)),
+            DiffusionVectorOps.PseudoHuberSum(difA, difB, 0.5), 1e-7);
+        Assert.Equal(RunFallback<double, double>(() => DiffusionVectorOps.RelativeSquaredError(difTA, difTB)),
+            DiffusionVectorOps.RelativeSquaredError(difTA, difTB), 1e-10);
+        AssertClose(RunFallback<double, Tensor<double>>(() => DiffusionVectorOps.InterleavedPositionEmbedding<double>(256, 128)),
+            DiffusionVectorOps.InterleavedPositionEmbedding<double>(256, 128), 1e-12);
+        AssertClose(RunFallback<double, Tensor<double>>(() => DiffusionVectorOps.Std(difStd, new[] { 1 })),
+            DiffusionVectorOps.Std(difStd, new[] { 1 }), 1e-10);
+    }
+
+    private sealed class RelativeComparer : IEqualityComparer<double>
+    {
+        private readonly double _tol;
+
+        public RelativeComparer(double tol) => _tol = tol;
+
+        public bool Equals(double x, double y) => Math.Abs(x - y) <= _tol * Math.Max(1.0, Math.Abs(x));
+
+        public int GetHashCode(double obj) => 0;
+    }
+
+    // Independent SpanAnswer reference (DocumentTensorOps.SpanAnswer doc): best (s, e) with s <= e < s + maxLen
+    // maximizing start[s] + end[e] (first in row-major order), start column 0, end column min(1, hidden - 1);
+    // confidence softmax_start(s) * softmax_end(e); tokens the first argmax over the first min(hidden, vocab)
+    // columns of every span position, kept when > 0.
+    private static (List<int> Tokens, double Confidence) SpanAnswerReference(double[] data, int seq, int cols, int hidden, int vocab, int maxLen)
+    {
+        int endCol = Math.Min(1, hidden - 1);
+        int w = Math.Min(Math.Min(hidden, vocab), cols);
+        int bs = 0, be = 0;
+        double best = double.NegativeInfinity;
+        for (int s = 0; s < seq; s++)
+            for (int e = s; e < seq && e < s + maxLen; e++)
+            {
+                double sc = data[s * cols] + data[e * cols + endCol];
+                if (sc > best) { best = sc; bs = s; be = e; }
+            }
+
+        double maxS = double.NegativeInfinity, maxE = double.NegativeInfinity;
+        for (int t = 0; t < seq; t++)
+        {
+            maxS = Math.Max(maxS, data[t * cols]);
+            maxE = Math.Max(maxE, data[t * cols + endCol]);
+        }
+
+        double sumS = 0.0, sumE = 0.0;
+        for (int t = 0; t < seq; t++)
+        {
+            sumS += Math.Exp(data[t * cols] - maxS);
+            sumE += Math.Exp(data[t * cols + endCol] - maxE);
+        }
+
+        double conf = Math.Exp(data[bs * cols] - maxS) / sumS * (Math.Exp(data[be * cols + endCol] - maxE) / sumE);
+        var tokens = new List<int>();
+        for (int t = bs; t <= be; t++)
+        {
+            int tok = 0;
+            for (int c = 1; c < w; c++) if (data[t * cols + c] > data[t * cols + tok]) tok = c;
+            if (tok > 0) tokens.Add(tok);
+        }
+
+        return (tokens, conf);
     }
 }

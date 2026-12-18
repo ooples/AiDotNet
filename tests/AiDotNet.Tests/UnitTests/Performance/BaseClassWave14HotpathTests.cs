@@ -37,11 +37,11 @@ public class BaseClassWave14HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -49,6 +49,15 @@ public class BaseClassWave14HotpathTests
         Array.Sort(times);
         Array.Sort(allocs);
         return (times[runs / 2], allocs[runs / 2]);
+    }
+
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
     }
 
     private static double[] MakeRandomDoubles(int count, int seed, double min = -5.0, double max = 5.0)
@@ -178,12 +187,39 @@ public class BaseClassWave14HotpathTests
         var posD = new Tensor<double>(MakeRandomDoubles(m * p, 15, 0.0, 1.0), new[] { m, p });
         var tFitD = PopulationSearchOps.ThresholdFitness(posD, scoresD, 4.0, 0.1);
         Assert.Equal(m, tFitD.Length);
+        for (int i = 0; i < m; i++)
+        {
+            double tSum = 0.0;
+            int tCnt = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (posD.GetFlat(i * p + j) > 0.5)
+                {
+                    tSum += scoresD.GetFlat(j);
+                    tCnt++;
+                }
+            }
+
+            double tExp = tCnt > 0 ? tSum / tCnt - Math.Abs(tCnt - 4.0) * 0.1 : 0.0;
+            Assert.Equal(tExp, tFitD.GetFlat(i), 12);
+        }
+
+        // Hand-computed: row 0 selects features 0 and 2 (mean 2, count 2) -> 2 - |2 - 4| * 0.1 = 1.8; row 1 selects nothing -> 0.
+        var tPosSmall = new Tensor<double>(new[] { 0.6, 0.4, 0.9, 0.1, 0.5, 0.2 }, new[] { 2, 3 });
+        var tScoresSmall = new Tensor<double>(new[] { 1.0, 2.0, 3.0 }, new[] { 3 });
+        var tFitSmall = PopulationSearchOps.ThresholdFitness(tPosSmall, tScoresSmall, 4.0, 0.1);
+        Assert.Equal(new[] { 2 }, tFitSmall.Shape.ToArray());
+        Assert.Equal(1.8, tFitSmall.GetFlat(0), 12);
+        Assert.Equal(0.0, tFitSmall.GetFlat(1));
 
         var affD = PopulationSearchOps.Affine(scoresD, 2.5, -1.0);
         for (int j = 0; j < p; j++) Assert.Equal(scoresD.GetFlat(j) * 2.5 - 1.0, affD.GetFlat(j), 12);
 
         var clampedD = PopulationSearchOps.Clamp01(affD);
         for (int j = 0; j < p; j++) Assert.InRange(clampedD.GetFlat(j), 0.0, 1.0);
+        for (int j = 0; j < p; j++) Assert.Equal(Math.Min(1.0, Math.Max(0.0, affD.GetFlat(j))), clampedD.GetFlat(j));
+        var clampSmall = PopulationSearchOps.Clamp01(new Tensor<double>(new[] { -0.5, 0.25, 1.5 }, new[] { 3 }));
+        Assert.Equal(new[] { 0.0, 0.25, 1.0 }, clampSmall.ToArray());
 
         var xD = new Tensor<double>(MakeRandomDoubles(m * p, 16), new[] { m, p });
         var rowD = PopulationSearchOps.Row(xD, 4);
@@ -203,6 +239,13 @@ public class BaseClassWave14HotpathTests
         var repD = PopulationSearchOps.ReplaceRows(xD, rMask, valsD);
         Assert.Equal(xD.GetFlat(0), repD.GetFlat(0));
         Assert.Equal(valsD.GetFlat(1 * p + 2), repD.GetFlat(1 * p + 2));
+        Assert.Equal(new[] { m, p }, repD.Shape.ToArray());
+        for (int i = 0; i < m; i++)
+        {
+            var srcRows = rMask.GetFlat(i) != 0.0 ? valsD : xD;
+            for (int j = 0; j < p; j++)
+                Assert.Equal(srcRows.GetFlat(i * p + j), repD.GetFlat(i * p + j));
+        }
 
         var scatterIdx = new[] { 8, 2, 5 };
         var scatterVals = new Tensor<double>(MakeRandomDoubles(3 * p, 18), new[] { 3, p });
@@ -255,15 +298,22 @@ public class BaseClassWave14HotpathTests
         var scoresF = new Tensor<float>(MakeRandomFloats(p, 23, 0f, 1f), new[] { p });
         var xF = new Tensor<float>(MakeRandomFloats(m * p, 24), new[] { m, p });
 
+        var fastCorrF = PopulationSearchOps.AbsTargetCorrelations(matF, targetF, -1f);
+        var fastFitF = PopulationSearchOps.SubsetFitness(maskF, scoresF, 4.0, 0.1f, -9f);
+        var fastGathF = PopulationSearchOps.GatherPerColumn(xF, gRows);
+        Tensor<float> refCorrF, refFitF, refGathF;
         using (new GradientTape<float>())
         {
-            var refCorrF = PopulationSearchOps.AbsTargetCorrelations(matF, targetF, -1f);
-            var refFitF = PopulationSearchOps.SubsetFitness(maskF, scoresF, 4.0, 0.1f, -9f);
-            var refGathF = PopulationSearchOps.GatherPerColumn(xF, gRows);
-            Assert.NotNull(refCorrF);
-            Assert.NotNull(refFitF);
-            Assert.NotNull(refGathF);
+            refCorrF = PopulationSearchOps.AbsTargetCorrelations(matF, targetF, -1f);
+            refFitF = PopulationSearchOps.SubsetFitness(maskF, scoresF, 4.0, 0.1f, -9f);
+            refGathF = PopulationSearchOps.GatherPerColumn(xF, gRows);
         }
+
+        AssertClose(refCorrF, fastCorrF, 1e-4f);
+        AssertClose(refFitF, fastFitF, 1e-4f);
+        AssertClose(refGathF, fastGathF, 0f);
+        Assert.Equal(new[] { p }, fastGathF.Shape.ToArray());
+        for (int j = 0; j < p; j++) Assert.Equal(xF.GetFlat(gRows[j] * p + j), fastGathF.GetFlat(j));
 
         // Cross-check fast path vs tape fallback
         Tensor<double> fastCorr, refCorr;
@@ -362,6 +412,20 @@ public class BaseClassWave14HotpathTests
         {
             AssertClose(DimensionalityReductionOps.OrthonormalizeColumnsEach(b3, false), orthoEachF, 1e-10);
             AssertClose(DimensionalityReductionOps.OrthonormalizeColumnsEach(b3, true), orthoEachT, 1e-10);
+        }
+
+        // Rank-deficient fixture [1, 3, 2]: columns [1, 0, 0] and [2, 0, 0]. The second column has no residual after
+        // projecting out the first, so unitFallback=false keeps the zero residual and unitFallback=true substitutes the
+        // unit vector with the largest residual diagonal (e_1, the first of the tied e_1/e_2).
+        var rankDef = new Tensor<double>(new[] { 1.0, 2.0, 0.0, 0.0, 0.0, 0.0 }, new[] { 1, 3, 2 });
+        var rdF = DimensionalityReductionOps.OrthonormalizeColumnsEach(rankDef, false);
+        var rdT = DimensionalityReductionOps.OrthonormalizeColumnsEach(rankDef, true);
+        AssertClose(new Tensor<double>(new[] { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, new[] { 1, 3, 2 }), rdF, 1e-12);
+        AssertClose(new Tensor<double>(new[] { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 }, new[] { 1, 3, 2 }), rdT, 1e-12);
+        using (new GradientTape<double>())
+        {
+            AssertClose(DimensionalityReductionOps.OrthonormalizeColumnsEach(rankDef, false), rdF, 1e-12);
+            AssertClose(DimensionalityReductionOps.OrthonormalizeColumnsEach(rankDef, true), rdT, 1e-12);
         }
     }
 
@@ -489,14 +553,24 @@ public class BaseClassWave14HotpathTests
         for (int i = 20; i < 25; i++) Assert.Equal(0.0, sigScores[i]);
 
         var head = AudioEventDetectionOps.HeadScores(engine, logitsD, 25);
-        Assert.Equal(logitsD.GetFlat(0), head[0]);
-        Assert.Equal(0.0, head[24]);
+        Assert.Equal(25, head.Length);
+        for (int i = 0; i < 20; i++) Assert.Equal(logitsD.GetFlat(i), head[i]);
+        for (int i = 20; i < 25; i++) Assert.Equal(0.0, head[i]);
 
         var audio = new Tensor<double>(MakeRandomDoubles(105, 72), new[] { 105 });
         var wins = AudioEventDetectionOps.SplitIntoWindows(engine, audio, 32, 20, 5.0);
         Assert.Equal(5, wins.Count);
-        Assert.Equal(32, wins[4].Length);
-        Assert.Equal(0.0, wins[4].GetFlat(31));
+        // Windows start at 0, 20, 40, 60; the 25-sample tail from 80 (> 5) becomes a fifth window padded with 7 zeros.
+        for (int w = 0; w < 5; w++)
+        {
+            Assert.Equal(new[] { 32 }, wins[w].Shape.ToArray());
+            int start = w * 20;
+            for (int i = 0; i < 32; i++)
+            {
+                double exp = start + i < 105 ? audio.GetFlat(start + i) : 0.0;
+                Assert.Equal(exp, wins[w].GetFlat(i));
+            }
+        }
 
         var arr = new[] { 0.1, 0.5, double.NaN, 0.8, 0.5, 0.2 };
         var idx1 = AudioEventDetectionOps.IndicesAtOrAbove(engine, arr, 6, 0.5);
@@ -519,8 +593,18 @@ public class BaseClassWave14HotpathTests
         var merged = AudioEventDetectionOps.MergeEvents(engine, events, 0.2, latestWinsTies: true);
         Assert.Equal(3, merged.Count);
         Assert.Equal("dog", merged[0].EventType);
+        Assert.Equal(0.0, merged[0].StartTime);
         Assert.Equal(2.0, merged[0].EndTime);
         Assert.Equal(0.9, merged[0].Confidence);
+        Assert.Equal(1.5, merged[0].PeakTime);
+        Assert.Equal("cat", merged[1].EventType);
+        Assert.Equal(0.5, merged[1].StartTime);
+        Assert.Equal(1.0, merged[1].PeakTime);
+        Assert.Equal("dog", merged[2].EventType);
+        Assert.Equal(5.0, merged[2].StartTime);
+        Assert.Equal(6.0, merged[2].EndTime);
+        Assert.Equal(0.6, merged[2].Confidence);
+        Assert.Equal(5.5, merged[2].PeakTime);
 
         var stats = AudioEventDetectionOps.ComputeEventStatistics(engine, events);
         Assert.Equal(3, stats["dog"].Count);
@@ -633,6 +717,36 @@ public class BaseClassWave14HotpathTests
             var (ms, bytes) = Measure(work);
             _output.WriteLine($"BENCH|{name}|{ms:F4}|{bytes}");
         }
+
+        // Untimed validation of the benchmarked outputs.
+        // ScatterRows: rows 0, 2, ..., 62 take popVals rows 0..31; odd rows keep popX.
+        var popScat = PopulationSearchOps.ScatterRows(popX, popRows, popVals);
+        Assert.Equal(new[] { 64, 128 }, popScat.Shape.ToArray());
+        for (int r = 0; r < 64; r++)
+        {
+            for (int j = 0; j < 128; j++)
+            {
+                double exp = r % 2 == 0 ? popVals.GetFlat((r / 2) * 128 + j) : popX.GetFlat(r * 128 + j);
+                Assert.Equal(exp, popScat.GetFlat(r * 128 + j));
+            }
+        }
+
+        // GatherPerColumn: column j reads row popGatherRows[j].
+        var popGath = PopulationSearchOps.GatherPerColumn(popX, popGatherRows);
+        Assert.Equal(128, popGath.Length);
+        for (int j = 0; j < 128; j++) Assert.Equal(popX.GetFlat(popGatherRows[j] * 128 + j), popGath.GetFlat(j));
+
+        // SparseGroupElasticNet: no closed-form reference, so compare with the tape-forced engine-composed fallback.
+        var srFast = SparseRegressionOps.SparseGroupElasticNet(srX, srY, srGroups, 0.05, 0.01, 0.02, 200, 1e-6);
+        Tensor<double> srRef;
+        using (new GradientTape<double>())
+        {
+            srRef = SparseRegressionOps.SparseGroupElasticNet(srX, srY, srGroups, 0.05, 0.01, 0.02, 200, 1e-6);
+        }
+
+        Assert.Equal(48, srFast.Length);
+        for (int j = 0; j < 48; j++) Assert.False(double.IsNaN(srFast.GetFlat(j)) || double.IsInfinity(srFast.GetFlat(j)), $"SGEN coefficient {j} is not finite");
+        AssertClose(srRef, srFast, 1e-6);
         }
         finally
         {

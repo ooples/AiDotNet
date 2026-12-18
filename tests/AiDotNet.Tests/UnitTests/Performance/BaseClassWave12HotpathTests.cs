@@ -25,6 +25,15 @@ public class BaseClassWave12HotpathTests
         _output = output;
     }
 
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -37,11 +46,11 @@ public class BaseClassWave12HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -235,6 +244,29 @@ public class BaseClassWave12HotpathTests
         AssertClose(RunFallback<double, Tensor<double>>(() => ActiveLearningEngineOps.SoftmaxRows(raw, 12, 8)),
             ActiveLearningEngineOps.SoftmaxRows(raw, 12, 8), 1e-12);
 
+        // Independent: AsRows(raw, 12, 8) is exactly the first 12 rows of the [20, 8] input, and SoftmaxRows
+        // is the row-wise softmax of those rows (random logits, so every row is non-uniform).
+        var rawArr = raw.ToArray();
+        var asRows = ActiveLearningEngineOps.AsRows(raw, 12, 8);
+        Assert.Equal(new[] { 12, 8 }, asRows.Shape.ToArray());
+        var asRowsArr = asRows.ToArray();
+        for (int i = 0; i < 12 * 8; i++) Assert.Equal(rawArr[i], asRowsArr[i]);
+
+        var softArr = ActiveLearningEngineOps.SoftmaxRows(raw, 12, 8).ToArray();
+        Assert.Equal(12 * 8, softArr.Length);
+        for (int r = 0; r < 12; r++)
+        {
+            double rowMax = double.NegativeInfinity;
+            for (int c = 0; c < 8; c++) rowMax = Math.Max(rowMax, rawArr[r * 8 + c]);
+            double denom = 0.0;
+            for (int c = 0; c < 8; c++) denom += Math.Exp(rawArr[r * 8 + c] - rowMax);
+            for (int c = 0; c < 8; c++)
+                AssertClose(Math.Exp(rawArr[r * 8 + c] - rowMax) / denom, softArr[r * 8 + c], 1e-9);
+        }
+
+        // Row 0 is non-uniform, so a uniform 1/8 answer would fail the check above.
+        Assert.True(Math.Abs(softArr[0] - 0.125) > 1e-3 || Math.Abs(softArr[1] - 0.125) > 1e-3);
+
         var probsArr = MakeRandomDoubles(16 * 10, 102, 0.0, 1.0);
         probsArr[0] = -0.5;
         probsArr[1] = -0.1;
@@ -264,6 +296,19 @@ public class BaseClassWave12HotpathTests
             ActiveLearningEngineOps.ScaledNorms(rowsHuge, 1), 1e-12);
         AssertClose(RunFallback<double, Tensor<double>>(() => ActiveLearningEngineOps.ScaledNorms(rowsTiny, 1)),
             ActiveLearningEngineOps.ScaledNorms(rowsTiny, 1), 1e-12);
+
+        // Independent: the tiny row [1e-200, 1e-200] has norm sqrt(2) * 1e-200 (its squares underflow, so an
+        // unscaled norm would give 0), and the zero row has norm exactly 0. The huge row likewise has sqrt(2) * 1e200.
+        var tinyNorms = ActiveLearningEngineOps.ScaledNorms(rowsTiny, 1).ToArray();
+        Assert.Equal(2, tinyNorms.Length);
+        Assert.True(tinyNorms[0] > 0.0, $"Tiny-row norm underflowed to {tinyNorms[0]}");
+        AssertClose(Math.Sqrt(2.0), tinyNorms[0] / 1e-200, 1e-12);
+        Assert.Equal(0.0, tinyNorms[1]);
+        var hugeNorms = ActiveLearningEngineOps.ScaledNorms(rowsHuge, 1).ToArray();
+        Assert.False(double.IsInfinity(hugeNorms[0]), "Huge-row norm overflowed");
+        AssertClose(Math.Sqrt(2.0), hugeNorms[0] / 1e200, 1e-12);
+        Assert.Equal(0.0, hugeNorms[1]);
+        foreach (var zn in ActiveLearningEngineOps.ScaledNorms(rowsZero, 1).ToArray()) Assert.Equal(0.0, zn);
 
         var norms = ActiveLearningEngineOps.RowNorms(rows);
         AssertClose(RunFallback<double, Tensor<double>>(() => ActiveLearningEngineOps.UnitRows(rows, norms)),
@@ -750,5 +795,231 @@ public class BaseClassWave12HotpathTests
         var vPGrad = new Tensor<double>(MakeRandomDoubles(262144, 94), new[] { 262144 });
         var b27 = Measure(() => { VerticalEngineOps.UpdateInPlace(vParam, vPGrad, 0.001); });
         _output.WriteLine($"BENCH|Vertical.UpdateInPlace(262144)|{b27.MedianMs:F4}|{b27.AllocBytes}");
+
+        // ---------------------------------------------------------------------
+        // Untimed validation of every benchmarked workload (outside Measure).
+        // Independent brute-force references where practical; the rest are compared
+        // with the tape-forced fallback (an active GradientTape routes each helper
+        // through its separate engine-composed implementation).
+        // ---------------------------------------------------------------------
+
+        // ActiveLearning: entropy, top two, distances and norms against brute force.
+        var probArr = alProbs.ToArray();
+        var vEnt = ActiveLearningEngineOps.EntropyRows(alProbs, 1e-10).ToArray();
+        var (vFirst, vSecond) = ActiveLearningEngineOps.TopTwoRows(alProbs);
+        var vFirstArr = vFirst.ToArray();
+        var vSecondArr = vSecond.ToArray();
+        Assert.Equal(4096, vEnt.Length);
+        for (int i = 0; i < 4096; i++)
+        {
+            double h = 0.0, top1 = 0.0, top2 = 0.0;
+            for (int c = 0; c < 64; c++)
+            {
+                double p = probArr[i * 64 + c];
+                h -= (p + 1e-10) * Math.Log(p + 1e-10);
+                if (p > top1) { top2 = top1; top1 = p; }
+                else if (p > top2) top2 = p;
+            }
+
+            AssertClose(h, vEnt[i], 1e-9);
+            Assert.Equal(top1, vFirstArr[i]);
+            Assert.Equal(top2, vSecondArr[i]);
+        }
+
+        var rowArr = alRows.ToArray();
+        var vToRow = ActiveLearningEngineOps.DistancesToRow(alRows, 7).ToArray();
+        var vNorms = ActiveLearningEngineOps.ScaledNorms(alRows, 1).ToArray();
+        Assert.Equal(4096, vToRow.Length);
+        Assert.Equal(4096, vNorms.Length);
+        for (int i = 0; i < 4096; i++)
+        {
+            double dd = 0.0, nn = 0.0;
+            for (int c = 0; c < 64; c++)
+            {
+                double diff = rowArr[i * 64 + c] - rowArr[7 * 64 + c];
+                dd += diff * diff;
+                nn += rowArr[i * 64 + c] * rowArr[i * 64 + c];
+            }
+
+            AssertClose(Math.Sqrt(dd), vToRow[i], 1e-12);
+            AssertClose(Math.Sqrt(nn), vNorms[i], 1e-12);
+        }
+
+        Assert.Equal(0.0, vToRow[7]);
+
+        var smallArr = alSmall.ToArray();
+        var vDist = ActiveLearningEngineOps.Distances(alSmall, alSmall);
+        Assert.Equal(new[] { 256, 256 }, vDist.Shape.ToArray());
+        var vDistArr = vDist.ToArray();
+        for (int i = 0; i < 256; i++)
+            for (int j = 0; j < 256; j++)
+            {
+                double dd = 0.0;
+                for (int c = 0; c < 64; c++)
+                {
+                    double diff = smallArr[i * 64 + c] - smallArr[j * 64 + c];
+                    dd += diff * diff;
+                }
+
+                AssertClose(Math.Sqrt(dd), vDistArr[i * 256 + j], 1e-10);
+            }
+
+        Assert.Equal(RunFallback<double, int[]>(() => ActiveLearningEngineOps.SelectWithDiversity(alScores, alPool, 16)),
+            ActiveLearningEngineOps.SelectWithDiversity(alScores, alPool, 16));
+        AssertClose(RunFallback<double, Tensor<double>>(() => ActiveLearningEngineOps.BaldScores(alMc, 1024)),
+            ActiveLearningEngineOps.BaldScores(alMc, 1024), 1e-9);
+
+        var sortArr = alSort.ToArray();
+        var refOrder = Enumerable.Range(0, sortArr.Length).OrderByDescending(k => sortArr[k]).ToArray();
+        Assert.Equal(refOrder, ActiveLearningEngineOps.StableOrder(alSort, true));
+
+        // Wavelet: full convolution, pointwise reconstruction and the sign pattern against brute force.
+        var vConv = WaveletEngineOps<double>.FullConvolve(wSig, wFlt);
+        Assert.Equal(4096 + 16 - 1, vConv.Length);
+        for (int i = 0; i < vConv.Length; i++)
+        {
+            double acc = 0.0;
+            for (int j = 0; j < 16; j++)
+                if (i - j >= 0 && i - j < 4096) acc += wSig[i - j] * wFlt[j];
+            AssertClose(acc, vConv[i], 1e-10);
+        }
+
+        AssertClose(RunFallback<double, Vector<double>>(() => WaveletEngineOps<double>.PeriodicCorrelate(wSig, wFlt, 2, 2048, -3, 1)),
+            WaveletEngineOps<double>.PeriodicCorrelate(wSig, wFlt, 2, 2048, -3, 1), 1e-10);
+        AssertClose(RunFallback<double, Vector<double>>(() => WaveletEngineOps<double>.PeriodicSynthesis(wHalf, wHalf, wFlt, wFltH)),
+            WaveletEngineOps<double>.PeriodicSynthesis(wHalf, wHalf, wFlt, wFltH), 1e-10);
+
+        var vRec = WaveletEngineOps<double>.PointwiseReconstruct(wBig, wBig, wVal, wDer);
+        Assert.Equal(16384, vRec.Length);
+        for (int i = 0; i < 16384; i++)
+        {
+            double w0 = wVal[i], w1 = wDer[i];
+            double den = w0 * w0 + w1 * w1;
+            double expected = Math.Abs(den) <= 1e-10 ? wBig[i] + wBig[i] : (wBig[i] * w0 + wBig[i] * w1) / den;
+            AssertClose(expected, vRec[i], 1e-10);
+        }
+
+        var vSigns = WaveletEngineOps<double>.AlternatingSigns(16384);
+        Assert.Equal(16384, vSigns.Length);
+        for (int i = 0; i < 16384; i++) Assert.Equal(i % 2 == 0 ? 1.0 : -1.0, vSigns[i]);
+
+        AssertClose(RunFallback<double, Vector<Complex<double>>>(() => ComplexWaveletEngineOps<double>.FullConvolve(cwSig, cwFlt)),
+            ComplexWaveletEngineOps<double>.FullConvolve(cwSig, cwFlt), 1e-10);
+
+        // SpeechRecognition: first-argmax frames and a CTC transcript known by construction.
+        var srArr = srLogits.ToArray();
+        var refFrames = new int[512];
+        for (int i = 0; i < 512; i++)
+            for (int c = 1; c < 128; c++)
+                if (srArr[i * 128 + c] > srArr[i * 128 + refFrames[i]]) refFrames[i] = c;
+        Assert.Equal(refFrames, SpeechRecognitionEngineOps.FrameArgMax(srLogits));
+
+        // Frames dominated (logit 20 vs 0) by 1 1 _ 2 2 _ 2 1 (blank 0) collapse to the transcript 1 2 2 1:
+        // the repeated 2 survives only because a blank separates it.
+        var ctcPath = new[] { 1, 1, 0, 2, 2, 0, 2, 1 };
+        var ctcArr = new double[ctcPath.Length * 4];
+        for (int t = 0; t < ctcPath.Length; t++) ctcArr[t * 4 + ctcPath[t]] = 20.0;
+        var ctcLogits = new Tensor<double>(ctcArr, new[] { ctcPath.Length, 4 });
+        Assert.Equal(new List<int> { 1, 2, 2, 1 }, SpeechRecognitionEngineOps.CtcPrefixBeamSearch(ctcLogits, 8, 0));
+        Assert.Equal(new List<int> { 1, 2, 2, 1 }, SpeechRecognitionEngineOps.CtcPrefixBeamSearch(ctcLogits, 1, 0));
+        var beamTranscript = SpeechRecognitionEngineOps.CtcPrefixBeamSearch(srBeam, 8, 0);
+        Assert.Equal(RunFallback<double, List<int>>(() => SpeechRecognitionEngineOps.CtcPrefixBeamSearch(srBeam, 8, 0)), beamTranscript);
+        Assert.NotEmpty(beamTranscript);
+        Assert.DoesNotContain(0, beamTranscript);
+
+        // Tabular: pairwise distances, interpolation, neighbours and class indices against brute force.
+        var vPair = TabularEngineOps<double>.PairwiseDistances(tabData);
+        Assert.Equal(new[] { 256, 256 }, vPair.Shape.ToArray());
+        var vPairArr = vPair.ToArray();
+        for (int i = 0; i < 256; i++)
+            for (int j = 0; j < 256; j++)
+            {
+                double dd = 0.0;
+                for (int c = 0; c < 32; c++)
+                {
+                    double diff = tabData[i, c] - tabData[j, c];
+                    dd += diff * diff;
+                }
+
+                AssertClose(Math.Sqrt(dd), vPairArr[i * 256 + j], 1e-10);
+            }
+
+        var vInterp = TabularEngineOps<double>.InterpolateRows(tabData, tabFrom, tabTo, tabGaps, 2048);
+        Assert.Equal(2048, vInterp.Rows);
+        Assert.Equal(32, vInterp.Columns);
+        for (int i = 0; i < 2048; i++)
+            for (int c = 0; c < 32; c++)
+            {
+                double lo = tabData[tabFrom[i], c];
+                AssertClose(lo + tabGaps[i] * (tabData[tabTo[i], c] - lo), vInterp[i, c], 1e-12);
+            }
+
+        var distArr = tabDist.ToArray();
+        var refNeighbors = Enumerable.Range(0, 512).Where(k => k != 10).OrderBy(k => distArr[10 * 512 + k]).Take(10).ToArray();
+        Assert.Equal(refNeighbors, TabularEngineOps<double>.NearestNeighbors(tabDist, 10, 10));
+
+        var refLabels = new List<double>();
+        var refCounts = new List<int>();
+        var refClassIdx = new int[tabLblArr.Length];
+        for (int i = 0; i < tabLblArr.Length; i++)
+        {
+            int pos = refLabels.IndexOf(tabLblArr[i]);
+            if (pos < 0) { pos = refLabels.Count; refLabels.Add(tabLblArr[i]); refCounts.Add(0); }
+            refCounts[pos]++;
+            refClassIdx[i] = pos;
+        }
+
+        var vClassIdx = TabularEngineOps<double>.ClassIndices(tabLbl, out var vClassLabels, out var vClassCounts);
+        Assert.Equal(refClassIdx, vClassIdx);
+        Assert.Equal(refLabels, vClassLabels);
+        Assert.Equal(refCounts.ToArray(), vClassCounts);
+
+        // Unlearning: summed updates against brute force; normals and influence against the fallback.
+        var vSumFit = UnlearningEngineOps.SumFitted(ulUpdates, 16384).ToArray();
+        Assert.Equal(16384, vSumFit.Length);
+        var ulArrs = ulUpdates.Select(t => t.ToArray()).ToList();
+        for (int i = 0; i < 16384; i++)
+        {
+            double acc = 0.0;
+            for (int u = 0; u < ulArrs.Count; u++) acc += ulArrs[u][i];
+            AssertClose(acc, vSumFit[i], 1e-10);
+        }
+
+        var vNormals = UnlearningEngineOps.StandardNormalsFromBytes<double>(ulBytes, 16384);
+        AssertClose(RunFallback<double, Tensor<double>>(() => UnlearningEngineOps.StandardNormalsFromBytes<double>(ulBytes, 16384)), vNormals, 1e-12);
+        double nMean = vNormals.ToArray().Average();
+        double nVar = vNormals.ToArray().Select(z => (z - nMean) * (z - nMean)).Average();
+        Assert.True(Math.Abs(nMean) < 0.05, $"Standard normal mean {nMean}");
+        Assert.True(Math.Abs(nVar - 1.0) < 0.05, $"Standard normal variance {nVar}");
+        AssertClose(RunFallback<double, Tensor<double>>(() => UnlearningEngineOps.InfluenceScores(ulInf, 8192)),
+            UnlearningEngineOps.InfluenceScores(ulInf, 8192), 1e-10);
+
+        // Vertical: bias, ReLU, ReLU gradient and the in-place SGD update against brute force.
+        var xArr = vX.ToArray();
+        var biasArr = vBias.ToArray();
+        var gradArr = vGrad.ToArray();
+        var vBiased = VerticalEngineOps.AddBias(vX, vBias, 256, 1024).ToArray();
+        var vRelu = VerticalEngineOps.Relu(vX).ToArray();
+        var vReluGrad = VerticalEngineOps.ReluGradient(vGrad, vX, true).ToArray();
+        Assert.Equal(xArr.Length, vBiased.Length);
+        for (int i = 0; i < xArr.Length; i++)
+        {
+            Assert.Equal(xArr[i] + biasArr[i % 1024], vBiased[i]);
+            Assert.Equal(xArr[i] < 0.0 ? 0.0 : xArr[i], vRelu[i]);
+            Assert.Equal(xArr[i] > 0.0 ? gradArr[i] : 0.0, vReluGrad[i]);
+        }
+
+        var paramBefore = vParam.ToArray();
+        var pGradArr = vPGrad.ToArray();
+        VerticalEngineOps.UpdateInPlace(vParam, vPGrad, 0.001);
+        var paramAfter = vParam.ToArray();
+        int changed = 0;
+        for (int i = 0; i < paramBefore.Length; i++)
+        {
+            AssertClose(paramBefore[i] - 0.001 * pGradArr[i], paramAfter[i], 1e-14);
+            if (paramAfter[i] != paramBefore[i]) changed++;
+        }
+
+        Assert.True(changed > paramBefore.Length / 2, $"UpdateInPlace changed only {changed} parameters");
     }
 }
