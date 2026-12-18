@@ -29080,13 +29080,6 @@ override AiDotNet.ComputerVision.Segmentation.Medical.TransUNet<T>.RebindLayerAl
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
 AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 AiDotNet.Diffusion.Audio.MelSpectrogram<T>.MelSpectrogram(int sampleRate = 22050, int nMels = 128, int nFft = 2048, int? hopLength = null, double fMin = 0, double? fMax = null, AiDotNet.Interfaces.IWindowFunction<T>? windowFunction = null, bool logMel = true, double refDb = 1, double minDb = -80, double? logOffset = null, int? windowLength = null, bool center = true, AiDotNet.Diffusion.Audio.MelFilterNormalization normalization = AiDotNet.Diffusion.Audio.MelFilterNormalization.Slaney) -> void
-AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.get -> int
-AiDotNet.Models.Options.TiDEOptions<T>.DecoderOutputDim.set -> void
-AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.get -> int
-AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
-AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
-AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
-override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int poolSize, int stride) -> void
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int poolSize, int stride, int padding = 0) -> void
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.Padding.get -> int
