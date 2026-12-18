@@ -19077,6 +19077,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int MoreDataLongIterations => 40;");
         }
 
+        if (model.ClassName is "MedSegDiffV2" or "MedSegDiffV2Segmentation"
+            && model.FullyQualifiedName.IndexOf("Segmentation.", System.StringComparison.Ordinal) >= 0)
+        {
+            // MedSegDiff's UNet zero-initializes its output convolutions (guided-diffusion's zero_module), so an
+            // untrained model predicts zero noise whatever the image and its seeded sample ignores the input. One
+            // training step opens the path before the input-sensitivity probes.
+            sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 1;");
+        }
+
         // xLSTM keeps its residual sLSTM/mLSTM block stack and exponential-gating memory
         // architecture. FP32 alone still left the repeated training probes beyond their
         // watchdogs, so cap their optimizer-step counts; the constructor branch above applies
