@@ -22,6 +22,7 @@ internal static class OptionsFidelityBaselines
             // Preserve the known debt here; new options must be consumed, and resolved entries must be removed.
             "AiDotNet.Models.Options.CSDIOptions<T>.FeatureEmbeddingDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseAttention",
+            "AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseObservationGuidance",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseSelfGuidance",
             "AiDotNet.TextToSpeech.CodecBased.FireRedTTSOptions.Vocoder",
