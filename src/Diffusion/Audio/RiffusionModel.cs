@@ -373,7 +373,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -475,7 +475,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         var uncondEmbed = _conditioner.GetUnconditionalEmbedding(1);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop with interpolated embedding

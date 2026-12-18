@@ -448,7 +448,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop

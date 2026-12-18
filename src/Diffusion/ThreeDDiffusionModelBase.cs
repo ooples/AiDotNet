@@ -131,7 +131,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         var points = DiffusionNoiseHelper<T>.SampleGaussian(pointCloudShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
         points = ScaleInitialNoise(points);
 
         // Denoising loop
@@ -233,7 +233,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
             var latents = DiffusionNoiseHelper<T>.SampleGaussian(imageLatent._shape, rng);
 
             // Set up scheduler
-            Scheduler.SetTimesteps(numInferenceSteps);
+            SetSchedulerTimesteps(numInferenceSteps, imageLatent._shape);
             latents = ScaleInitialNoise(latents);
 
             // Denoising loop with view conditioning
@@ -330,7 +330,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         var colors = DiffusionNoiseHelper<T>.SampleGaussian(colorShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, colorShape);
         colors = ScaleInitialNoise(colors);
 
         // Denoising loop for colors conditioned on points

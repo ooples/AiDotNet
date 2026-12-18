@@ -257,10 +257,10 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? CreateDefaultOptions(),
+            WanSchedulerDefaults.ResolveOptions(options, scheduler, CreateDefaultOptions),
             // The checkpoint's sampler: UniPCMultistepScheduler, bh2, order 2, flow_prediction on flow sigmas, flow_shift 3.0.
-            scheduler ?? new UniPCMultistepScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(),
-                solverOrder: 2, useFlowSigmas: true, flowShift: 3.0),
+            scheduler ?? WanSchedulerDefaults.CreateScheduler(
+                WanSchedulerDefaults.ResolveOptions(options, scheduler, CreateDefaultOptions)),
             defaultNumFrames,
             defaultFPS,
             architecture)

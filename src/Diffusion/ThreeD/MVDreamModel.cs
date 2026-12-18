@@ -365,7 +365,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop with multi-view attention
@@ -495,12 +495,14 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        // Set input view latent (first view is the input)
-        SetView(latents, 0, _imageVAE.ScaleLatent(imageLatent));
-
-        // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        // Set up scheduler; only the Gaussian views are scaled to the initial noise level
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
+
+        // Set input view latent (first view is the clean input, inserted after the noise scaling so the first
+        // prediction sees the same reference as every later step)
+        var inputViewLatent = _imageVAE.ScaleLatent(imageLatent);
+        SetView(latents, 0, inputViewLatent);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
@@ -518,7 +520,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
             });
 
             // Restore input view
-            SetView(latents, 0, _imageVAE.ScaleLatent(imageLatent));
+            SetView(latents, 0, inputViewLatent);
         }
 
         // Decode views

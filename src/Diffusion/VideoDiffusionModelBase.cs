@@ -152,6 +152,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Set up scheduler
         SetSchedulerTimesteps(numInferenceSteps, latents._shape);
@@ -237,6 +238,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         SetSchedulerTimesteps(numInferenceSteps, latents._shape);
@@ -316,6 +318,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Add noise to latents at starting timestep
         var rng = CreateInferenceRng(seed);
         latents = AddNoiseToVideoLatents(latents, startTimestep, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
@@ -793,12 +796,61 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// <param name="noisePrediction">Predicted noise.</param>
     /// <param name="timestep">Current timestep.</param>
     /// <returns>Updated latents.</returns>
+    /// <remarks>
+    /// An ancestral scheduler (<see cref="EulerAncestralDiscreteScheduler{T}"/>) inside a generation that supplies its
+    /// seeded generator takes its ancestral step (eta = 1) with fresh Gaussian noise from that generator, as diffusers'
+    /// pipelines draw it from their <c>generator</c>; every other scheduler steps deterministically (eta = 0).
+    /// </remarks>
     protected virtual Tensor<T> SchedulerStepVideo(Tensor<T> latents, Tensor<T> noisePrediction, int timestep)
     {
         var latentVector = latents.ToVector();
         var noiseVector = noisePrediction.ToVector();
-        latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+        if (Scheduler is EulerAncestralDiscreteScheduler<T> && _ancestralStepRng is { } rng)
+        {
+            var stepNoise = DiffusionNoiseHelper<T>.SampleGaussian(latents._shape, rng);
+            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.One, stepNoise.ToVector());
+        }
+        else
+        {
+            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+        }
         return new Tensor<T>(latents._shape, latentVector);
+    }
+
+    /// <summary>
+    /// The seeded generator of the generation in progress, from which <see cref="SchedulerStepVideo"/> draws an
+    /// ancestral scheduler's step noise; null outside a generation that supplies one.
+    /// </summary>
+    private Random? _ancestralStepRng;
+
+    /// <summary>
+    /// Makes <paramref name="rng"/> the source of ancestral step noise until the returned scope is disposed, which
+    /// restores the previous source so a failed or nested generation never leaks its generator into the next one.
+    /// </summary>
+    private protected IDisposable UseAncestralStepNoise(Random rng)
+    {
+        var previous = _ancestralStepRng;
+        _ancestralStepRng = rng;
+        return new AncestralStepNoiseScope(this, previous);
+    }
+
+    private sealed class AncestralStepNoiseScope : IDisposable
+    {
+        private VideoDiffusionModelBase<T>? _owner;
+        private readonly Random? _previous;
+
+        public AncestralStepNoiseScope(VideoDiffusionModelBase<T> owner, Random? previous)
+        {
+            _owner = owner;
+            _previous = previous;
+        }
+
+        public void Dispose()
+        {
+            if (_owner is null) return;
+            _owner._ancestralStepRng = _previous;
+            _owner = null;
+        }
     }
 
     /// <summary>

@@ -371,7 +371,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latent = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -429,7 +429,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latent = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)

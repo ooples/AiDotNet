@@ -299,7 +299,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop

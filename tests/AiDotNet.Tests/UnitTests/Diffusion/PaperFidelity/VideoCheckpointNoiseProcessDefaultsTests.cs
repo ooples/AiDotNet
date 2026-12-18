@@ -5,6 +5,8 @@ using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.SuperResolution;
 using AiDotNet.Diffusion.Video;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.PaperFidelity;
@@ -60,6 +62,34 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         }
     }
 
+    [Fact]
+    public void Wan_CustomizedOptionsKeepTheCheckpointSchedulerWithoutMutatingTheCaller()
+    {
+        // The documented facade example customizes unrelated options; PredictionType stays at its epsilon default,
+        // which the flow-sigma UniPC scheduler rejects. The model resolves the checkpoint's v-prediction on a copy.
+        foreach (var create in new Func<DiffusionModelOptions<float>, INoiseScheduler<float>?, DiffusionModelBase<float>>[]
+        {
+            (o, s) => new Wan21Model<float>(options: o, scheduler: s),
+            (o, s) => new WanVideoModel<float>(options: o, scheduler: s),
+            (o, s) => new Wan22Model<float>(options: o, scheduler: s),
+        })
+        {
+            var options = new DiffusionModelOptions<float> { LatentChannels = 16, DefaultInferenceSteps = 50 };
+            using (var model = create(options, null))
+            {
+                var scheduler = Assert.IsType<UniPCMultistepScheduler<float>>(model.Scheduler);
+                Assert.Equal(DiffusionPredictionType.VPrediction, scheduler.Config.PredictionType);
+                Assert.Equal(true, scheduler.GetState()["use_flow_sigmas"]);
+            }
+            Assert.Equal(DiffusionPredictionType.Epsilon, options.PredictionType);
+
+            // An explicit scheduler is kept as given.
+            var custom = new DDIMScheduler<float>(SchedulerConfig<float>.CreateDefault());
+            using (var model = create(options, custom))
+                Assert.Same(custom, model.Scheduler);
+        }
+    }
+
     private static void AssertVp(DiffusionModelBase<float> model, BetaSchedule schedule, double betaStart, double betaEnd,
         DiffusionPredictionType prediction)
     {
@@ -109,6 +139,44 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         NoisePredictor = new AiDotNet.Models.Options.DiffusionNoisePredictorOptions { BaseChannels = 32, NumResBlocks = 1, NumHeads = 2 },
         Vae = new AiDotNet.Models.Options.DiffusionVaeOptions { BaseChannels = 32, NumResBlocksPerLevel = 1, NumTemporalLayers = 1 },
     };
+
+    private sealed class UpscaleProbe : UpscaleAVideoModel<double>
+    {
+        public UpscaleProbe(INoiseScheduler<double> scheduler) : base(scheduler: scheduler) { }
+        public double InferenceAlpha(int timestep) => InferenceAlphaCumulativeProduct(timestep);
+    }
+
+    [Fact]
+    public void UpscaleAVideo_PropagationUsesTheSchedulersInterpolatedSigma()
+    {
+        // Euler linspace over three steps samples at the fractional timestep 499.5, stored as 500; its sigma is the
+        // interpolation of the training sigmas at 499 and 500, not the table value at 500.
+        var config = new SchedulerConfig<double>(1000, 0.0001, 0.02, BetaSchedule.Linear)
+        {
+            TimestepSpacing = TimestepSpacing.Linspace
+        };
+        using var model = new UpscaleProbe(new EulerDiscreteScheduler<double>(config));
+        model.Scheduler.SetTimesteps(3);
+        int timestep = model.Scheduler.Timesteps[1];
+        Assert.Equal(500, timestep);
+
+        double Sigma(int t)
+        {
+            double a = model.Scheduler.GetAlphaCumulativeProduct(t);
+            return Math.Sqrt((1.0 - a) / a);
+        }
+        double sigma = 0.5 * (Sigma(499) + Sigma(500));
+        double expected = 1.0 / (1.0 + (sigma * sigma));
+        double actual = model.InferenceAlpha(timestep);
+        Assert.Equal(expected, actual, 12);
+        Assert.True(Math.Abs(actual - model.Scheduler.GetAlphaCumulativeProduct(timestep)) > 1e-6);
+
+        // A variance-preserving scheduler samples at the integer table value.
+        using var ddim = new UpscaleProbe(new DDIMScheduler<double>(config));
+        ddim.Scheduler.SetTimesteps(3);
+        int ddimStep = ddim.Scheduler.Timesteps[1];
+        Assert.Equal(ddim.Scheduler.GetAlphaCumulativeProduct(ddimStep), ddim.InferenceAlpha(ddimStep));
+    }
 
     [Fact]
     public void CogVideoX_IsVpScaledLinearWithVPrediction()

@@ -447,7 +447,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
