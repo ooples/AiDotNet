@@ -196,9 +196,12 @@ internal static class BatchCosineSimilarity
 
         if (candidates is List<Vector<T>> srcList)
         {
-            var result = new Tensor<T>(new[] { srcList.Count });
+            // The count is read once: the writes below are bounded by the allocation, and the list indexer
+            // throws if the list shrinks underneath the loop.
+            int count = srcList.Count;
+            var result = new Tensor<T>(new[] { count });
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int i = 0; i < srcList.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 var candidate = srcList[i];
                 if (candidate is null) throw new ArgumentNullException(nameof(candidates));
@@ -212,25 +215,10 @@ internal static class BatchCosineSimilarity
             return result;
         }
 
-        if (candidates is ICollection<Vector<T>> col)
-        {
-            var result = new Tensor<T>(new[] { col.Count });
-            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            int idx = 0;
-            foreach (var candidate in col)
-            {
-                if (candidate is null) throw new ArgumentNullException(nameof(candidates));
-                if (candidate.Length != width)
-                    throw new ArgumentException(
-                        $"Vectors must have equal length for cosine similarity; got {width} and {candidate.Length}.");
-                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(candidate.AsSpan()));
-                Unsafe.Add(ref dst, idx++) = width == 0 ? 0.0 : ScoreRowDouble(ref qRef, ref cRef, width, qNormSq, epsilon);
-            }
-
-            return result;
-        }
-
-        var list = new List<double>();
+        // Other collections are scored into a growable buffer: their reported Count is only a capacity hint,
+        // so a collection whose enumeration yields more or fewer items than it reported still gets one score
+        // per candidate actually enumerated, never a write past the result.
+        var list = candidates is ICollection<Vector<T>> col ? new List<double>(col.Count) : new List<double>();
         foreach (var candidate in candidates)
         {
             if (candidate is null) throw new ArgumentNullException(nameof(candidates));
@@ -280,9 +268,12 @@ internal static class BatchCosineSimilarity
 
         if (candidates is List<Vector<T>> srcList)
         {
-            var result = new Tensor<T>(new[] { srcList.Count });
+            // The count is read once: the writes below are bounded by the allocation, and the list indexer
+            // throws if the list shrinks underneath the loop.
+            int count = srcList.Count;
+            var result = new Tensor<T>(new[] { count });
             ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int i = 0; i < srcList.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 var candidate = srcList[i];
                 if (candidate is null) throw new ArgumentNullException(nameof(candidates));
@@ -296,25 +287,10 @@ internal static class BatchCosineSimilarity
             return result;
         }
 
-        if (candidates is ICollection<Vector<T>> col)
-        {
-            var result = new Tensor<T>(new[] { col.Count });
-            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            int idx = 0;
-            foreach (var candidate in col)
-            {
-                if (candidate is null) throw new ArgumentNullException(nameof(candidates));
-                if (candidate.Length != width)
-                    throw new ArgumentException(
-                        $"Vectors must have equal length for cosine similarity; got {width} and {candidate.Length}.");
-                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(candidate.AsSpan()));
-                Unsafe.Add(ref dst, idx++) = width == 0 ? 0.0f : ScoreRowFloat(ref qRef, ref cRef, width, qNormSq, epsilon);
-            }
-
-            return result;
-        }
-
-        var list = new List<float>();
+        // Other collections are scored into a growable buffer: their reported Count is only a capacity hint,
+        // so a collection whose enumeration yields more or fewer items than it reported still gets one score
+        // per candidate actually enumerated, never a write past the result.
+        var list = candidates is ICollection<Vector<T>> col ? new List<float>(col.Count) : new List<float>();
         foreach (var candidate in candidates)
         {
             if (candidate is null) throw new ArgumentNullException(nameof(candidates));
