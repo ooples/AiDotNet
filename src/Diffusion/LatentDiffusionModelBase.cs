@@ -775,6 +775,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         && UsesBaseNoisePrediction(GetType());
 
     /// <inheritdoc />
+    private protected override double TrainingModelTimestep(int timestep) =>
+        NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor ? predictor.ModelTimestep(timestep) : timestep;
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictTrainingNoise(
         Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput)
     {

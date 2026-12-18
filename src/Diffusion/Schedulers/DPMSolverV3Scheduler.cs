@@ -32,6 +32,14 @@ public sealed class DPMSolverV3Scheduler<T> : NoiseSchedulerBase<T>
     private readonly DPMSolverMultistepScheduler<T> _solver;
     private readonly int _solverOrder;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The wrapped <see cref="DPMSolverMultistepScheduler{T}"/> spaces its linspace / leading grids over N + 1 points,
+    /// so the grid this scheduler exposes must too: each update lands on the solver's next timestep, and the caller
+    /// evaluates the model there.
+    /// </remarks>
+    private protected override bool SpacesOverExtraStep => true;
+
     /// <summary>
     /// Initializes a new instance of the DPM-Solver-v3 scheduler.
     /// </summary>

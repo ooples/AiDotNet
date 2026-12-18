@@ -86,44 +86,60 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
     }
 
     /// <inheritdoc />
-    [AiDotNet.Attributes.ScalarKernel("N scalar noise levels per SetTimesteps in double precision")]
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
-        int trainSteps = Config.TrainTimesteps;
-        int n = inferenceSteps;
-        _sigmas = new double[n + 1];
-
         if (_useFlowSigmas)
         {
-            // linspace(1, 1 / T, N + 1)[:-1], shifted; timesteps = sigma * T truncated as diffusers' int64 cast.
-            var timesteps = new int[n];
-            for (int i = 0; i < n; i++)
-            {
-                double s = 1.0 - (i * (1.0 - (1.0 / trainSteps)) / n);
-                s = _flowShift * s / (1.0 + ((_flowShift - 1.0) * s));
-                if (i == 0 && Math.Abs(s - 1.0) < 1e-6) s -= 1e-6;
-                _sigmas[i] = s;
-                timesteps[i] = Math.Min(trainSteps - 1, Math.Max(0, (int)(s * trainSteps)));
-            }
+            var (sigmas, timesteps) = FlowSchedule(inferenceSteps);
+            _sigmas = sigmas;
             SetTimestepArray(timesteps);
         }
         else
         {
-            var timesteps = Timesteps;
-            for (int i = 0; i < n; i++)
-            {
-                double a = NumOps.ToDouble(AlphasCumulativeProduct[timesteps[i]]);
-                _sigmas[i] = Math.Sqrt((1.0 - a) / a);
-            }
+            _sigmas = VpSigmas(Timesteps);
         }
 
-        _sigmas[n] = 0.0;
         _modelOutputs.Clear();
         _lastSample = null;
         _stepIndex = 0;
         _lowerOrderNums = 0;
         _thisOrder = 1;
+    }
+
+    /// <summary>
+    /// The shifted flow noise levels of <paramref name="n"/> steps, then the final 0, and their timesteps:
+    /// linspace(1, 1 / T, N + 1)[:-1], shifted; timesteps = sigma * T truncated as diffusers' int64 cast.
+    /// </summary>
+    private (double[] Sigmas, int[] Timesteps) FlowSchedule(int n)
+    {
+        int trainSteps = Config.TrainTimesteps;
+        var sigmas = new double[n + 1];
+        var timesteps = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            double s = 1.0 - (i * (1.0 - (1.0 / trainSteps)) / n);
+            s = _flowShift * s / (1.0 + ((_flowShift - 1.0) * s));
+            if (i == 0 && Math.Abs(s - 1.0) < 1e-6) s -= 1e-6;
+            sigmas[i] = s;
+            timesteps[i] = Math.Min(trainSteps - 1, Math.Max(0, (int)(s * trainSteps)));
+        }
+        sigmas[n] = 0.0;
+        return (sigmas, timesteps);
+    }
+
+    /// <summary>The variance-preserving noise levels sqrt((1 - a_t) / a_t) of <paramref name="timesteps"/>, then 0.</summary>
+    [AiDotNet.Attributes.ScalarKernel("N scalar noise levels per schedule in double precision")]
+    private double[] VpSigmas(int[] timesteps)
+    {
+        var sigmas = new double[timesteps.Length + 1];
+        for (int i = 0; i < timesteps.Length; i++)
+        {
+            double a = NumOps.ToDouble(AlphasCumulativeProduct[timesteps[i]]);
+            sigmas[i] = Math.Sqrt((1.0 - a) / a);
+        }
+        sigmas[timesteps.Length] = 0.0;
+        return sigmas;
     }
 
     /// <summary>alpha_t and sigma_t of a noise level (diffusers' <c>_sigma_to_alpha_sigma_t</c>).</summary>
@@ -178,6 +194,7 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
         if (_sigmas.Length == 0)
             throw new InvalidOperationException("Call SetTimesteps() before Step().");
         int steps = _sigmas.Length - 1;
+        BeginAtTimestep(timestep);
         if (_stepIndex >= steps)
             throw new InvalidOperationException("Every inference step has been taken; call SetTimesteps() to start again.");
 
@@ -392,7 +409,131 @@ public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSc
         state["solver_type"] = "bh2";
         state["use_flow_sigmas"] = _useFlowSigmas;
         state["flow_shift"] = _flowShift;
+        state["sigmas"] = (double[])_sigmas.Clone();
         state["step_index"] = _stepIndex;
+        state["lower_order_nums"] = _lowerOrderNums;
+        state["this_order"] = _thisOrder;
+        state["model_outputs"] = _modelOutputs.Select(output => output.ToArray()).ToArray();
+        if (_lastSample is not null)
+            state["last_sample"] = _lastSample.ToArray();
         return state;
+    }
+
+    /// <summary>
+    /// Starts a fresh trajectory at the schedule position of <paramref name="timestep"/>: an image- or video-to-X loop
+    /// noises its start to a strength-selected timestep and steps only the rest of the schedule, so the first update
+    /// must use that timestep's noise level, not the first one. A full trajectory starts at index 0 as before. On a
+    /// flow grid whose truncated timesteps repeat, the first position carrying the timestep is taken.
+    /// </summary>
+    private void BeginAtTimestep(int timestep)
+    {
+        if (_stepIndex != 0 || _modelOutputs.Count != 0)
+            return;
+        int index = Array.IndexOf(Timesteps, timestep);
+        if (index > 0 && index < _sigmas.Length - 1)
+        {
+            _stepIndex = index;
+            _lastSample = null;
+            _lowerOrderNums = 0;
+            _thisOrder = 1;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Restores the schedule and the sampling trajectory <see cref="GetState"/> saved: the noise levels, the cursor
+    /// (<c>step_index</c>, <c>lower_order_nums</c>, <c>this_order</c>) and the history the next predictor and corrector
+    /// read (<c>model_outputs</c>, <c>last_sample</c>). A state without <c>sigmas</c> rebuilds the levels of its
+    /// timesteps; one without a cursor starts the trajectory at its first step. Everything is validated before any of
+    /// it is installed.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
+    /// <exception cref="ArgumentException">The saved schedule or trajectory is inconsistent.</exception>
+    public override void LoadState(Dictionary<string, object> state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        int[] timesteps = state.TryGetValue("timesteps", out var timestepsObj) && timestepsObj is int[] saved
+            ? saved
+            : Timesteps;
+        foreach (int t in timesteps)
+        {
+            if (t < 0 || t >= Config.TrainTimesteps)
+                throw new ArgumentException($"Timestep {t} is outside 0..{Config.TrainTimesteps - 1}.", nameof(state));
+        }
+
+        double[] sigmas;
+        if (timesteps.Length == 0)
+        {
+            sigmas = Array.Empty<double>();
+        }
+        else if (state.TryGetValue("sigmas", out var sigmasObj))
+        {
+            sigmas = sigmasObj as double[] ?? throw new ArgumentException("'sigmas' must be a double[].", nameof(state));
+            if (sigmas.Length != timesteps.Length + 1)
+                throw new ArgumentException(
+                    $"'sigmas' has {sigmas.Length} entries; {timesteps.Length} timesteps need {timesteps.Length + 1}.", nameof(state));
+            for (int i = 0; i < sigmas.Length; i++)
+            {
+                double sigma = sigmas[i];
+                bool valid = i == sigmas.Length - 1
+                    ? sigma == 0.0
+                    : sigma > 0 && !double.IsInfinity(sigma) && (!_useFlowSigmas || sigma <= 1.0);
+                if (!valid)
+                    throw new ArgumentException($"'sigmas'[{i}] = {sigma} is not a valid noise level.", nameof(state));
+            }
+            sigmas = (double[])sigmas.Clone();
+        }
+        else if (_useFlowSigmas)
+        {
+            var (flowSigmas, flowTimesteps) = FlowSchedule(timesteps.Length);
+            if (!flowTimesteps.SequenceEqual(timesteps))
+                throw new ArgumentException(
+                    "The saved timesteps are not this scheduler's flow grid, and the state carries no 'sigmas'.", nameof(state));
+            sigmas = flowSigmas;
+        }
+        else
+        {
+            sigmas = VpSigmas(timesteps);
+        }
+
+        int stepIndex = state.TryGetValue("step_index", out var stepObj) ? Convert.ToInt32(stepObj) : 0;
+        int lowerOrderNums = state.TryGetValue("lower_order_nums", out var lowerObj) ? Convert.ToInt32(lowerObj) : 0;
+        int thisOrder = state.TryGetValue("this_order", out var orderObj) ? Convert.ToInt32(orderObj) : 1;
+        var outputs = new List<Vector<T>>();
+        if (state.TryGetValue("model_outputs", out var outputsObj))
+        {
+            var arrays = outputsObj as T[][] ?? throw new ArgumentException("'model_outputs' must be a T[][].", nameof(state));
+            foreach (var array in arrays)
+                outputs.Add(new Vector<T>(array ?? throw new ArgumentException("'model_outputs' has a null entry.", nameof(state))));
+        }
+        Vector<T>? lastSample = null;
+        if (state.TryGetValue("last_sample", out var lastObj) && lastObj is not null)
+            lastSample = new Vector<T>(lastObj as T[] ?? throw new ArgumentException("'last_sample' must be a T[].", nameof(state)));
+
+        if (stepIndex < 0 || stepIndex > timesteps.Length)
+            throw new ArgumentOutOfRangeException(nameof(state), stepIndex,
+                $"'step_index' must be between 0 and {timesteps.Length}.");
+        if (lowerOrderNums < 0 || lowerOrderNums > Math.Min(stepIndex, _solverOrder))
+            throw new ArgumentException(
+                $"'lower_order_nums' = {lowerOrderNums} is not reachable at step {stepIndex} with order {_solverOrder}.", nameof(state));
+        if (outputs.Count != lowerOrderNums)
+            throw new ArgumentException(
+                $"'model_outputs' has {outputs.Count} entries; the trajectory at step {stepIndex} needs {lowerOrderNums}.", nameof(state));
+        if (thisOrder < 1 || thisOrder > Math.Max(1, lowerOrderNums))
+            throw new ArgumentException($"'this_order' = {thisOrder} is not reachable with {lowerOrderNums} history entries.", nameof(state));
+        if ((lowerOrderNums > 0) != (lastSample is not null))
+            throw new ArgumentException("'last_sample' must be saved exactly when the trajectory has a history.", nameof(state));
+        var lengths = outputs.Select(output => output.Length).Concat(lastSample is null ? Array.Empty<int>() : new[] { lastSample.Length });
+        if (lengths.Distinct().Count() > 1)
+            throw new ArgumentException("'model_outputs' and 'last_sample' must have the same length.", nameof(state));
+
+        base.LoadState(state);
+        _sigmas = sigmas;
+        _stepIndex = stepIndex;
+        _lowerOrderNums = lowerOrderNums;
+        _thisOrder = thisOrder;
+        _modelOutputs.Clear();
+        _modelOutputs.AddRange(outputs);
+        _lastSample = lastSample;
     }
 }

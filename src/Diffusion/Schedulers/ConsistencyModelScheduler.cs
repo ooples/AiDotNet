@@ -98,6 +98,61 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>, INoise
     }
 
     /// <summary>
+    /// The noise level of integer timestep <paramref name="timestep"/>: its inference sigma when it is on the active
+    /// grid (the level <see cref="Step"/> uses), else the geometric level
+    /// exp(ln sigma_min + t / (T - 1) (ln sigma_max - ln sigma_min)) of the same sigma_min..sigma_max range.
+    /// </summary>
+    private double SigmaOf(int timestep)
+    {
+        if (_sigmas is { } sigmas)
+        {
+            int index = Array.IndexOf(Timesteps, timestep);
+            if (index >= 0 && index < sigmas.Length - 1)
+                return NumOps.ToDouble(sigmas[index]);
+        }
+
+        int last = Config.TrainTimesteps - 1;
+        if (last <= 0)
+            return _sigmaMax;
+        double position = (double)Math.Max(0, Math.Min(timestep, last)) / last;
+        double logSigmaMin = Math.Log(_sigmaMin);
+        return Math.Exp(logSigmaMin + (position * (Math.Log(_sigmaMax) - logSigmaMin)));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// 1 / (1 + sigma^2) at the scheduler's own noise level: the variance-preserving view of the sigma-space sample
+    /// x_0 + sigma n that <see cref="Step"/> consumes, so dividing <see cref="AddNoise"/>'s output by
+    /// sqrt(alpha_cumprod) recovers exactly that sample.
+    /// </remarks>
+    public override T GetAlphaCumulativeProduct(int timestep)
+    {
+        if (timestep < 0 || timestep >= Config.TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep),
+                $"Timestep must be between 0 and {Config.TrainTimesteps - 1}.");
+        double sigma = SigmaOf(timestep);
+        return NumOps.FromDouble(1.0 / (1.0 + (sigma * sigma)));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The variance-preserving sample (x_0 + sigma n) / sqrt(1 + sigma^2) at the noise level <see cref="Step"/> uses
+    /// for <paramref name="timestep"/>, as every sigma-space scheduler reports its forward process.
+    /// </remarks>
+    public override Vector<T> AddNoise(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        if (originalSample is null) throw new ArgumentNullException(nameof(originalSample));
+        if (noise is null) throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+        if (timestep < 0 || timestep >= Config.TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep));
+        double sigma = SigmaOf(timestep);
+        var sigmaSpace = Engine.Add(originalSample, Engine.Multiply(noise, NumOps.FromDouble(sigma)));
+        return Engine.Multiply(sigmaSpace, NumOps.FromDouble(1.0 / Math.Sqrt(1.0 + (sigma * sigma))));
+    }
+
+    /// <summary>
     /// Computes sigma schedule for consistency model multi-step sampling.
     /// Uses a geometrically-spaced sigma schedule from sigma_max to sigma_min.
     /// </summary>

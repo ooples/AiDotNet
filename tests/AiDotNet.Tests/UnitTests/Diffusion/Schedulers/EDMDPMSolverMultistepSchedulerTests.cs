@@ -62,4 +62,76 @@ public class EDMDPMSolverMultistepSchedulerTests
         Assert.Equal(7.0, state["rho"]);
         Assert.Equal(2, state["solver_order"]);
     }
+
+    private static readonly double[] Clean = { 0.25, -0.5, 0.75, 0.1, -0.3, 0.6 };
+
+    /// <summary>The epsilon output F whose EDM-preconditioned estimate c_skip x + c_out F is exactly x_0.</summary>
+    private static Vector<double> PerfectOutput(EDMDPMSolverMultistepScheduler<double> scheduler, Vector<double> x, int t)
+    {
+        double sigma = Math.Sqrt((1.0 / scheduler.GetAlphaCumulativeProduct(t)) - 1.0);
+        double cSkip = 0.25 / ((sigma * sigma) + 0.25);
+        double cOut = sigma * 0.5 / Math.Sqrt((sigma * sigma) + 0.25);
+        return new Vector<double>(x.ToArray().Select((v, i) => (Clean[i] - (cSkip * v)) / cOut).ToArray());
+    }
+
+    [Theory]
+    [InlineData(6, 3)]
+    [InlineData(6, 1)]
+    [InlineData(20, 13)]
+    public void StrengthSelectedStart_FollowsTheStartTimestepsTrajectory(int steps, int startStep)
+    {
+        // An image-to-X loop noises x_0 to Timesteps[k] and steps only the remaining suffix. With a perfect denoiser
+        // every DPM-Solver++ update lands exactly on x_0 + sigma_next n, so the loop must end on x_0.
+        var scheduler = Create();
+        scheduler.SetTimesteps(steps);
+        int start = scheduler.Timesteps[startStep];
+        var noise = new Vector<double>(E);
+        var vp = scheduler.AddNoise(new Vector<double>(Clean), noise, start);
+        var x = new Vector<double>(vp.ToArray().Select(v => v / Math.Sqrt(scheduler.GetAlphaCumulativeProduct(start))).ToArray());
+        foreach (int t in scheduler.Timesteps.Skip(startStep))
+            x = scheduler.Step(PerfectOutput(scheduler, x, t), t, x, 0.0);
+        var actual = x.ToArray();
+        for (int i = 0; i < Clean.Length; i++)
+            Assert.True(Math.Abs(Clean[i] - actual[i]) <= 1e-9, $"element {i}: expected {Clean[i]:R}, got {actual[i]:R}");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void LoadState_OnAFreshScheduler_ResumesTheTrajectory(int checkpointStep)
+    {
+        var reference = Create();
+        reference.SetTimesteps(6);
+        var x = new Vector<double>(Start.Select(v => v * reference.InitialNoiseSigma).ToArray());
+        Vector<double> Output(Vector<double> sample) => new(sample.ToArray().Select((v, i) => (0.5 * v) + (0.3 * E[i])).ToArray());
+
+        var timesteps = reference.Timesteps.ToArray();
+        for (int k = 0; k < checkpointStep; k++)
+            x = reference.Step(Output(x), timesteps[k], x, 0.0);
+
+        var restored = Create();
+        restored.LoadState(reference.GetState());
+        Assert.Equal(timesteps, restored.Timesteps);
+
+        var expected = x;
+        var actual = x;
+        for (int k = checkpointStep; k < timesteps.Length; k++)
+        {
+            expected = reference.Step(Output(expected), timesteps[k], expected, 0.0);
+            actual = restored.Step(Output(actual), timesteps[k], actual, 0.0);
+        }
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+    }
+
+    [Fact]
+    public void LoadState_RejectsAHistoryThatDoesNotMatchTheCursor()
+    {
+        var scheduler = Create();
+        scheduler.SetTimesteps(6);
+        var state = scheduler.GetState();
+        state["step_index"] = 2;
+        state["lower_order_nums"] = 2;
+        Assert.Throws<ArgumentException>(() => Create().LoadState(state));
+    }
 }
