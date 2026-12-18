@@ -55,7 +55,7 @@ namespace AiDotNet.Finance.Risk;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Optimization of Conditional Value-at-Risk", "https://doi.org/10.21314/JOR.2000.038", Year = 2000, Authors = "R. Tyrrell Rockafellar and Stanislav Uryasev")]
 [ResearchPaper("Statistical Learning of Value-at-Risk and Expected Shortfall", "https://doi.org/10.1111/mafi.70000", Year = 2026, Authors = "Barrera, Crépey, Gobet, Nguyen, and Saadeddine")]
-public partial class NeuralCVaR<T> : RiskModelBase<T>
+public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Shared Fields
 
@@ -113,6 +113,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
             lossFunction)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
+        _options.Validate();
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
@@ -150,6 +151,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
             options?.TimeHorizon ?? 1)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
+        _options.Validate();
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
@@ -318,11 +320,125 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
     /// variable, whose conditional mean at the true quantile is the conditional expected shortfall. Mean squared error
     /// on the loss itself, the previous objective, learns E[L | x] instead.
     /// </para>
+    /// <para>
+    /// Each call holds out <see cref="NeuralCVaROptions{T}.ValidationFraction"/> of its rows, evenly spaced, takes one
+    /// optimizer step on the rest, and keeps as the model's parameters whichever of the best iterate so far and the new
+    /// one has the lower joint loss on the held-out rows. The optimizer itself continues from its own iterate, so this
+    /// is best-iterate selection (early stopping with the best weights restored), not a restart. The selection guards
+    /// against the network fitting individual training rows: the VaR head can raise its quantile on the few rows in
+    /// the tail, which shrinks the Rockafellar-Uryasev target there and drags the expected-shortfall head below the
+    /// conditional expected shortfall. That selection is this library's guard; Barrera et al. regularize with a
+    /// squared-norm penalty instead (Algorithm 2) and score on an independent test sample.
+    /// </para>
     /// </remarks>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
-        => UseNativeMode
-            ? new[] { new Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => JointLoss(data[0], data[1])) { Optimizer = _optimizer } }
-            : null;
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (!UseNativeMode)
+            throw new InvalidOperationException("Training is only supported in native mode.");
+
+        int rows = input.Rank > 0 ? input.Shape[0] : 0;
+        int heldOut = (int)Math.Floor(rows * _options.ValidationFraction);
+        if (heldOut < 1 || heldOut >= rows || target.Length != rows)
+        {
+            // Too few rows to hold any out: one plain step on the joint objective, and no selection.
+            _trajectoryParameters = null;
+            _bestParameters = null;
+            StepOnJointObjective(input, target);
+            return true;
+        }
+
+        var (trainRows, validationRows) = SplitRows(rows, heldOut);
+        var trainInput = Engine.TensorIndexSelect(input, trainRows, 0);
+        var trainTarget = Engine.TensorIndexSelect(target, trainRows, 0);
+        var validationInput = Engine.TensorIndexSelect(input, validationRows, 0);
+        var validationTarget = Engine.TensorIndexSelect(target, validationRows, 0);
+
+        // The optimizer steps from its own iterate, not from the best one the model currently exposes.
+        var current = GetParameters();
+        var trajectory = _trajectoryParameters is { } kept && kept.Length == current.Length ? kept : current;
+        var best = _bestParameters is { } saved && saved.Length == current.Length ? saved : current;
+        UpdateParameters(trajectory);
+        StepOnJointObjective(trainInput, trainTarget);
+        var stepped = GetParameters();
+        _trajectoryParameters = stepped;
+
+        // Both candidates are scored on this call's held-out rows, so the comparison never spans different data.
+        double steppedLoss = ValidationLoss(validationInput, validationTarget);
+        UpdateParameters(best);
+        double bestLoss = ValidationLoss(validationInput, validationTarget);
+        if (IsFinite(steppedLoss) && (!IsFinite(bestLoss) || steppedLoss <= bestLoss))
+        {
+            _bestParameters = stepped;
+            UpdateParameters(stepped);
+        }
+        else
+        {
+            _bestParameters = best;
+        }
+
+        return true;
+    }
+
+    /// <summary>The optimizer's own iterate, which may differ from the best one the model exposes.</summary>
+    [Scratch]
+    private Vector<T>? _trajectoryParameters;
+
+    /// <summary>The iterate with the lowest held-out joint loss so far.</summary>
+    [Scratch]
+    private Vector<T>? _bestParameters;
+
+    private void StepOnJointObjective(Tensor<T> input, Tensor<T> target)
+    {
+        SetTrainingMode(true);
+        TrainDeclaredObjective(new Training.TrainingObjective<T>(
+            new[] { input, target },
+            data => JointLoss(data[0], data[1]))
+        { Optimizer = _optimizer });
+    }
+
+    /// <summary>
+    /// Splits rows 0..n-1 into training rows and <paramref name="heldOut"/> evenly spaced validation rows: row i is held
+    /// out when floor((i + 1) * heldOut / n) exceeds floor(i * heldOut / n).
+    /// </summary>
+    private static (Tensor<int> Train, Tensor<int> Validation) SplitRows(int rows, int heldOut)
+    {
+        var train = new int[rows - heldOut];
+        var validation = new int[heldOut];
+        int t = 0, v = 0;
+        for (int i = 0; i < rows; i++)
+        {
+            bool held = (long)(i + 1) * heldOut / rows > (long)i * heldOut / rows;
+            if (held) validation[v++] = i;
+            else train[t++] = i;
+        }
+
+        return (new Tensor<int>(train, new[] { train.Length }), new Tensor<int>(validation, new[] { validation.Length }));
+    }
+
+    private double ValidationLoss(Tensor<T> input, Tensor<T> target)
+    {
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var heads = InInferenceMode(() => ForwardHeads(input));
+            return NumOps.ToDouble(JointQuantileShortfallLoss(heads, target, _quantileLoss, _lossFunction).GetFlat(0));
+        }
+    }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>Supervised: the heads train on the observed losses.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The joint quantile and expected-shortfall loss the model trains on. Predict returns the expected-shortfall head,
+    /// which estimates a tail mean of the loss, not the loss itself, so its squared error against the losses is not
+    /// what training lowers.
+    /// </summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => NumOps.FromDouble(ValidationLoss(input, target));
 
     private Tensor<T> JointLoss(Tensor<T> input, Tensor<T> target)
         => JointQuantileShortfallLoss(ForwardHeads(input), target, _quantileLoss, _lossFunction);

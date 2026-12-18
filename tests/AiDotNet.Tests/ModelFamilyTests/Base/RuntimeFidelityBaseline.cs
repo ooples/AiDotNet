@@ -2018,7 +2018,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Probabilistic.TSDiff`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Probabilistic.TSDiff`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Probabilistic.TSDiff`1::UseObservationGuidance", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Risk.NeuralCVaR`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralCVaR`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralCVaR`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Risk.NeuralCVaR`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },
