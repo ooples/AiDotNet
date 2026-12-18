@@ -102,14 +102,28 @@ internal static class LicenseRevocationProvider
     private static string? _denialPath;
     private static DateTime _denialWriteTimeUtc;
     private static Dictionary<string, long> _denials = new(StringComparer.Ordinal);
+    // False when the file on disk could not be read completely (too large, unreadable): it is then never
+    // rewritten, so a partial view can't overwrite denials recorded earlier.
+    private static bool _denialsComplete = true;
+    // Denials seen by this process, per recorded-revocations file. They hold even when persisting them fails.
+    private static readonly HashSet<string> _sessionDenials = new(StringComparer.Ordinal);
+
+    private static string SessionKey(string denialKey) => OnlineLicenseServices.RevokedTokensPath + "\n" + denialKey;
 
     private static bool IsRecordedDenial(string? kid, string? jti)
     {
         lock (_denialGate)
         {
+            string? kidKey = kid is { Length: > 0 } ? "kid\t" + kid : null;
+            string? jtiKey = jti is { Length: > 0 } ? "jti\t" + jti : null;
+            if ((kidKey is not null && _sessionDenials.Contains(SessionKey(kidKey)))
+                || (jtiKey is not null && _sessionDenials.Contains(SessionKey(jtiKey))))
+            {
+                return true;
+            }
+
             var denials = LoadDenialsNoLock();
-            return (kid is { Length: > 0 } && denials.ContainsKey("kid\t" + kid))
-                || (jti is { Length: > 0 } && denials.ContainsKey("jti\t" + jti));
+            return (kidKey is not null && denials.ContainsKey(kidKey)) || (jtiKey is not null && denials.ContainsKey(jtiKey));
         }
     }
 
@@ -123,7 +137,14 @@ internal static class LicenseRevocationProvider
             if (string.Equals(path, _denialPath, StringComparison.Ordinal) && stamp == _denialWriteTimeUtc) return _denials;
 
             var loaded = new Dictionary<string, long>(StringComparer.Ordinal);
-            if (info.Exists && info.Length <= MaxCrlFileBytes)
+            bool complete = true;
+            if (info.Exists && info.Length > MaxCrlFileBytes)
+            {
+                complete = false;
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: the recorded-revocations file is over its size limit and is ignored.");
+            }
+            else if (info.Exists)
             {
                 foreach (string line in File.ReadAllLines(path))
                 {
@@ -138,9 +159,12 @@ internal static class LicenseRevocationProvider
             _denialPath = path;
             _denialWriteTimeUtc = stamp;
             _denials = loaded;
+            _denialsComplete = complete;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
+            // Keep the previous view, but never rewrite the file from it.
+            _denialsComplete = false;
             System.Diagnostics.Trace.TraceWarning(
                 "LicenseRevocationProvider: failed to read recorded revocations: " + ex.GetType().Name + ": " + ex.Message);
         }
@@ -150,9 +174,16 @@ internal static class LicenseRevocationProvider
 
     private static void RecordDenial(string kind, string id, long exp)
     {
-        // An id that would corrupt the line format is still refused now (the caller returns true); it is
-        // only not recorded. Signed ids are UUIDs or short key names in practice.
+        string key = kind + "\t" + id;
+        lock (_denialGate)
+        {
+            _sessionDenials.Add(SessionKey(key));
+        }
+
+        // An id that would corrupt the line format is held for this process only. Signed ids are UUIDs or
+        // short key names in practice.
         if (id.IndexOfAny(new[] { '\t', '\n', '\r' }) >= 0) return;
+        string? temp = null;
         try
         {
             using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-denials");
@@ -161,7 +192,7 @@ internal static class LicenseRevocationProvider
                 // Force a fresh read so a denial another process just recorded is not lost.
                 _denialPath = null;
                 var denials = new Dictionary<string, long>(LoadDenialsNoLock(), StringComparer.Ordinal);
-                string key = kind + "\t" + id;
+                if (!_denialsComplete) return;
                 if (denials.TryGetValue(key, out long existing) && (existing == 0 || existing >= exp)) return;
                 denials[key] = exp;
 
@@ -178,17 +209,34 @@ internal static class LicenseRevocationProvider
                 string path = OnlineLicenseServices.RevokedTokensPath;
                 string? dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(temp, sb.ToString());
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
+                temp = null;
                 _denialPath = null;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                                       or TimeoutException)
         {
+            // The denial still holds for this process (_sessionDenials); only persisting it failed.
             System.Diagnostics.Trace.TraceWarning(
                 "LicenseRevocationProvider: failed to record a revocation: " + ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("LicenseRevocationProvider: failed to remove a temporary file: " + ex.Message);
+                }
+            }
         }
     }
 
