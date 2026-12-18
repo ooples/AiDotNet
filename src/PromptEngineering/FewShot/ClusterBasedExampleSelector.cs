@@ -366,12 +366,14 @@ public class ClusterBasedExampleSelector<T> : FewShotExampleSelectorBase<T>
             sums[cluster] = sums[cluster] is { } running ? engine.Add(running, embedding) : new Vector<T>(embedding.AsSpan().ToArray());
         }
 
+        // The cluster sizes as T, converted once.
+        var countValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(counts, c => (double)c));
         var centroids = new List<Vector<T>>(k);
         for (int i = 0; i < k; i++)
         {
             if (sums[i] is { } total)
             {
-                centroids.Add(engine.Divide(total, NumOps.FromDouble(counts[i])));
+                centroids.Add(engine.Divide(total, countValues[i]));
             }
             else
             {
