@@ -17942,8 +17942,9 @@ public static partial class LayerHelper<T>
         foreach (var layer in CreatePortfolioAttentionTrunk(hiddenDimension, numHeads, dropoutRate))
             yield return layer;
 
-        // Raw scores; the tempered softmax lives in the objective.
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>?)null);
+        // One raw score per asset token, with weights shared across assets so the scores permute with the assets
+        // (#3004); the tempered softmax lives in the objective. numAssets no longer sizes the head.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -17983,7 +17984,8 @@ public static partial class LayerHelper<T>
 
         // Non-negative scores with exact zeros, which the sum-normalizing allocation layer turns into
         // a sparse, long-only, fully invested portfolio.
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new ReLUActivation<T>());
+        // One score per asset token, with weights shared across assets (#3004).
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>)new ReLUActivation<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

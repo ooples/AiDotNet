@@ -202,10 +202,11 @@ public class MAMLPlusPlusOptions<T, TInput, TOutput> : ModelOptions, IMetaLearne
     /// <summary>
     /// Gets or sets the weights for multi-step loss at each adaptation step.
     /// </summary>
-    /// <value>Default is null (equal weights). Array length should equal AdaptationSteps.</value>
+    /// <value>Default is null (equal weights). Array length must equal AdaptationSteps.</value>
     /// <remarks>
     /// <para>
-    /// If null, equal weights are used for all steps. Custom weights allow emphasizing
+    /// Entry i weights the query loss after inner step i + 1, so the multi-step meta-objective is
+    /// Σ_i w_i · L_query(θ_{i+1}) (Antoniou et al. 2019, §4). If null, equal weights are used for all steps. Custom weights allow emphasizing
     /// later steps (which should be more adapted) over earlier steps.
     /// </para>
     /// <para><b>For Beginners:</b> Controls how much to care about performance at each step.
@@ -324,7 +325,8 @@ public class MAMLPlusPlusOptions<T, TInput, TOutput> : ModelOptions, IMetaLearne
                NumMetaIterations > 0 &&
                EvaluationTasks > 0 &&
                AnnealingIterations >= 0 &&
-               CosineAnnealingMinRatio >= 0 && CosineAnnealingMinRatio <= 1;
+               CosineAnnealingMinRatio >= 0 && CosineAnnealingMinRatio <= 1 &&
+               (MultiStepLossWeights == null || MultiStepLossWeights.Length == AdaptationSteps);
     }
 
     /// <inheritdoc/>
