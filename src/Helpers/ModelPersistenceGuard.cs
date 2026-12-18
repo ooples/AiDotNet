@@ -277,7 +277,7 @@ internal static class ModelPersistenceGuard
         // Check if a license key is available:
         // 1. Builder's configured key (thread-static, set during BuildAsync)
         // 2. Environment variable (AIDOTNET_LICENSE_KEY)
-        // 3. File (~/.aidotnet-license)
+        // 3. File (AIDOTNET_LICENSE_FILE, else ~/.aidotnet/license.key)
         var builderKey = _activeBuilderLicenseKey.Value;
         string? resolvedKey = LicenseKeyResolver.Resolve(builderKey);
         if (resolvedKey is not null && resolvedKey.Trim().Length > 0)

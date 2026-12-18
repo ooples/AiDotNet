@@ -10,8 +10,11 @@ namespace AiDotNet.Helpers;
 /// <list type="number">
 /// <item><description>Explicit <see cref="AiDotNetLicenseKey"/> instance (key property)</description></item>
 /// <item><description><c>AIDOTNET_LICENSE_KEY</c> environment variable</description></item>
-/// <item><description><c>~/.aidotnet/license.key</c> file (first non-empty line)</description></item>
+/// <item><description>The file named by the <c>AIDOTNET_LICENSE_FILE</c> environment variable</description></item>
+/// <item><description><c>~/.aidotnet/license.key</c> file</description></item>
 /// </list>
+/// <para>A license file is read as its first line that is neither blank nor a <c>#</c> comment, so an
+/// enterprise offline license file (comment header plus one <c>aidn2.</c> token line) can be used as-is.</para>
 /// <para>Returns null when no source provides a key.</para>
 /// </remarks>
 internal static class LicenseKeyResolver
@@ -25,6 +28,12 @@ internal static class LicenseKeyResolver
     /// The file name (relative to the user home directory) checked for a license key.
     /// </summary>
     internal const string LicenseFileName = ".aidotnet/license.key";
+
+    /// <summary>
+    /// The environment variable naming a license file to read, for hosts (services, containers, air-gapped
+    /// servers) where the license does not live in the running account's home directory.
+    /// </summary>
+    internal const string FileEnvVarName = "AIDOTNET_LICENSE_FILE";
 
     /// <summary>
     /// Resolves a license key string from the fallback chain.
@@ -47,8 +56,22 @@ internal static class LicenseKeyResolver
             return envValue.Trim();
         }
 
-        // 3. File in user home directory
-        string? fileValue = ReadLicenseFile();
+        // 3. File named by AIDOTNET_LICENSE_FILE
+        string? configuredPath = System.Environment.GetEnvironmentVariable(FileEnvVarName);
+        if (configuredPath is not null && configuredPath.Trim().Length > 0)
+        {
+            string? configuredValue = ReadLicenseFile(configuredPath.Trim());
+            if (configuredValue is not null && configuredValue.Trim().Length > 0)
+            {
+                return configuredValue.Trim();
+            }
+
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseKeyResolver: " + FileEnvVarName + " is set but the file is missing, unreadable or holds no key.");
+        }
+
+        // 4. File in user home directory
+        string? fileValue = ReadHomeLicenseFile();
         if (fileValue is not null && fileValue.Trim().Length > 0)
         {
             return fileValue.Trim();
@@ -57,17 +80,31 @@ internal static class LicenseKeyResolver
         return null;
     }
 
-    private static string? ReadLicenseFile()
+    private static string? ReadHomeLicenseFile()
+    {
+        string home;
+        try
+        {
+            home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+        }
+        catch (System.Security.SecurityException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("LicenseKeyResolver: cannot resolve the home directory: {0}", ex.Message);
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            return null;
+        }
+
+        return ReadLicenseFile(Path.Combine(home, LicenseFileName));
+    }
+
+    private static string? ReadLicenseFile(string path)
     {
         try
         {
-            string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
-            if (string.IsNullOrWhiteSpace(home))
-            {
-                return null;
-            }
-
-            string path = Path.Combine(home, LicenseFileName);
             if (!File.Exists(path))
             {
                 return null;

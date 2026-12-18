@@ -91,4 +91,19 @@ public sealed class AiDotNetLicenseKey
         Guard.NotNullOrWhiteSpace(key);
         Key = key;
     }
+
+    /// <summary>
+    /// Returns this machine's license id hash: the value an enterprise offline license file is bound to.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> An offline license file can be locked to one machine so that a copied
+    /// file is useless anywhere else. Run this on the host that will use the file and send the printed
+    /// value to whoever issues the file. It is a one-way SHA-256 hash: it identifies the machine without
+    /// revealing the underlying machine id.</para>
+    /// <para>Call it from the same account and the same target framework the licensed application runs
+    /// under. On .NET Framework (and wherever the OS machine id cannot be read) the hash is derived from the
+    /// host name, user name and OS description, so a different account produces a different value.</para>
+    /// </remarks>
+    /// <returns>A 64-character lowercase hexadecimal string.</returns>
+    public static string GetMachineIdHash() => AiDotNet.Helpers.LicenseValidator.GetMachineIdHash();
 }

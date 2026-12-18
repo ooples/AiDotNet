@@ -28963,3 +28963,4 @@ AiDotNet.Models.Options.TiDEOptions<T>.TemporalDecoderHiddenSize.set -> void
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.get -> double
 AiDotNet.Models.Options.TiDEOptions<T>.DropoutRate.set -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.EnsureParametersReady() -> void
+static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
