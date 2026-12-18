@@ -28933,8 +28933,6 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.Segment(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.get -> int?
-AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex.set -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
