@@ -101,6 +101,9 @@ export interface OfflineLicenseClaims {
   exp: number;
   /** Optional machine-binding hash (node-lock). Omitted only for a deliberately unbound file. */
   mach?: string;
+  /** Per-license model-key secret (32 random bytes, base64url). The same for every file of a license, so
+   *  models saved under one file open with its renewal. */
+  mk?: string;
 }
 
 /** Mints the long-lived (≤ 1 year) aidn2 token inside an enterprise offline license file. Same grammar,
@@ -136,6 +139,10 @@ async function signClaims(c: Omit<Aidn2Claims, "expDays">, iat: number, exp: num
   };
   if (c.mach) claims.mach = c.mach;
   if (c.scope) claims.scope = c.scope;
+  if ("mk" in c && typeof c.mk === "string") {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(c.mk)) throw new Error("Model-key secret must be 32 bytes of base64url.");
+    claims.mk = c.mk;
+  }
 
   const claimsBytes = new TextEncoder().encode(JSON.stringify(claims));
   const key = await importSigningKey();

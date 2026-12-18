@@ -47,7 +47,7 @@ async function testSigningKey() {
   return { pkcs8, publicKey: pair.publicKey };
 }
 
-function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [], maxRows = Infinity } = {}) {
+function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [], maxRows = Infinity, modelKeys = new Map() } = {}) {
   const logs = [];
   const capture = (...args) => logs.push(args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   const recorded = [];
@@ -95,6 +95,11 @@ function fixture({ license, recordError, revokeError, signingKey, user = 'admin'
         return q;
       },
       rpc: async (name, args) => {
+        if (name === 'offline_license_model_key') {
+          // Mirrors the SQL: keep the first stored secret, else store the candidate.
+          if (!modelKeys.has(args.p_license_key_id)) modelKeys.set(args.p_license_key_id, args.p_candidate);
+          return { data: modelKeys.get(args.p_license_key_id), error: null };
+        }
         if (name === 'revoke_offline_license_issuance') {
           revoked.push(args);
           return { data: null, error: revokeError ?? null };
@@ -175,6 +180,7 @@ test('a machine-bound one-year file is signed, recorded, and downloadable', asyn
   assert.equal(claims.exp - claims.iat, 365 * DAY);
   assert.ok(claims.iat >= before);
   assert.equal(claims.jti, body.issuance_id);
+  assert.match(claims.mk, /^[A-Za-z0-9_-]{43}$/, 'a 32-byte base64url model-key secret');
 
   assert.equal(f.recorded.length, 1);
   const rec = f.recorded[0];
@@ -187,6 +193,24 @@ test('a machine-bound one-year file is signed, recorded, and downloadable', asyn
   assert.equal(new Date(rec.p_expires_at).getTime() / 1000, claims.exp);
   assert.ok(!JSON.stringify(rec).includes(token), 'the audit record never holds the token');
   assert.ok(!f.logs.some((l) => l.includes(token) || l.includes(token.split('.')[2])), 'the token is never logged');
+  assert.ok(!f.logs.some((l) => l.includes(claims.mk)), 'the model-key secret is never logged');
+  assert.ok(!JSON.stringify(rec).includes(claims.mk), 'the audit record never holds the model-key secret');
+});
+
+test('every file of a license carries the same model-key secret; another license gets its own', async () => {
+  const key = await testSigningKey();
+  const modelKeys = new Map();
+  const mkOf = async (res) => {
+    const body = await res.json();
+    const token = body.license_file.split('\n').find((l) => l.startsWith('aidn2.'));
+    return (await verifyToken(token, key.publicKey)).mk;
+  };
+  const first = await mkOf(await fixture({ signingKey: key, modelKeys }).send({ license_id: LICENSE_ID, machine_id_hash: MACHINE }));
+  const renewal = await mkOf(await fixture({ signingKey: key, modelKeys }).send({ license_id: LICENSE_ID, machine_id_hash: MACHINE, expires_in_days: 30 }));
+  assert.equal(renewal, first);
+
+  const other = await mkOf(await fixture({ signingKey: key }).send({ license_id: LICENSE_ID, machine_id_hash: MACHINE }));
+  assert.notEqual(other, first, 'a fresh secret is random');
 });
 
 test('an unbound file needs allow_unbound and carries no machine claim', async () => {

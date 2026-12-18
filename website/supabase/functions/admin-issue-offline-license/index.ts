@@ -216,6 +216,17 @@ serve(async (req: Request) => {
     }
   }
 
+  // The license's model-key secret: created on its first offline file, then reused by every renewal.
+  const candidate = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const { data: modelKey, error: modelKeyError } = await serviceClient.rpc("offline_license_model_key", {
+    p_license_key_id: license.id,
+    p_candidate: candidate,
+  });
+  if (modelKeyError || typeof modelKey !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(modelKey)) {
+    console.error("admin-issue-offline-license: model-key lookup failed:", modelKeyError ?? "unexpected value");
+    return json({ success: false, error: "issuance_record_failed" }, 500);
+  }
+
   const issuanceId = crypto.randomUUID();
   let token: string;
   try {
@@ -227,6 +238,7 @@ serve(async (req: Request) => {
       jti: issuanceId,
       exp,
       mach: machineIdHash ?? undefined,
+      mk: modelKey,
     }, now);
   } catch (e) {
     console.error("admin-issue-offline-license: signing failed:", e instanceof Error ? e.message : String(e));
@@ -372,6 +384,12 @@ function kidOf(token: string): string {
   const padded = claimsB64.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((claimsB64.length + 3) % 4);
   const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))));
   return String(claims.kid);
+}
+
+function b64url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 async function sha256Hex(text: string): Promise<string> {

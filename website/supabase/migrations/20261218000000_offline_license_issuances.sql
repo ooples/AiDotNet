@@ -70,6 +70,42 @@ create policy offline_license_issuances_admin_read on public.offline_license_iss
 -- The expiry is re-checked against the LOCKED row (a concurrent shortening of the license's expiry cannot
 -- leave a file that outlives it), and the number of live files is capped at the license's max_activations
 -- (FOR UPDATE also serialises two concurrent issuances, so they cannot both pass the count).
+-- One model-key secret per license (the "mk" claim). Every offline file for the license carries the same
+-- value, so models saved under one file still open after renewal; it is random, so the model key cannot be
+-- derived from the license id. Readable only through the service-role function below (and never by
+-- clients): the secret is as sensitive as the files themselves.
+create table if not exists public.offline_license_model_keys (
+    license_key_id uuid primary key references public.license_keys(id) on delete cascade,
+    secret         text not null check (secret ~ '^[A-Za-z0-9_-]{43}$'),
+    created_at     timestamptz not null default now()
+);
+
+alter table public.offline_license_model_keys enable row level security;
+revoke all on public.offline_license_model_keys from anon, authenticated;
+
+-- Returns the license's model-key secret, storing p_candidate (a fresh random value from the edge function)
+-- when it has none yet. Concurrent first issuances converge on whichever insert wins.
+create or replace function public.offline_license_model_key(p_license_key_id uuid, p_candidate text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_secret text;
+begin
+    insert into public.offline_license_model_keys (license_key_id, secret)
+    values (p_license_key_id, p_candidate)
+    on conflict (license_key_id) do nothing;
+
+    select secret into v_secret from public.offline_license_model_keys where license_key_id = p_license_key_id;
+    return v_secret;
+end;
+$$;
+
+revoke execute on function public.offline_license_model_key(uuid, text) from public, anon, authenticated;
+grant execute on function public.offline_license_model_key(uuid, text) to service_role;
+
 create or replace function public.record_offline_license_issuance(
     p_id              uuid,
     p_license_key_id  uuid,
