@@ -22,6 +22,27 @@ internal static class TensorParallelGuards
             throw new System.ArgumentOutOfRangeException(nameof(outputSize), outputSize, "Output size must be positive.");
         return inputSize;
     }
+
+    /// <summary>Throws unless <paramref name="tensor"/> has exactly the shape <paramref name="dimensions"/>.</summary>
+    public static void RequireShape<T>(Tensor<T> tensor, string parameterName, params int[] dimensions)
+    {
+        if (tensor is null)
+            throw new System.ArgumentNullException(parameterName);
+        var shape = tensor.Shape.ToArray();
+        bool matches = shape.Length == dimensions.Length;
+        for (int d = 0; matches && d < shape.Length; d++)
+            matches = shape[d] == dimensions[d];
+        if (!matches)
+            throw new System.ArgumentException(
+                $"Expected shape [{string.Join(", ", dimensions)}] but got [{string.Join(", ", shape)}].", parameterName);
+    }
+
+    /// <summary>
+    /// The full logical contents of <paramref name="tensor"/> without a copy when its storage is contiguous;
+    /// a non-contiguous view is materialized in logical order.
+    /// </summary>
+    public static System.ReadOnlySpan<T> LogicalValues<T>(Tensor<T> tensor)
+        => tensor.TryGetContiguousSpan(out var span) ? span : tensor.ToArray();
 }
 
 /// <summary>

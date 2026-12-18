@@ -30,6 +30,7 @@ public class UniverSegOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         EncoderFeatures = other.EncoderFeatures?.ToArray() ?? Array.Empty<int>();
         DecoderFeatures = other.DecoderFeatures?.ToArray() ?? Array.Empty<int>();
     }

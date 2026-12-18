@@ -238,10 +238,12 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
         int k = Math.Max(1, (int)(_compressionRatio * gradients.Length));
 
         // Create array of (index, absolute value) pairs for sorting
+        var source = gradients.AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(source);
         var indexedValues = new (int index, double absValue)[gradients.Length];
         for (int i = 0; i < gradients.Length; i++)
         {
-            indexedValues[i] = (i, Math.Abs(Convert.ToDouble(gradients[i])));
+            indexedValues[i] = (i, Math.Abs(values[i]));
         }
 
         // Sort by absolute value descending to find top-k
@@ -261,7 +263,7 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
         for (int i = 0; i < k; i++)
         {
             int originalIndex = indexedValues[i].index;
-            result[originalIndex] = gradients[originalIndex];
+            result[originalIndex] = source[originalIndex];
         }
 
         return new Vector<T>(result);
@@ -309,9 +311,10 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
         // Find min and max for quantization range
         double min = double.MaxValue;
         double max = double.MinValue;
+        var values = ConversionsHelper.ToDoubles<T>(gradients.AsSpan());
         for (int i = 0; i < gradients.Length; i++)
         {
-            double val = Convert.ToDouble(gradients[i]);
+            double val = values[i];
             if (val < min) min = val;
             if (val > max) max = val;
         }
@@ -324,21 +327,20 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
         double step = range / (numLevels - 1);
 
         // Quantize each gradient value
-        var result = new T[gradients.Length];
+        var result = new double[gradients.Length];
         for (int i = 0; i < gradients.Length; i++)
         {
-            double val = Convert.ToDouble(gradients[i]);
+            double val = values[i];
 
             // Map to discrete level
             int level = (int)Math.Round((val - min) / step);
             level = Math.Max(0, Math.Min(numLevels - 1, level));
 
             // Map back to original range
-            double quantized = min + level * step;
-            result[i] = NumOps.FromDouble(quantized);
+            result[i] = min + level * step;
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
