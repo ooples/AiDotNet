@@ -92,7 +92,7 @@ internal static class ModelPayloadEncryption
 
         try
         {
-            key = DeriveKey(licenseKey, salt);
+            key = DeriveKey(ModelKeyMaterial(licenseKey), salt);
             var aad = string.IsNullOrEmpty(aadText)
                 ? Array.Empty<byte>()
                 : Encoding.UTF8.GetBytes(aadText);
@@ -127,6 +127,25 @@ internal static class ModelPayloadEncryption
     /// <exception cref="CryptographicException">Thrown when the key is wrong or data has been tampered with.</exception>
     /// <exception cref="PlatformNotSupportedException">Thrown on the net462, net471 and netstandard2.0 builds.</exception>
     public static byte[] Decrypt(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
+    {
+        string material = ModelKeyMaterial(licenseKey);
+        if (string.Equals(material, licenseKey, StringComparison.Ordinal))
+        {
+            return DecryptCore(ciphertext, licenseKey, salt, nonce, tag, aadText);
+        }
+
+        try
+        {
+            return DecryptCore(ciphertext, material, salt, nonce, tag, aadText);
+        }
+        catch (CryptographicException)
+        {
+            // Written before keys were derived from the stable license id: the whole token was the key.
+            return DecryptCore(ciphertext, licenseKey, salt, nonce, tag, aadText);
+        }
+    }
+
+    private static byte[] DecryptCore(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
     {
         if (ciphertext is null)
         {
@@ -177,6 +196,29 @@ internal static class ModelPayloadEncryption
             CryptographicOperations.ZeroMemory(key);
         }
 #endif
+    }
+
+    /// <summary>
+    /// Returns the string a model file's encryption key is derived from. For a signed <c>aidn2</c> license
+    /// token this is the token's stable license id (<c>sub</c>), so a renewed token for the same license
+    /// (new expiry, issuance id and signature) still opens models saved under the previous one. Any other
+    /// key, and an aidn2 token whose signature this build cannot verify, is used as-is.
+    /// </summary>
+    /// <remarks>
+    /// The license id is only used after the token's Ed25519 signature verifies, so deriving a model key
+    /// still requires a genuine token for that license, not just knowledge of its id. Files written before
+    /// this change were keyed by the whole token string; the decrypt methods fall back to that.
+    /// </remarks>
+    internal static string ModelKeyMaterial(string licenseKey)
+    {
+        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(licenseKey)
+            && AsymmetricLicenseVerifier.TryVerifySignature(licenseKey, out LicenseClaims claims, out _)
+            && claims.Sub is { Length: > 0 } sub)
+        {
+            return "aidn2-license:" + sub;
+        }
+
+        return licenseKey;
     }
 
     /// <summary>
@@ -238,7 +280,7 @@ internal static class ModelPayloadEncryption
 
         try
         {
-            key = DeriveSignedKey(licenseKey, salt, decryptionToken);
+            key = DeriveSignedKey(ModelKeyMaterial(licenseKey), salt, decryptionToken);
             var aad = string.IsNullOrEmpty(aadText)
                 ? Array.Empty<byte>()
                 : Encoding.UTF8.GetBytes(aadText);
@@ -262,6 +304,27 @@ internal static class ModelPayloadEncryption
     public static byte[] DecryptSigned(
         byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag,
         string aadText, byte[]? decryptionToken = null)
+    {
+        string material = ModelKeyMaterial(licenseKey);
+        if (string.Equals(material, licenseKey, StringComparison.Ordinal))
+        {
+            return DecryptSignedCore(ciphertext, licenseKey, salt, nonce, tag, aadText, decryptionToken);
+        }
+
+        try
+        {
+            return DecryptSignedCore(ciphertext, material, salt, nonce, tag, aadText, decryptionToken);
+        }
+        catch (CryptographicException)
+        {
+            // Written before keys were derived from the stable license id: the whole token was the key.
+            return DecryptSignedCore(ciphertext, licenseKey, salt, nonce, tag, aadText, decryptionToken);
+        }
+    }
+
+    private static byte[] DecryptSignedCore(
+        byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag,
+        string aadText, byte[]? decryptionToken)
     {
         if (ciphertext is null)
         {

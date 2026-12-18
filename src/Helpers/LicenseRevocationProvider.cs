@@ -47,17 +47,29 @@ internal static class LicenseRevocationProvider
     private static Crl? _fetched;    // newer CRL installed from an online refresh (verified on install)
 
     /// <summary>
+    /// The environment variable naming a signed CRL file to load, for air-gapped hosts that never fetch one.
+    /// The file has the same signed envelope as the online CRL (verified against the embedded public key) and
+    /// is typically issued with a longer lifetime by the admin revocation-list export.
+    /// </summary>
+    internal const string CrlFileEnvVarName = "AIDOTNET_LICENSE_CRL_FILE";
+
+    private static string? _fileCrlPath;
+    private static Crl? _fileCrl;      // CRL loaded from AIDOTNET_LICENSE_CRL_FILE (verified on load)
+
+    /// <summary>
     /// Returns true when a valid (signature-verified, unexpired) CRL revokes this token by its
-    /// <paramref name="kid"/> or <paramref name="jti"/>. The most recent valid CRL among the embedded and
-    /// the online-fetched copies is consulted. Fails open (returns false) when no valid CRL is present.
+    /// <paramref name="kid"/> or <paramref name="jti"/>. Every currently valid CRL is consulted (the
+    /// release-embedded copy, the online-fetched copy and the AIDOTNET_LICENSE_CRL_FILE copy); revocation is
+    /// additive, so a denial in any of them applies. Fails open (returns false) when no valid CRL is present.
     /// </summary>
     internal static bool IsRevoked(string? kid, string? jti)
     {
-        var crl = Effective();
-        if (crl is null) return false;
+        foreach (var crl in Effective())
+        {
+            if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid)) return true;
+            if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti)) return true;
+        }
 
-        if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid)) return true;
-        if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti)) return true;
         return false;
     }
 
@@ -115,24 +127,80 @@ internal static class LicenseRevocationProvider
             _diskCacheLoaded = true;
             _embedded = null;
             _fetched = crlJson is null ? null : ParseAndVerify(crlJson, nowUtc);
+            // Re-read AIDOTNET_LICENSE_CRL_FILE on next use (normally unset in tests).
+            _fileCrlPath = null;
+            _fileCrl = null;
         }
     }
 
-    /// <summary>The most recent CURRENTLY-VALID CRL among the embedded and fetched copies (or null). A CRL
-    /// whose <c>exp</c> has since passed is excluded here (not only at install time), so a CRL that was valid
-    /// when loaded does not remain authoritative forever — the client is expected to refetch a fresh one.</summary>
-    private static Crl? Effective()
+    /// <summary>The CURRENTLY-VALID CRLs among the embedded, fetched and file copies. A CRL whose <c>exp</c>
+    /// has since passed is excluded here (not only at install time), so a CRL that was valid when loaded does
+    /// not remain authoritative forever. Tokens it denied while valid stay denied: the validator records
+    /// each denial durably (see LicenseValidator).</summary>
+    private static List<Crl> Effective()
     {
         lock (_lock)
         {
             EnsureEmbeddedLoadedNoLock();
             EnsureDiskCacheLoadedNoLock();
             var now = DateTimeOffset.UtcNow;
-            var emb = IsCurrentlyValid(_embedded, now) ? _embedded : null;
-            var fet = IsCurrentlyValid(_fetched, now) ? _fetched : null;
-            if (emb is null) return fet;
-            if (fet is null) return emb;
-            return fet.Iat >= emb.Iat ? fet : emb;
+            EnsureFileCrlLoadedNoLock(now);
+            var result = new List<Crl>(3);
+            if (IsCurrentlyValid(_embedded, now) && _embedded is not null) result.Add(_embedded);
+            if (IsCurrentlyValid(_fetched, now) && _fetched is not null) result.Add(_fetched);
+            if (IsCurrentlyValid(_fileCrl, now) && _fileCrl is not null) result.Add(_fileCrl);
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Loads the CRL named by <see cref="CrlFileEnvVarName"/>, re-reading it whenever the variable changes.
+    /// A missing, unreadable, unsigned or expired file revokes nothing and is reported as a trace warning.
+    /// </summary>
+    private static void EnsureFileCrlLoadedNoLock(DateTimeOffset now)
+    {
+        string? path;
+        try
+        {
+            path = Environment.GetEnvironmentVariable(CrlFileEnvVarName)?.Trim();
+        }
+        catch (System.Security.SecurityException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: unable to read " + CrlFileEnvVarName + ": " + ex.Message);
+            path = null;
+        }
+
+        if (path is null || path.Length == 0)
+        {
+            _fileCrlPath = null;
+            _fileCrl = null;
+            return;
+        }
+
+        if (string.Equals(path, _fileCrlPath, StringComparison.Ordinal)) return;
+        _fileCrlPath = path;
+        _fileCrl = null;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: " + CrlFileEnvVarName + " names a file that does not exist.");
+                return;
+            }
+
+            _fileCrl = ParseAndVerify(File.ReadAllText(path), now);
+            if (_fileCrl is null)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is not a valid, unexpired, signed revocation list.");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: failed to read the " + CrlFileEnvVarName + " file: " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 

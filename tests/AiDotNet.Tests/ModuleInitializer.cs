@@ -155,7 +155,7 @@ internal static class TestModuleInitializer
         // forged, expired, scope-mismatched, revoked, or capability-limited (e.g. community, no model:save)
         // token, skip the synthetic license, and let the shared trial budget drain until persistence tests
         // throw LicenseRequiredException. So run the real offline validator (ServerUrl="" = offline-only) and
-        // require Active + (model:save cap OR legacy empty caps = grant-all migration bridge) — exactly what
+        // require Active + the model:save capability — exactly what
         // ModelPersistenceGuard itself honours. The scope-bound CI aidn2 key still qualifies because CI sets
         // AIDOTNET_LICENSE_SCOPE, so it verifies Active here and is (correctly) kept.
         string? _envLicenseKey = System.Environment.GetEnvironmentVariable("AIDOTNET_LICENSE_KEY");
@@ -165,29 +165,28 @@ internal static class TestModuleInitializer
             var _envResult = new AiDotNet.Helpers.LicenseValidator(
                 new AiDotNet.Models.AiDotNetLicenseKey(_envLicenseKey) { ServerUrl = string.Empty }).Validate();
             _envKeyOfflineUsable = _envResult.Status == AiDotNet.Enums.LicenseKeyStatus.Active
-                && (_envResult.Capabilities.Count == 0
-                    || _envResult.HasCapability(AiDotNet.Helpers.LicenseCapabilities.ModelSave));
+                && _envResult.HasCapability(AiDotNet.Helpers.LicenseCapabilities.ModelSave);
         }
         if (!_envKeyOfflineUsable)
         {
-            // Inject the test build key process-wide so offline license validation
-            // (HMAC-SHA256 of the key against the embedded build key, per the
-            // ValidateOffline hardening) can actually VERIFY the default key below.
-            // This mirrors LicenseBuildKeyFixture but applies globally, so
-            // serialize/persistence-gated tests in EVERY collection get a valid
-            // license rather than failing closed with LicenseRequiredException.
-            // Tests needing a different build key scope it via
-            // LicenseTestSupport.WithBuildKey (save/restore); trial tests clear the
-            // license key via ClearAllLicenseSources.
+            // Inject the test build key process-wide: model-file (AIMF) key derivation still mixes in the
+            // build key, and tests needing a different one scope it via LicenseTestSupport.WithBuildKey.
             AiDotNet.Helpers.BuildKeyProvider.OverrideForTesting(Helpers.LicenseTestSupport.TestBuildKey);
 
-            // A REAL signed key — sig = base64url(HMACSHA256(testBuildKey, "aidn.testdefault1")) —
-            // so ValidateOffline returns Active. The previous hardcoded
-            // "aidn.testdefault1.testsignature1" carried a bogus signature that the
-            // hardened offline validator (correctly) rejects as Invalid, which made
-            // every serialize-gated build throw LicenseRequiredException.
+            // Trust the ephemeral test signing key process-wide, alongside whatever keys the build embeds,
+            // so the default license below verifies offline in EVERY collection (serialize/persistence-gated
+            // tests would otherwise fail closed with LicenseRequiredException). Offline validation accepts
+            // only signed aidn2 tokens, and only for the capabilities they carry.
+            var _trustedKeys = AiDotNet.Helpers.LicensePublicKeyProvider.CurrentSnapshot() is { } _embedded
+                ? new System.Collections.Generic.Dictionary<string, byte[]>(
+                    System.Linq.Enumerable.ToDictionary(_embedded, kv => kv.Key, kv => kv.Value), System.StringComparer.Ordinal)
+                : new System.Collections.Generic.Dictionary<string, byte[]>(System.StringComparer.Ordinal);
+            _trustedKeys[Helpers.LicenseTestSupport.TestKid] = Helpers.LicenseTestSupport.TestPublicKey;
+            AiDotNet.Helpers.LicensePublicKeyProvider.OverrideForTesting(_trustedKeys);
+
+            // A REAL signed enterprise aidn2 token carrying every paid capability.
             System.Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY",
-                Helpers.LicenseTestSupport.SignedKey("testdefault1"));
+                Helpers.LicenseTestSupport.ValidOfflineKey("testdefault1"));
         }
 #if AIDOTNET_TEST_ATTRIBUTION
         // DirectGpuTensorEngine also derives from CpuEngine. Only the exact CPU

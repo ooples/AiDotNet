@@ -2946,8 +2946,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            if (validationResult.Status != LicenseKeyStatus.Active &&
-                validationResult.Status != LicenseKeyStatus.ValidationPending)
+            // A pending result (license server unreachable) is tolerated only for server-validated keys. A
+            // signed aidn2 token is always verified locally, so anything but Active is a definite refusal.
+            bool pendingTolerated = validationResult.Status == LicenseKeyStatus.ValidationPending
+                && !AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(resolvedKey);
+            if (validationResult.Status != LicenseKeyStatus.Active && !pendingTolerated)
             {
                 throw new Exceptions.LicenseRequiredException(
                     validationResult.Status switch
@@ -3046,8 +3049,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            if (validationResult.Status != LicenseKeyStatus.Active &&
-                validationResult.Status != LicenseKeyStatus.ValidationPending)
+            // A pending result (license server unreachable) is tolerated only for server-validated keys. A
+            // signed aidn2 token is always verified locally, so anything but Active is a definite refusal.
+            bool pendingTolerated = validationResult.Status == LicenseKeyStatus.ValidationPending
+                && !AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(resolvedKey);
+            if (validationResult.Status != LicenseKeyStatus.Active && !pendingTolerated)
             {
                 throw new Exceptions.LicenseRequiredException(
                     validationResult.Status switch

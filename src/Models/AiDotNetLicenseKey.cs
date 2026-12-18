@@ -19,10 +19,11 @@ namespace AiDotNet.Models;
 /// // through the OfflineGracePeriod cache window.)
 /// var license = new AiDotNetLicenseKey("aidn.abc123.secretXYZ");
 ///
-/// // Offline-only: no network at all. Only signed `aidn.{id}.{sig}` keys are accepted;
+/// // Offline-only: no network at all. Only signed `aidn2.{claims}.{sig}` tokens (for example an
+/// // Enterprise offline license file) are accepted; legacy `aidn.{id}.{sig}` HMAC keys and
 /// // server-validated `AIDN-PROD-*` / `AIDN-DEV-*` keys are rejected because the SDK
 /// // can't cryptographically verify them locally.
-/// var license2 = new AiDotNetLicenseKey("aidn.abc123.secretXYZ")
+/// var license2 = new AiDotNetLicenseKey("aidn2.eyJzdWIiOi....signature")
 /// {
 ///     ServerUrl = "",  // explicit empty string == offline-only
 /// };
@@ -55,9 +56,11 @@ public sealed class AiDotNetLicenseKey
     ///         (<c>https://api.aidotnet.dev/functions/v1/validate-license</c>), retrying once against the legacy
     ///         Supabase host only when that host is unreachable or answers with a 5xx. The
     ///         <c>AIDOTNET_LICENSE_ENDPOINT</c> environment variable replaces the host (base URL, no fallback).</item>
-    ///   <item><c>""</c> (explicit empty) — opt into offline-only mode. Only HMAC-signed
-    ///         <c>aidn.{id}.{sig}</c> keys are accepted; <c>AIDN-PROD-*</c> server-validated
-    ///         keys are rejected since the SDK can't cryptographically verify them.</item>
+    ///   <item><c>""</c> (explicit empty) — opt into offline-only mode. Only Ed25519-signed
+    ///         <c>aidn2.{claims}.{sig}</c> tokens are accepted; legacy <c>aidn.{id}.{sig}</c> HMAC keys and
+    ///         <c>AIDN-PROD-*</c> server-validated keys are rejected since the SDK can't cryptographically
+    ///         verify them. An <c>aidn2</c> token is always verified locally on the default endpoint, and
+    ///         one whose signing key this build does not embed is rejected without contacting any server.</item>
     ///   <item>Custom URL — online validation against your own license endpoint, with no fallback.</item>
     /// </list>
     /// </remarks>
@@ -100,6 +103,9 @@ public sealed class AiDotNetLicenseKey
     /// file is useless anywhere else. Run this on the host that will use the file and send the printed
     /// value to whoever issues the file. It is a one-way SHA-256 hash: it identifies the machine without
     /// revealing the underlying machine id.</para>
+    /// <para>The binding is a deterrent, not hardware attestation: it is derived from the OS machine id
+    /// (Windows MachineGuid, Linux /etc/machine-id, macOS IOPlatformUUID), which a cloned VM image shares and
+    /// an administrator can change. Treat a machine-bound file as a secret all the same.</para>
     /// <para>Call it from the same account and the same target framework the licensed application runs
     /// under. On .NET Framework (and wherever the OS machine id cannot be read) the hash is derived from the
     /// host name, user name and OS description, so a different account produces a different value.</para>

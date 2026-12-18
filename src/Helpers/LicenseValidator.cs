@@ -118,11 +118,14 @@ internal sealed class LicenseValidator
         }
 
         bool asymmetric = AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key);
-        bool offline = serverUrl is not null
-            ? serverUrl.Trim().Length == 0
-            : (IsSignedKeyFormat(_licenseKey.Key) && BuildKeyProvider.GetBuildKey().Length > 0)
-                || (AsymmetricLicenseVerifier.TryGetKid(_licenseKey.Key, out string kid)
-                    && LicensePublicKeyProvider.TryGetPublicKey(kid, out _));
+        bool explicitOffline = serverUrl is not null && serverUrl.Trim().Length == 0;
+        // An aidn2 token is a self-contained signed credential: it is verified locally on the default
+        // endpoint, and it is NEVER sent to a server when this build cannot verify its signing key (unknown
+        // kid) — a token this build cannot check is rejected here (fail closed) rather than transmitted. Only
+        // an explicitly configured custom endpoint sees a token whose kid this build does embed.
+        bool offline = asymmetric
+            ? serverUrl is null || explicitOffline || !HasEmbeddedSigningKey(_licenseKey.Key)
+            : explicitOffline;
         if (offline)
         {
             if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
@@ -136,8 +139,9 @@ internal sealed class LicenseValidator
             return _cached = IsOfflineVerifiableKeyFormat(_licenseKey.Key)
                 ? ValidateOffline()
                 : new LicenseValidationResult(LicenseKeyStatus.Invalid,
-                    message: "Offline-only mode requires a signed license key (aidn2.{claims}.{signature} " +
-                             "asymmetric format, or legacy aidn.{id}.{signature}). Server-validated keys require online validation.");
+                    message: "Offline-only mode requires a signed aidn2.{claims}.{signature} license token. " +
+                             "Legacy HMAC aidn.{id}.{signature} keys are no longer accepted offline, and " +
+                             "server-validated keys require online validation.");
         }
 
         _hasLocalResult = false;
@@ -145,6 +149,23 @@ internal sealed class LicenseValidator
         var window = _licenseKey.OfflineGracePeriod < OnlineCacheLifetime ? _licenseKey.OfflineGracePeriod : OnlineCacheLifetime;
         return TryReuseOnlineSuccess(window);
     }
+
+    // A signed revocation list that denies this token is recorded durably (the same per-key marker an online
+    // revocation writes), so the denial outlives that list: a revocation list expires (fail-open), but the
+    // token stays refused on this machine for the rest of its own lifetime.
+    private LicenseValidationResult PersistIfRevoked(LicenseValidationResult result)
+    {
+        if (result.Status == LicenseKeyStatus.Revoked && !OnlineLicenseServices.RecordRevocation(_licenseKey.Key))
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseValidator: a revoked license token could not be recorded durably; check license-cache permissions.");
+        }
+
+        return result;
+    }
+
+    private static bool HasEmbeddedSigningKey(string key) =>
+        AsymmetricLicenseVerifier.TryGetKid(key, out string kid) && LicensePublicKeyProvider.TryGetPublicKey(kid, out _);
 
     private LicenseValidationResult? TryReuseOnlineSuccess(TimeSpan window)
     {
@@ -166,7 +187,7 @@ internal sealed class LicenseValidator
         // subject to any expiry or signed revocation that this build can independently verify.
         if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
         {
-            var signed = AsymmetricLicenseVerifier.Verify(_licenseKey.Key, now);
+            var signed = PersistIfRevoked(AsymmetricLicenseVerifier.Verify(_licenseKey.Key, now));
             if (signed.Status is LicenseKeyStatus.Revoked or LicenseKeyStatus.Expired)
                 return signed;
         }
@@ -261,89 +282,24 @@ internal sealed class LicenseValidator
         // (bad signature, unknown kid, no embedded public key, expired).
         if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
         {
-            return AsymmetricLicenseVerifier.Verify(_licenseKey.Key, _utcNow());
+            return PersistIfRevoked(AsymmetricLicenseVerifier.Verify(_licenseKey.Key, _utcNow()));
         }
 
-        // Legacy v1 (aidn.{id}.{signature}) symmetric-HMAC path below (deprecated, back-compat only).
-        // Validate the key format: must be aidn.{id}.{signature}
-        if (!ValidateKeyFormat(_licenseKey.Key))
-        {
-            return new LicenseValidationResult(
-                LicenseKeyStatus.Invalid,
-                message: "License key format is invalid. Expected format: aidn.{id}.{signature}");
-        }
-
-        // Offline validation is CRYPTOGRAPHIC and FAILS CLOSED: a signed key is granted Active offline
-        // ONLY if its HMAC-SHA256 signature verifies against the embedded build key. Two former fail-open
-        // paths are removed: (1) when no build key was embedded, and (2) when the key had no signature
-        // segment, the method previously fell through to Active. Both are now rejected. Without the embedded
-        // build key the SDK cannot verify a signature, so it must NOT trust a well-formed-but-unverified
-        // string — this is precisely what makes air-gapped operation safe: an air-gapped build MUST embed
-        // the official build key to grant licenses offline.
-        var buildKey = BuildKeyProvider.GetBuildKey();
-        if (buildKey.Length == 0)
-        {
-            return new LicenseValidationResult(
-                LicenseKeyStatus.Invalid,
-                message: "Offline license verification requires a build that embeds the official build key; " +
-                         "this build cannot verify a signature locally. Use online validation, or deploy an " +
-                         "official signed build for air-gapped operation.");
-        }
-
-        // The key MUST carry a signature segment: payload.signature (base64url-encoded).
-        var dotIndex = _licenseKey.Key.LastIndexOf('.');
-        if (dotIndex <= 0 || dotIndex >= _licenseKey.Key.Length - 1)
-        {
-            return new LicenseValidationResult(
-                LicenseKeyStatus.Invalid,
-                message: "License key has no verifiable signature (expected payload.signature).");
-        }
-
-        string payloadPart = _licenseKey.Key[..dotIndex];
-        string signaturePart = _licenseKey.Key[(dotIndex + 1)..];
-
-        try
-        {
-            byte[] payloadBytes = Encoding.UTF8.GetBytes(payloadPart);
-            // Convert Base64URL (RFC 4648) to standard Base64 before decoding.
-            // Base64URL uses '-' instead of '+' and '_' instead of '/'.
-            string standardBase64 = signaturePart
-                .Replace('-', '+')
-                .Replace('_', '/');
-            // Restore padding if stripped
-            switch (standardBase64.Length % 4)
-            {
-                case 2: standardBase64 += "=="; break;
-                case 3: standardBase64 += "="; break;
-            }
-            byte[] expectedSignature = Convert.FromBase64String(standardBase64);
-
-            using var hmac = new System.Security.Cryptography.HMACSHA256(buildKey);
-            byte[] computedSignature = hmac.ComputeHash(payloadBytes);
-
-            if (!CryptographicEquals(computedSignature, expectedSignature))
-            {
-                return new LicenseValidationResult(
-                    LicenseKeyStatus.Invalid,
-                    message: "License key signature verification failed.");
-            }
-        }
-        catch (FormatException)
-        {
-            return new LicenseValidationResult(
-                LicenseKeyStatus.Invalid,
-                message: "License key signature is malformed.");
-        }
-
-        // Signature verified against the embedded build key.
-        return new LicenseValidationResult(LicenseKeyStatus.Active, message: "Offline validation succeeded (HMAC verified).");
+        // Legacy v1 aidn.{id}.{signature} keys were verified with HMAC-SHA256 against the build key embedded
+        // in every released package. A symmetric key that ships in the binary can be extracted and used to
+        // forge keys, so offline HMAC verification was removed: offline use requires an aidn2 token, whose
+        // Ed25519 public key cannot sign anything. See MIGRATION.md (offline license keys).
+        return new LicenseValidationResult(
+            LicenseKeyStatus.Invalid,
+            message: "Offline validation requires a signed aidn2 license token. Legacy aidn.{id}.{signature} " +
+                     "HMAC keys are no longer accepted offline; request an aidn2 offline license file.");
     }
 
     /// <summary>
-    /// Returns true if the key is in signed offline format: aidn.{id}.{signature}.
+    /// Returns true if the key has the legacy signed format: aidn.{id}.{signature} with a 32-byte signature.
     /// The id and signature segments are base64url-encoded (RFC 4648 §5):
-    /// alphanumeric plus '-' and '_' (no padding). These keys can be validated
-    /// offline via HMAC (premium/enterprise only).
+    /// alphanumeric plus '-' and '_' (no padding). Such keys are no longer verified offline (the HMAC
+    /// build key could be extracted from the package); this only classifies the format.
     /// </summary>
     /// <remarks>
     /// Accepting the base64url URL-safe alphabet matters because signed keys
@@ -448,33 +404,13 @@ internal sealed class LicenseValidator
     }
 
     /// <summary>
-    /// Returns true if the key is in a format that can be verified LOCALLY (offline) against
-    /// build-embedded material: the new asymmetric <c>aidn2.</c> tokens (verified against the embedded
-    /// public key) or the legacy <c>aidn.</c> HMAC tokens (verified against the embedded build key).
-    /// Server-validated <c>AIDN-*</c> keys are excluded — they carry no signature the SDK can verify.
+    /// Returns true if the key is in a format that can be verified LOCALLY (offline): an asymmetric
+    /// <c>aidn2.</c> token, verified against the embedded Ed25519 public key. Legacy <c>aidn.</c> HMAC keys
+    /// and server-validated <c>AIDN-*</c> keys are excluded.
     /// </summary>
     internal static bool IsOfflineVerifiableKeyFormat(string key)
     {
-        return AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(key) || IsSignedKeyFormat(key);
-    }
-
-    /// <summary>
-    /// Constant-time comparison to prevent timing attacks on signature verification.
-    /// </summary>
-    private static bool CryptographicEquals(byte[] a, byte[] b)
-    {
-        if (a.Length != b.Length)
-        {
-            return false;
-        }
-
-        int result = 0;
-        for (int i = 0; i < a.Length; i++)
-        {
-            result |= a[i] ^ b[i];
-        }
-
-        return result == 0;
+        return AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(key);
     }
 
     // The outage-tracking identity of the default hosts (no ServerUrl): every host of LicensingEndpoints, in order.

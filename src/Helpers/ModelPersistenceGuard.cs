@@ -288,15 +288,14 @@ internal static class ModelPersistenceGuard
             switch (result.Status)
             {
                 case LicenseKeyStatus.Active:
-                    // Capability-authoritative gating (v2): an Active license lifts the cap for THIS
-                    // operation only when it actually grants the required capability. A token that carries
-                    // NO capabilities is treated as legacy grant-all — the migration bridge for existing
-                    // HMAC/community keys until every key is re-issued with explicit `caps`. An Active
-                    // license that lacks the capability falls THROUGH to trial counting (community
-                    // behaviour) rather than throwing: e.g. a community key still gets its free-trial saves,
-                    // but only a save-capable (pro/enterprise) license gets unlimited saves.
+                    // Capability-authoritative gating: an Active license lifts the cap for THIS operation
+                    // only when it actually grants the required capability. A result that carries NO
+                    // capabilities grants nothing (it used to grant everything, which let a forged legacy
+                    // HMAC key unlock every operation). An Active license that lacks the capability falls
+                    // THROUGH to trial counting (community behaviour) rather than throwing: e.g. a community
+                    // key still gets its free-trial saves, but only a save-capable (pro/enterprise) license
+                    // gets unlimited saves.
                     if (string.IsNullOrEmpty(requiredCapability)
-                        || result.Capabilities.Count == 0
                         || result.HasCapability(requiredCapability))
                     {
                         LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
@@ -405,9 +404,11 @@ internal static class ModelPersistenceGuard
                     // NOT auto-detect: ServerUrl=null always means "use the
                     // default server URL" regardless of key format. We have to
                     // choose explicitly here:
-                    //   - HMAC-signed `aidn.{id}.{sig}` keys → ServerUrl="" so
-                    //     the validator's offline-only branch verifies the key
-                    //     locally against the build key (no network needed).
+                    //   - Signed `aidn2.{claims}.{sig}` tokens → ServerUrl="" so
+                    //     the validator's offline-only branch verifies the token
+                    //     locally against the embedded public key (no network).
+                    //     Legacy `aidn.{id}.{sig}` HMAC keys are no longer
+                    //     offline-verifiable and go to the server like any key.
                     //   - Server-validated `AIDN-PROD-*`/`AIDN-DEV-*` keys →
                     //     ServerUrl=null so the validator hits the default
                     //     license-server endpoint. These carry no signature

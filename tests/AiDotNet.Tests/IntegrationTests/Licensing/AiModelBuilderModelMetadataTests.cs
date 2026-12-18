@@ -28,7 +28,7 @@ public class AiModelBuilderModelMetadataTests : IDisposable
     [Fact(Timeout = 120000)]
     public void SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
     {
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("metadata425"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("metadata425"));
         var (x, y) = CreateLinearDataset(samples: 40, features: 3, seed: 42);
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))

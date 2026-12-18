@@ -201,9 +201,10 @@ public class AsymmetricLicenseTests
     // ───────────── back-compat: v1 and v2 coexist ─────────────
 
     [Fact(Timeout = 60000)]
-    public async Task Aidn1_LegacyHmacKey_StillValidatesOffline()
+    public async Task Aidn1_LegacyHmacKey_IsRejectedOffline()
     {
-        // Deprecation window: legacy aidn. HMAC keys keep working against the embedded build key.
+        // The deprecation window is closed: the HMAC build key can be extracted from any released package,
+        // so a correctly HMAC-signed legacy key is forgeable and is no longer accepted offline.
         await Task.Yield();
         var v1 = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("legacy-customer-1"))
         {
@@ -212,8 +213,25 @@ public class AsymmetricLicenseTests
 
         var result = new LicenseValidator(v1).Validate();
 
-        Assert.Equal(LicenseKeyStatus.Active, result.Status);
-        Assert.Contains("HMAC verified", result.Message, StringComparison.Ordinal);
+        Assert.Equal(LicenseKeyStatus.Invalid, result.Status);
+        Assert.DoesNotContain("HMAC verified", result.Message ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(null)]
+    [InlineData("http://127.0.0.1:1")]
+    public async Task Aidn2_UnknownKid_IsRejectedLocally_NeverSentToAServer(string? serverUrl)
+    {
+        // A token whose signing key this build does not embed cannot be checked, so it is refused here and
+        // never transmitted. Had it gone to the (unreachable) server the result would be ValidationPending.
+        await Task.Yield();
+        string token = LicenseTestSupport.SignedKeyV2(kid: "kid-this-build-does-not-embed");
+        var key = new AiDotNetLicenseKey(token) { ServerUrl = serverUrl };
+
+        var result = new LicenseValidator(key).Validate();
+
+        Assert.Equal(LicenseKeyStatus.Invalid, result.Status);
+        Assert.Contains("kid", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // ───────────── provider round-trip ─────────────
@@ -330,7 +348,7 @@ public class AsymmetricLicenseTests
         // Finding #3: opportunistic offline validation must be gated on a kid MATCH, not merely
         // "some key embedded". This unit-tests the exact predicate LicenseValidator routes on, without
         // any network: TryGetKid decodes the token's kid, and only a kid this build embeds is
-        // offline-verifiable. An unknown-kid token is NOT offline-verifiable (→ falls through to online).
+        // offline-verifiable. An unknown-kid token is NOT verifiable and is rejected locally (never sent online).
         await Task.Yield();
 
         string known = LicenseTestSupport.SignedKeyV2(kid: LicenseTestSupport.TestKid);
@@ -341,7 +359,7 @@ public class AsymmetricLicenseTests
         string unknown = LicenseTestSupport.SignedKeyV2(kid: "kid-this-build-does-not-embed");
         Assert.True(AsymmetricLicenseVerifier.TryGetKid(unknown, out string unknownKid));
         Assert.Equal("kid-this-build-does-not-embed", unknownKid);
-        Assert.False(LicensePublicKeyProvider.TryGetPublicKey(unknownKid, out _)); // not embedded → goes online
+        Assert.False(LicensePublicKeyProvider.TryGetPublicKey(unknownKid, out _)); // not embedded → rejected locally
 
         // TryGetKid is structural only and never applies to non-v2 keys.
         Assert.False(AsymmetricLicenseVerifier.TryGetKid(LicenseTestSupport.SignedKey("v1id"), out _));
