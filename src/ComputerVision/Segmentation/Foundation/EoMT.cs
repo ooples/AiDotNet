@@ -152,7 +152,7 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction)
-        : base(architecture, optimizer, lossFunction, options.NumClasses,
+        : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses), options.NumClasses,
                StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
     {
         options.Validate();

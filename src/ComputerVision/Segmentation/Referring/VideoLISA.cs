@@ -131,7 +131,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         // CreateDefaultOptimizer() below, which builds the same AdamW this constructor used to.
         : base(architecture, optimizer, lossFunction ?? ((options ??= new VideoLISAOptions()).NumClasses == 1
             ? (ILossFunction<T>)new BinaryCrossEntropyWithLogitsLoss<T>()
-            : new CrossEntropyWithLogitsLoss<T>(classAxis: 1)), textEncoder, options ??= new VideoLISAOptions())
+            : new CrossEntropyWithLogitsLoss<T>(classAxis: 1)), textEncoder, Validated(options ??= new VideoLISAOptions()))
     {
         _options = new VideoLISAOptions(options);
         ValidateOptions(_options);
@@ -162,7 +162,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         string onnxModelPath,
         ITextEncoder<T> textEncoder,
         VideoLISAOptions? options)
-        : base(architecture, onnxModelPath, textEncoder, options ??= new VideoLISAOptions(), maxTextLength: 512)
+        : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new VideoLISAOptions()), maxTextLength: 512)
     {
         _options = new VideoLISAOptions(options);
         ValidateOptions(_options);
@@ -172,6 +172,14 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         _depths = (int[])_options.EncoderDepths.Clone();
         _decoderDim = _options.DecoderDimension;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static VideoLISAOptions Validated(VideoLISAOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 
