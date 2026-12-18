@@ -414,6 +414,36 @@ public partial class LayoutLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector
 
     #region NeuralNetworkBase Implementation
 
+    /// <summary>
+    /// The pad token's rows (token id 0, BERT's and LayoutLM's <c>pad_token_id</c>) as a key-padding mask, so the
+    /// encoder ignores them as HF's <c>attention_mask</c> does: appending padding rows leaves the real tokens' outputs
+    /// unchanged. Rows are <c>(token id, x0, y0, x1, y1)</c> (<c>[seq, 5]</c> or <c>[batch, seq, 5]</c>) or bare ids.
+    /// Null when nothing is padded, so an unpadded input takes the unmasked attention.
+    /// </summary>
+    private protected override Tensor<T>? KeyPaddingMask(Tensor<T> input)
+    {
+        if (input.Rank < 1) return null;
+        bool packed = input.Rank >= 2 && input.Shape[input.Rank - 1] == 5;
+        int width = packed ? 5 : 1;
+        int tokens = input.Length / width;
+        var values = input.Cast<double>().ToArray();
+        var mask = new double[tokens];
+        bool anyPadding = false;
+        for (int i = 0; i < tokens; i++)
+        {
+            bool real = values[i * width] != PadTokenId;
+            mask[i] = real ? 1.0 : 0.0;
+            anyPadding |= !real;
+        }
+
+        if (!anyPadding) return null;
+        int seq = packed ? input.Shape[input.Rank - 2] : input.Shape[input.Rank - 1];
+        return new Tensor<double>(mask, new[] { tokens / seq, seq }).Cast<T>();
+    }
+
+    /// <summary>LayoutLM's (BERT's) pad token id.</summary>
+    private const int PadTokenId = 0;
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {

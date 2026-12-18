@@ -137,7 +137,7 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>, AiDotNe
             inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
 
-        _controlNet = new ControlNetBranch<T>(_baseUNet, hintChannels: 1);
+        _controlNet = new ControlNetBranch<T>(_baseUNet, hintChannels: 3);
     }
 
 

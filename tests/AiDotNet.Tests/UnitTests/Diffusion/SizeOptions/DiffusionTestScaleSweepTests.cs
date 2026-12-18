@@ -29,10 +29,12 @@ public class DiffusionTestScaleSweepTests
     /// <summary>The largest model the bounded options may build.</summary>
     /// <remarks>
     /// Text-conditioned predictors keep their encoder's cross-attention width (up to T5-XXL's 4096) because it is
-    /// fixed by the encoder, not chosen for capacity, so a small FLUX still projects 4096-wide context. This bound is
-    /// two orders of magnitude under the smallest paper model the sweep used to build.
+    /// fixed by the encoder, not chosen for capacity, so a small FLUX still projects 4096-wide context. The largest
+    /// such build is Imagen's three U-Nets (about 43M): every spatial transformer projects T5-XXL's 4096-wide context
+    /// to keys and values, and the diffusers U-Net decoder has one more attended residual block per level than the
+    /// encoder. Each model must also build fewer parameters than its own paper network (checked separately).
     /// </remarks>
-    private const long MaxTestScaleParameters = 40_000_000;
+    private const long MaxTestScaleParameters = 45_000_000;
 
     /// <summary>
     /// Denoiser input and output shapes for models whose family test feeds Predict a different tensor than the denoiser
