@@ -1,8 +1,14 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 
@@ -170,8 +176,20 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeToFP8(Vector<T> parameters, QuantizationConfiguration config)
     {
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
+
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new T[n];
+            QuantizeToFP8DirectCpu(parameters.AsSpan(), result);
+            return new Vector<T>(result);
+        }
+
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         var resultValues = new double[n];
 
         // Get or compute scale factor
@@ -308,6 +326,117 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         double result = quantizedMantissa * Math.Pow(2, exponent);
 
         return negative ? -result : result;
+    }
+
+    private void QuantizeToFP8DirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr)
+    {
+        int n = srcSpan.Length;
+        bool isDouble = typeof(T) == typeof(double);
+        bool isE4M3 = _format == FP8Format.E4M3;
+        double fp8Max = isE4M3 ? E4M3_MAX_VALUE : E5M2_MAX_VALUE;
+        double scale = _scaleFactors.TryGetValue("global", out var s) ? s : 1.0;
+
+        if (!_isCalibrated)
+        {
+            double maxAbs = 0.0;
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+
+            scale = maxAbs > 0.0 ? fp8Max / maxAbs : 1.0;
+            _scaleFactors["global"] = scale;
+        }
+
+        double invScale = 1.0 / scale;
+        if (isDouble)
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            if (isE4M3)
+            {
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE4M3Fast(Unsafe.Add(ref src, i) * scale) * invScale;
+            }
+            else
+            {
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE5M2Fast(Unsafe.Add(ref src, i) * scale) * invScale;
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            if (isE4M3)
+            {
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE4M3Fast(Unsafe.Add(ref src, i) * scale) * invScale);
+            }
+            else
+            {
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE5M2Fast(Unsafe.Add(ref src, i) * scale) * invScale);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ToE4M3Fast(double value)
+    {
+        if (double.IsNaN(value)) return double.NaN;
+        bool negative = value < 0.0;
+        double absValue = negative ? -value : value;
+        if (absValue < E4M3_MIN_SUBNORMAL) return 0.0;
+        if (absValue > E4M3_MAX_VALUE) absValue = E4M3_MAX_VALUE;
+
+        long bits = Unsafe.As<double, long>(ref absValue);
+        int exponent = (int)((bits >> 52) & 0x7FFL) - 1023;
+        if (exponent < -6) exponent = -6;
+        else if (exponent > 8) exponent = 8;
+
+        long pow2Bits = (long)(exponent + 1023) << 52;
+        double pow2 = Unsafe.As<long, double>(ref pow2Bits);
+        int mantissaInt = (int)Math.Round(((absValue / pow2) - 1.0) * 8.0);
+        if (mantissaInt < 0) mantissaInt = 0;
+        else if (mantissaInt > 7) mantissaInt = 7;
+
+        double res = (1.0 + mantissaInt * 0.125) * pow2;
+        return negative ? -res : res;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ToE5M2Fast(double value)
+    {
+        if (double.IsNaN(value)) return double.NaN;
+        bool negative = value < 0.0;
+        double absValue = negative ? -value : value;
+        if (double.IsInfinity(absValue) || absValue > E5M2_MAX_VALUE) absValue = E5M2_MAX_VALUE;
+        if (absValue < E5M2_MIN_SUBNORMAL) return 0.0;
+
+        long bits = Unsafe.As<double, long>(ref absValue);
+        int exponent = (int)((bits >> 52) & 0x7FFL) - 1023;
+        if (exponent < -14) exponent = -14;
+        else if (exponent > 15) exponent = 15;
+
+        long pow2Bits = (long)(exponent + 1023) << 52;
+        double pow2 = Unsafe.As<long, double>(ref pow2Bits);
+        int mantissaInt = (int)Math.Round(((absValue / pow2) - 1.0) * 4.0);
+        if (mantissaInt < 0) mantissaInt = 0;
+        else if (mantissaInt > 3) mantissaInt = 3;
+
+        double res = (1.0 + mantissaInt * 0.25) * pow2;
+        return negative ? -res : res;
     }
 
     /// <summary>

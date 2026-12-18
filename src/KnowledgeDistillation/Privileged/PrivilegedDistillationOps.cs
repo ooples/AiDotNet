@@ -1,3 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.KnowledgeDistillation.Privileged;
 
 /// <summary>Shared engine-op building blocks of the privileged-distillation components.</summary>
@@ -7,6 +14,15 @@ internal static class PrivilegedDistillationOps<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private static IEngine Engine => AiDotNetEngine.Current;
+
+    private static bool CanUseDirectCpuReal()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static bool IsDense(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>Views a tensor as <c>[rows, width]</c>, checking its size; <paramref name="width"/> 0 keeps the last axis.</summary>
     public static Tensor<T> As2D(Tensor<T> tensor, int width, string name)
@@ -56,6 +72,77 @@ internal static class PrivilegedDistillationOps<T>
     public static Tensor<T> SoftmaxCrossEntropyPerRow(Tensor<T> logits, Tensor<T> targets)
     {
         RequireMatchingRows(logits, targets);
+        int rows = logits.Shape[0];
+        int cols = logits.Shape[1];
+        if (rows > 0 && cols > 0 && CanUseDirectCpuReal() && IsDense(logits) && IsDense(targets))
+        {
+            var result = new Tensor<T>(new[] { rows });
+            if (typeof(T) == typeof(double))
+            {
+                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targets.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double max = Unsafe.Add(ref lRef, off);
+                    for (int c = 1; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref lRef, off + c);
+                        if (v > max) max = v;
+                    }
+
+                    double sumExp = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        sumExp += Math.Exp(Unsafe.Add(ref lRef, off + c) - max);
+                    }
+
+                    double logSumExp = max + Math.Log(sumExp);
+                    double acc = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        acc += Unsafe.Add(ref tRef, off + c) * (Unsafe.Add(ref lRef, off + c) - logSumExp);
+                    }
+
+                    Unsafe.Add(ref rRef, r) = -acc;
+                }
+            }
+            else
+            {
+                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targets.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double max = Unsafe.Add(ref lRef, off);
+                    for (int c = 1; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref lRef, off + c);
+                        if (v > max) max = v;
+                    }
+
+                    double sumExp = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        sumExp += Math.Exp(Unsafe.Add(ref lRef, off + c) - max);
+                    }
+
+                    double logSumExp = max + Math.Log(sumExp);
+                    double acc = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        acc += Unsafe.Add(ref tRef, off + c) * (Unsafe.Add(ref lRef, off + c) - logSumExp);
+                    }
+
+                    Unsafe.Add(ref rRef, r) = (float)(-acc);
+                }
+            }
+
+            return result;
+        }
+
         var logProbs = Engine.TensorLogSoftmax(logits, 1);
         return Engine.TensorNegate(Engine.ReduceSum(Engine.TensorMultiply(targets, logProbs), new[] { 1 }, keepDims: false));
     }
@@ -66,16 +153,160 @@ internal static class PrivilegedDistillationOps<T>
     /// </summary>
     public static Tensor<T> KlPerRow(Tensor<T> p, Tensor<T> q, double temperature)
     {
-        T invT = NumOps.FromDouble(1.0 / temperature);
-        var logP = Engine.TensorLogSoftmax(Engine.TensorMultiplyScalar(p, invT), 1);
-        var logQ = Engine.TensorLogSoftmax(Engine.TensorMultiplyScalar(q, invT), 1);
-        var perClass = Engine.TensorMultiply(Engine.TensorExp(logP), Engine.TensorSubtract(logP, logQ));
+        if (p.Rank == 2 && q.Rank == 2
+            && p.Shape[0] == q.Shape[0] && p.Shape[1] == q.Shape[1]
+            && p.Shape[0] > 0 && p.Shape[1] > 0
+            && !double.IsNaN(temperature) && !double.IsInfinity(temperature) && temperature != 0.0
+            && CanUseDirectCpuReal() && IsDense(p) && IsDense(q))
+        {
+            int rows = p.Shape[0];
+            int cols = p.Shape[1];
+            double invT = 1.0 / temperature;
+            var result = new Tensor<T>(new[] { rows });
+            if (typeof(T) == typeof(double))
+            {
+                    ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        double maxP = Unsafe.Add(ref pRef, off);
+                        double maxQ = Unsafe.Add(ref qRef, off);
+                        for (int c = 1; c < cols; c++)
+                        {
+                            double vp = Unsafe.Add(ref pRef, off + c);
+                            double vq = Unsafe.Add(ref qRef, off + c);
+                            if (vp > maxP) maxP = vp;
+                            if (vq > maxQ) maxQ = vq;
+                        }
+
+                        if (invT < 0.0)
+                        {
+                            maxP = Unsafe.Add(ref pRef, off);
+                            maxQ = Unsafe.Add(ref qRef, off);
+                            for (int c = 1; c < cols; c++)
+                            {
+                                double vp = Unsafe.Add(ref pRef, off + c);
+                                double vq = Unsafe.Add(ref qRef, off + c);
+                                if (vp < maxP) maxP = vp;
+                                if (vq < maxQ) maxQ = vq;
+                            }
+                        }
+
+                        double sumExpP = 0.0;
+                        double sumExpQ = 0.0;
+                        double weightedDiff = 0.0;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            double dp = (Unsafe.Add(ref pRef, off + c) - maxP) * invT;
+                            double dq = (Unsafe.Add(ref qRef, off + c) - maxQ) * invT;
+                            double ep = Math.Exp(dp);
+                            sumExpP += ep;
+                            sumExpQ += Math.Exp(dq);
+                            weightedDiff += ep * (dp - dq);
+                        }
+
+                        double logRatio = Math.Log(sumExpQ / sumExpP);
+                        Unsafe.Add(ref rRef, r) = weightedDiff / sumExpP + logRatio;
+                    }
+                }
+                else
+                {
+                    ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        double maxP = Unsafe.Add(ref pRef, off);
+                        double maxQ = Unsafe.Add(ref qRef, off);
+                        for (int c = 1; c < cols; c++)
+                        {
+                            double vp = Unsafe.Add(ref pRef, off + c);
+                            double vq = Unsafe.Add(ref qRef, off + c);
+                            if (vp > maxP) maxP = vp;
+                            if (vq > maxQ) maxQ = vq;
+                        }
+
+                        if (invT < 0.0)
+                        {
+                            maxP = Unsafe.Add(ref pRef, off);
+                            maxQ = Unsafe.Add(ref qRef, off);
+                            for (int c = 1; c < cols; c++)
+                            {
+                                double vp = Unsafe.Add(ref pRef, off + c);
+                                double vq = Unsafe.Add(ref qRef, off + c);
+                                if (vp < maxP) maxP = vp;
+                                if (vq < maxQ) maxQ = vq;
+                            }
+                        }
+
+                        double sumExpP = 0.0;
+                        double sumExpQ = 0.0;
+                        double weightedDiff = 0.0;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            double dp = (Unsafe.Add(ref pRef, off + c) - maxP) * invT;
+                            double dq = (Unsafe.Add(ref qRef, off + c) - maxQ) * invT;
+                            double ep = Math.Exp(dp);
+                            sumExpP += ep;
+                            sumExpQ += Math.Exp(dq);
+                            weightedDiff += ep * (dp - dq);
+                        }
+
+                        double logRatio = Math.Log(sumExpQ / sumExpP);
+                        Unsafe.Add(ref rRef, r) = (float)(weightedDiff / sumExpP + logRatio);
+                    }
+                }
+
+            return result;
+        }
+
+        T invTScalar = NumOps.FromDouble(1.0 / temperature);
+        var logPTensor = Engine.TensorLogSoftmax(Engine.TensorMultiplyScalar(p, invTScalar), 1);
+        var logQTensor = Engine.TensorLogSoftmax(Engine.TensorMultiplyScalar(q, invTScalar), 1);
+        var perClass = Engine.TensorMultiply(Engine.TensorExp(logPTensor), Engine.TensorSubtract(logPTensor, logQTensor));
         return Engine.ReduceSum(perClass, new[] { 1 }, keepDims: false);
     }
 
     /// <summary>Mean of a <c>[rows]</c> tensor as a one-element tensor.</summary>
     public static Tensor<T> Mean(Tensor<T> perRow)
-        => Engine.TensorMultiplyScalar(
+    {
+        if (perRow.Rank == 1 && CanUseDirectCpuReal() && IsDense(perRow))
+        {
+            int len = perRow.Length;
+            double sum = 0.0;
+            if (len > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(perRow.AsSpan()));
+                    for (int i = 0; i < len; i++) sum += Unsafe.Add(ref sRef, i);
+                }
+                else
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(perRow.AsSpan()));
+                    for (int i = 0; i < len; i++) sum += Unsafe.Add(ref sRef, i);
+                }
+            }
+
+            double mean = sum / Math.Max(1, len);
+            var result = new Tensor<T>(Array.Empty<int>());
+            if (typeof(T) == typeof(double))
+            {
+                Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan())) = mean;
+            }
+            else
+            {
+                Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan())) = (float)mean;
+            }
+
+            return result;
+        }
+
+        return Engine.TensorMultiplyScalar(
             Engine.ReduceSum(perRow, new[] { 0 }, keepDims: false),
             NumOps.FromDouble(1.0 / Math.Max(1, perRow.Length)));
+    }
 }

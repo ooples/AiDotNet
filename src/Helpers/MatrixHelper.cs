@@ -1,3 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Helpers;
 
 /// <summary>
@@ -17,6 +24,12 @@ public static class MatrixHelper<T>
     /// Provides operations for the numeric type T.
     /// </summary>
     private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+
+    private static bool CanUseDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
 
     /// <summary>
     /// Calculates the determinant of a matrix using a recursive algorithm.
@@ -52,6 +65,11 @@ public static class MatrixHelper<T>
         if (rows == 0)
         {
             return _numOps.Zero;
+        }
+
+        if (CanUseDirectCpu())
+        {
+            return CalculateDeterminantDirectCpu(matrix);
         }
 
         // Laplace expansion along row 0: sum_i (-1)^i * a[0, i] * det(minor(0, i)).
@@ -102,6 +120,15 @@ public static class MatrixHelper<T>
     public static Matrix<T> ReduceToHessenbergFormat(Matrix<T> matrix)
     {
         var rows = matrix.Rows;
+        if (CanUseDirectCpu() && matrix.Columns >= rows)
+        {
+            if (rows > 2)
+            {
+                ReduceToHessenbergDirectCpu(matrix);
+            }
+            return matrix;
+        }
+
         var result = Matrix<T>.CreateMatrix<T>(rows, rows);
 
         for (int k = 0; k < rows - 2; k++)
@@ -136,6 +163,11 @@ public static class MatrixHelper<T>
                 $"The diagonal of a {n}x{matrix.Columns} matrix has no entry ({n - 1}, {n - 1}).");
         }
 
+        if (CanUseDirectCpu())
+        {
+            return ExtractDiagonalDirectCpu(matrix);
+        }
+
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return AiDotNetEngine.Current.TensorDiagonal(Tensor<T>.FromMatrix(matrix)).ToVector();
     }
@@ -160,6 +192,11 @@ public static class MatrixHelper<T>
         if (n == 0)
         {
             return new Matrix<T>(0, 0);
+        }
+
+        if (CanUseDirectCpu() && v2.Length >= n)
+        {
+            return OuterProductDirectCpu(v1, v2, n, n);
         }
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -224,6 +261,11 @@ public static class MatrixHelper<T>
     /// </remarks>
     public static T Hypotenuse(params T[] values)
     {
+        if (CanUseDirectCpu() && values.Length > 0)
+        {
+            return HypotenuseArrayDirectCpu(values);
+        }
+
         T _sum = _numOps.Zero;
         if (values.Length > 0)
         {
@@ -254,6 +296,11 @@ public static class MatrixHelper<T>
             return true;
         }
 
+        if (CanUseDirectCpu())
+        {
+            return IsUpperHessenbergDirectCpu(matrix, tolerance);
+        }
+
         // Entries below the first subdiagonal (column - row <= -2) must not exceed the tolerance.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
@@ -276,6 +323,11 @@ public static class MatrixHelper<T>
     /// </remarks>
     public static Matrix<T> OrthogonalizeColumns(Matrix<T> matrix)
     {
+        if (CanUseDirectCpu())
+        {
+            return OrthogonalizeColumnsDirectCpu(matrix);
+        }
+
         int m = matrix.Rows;
         int n = matrix.Columns;
         Matrix<T> Q = new(m, n);
@@ -353,6 +405,12 @@ public static class MatrixHelper<T>
             return;
         }
 
+        if (CanUseDirectCpu())
+        {
+            ApplyGivensRotationDirectCpu(H, c, s, i, j, kStart, length);
+            return;
+        }
+
         // Rows i and j over columns [kStart, kEnd): (c*ri + s*rj, -s*ri + c*rj)
         var engine = AiDotNetEngine.Current;
         var rowI = H.GetRowSegment(i, kStart, length);
@@ -383,6 +441,12 @@ public static class MatrixHelper<T>
         int span = rows - k - 1;
         if (span <= 0 || k >= rows)
         {
+            return matrix;
+        }
+
+        if (CanUseDirectCpu() && k >= 0 && matrix.Columns >= rows && vector.Length >= span)
+        {
+            ApplyHouseholderDirectCpu(matrix, vector, k);
             return matrix;
         }
 
@@ -429,6 +493,11 @@ public static class MatrixHelper<T>
     /// </remarks>
     public static Vector<T> CreateHouseholderVector(Vector<T> xVector)
     {
+        if (CanUseDirectCpu())
+        {
+            return CreateHouseholderVectorDirectCpu(xVector);
+        }
+
         var engine = AiDotNetEngine.Current;
         T norm = xVector.Length == 0 ? _numOps.Zero : _numOps.Sqrt(engine.DotProduct(xVector, xVector));
 
@@ -476,6 +545,11 @@ public static class MatrixHelper<T>
     /// </remarks>
     public static (T, Vector<T>) PowerIteration(Matrix<T> aMatrix, int maxIterations, T tolerance)
     {
+        if (CanUseDirectCpu() && aMatrix.Rows > 0 && aMatrix.Columns == aMatrix.Rows && maxIterations > 0)
+        {
+            return PowerIterationDirectCpu(aMatrix, maxIterations, tolerance);
+        }
+
         var rows = aMatrix.Rows;
         var bVector = new Vector<T>(rows);
         var b2Vector = new Vector<T>(rows);
@@ -525,6 +599,11 @@ public static class MatrixHelper<T>
     /// </remarks>
     public static T SpectralNorm(Matrix<T> matrix)
     {
+        if (CanUseDirectCpu() && matrix.Rows > 0 && matrix.Columns > 0)
+        {
+            return SpectralNormDirectCpu(matrix);
+        }
+
         // Use the power iteration method to estimate the spectral norm
         int maxIterations = 100;
         T tolerance = _numOps.FromDouble(1e-10);
@@ -598,6 +677,11 @@ public static class MatrixHelper<T>
             return new Matrix<T>(0, 0);
         }
 
+        if (CanUseDirectCpu())
+        {
+            return InvertUsingDecompositionDirectCpu(decomposition, n);
+        }
+
         // Column j of the inverse solves A x = e_j.
         return Matrix<T>.FromColumnVectors(Enumerable.Range(0, n)
             .Select(j => decomposition.Solve(Vector<T>.CreateStandardBasis(n, j)).GetSubVector(0, n)));
@@ -624,6 +708,14 @@ public static class MatrixHelper<T>
     Vector<T> solutionVector, Vector<T> actualVector)
     {
         var size = vector1.Length;
+        if (CanUseDirectCpu() && size > 0
+            && vector2.Length >= size && vector3.Length >= size - 1
+            && solutionVector.Length >= size && actualVector.Length >= size)
+        {
+            TridiagonalSolveDirectCpu(vector1, vector2, vector3, solutionVector, actualVector, size);
+            return;
+        }
+
         T bet;
         var gamVector = new Vector<T>(size);
 
@@ -687,6 +779,13 @@ public static class MatrixHelper<T>
             return;
         }
 
+        if (CanUseDirectCpu() && leftSide >= 0 && rightSide >= 0
+            && matrix.Columns >= bandWidth && actualVector.Length >= size && solutionVector.Length >= size)
+        {
+            BandDiagonalMultiplyDirectCpu(leftSide, bandWidth, matrix, solutionVector, actualVector, size);
+            return;
+        }
+
         // Row i of the compact band matrix multiplies x[i - leftSide + j] for band column j; entries that
         // fall outside x are skipped, which is the same as reading zero padding on both sides of x.
         var engine = AiDotNetEngine.Current;
@@ -732,5 +831,930 @@ public static class MatrixHelper<T>
         var inverseMatrix = transposeFeatures.Multiply(features).Inverse();
 
         return features.Multiply(inverseMatrix.Multiply(transposeFeatures));
+    }
+
+    private static T CalculateDeterminantDirectCpu(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        int nn = n * n;
+        double[] buf = ArrayPool<double>.Shared.Rent(nn);
+        try
+        {
+            ref double a = ref MemoryMarshal.GetReference(buf.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < nn; i++) Unsafe.Add(ref a, i) = Unsafe.Add(ref src, i);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < nn; i++) Unsafe.Add(ref a, i) = Unsafe.Add(ref src, i);
+            }
+
+            double det = 1.0;
+            for (int col = 0; col < n; col++)
+            {
+                int pivotRow = col;
+                double maxAbs = Math.Abs(Unsafe.Add(ref a, col * n + col));
+                for (int row = col + 1; row < n; row++)
+                {
+                    double v = Math.Abs(Unsafe.Add(ref a, row * n + col));
+                    if (v > maxAbs)
+                    {
+                        maxAbs = v;
+                        pivotRow = row;
+                    }
+                }
+
+                if (maxAbs == 0.0)
+                {
+                    det = 0.0;
+                    break;
+                }
+
+                int colOff = col * n;
+                if (pivotRow != col)
+                {
+                    int pivOff = pivotRow * n;
+                    for (int j = col; j < n; j++)
+                    {
+                        double t = Unsafe.Add(ref a, colOff + j);
+                        Unsafe.Add(ref a, colOff + j) = Unsafe.Add(ref a, pivOff + j);
+                        Unsafe.Add(ref a, pivOff + j) = t;
+                    }
+
+                    det = -det;
+                }
+
+                double pivot = Unsafe.Add(ref a, colOff + col);
+                det *= pivot;
+                double invPivot = 1.0 / pivot;
+                for (int row = col + 1; row < n; row++)
+                {
+                    int rowOff = row * n;
+                    double factor = Unsafe.Add(ref a, rowOff + col) * invPivot;
+                    if (factor == 0.0) continue;
+                    for (int j = col + 1; j < n; j++)
+                    {
+                        Unsafe.Add(ref a, rowOff + j) -= factor * Unsafe.Add(ref a, colOff + j);
+                    }
+                }
+            }
+
+            if (typeof(T) == typeof(double)) return Unsafe.As<double, T>(ref det);
+            float detF = (float)det;
+            return Unsafe.As<float, T>(ref detF);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(buf);
+        }
+    }
+
+    private static Vector<T> ExtractDiagonalDirectCpu(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        int stride = matrix.Columns + 1;
+        var result = new Vector<T>(n);
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i * stride);
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i * stride);
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> OuterProductDirectCpu(Vector<T> a, Vector<T> b, int rows, int cols)
+    {
+        var result = new Matrix<T>(rows, cols);
+        if (typeof(T) == typeof(double))
+        {
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+            ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+            ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < rows; i++)
+            {
+                double ai = Unsafe.Add(ref aRef, i);
+                int rowOff = i * cols;
+                for (int j = 0; j < cols; j++) Unsafe.Add(ref rRef, rowOff + j) = ai * Unsafe.Add(ref bRef, j);
+            }
+        }
+        else
+        {
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+            ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+            ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < rows; i++)
+            {
+                float ai = Unsafe.Add(ref aRef, i);
+                int rowOff = i * cols;
+                for (int j = 0; j < cols; j++) Unsafe.Add(ref rRef, rowOff + j) = ai * Unsafe.Add(ref bRef, j);
+            }
+        }
+
+        return result;
+    }
+
+    private static T HypotenuseArrayDirectCpu(T[] values)
+    {
+        int len = values.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            double sum = 0.0;
+            for (int i = 0; i < len; i++)
+            {
+                double v = Unsafe.Add(ref src, i);
+                sum += v * v;
+            }
+
+            double r = Math.Sqrt(sum);
+            return Unsafe.As<double, T>(ref r);
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            float sum = 0.0f;
+            for (int i = 0; i < len; i++)
+            {
+                float v = Unsafe.Add(ref src, i);
+                sum += v * v;
+            }
+
+            float r = (float)Math.Sqrt(sum);
+            return Unsafe.As<float, T>(ref r);
+        }
+    }
+
+    private static bool IsUpperHessenbergDirectCpu(Matrix<T> matrix, T tolerance)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        if (typeof(T) == typeof(double))
+        {
+            double tol = Unsafe.As<T, double>(ref tolerance);
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            for (int r = 2; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int limit = Math.Min(r - 1, cols);
+                for (int c = 0; c < limit; c++)
+                {
+                    if (Math.Abs(Unsafe.Add(ref src, rowOff + c)) > tol) return false;
+                }
+            }
+        }
+        else
+        {
+            float tol = Unsafe.As<T, float>(ref tolerance);
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            for (int r = 2; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int limit = Math.Min(r - 1, cols);
+                for (int c = 0; c < limit; c++)
+                {
+                    if (Math.Abs(Unsafe.Add(ref src, rowOff + c)) > tol) return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static Matrix<T> OrthogonalizeColumnsDirectCpu(Matrix<T> matrix)
+    {
+        int m = matrix.Rows;
+        int n = matrix.Columns;
+        var q = new Matrix<T>(m, n);
+        if (m == 0 || n == 0) return q;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsWritableSpan()));
+            for (int j = 0; j < n; j++)
+            {
+                for (int r = 0; r < m; r++) Unsafe.Add(ref qRef, r * n + j) = Unsafe.Add(ref src, r * n + j);
+                for (int i = 0; i < j; i++)
+                {
+                    double dot = 0.0;
+                    double norm2 = 0.0;
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rOff = r * n;
+                        double qi = Unsafe.Add(ref qRef, rOff + i);
+                        dot += Unsafe.Add(ref qRef, rOff + j) * qi;
+                        norm2 += qi * qi;
+                    }
+
+                    double coeff = dot / norm2;
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rOff = r * n;
+                        Unsafe.Add(ref qRef, rOff + j) -= coeff * Unsafe.Add(ref qRef, rOff + i);
+                    }
+                }
+
+                double vNorm2 = 0.0;
+                for (int r = 0; r < m; r++)
+                {
+                    double vr = Unsafe.Add(ref qRef, r * n + j);
+                    vNorm2 += vr * vr;
+                }
+
+                double norm = Math.Sqrt(vNorm2);
+                if (norm != 0.0)
+                {
+                    double invNorm = 1.0 / norm;
+                    for (int r = 0; r < m; r++) Unsafe.Add(ref qRef, r * n + j) *= invNorm;
+                }
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsWritableSpan()));
+            for (int j = 0; j < n; j++)
+            {
+                for (int r = 0; r < m; r++) Unsafe.Add(ref qRef, r * n + j) = Unsafe.Add(ref src, r * n + j);
+                for (int i = 0; i < j; i++)
+                {
+                    float dot = 0.0f;
+                    float norm2 = 0.0f;
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rOff = r * n;
+                        float qi = Unsafe.Add(ref qRef, rOff + i);
+                        dot += Unsafe.Add(ref qRef, rOff + j) * qi;
+                        norm2 += qi * qi;
+                    }
+
+                    float coeff = dot / norm2;
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rOff = r * n;
+                        Unsafe.Add(ref qRef, rOff + j) -= coeff * Unsafe.Add(ref qRef, rOff + i);
+                    }
+                }
+
+                float vNorm2 = 0.0f;
+                for (int r = 0; r < m; r++)
+                {
+                    float vr = Unsafe.Add(ref qRef, r * n + j);
+                    vNorm2 += vr * vr;
+                }
+
+                float norm = (float)Math.Sqrt(vNorm2);
+                if (norm != 0.0f)
+                {
+                    float invNorm = 1.0f / norm;
+                    for (int r = 0; r < m; r++) Unsafe.Add(ref qRef, r * n + j) *= invNorm;
+                }
+            }
+        }
+
+        return q;
+    }
+
+    private static void ApplyGivensRotationDirectCpu(Matrix<T> H, T c, T s, int i, int j, int kStart, int length)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            double cd = Unsafe.As<T, double>(ref c);
+            double sd = Unsafe.As<T, double>(ref s);
+            ref double ri = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(H.GetRowSpan(i).Slice(kStart, length)));
+            ref double rj = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(H.GetRowSpan(j).Slice(kStart, length)));
+            for (int k = 0; k < length; k++)
+            {
+                double a = Unsafe.Add(ref ri, k);
+                double b = Unsafe.Add(ref rj, k);
+                Unsafe.Add(ref ri, k) = cd * a + sd * b;
+                Unsafe.Add(ref rj, k) = -sd * a + cd * b;
+            }
+        }
+        else
+        {
+            float cf = Unsafe.As<T, float>(ref c);
+            float sf = Unsafe.As<T, float>(ref s);
+            ref float ri = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(H.GetRowSpan(i).Slice(kStart, length)));
+            ref float rj = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(H.GetRowSpan(j).Slice(kStart, length)));
+            for (int k = 0; k < length; k++)
+            {
+                float a = Unsafe.Add(ref ri, k);
+                float b = Unsafe.Add(ref rj, k);
+                Unsafe.Add(ref ri, k) = cf * a + sf * b;
+                Unsafe.Add(ref rj, k) = -sf * a + cf * b;
+            }
+        }
+    }
+
+    private static Vector<T> CreateHouseholderVectorDirectCpu(Vector<T> xVector)
+    {
+        int len = xVector.Length;
+        var result = new Vector<T>(len);
+        if (len == 0) return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double x = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xVector.AsSpan()));
+            ref double r = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            double sum = 0.0;
+            for (int i = 0; i < len; i++)
+            {
+                double xi = Unsafe.Add(ref x, i);
+                sum += xi * xi;
+            }
+
+            double norm = Math.Sqrt(sum);
+            if (norm < 1e-14) return result;
+
+            double x0 = Unsafe.Add(ref x, 0);
+            double alpha = x0 < 0.0 ? norm : -norm;
+            double v0 = x0 - alpha;
+            double vNorm2 = v0 * v0 + (sum - x0 * x0);
+            double vNorm = Math.Sqrt(vNorm2 < 0.0 ? 0.0 : vNorm2);
+            if (vNorm < 1e-14) return result;
+
+            double invVNorm = 1.0 / vNorm;
+            Unsafe.Add(ref r, 0) = v0 * invVNorm;
+            for (int i = 1; i < len; i++) Unsafe.Add(ref r, i) = Unsafe.Add(ref x, i) * invVNorm;
+        }
+        else
+        {
+            ref float x = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xVector.AsSpan()));
+            ref float r = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            float sum = 0.0f;
+            for (int i = 0; i < len; i++)
+            {
+                float xi = Unsafe.Add(ref x, i);
+                sum += xi * xi;
+            }
+
+            float norm = (float)Math.Sqrt(sum);
+            if (norm < 1e-14f) return result;
+
+            float x0 = Unsafe.Add(ref x, 0);
+            float alpha = x0 < 0.0f ? norm : -norm;
+            float v0 = x0 - alpha;
+            float vNorm2 = v0 * v0 + (sum - x0 * x0);
+            float vNorm = (float)Math.Sqrt(vNorm2 < 0.0f ? 0.0f : vNorm2);
+            if (vNorm < 1e-14f) return result;
+
+            float invVNorm = 1.0f / vNorm;
+            Unsafe.Add(ref r, 0) = v0 * invVNorm;
+            for (int i = 1; i < len; i++) Unsafe.Add(ref r, i) = Unsafe.Add(ref x, i) * invVNorm;
+        }
+
+        return result;
+    }
+
+    private static void ApplyHouseholderCoreD(ref double a, int rows, int cols, ref double v, int k, ref double scratch)
+    {
+        int span = rows - k - 1;
+        int leftCols = rows - k;
+        for (int c = 0; c < leftCols; c++) Unsafe.Add(ref scratch, c) = 0.0;
+        for (int i = 0; i < span; i++)
+        {
+            double vi = Unsafe.Add(ref v, i);
+            int aRow = (k + 1 + i) * cols + k;
+            for (int c = 0; c < leftCols; c++)
+            {
+                Unsafe.Add(ref scratch, c) += vi * Unsafe.Add(ref a, aRow + c);
+            }
+        }
+
+        for (int i = 0; i < span; i++)
+        {
+            double twoVi = 2.0 * Unsafe.Add(ref v, i);
+            int aRow = (k + 1 + i) * cols + k;
+            for (int c = 0; c < leftCols; c++)
+            {
+                Unsafe.Add(ref a, aRow + c) -= twoVi * Unsafe.Add(ref scratch, c);
+            }
+        }
+
+        for (int r = 0; r < rows; r++)
+        {
+            int aRow = r * cols + k + 1;
+            double dot = 0.0;
+            for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
+            double twoDot = 2.0 * dot;
+            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= twoDot * Unsafe.Add(ref v, i);
+        }
+    }
+
+    private static void ApplyHouseholderCoreF(ref float a, int rows, int cols, ref float v, int k, ref float scratch)
+    {
+        int span = rows - k - 1;
+        int leftCols = rows - k;
+        for (int c = 0; c < leftCols; c++) Unsafe.Add(ref scratch, c) = 0.0f;
+        for (int i = 0; i < span; i++)
+        {
+            float vi = Unsafe.Add(ref v, i);
+            int aRow = (k + 1 + i) * cols + k;
+            for (int c = 0; c < leftCols; c++)
+            {
+                Unsafe.Add(ref scratch, c) += vi * Unsafe.Add(ref a, aRow + c);
+            }
+        }
+
+        for (int i = 0; i < span; i++)
+        {
+            float twoVi = 2.0f * Unsafe.Add(ref v, i);
+            int aRow = (k + 1 + i) * cols + k;
+            for (int c = 0; c < leftCols; c++)
+            {
+                Unsafe.Add(ref a, aRow + c) -= twoVi * Unsafe.Add(ref scratch, c);
+            }
+        }
+
+        for (int r = 0; r < rows; r++)
+        {
+            int aRow = r * cols + k + 1;
+            float dot = 0.0f;
+            for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
+            float twoDot = 2.0f * dot;
+            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= twoDot * Unsafe.Add(ref v, i);
+        }
+    }
+
+    private static void ApplyHouseholderDirectCpu(Matrix<T> matrix, Vector<T> vector, int k)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        if (typeof(T) == typeof(double))
+        {
+            double[] scratch = ArrayPool<double>.Shared.Rent(rows);
+            try
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref double v = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+                ref double s = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                ApplyHouseholderCoreD(ref a, rows, cols, ref v, k, ref s);
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(scratch);
+            }
+        }
+        else
+        {
+            float[] scratch = ArrayPool<float>.Shared.Rent(rows);
+            try
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref float v = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+                ref float s = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                ApplyHouseholderCoreF(ref a, rows, cols, ref v, k, ref s);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
+    }
+
+    private static void ReduceToHessenbergDirectCpu(Matrix<T> matrix)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        if (typeof(T) == typeof(double))
+        {
+            double[] vArr = ArrayPool<double>.Shared.Rent(rows);
+            double[] sArr = ArrayPool<double>.Shared.Rent(rows);
+            try
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref double v = ref MemoryMarshal.GetReference(vArr.AsSpan());
+                ref double s = ref MemoryMarshal.GetReference(sArr.AsSpan());
+                for (int k = 0; k < rows - 2; k++)
+                {
+                    int span = rows - k - 1;
+                    double sum = 0.0;
+                    for (int i = 0; i < span; i++)
+                    {
+                        double xi = Unsafe.Add(ref a, (k + 1 + i) * cols + k);
+                        Unsafe.Add(ref v, i) = xi;
+                        sum += xi * xi;
+                    }
+
+                    double norm = Math.Sqrt(sum);
+                    if (norm < 1e-14) continue;
+                    double x0 = Unsafe.Add(ref v, 0);
+                    double alpha = x0 < 0.0 ? norm : -norm;
+                    double v0 = x0 - alpha;
+                    double vNorm2 = v0 * v0 + (sum - x0 * x0);
+                    double vNorm = Math.Sqrt(vNorm2 < 0.0 ? 0.0 : vNorm2);
+                    if (vNorm < 1e-14) continue;
+                    double invVNorm = 1.0 / vNorm;
+                    Unsafe.Add(ref v, 0) = v0 * invVNorm;
+                    for (int i = 1; i < span; i++) Unsafe.Add(ref v, i) *= invVNorm;
+                    ApplyHouseholderCoreD(ref a, rows, cols, ref v, k, ref s);
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(vArr);
+                ArrayPool<double>.Shared.Return(sArr);
+            }
+        }
+        else
+        {
+            float[] vArr = ArrayPool<float>.Shared.Rent(rows);
+            float[] sArr = ArrayPool<float>.Shared.Rent(rows);
+            try
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                ref float v = ref MemoryMarshal.GetReference(vArr.AsSpan());
+                ref float s = ref MemoryMarshal.GetReference(sArr.AsSpan());
+                for (int k = 0; k < rows - 2; k++)
+                {
+                    int span = rows - k - 1;
+                    float sum = 0.0f;
+                    for (int i = 0; i < span; i++)
+                    {
+                        float xi = Unsafe.Add(ref a, (k + 1 + i) * cols + k);
+                        Unsafe.Add(ref v, i) = xi;
+                        sum += xi * xi;
+                    }
+
+                    float norm = (float)Math.Sqrt(sum);
+                    if (norm < 1e-14f) continue;
+                    float x0 = Unsafe.Add(ref v, 0);
+                    float alpha = x0 < 0.0f ? norm : -norm;
+                    float v0 = x0 - alpha;
+                    float vNorm2 = v0 * v0 + (sum - x0 * x0);
+                    float vNorm = (float)Math.Sqrt(vNorm2 < 0.0f ? 0.0f : vNorm2);
+                    if (vNorm < 1e-14f) continue;
+                    float invVNorm = 1.0f / vNorm;
+                    Unsafe.Add(ref v, 0) = v0 * invVNorm;
+                    for (int i = 1; i < span; i++) Unsafe.Add(ref v, i) *= invVNorm;
+                    ApplyHouseholderCoreF(ref a, rows, cols, ref v, k, ref s);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(vArr);
+                ArrayPool<float>.Shared.Return(sArr);
+            }
+        }
+    }
+
+    private static (T, Vector<T>) PowerIterationDirectCpu(Matrix<T> aMatrix, int maxIterations, T tolerance)
+    {
+        int n = aMatrix.Rows;
+        var outVec = new Vector<T>(n);
+        if (typeof(T) == typeof(double))
+        {
+            double tol = Unsafe.As<T, double>(ref tolerance);
+            double[] bArr = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aMatrix.AsSpan()));
+                ref double b = ref MemoryMarshal.GetReference(bArr.AsSpan());
+                ref double b2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outVec.AsWritableSpan()));
+                for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = 1.0;
+
+                double eigenvalue = 0.0;
+                for (int iter = 0; iter < maxIterations; iter++)
+                {
+                    double newEig = 0.0;
+                    double norm2 = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int aRow = i * n;
+                        double sum = 0.0;
+                        for (int j = 0; j < n; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref b, j);
+                        Unsafe.Add(ref b2, i) = sum;
+                        newEig += Unsafe.Add(ref b, i) * sum;
+                        norm2 += sum * sum;
+                    }
+
+                    double norm = Math.Sqrt(norm2);
+                    double invNorm = 1.0 / norm;
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref b2, i) *= invNorm;
+                    if (Math.Abs(newEig - eigenvalue) < tol) break;
+                    eigenvalue = newEig;
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = Unsafe.Add(ref b2, i);
+                }
+
+                return (Unsafe.As<double, T>(ref eigenvalue), outVec);
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(bArr);
+            }
+        }
+        else
+        {
+            float tol = Unsafe.As<T, float>(ref tolerance);
+            float[] bArr = ArrayPool<float>.Shared.Rent(n);
+            try
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aMatrix.AsSpan()));
+                ref float b = ref MemoryMarshal.GetReference(bArr.AsSpan());
+                ref float b2 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outVec.AsWritableSpan()));
+                for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = 1.0f;
+
+                float eigenvalue = 0.0f;
+                for (int iter = 0; iter < maxIterations; iter++)
+                {
+                    float newEig = 0.0f;
+                    float norm2 = 0.0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int aRow = i * n;
+                        float sum = 0.0f;
+                        for (int j = 0; j < n; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref b, j);
+                        Unsafe.Add(ref b2, i) = sum;
+                        newEig += Unsafe.Add(ref b, i) * sum;
+                        norm2 += sum * sum;
+                    }
+
+                    float norm = (float)Math.Sqrt(norm2);
+                    float invNorm = 1.0f / norm;
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref b2, i) *= invNorm;
+                    if (Math.Abs(newEig - eigenvalue) < tol) break;
+                    eigenvalue = newEig;
+                    for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = Unsafe.Add(ref b2, i);
+                }
+
+                return (Unsafe.As<float, T>(ref eigenvalue), outVec);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(bArr);
+            }
+        }
+    }
+
+    private static T SpectralNormDirectCpu(Matrix<T> matrix)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        var init = Vector<T>.CreateRandom(cols);
+        double[] vArr = ArrayPool<double>.Shared.Rent(cols);
+        double[] wArr = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            ref double v = ref MemoryMarshal.GetReference(vArr.AsSpan());
+            ref double w = ref MemoryMarshal.GetReference(wArr.AsSpan());
+            double initNorm2 = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(init.AsSpan()));
+                for (int j = 0; j < cols; j++)
+                {
+                    double x = Unsafe.Add(ref s, j);
+                    Unsafe.Add(ref v, j) = x;
+                    initNorm2 += x * x;
+                }
+            }
+            else
+            {
+                ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(init.AsSpan()));
+                for (int j = 0; j < cols; j++)
+                {
+                    double x = Unsafe.Add(ref s, j);
+                    Unsafe.Add(ref v, j) = x;
+                    initNorm2 += x * x;
+                }
+            }
+
+            double invInit = 1.0 / Math.Sqrt(initNorm2);
+            for (int j = 0; j < cols; j++) Unsafe.Add(ref v, j) *= invInit;
+
+            const double tol2 = 1e-20;
+            for (int iter = 0; iter < 100; iter++)
+            {
+                wArr.AsSpan(0, cols).Clear();
+                if (typeof(T) == typeof(double))
+                {
+                    ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                    for (int i = 0; i < rows; i++)
+                    {
+                        int aRow = i * cols;
+                        double sum = 0.0;
+                        for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
+                        for (int j = 0; j < cols; j++) Unsafe.Add(ref w, j) += Unsafe.Add(ref a, aRow + j) * sum;
+                    }
+                }
+                else
+                {
+                    ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                    for (int i = 0; i < rows; i++)
+                    {
+                        int aRow = i * cols;
+                        double sum = 0.0;
+                        for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
+                        for (int j = 0; j < cols; j++) Unsafe.Add(ref w, j) += Unsafe.Add(ref a, aRow + j) * sum;
+                    }
+                }
+
+                double wNorm2 = 0.0;
+                for (int j = 0; j < cols; j++)
+                {
+                    double wj = Unsafe.Add(ref w, j);
+                    wNorm2 += wj * wj;
+                }
+
+                double invWNorm = 1.0 / Math.Sqrt(wNorm2);
+                double diff2 = 0.0;
+                for (int j = 0; j < cols; j++)
+                {
+                    double vn = Unsafe.Add(ref w, j) * invWNorm;
+                    double d = vn - Unsafe.Add(ref v, j);
+                    diff2 += d * d;
+                    Unsafe.Add(ref v, j) = vn;
+                }
+
+                if (diff2 < tol2) break;
+            }
+
+            double sigma2 = 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                {
+                    int aRow = i * cols;
+                    double sum = 0.0;
+                    for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
+                    sigma2 += sum * sum;
+                }
+            }
+            else
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                for (int i = 0; i < rows; i++)
+                {
+                    int aRow = i * cols;
+                    double sum = 0.0;
+                    for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
+                    sigma2 += sum * sum;
+                }
+            }
+
+            double sigma = Math.Sqrt(sigma2);
+            if (typeof(T) == typeof(double)) return Unsafe.As<double, T>(ref sigma);
+            float sigmaF = (float)sigma;
+            return Unsafe.As<float, T>(ref sigmaF);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(vArr);
+            ArrayPool<double>.Shared.Return(wArr);
+        }
+    }
+
+    private static Matrix<T> InvertUsingDecompositionDirectCpu(IMatrixDecomposition<T> decomposition, int n)
+    {
+        var result = new Matrix<T>(n, n);
+        var basis = new Vector<T>(n);
+        T one = _numOps.One;
+        T zero = _numOps.Zero;
+        ref T bRef = ref MemoryMarshal.GetReference(basis.AsWritableSpan());
+        ref T rRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int j = 0; j < n; j++)
+        {
+            if (j > 0) Unsafe.Add(ref bRef, j - 1) = zero;
+            Unsafe.Add(ref bRef, j) = one;
+            var col = decomposition.Solve(basis);
+            ref T cRef = ref MemoryMarshal.GetReference(col.AsSpan());
+            for (int i = 0; i < n; i++) Unsafe.Add(ref rRef, i * n + j) = Unsafe.Add(ref cRef, i);
+        }
+
+        return result;
+    }
+
+    private static void TridiagonalSolveDirectCpu(
+        Vector<T> sub, Vector<T> diag, Vector<T> sup, Vector<T> sol, Vector<T> rhs, int size)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sub.AsSpan()));
+            ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(diag.AsSpan()));
+            ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sup.AsSpan()));
+            ref double x = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sol.AsWritableSpan()));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+            double bet = Unsafe.Add(ref b, 0);
+            if (bet == 0.0) throw new InvalidOperationException("Not a tridiagonal matrix!");
+
+            double[] gamArr = ArrayPool<double>.Shared.Rent(size);
+            try
+            {
+                ref double gam = ref MemoryMarshal.GetReference(gamArr.AsSpan());
+                Unsafe.Add(ref x, 0) = Unsafe.Add(ref d, 0) / bet;
+                for (int i = 1; i < size; i++)
+                {
+                    double gi = Unsafe.Add(ref c, i - 1) / bet;
+                    Unsafe.Add(ref gam, i) = gi;
+                    double ai = Unsafe.Add(ref a, i);
+                    bet = Unsafe.Add(ref b, i) - ai * gi;
+                    if (bet == 0.0) throw new InvalidOperationException("Not a tridiagonal matrix!");
+                    Unsafe.Add(ref x, i) = (Unsafe.Add(ref d, i) - ai * Unsafe.Add(ref x, i - 1)) / bet;
+                }
+
+                for (int i = size - 2; i >= 0; i--)
+                {
+                    Unsafe.Add(ref x, i) -= Unsafe.Add(ref gam, i + 1) * Unsafe.Add(ref x, i + 1);
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(gamArr);
+            }
+        }
+        else
+        {
+            ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sub.AsSpan()));
+            ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(diag.AsSpan()));
+            ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sup.AsSpan()));
+            ref float x = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sol.AsWritableSpan()));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+            float bet = Unsafe.Add(ref b, 0);
+            if (bet == 0.0f) throw new InvalidOperationException("Not a tridiagonal matrix!");
+
+            float[] gamArr = ArrayPool<float>.Shared.Rent(size);
+            try
+            {
+                ref float gam = ref MemoryMarshal.GetReference(gamArr.AsSpan());
+                Unsafe.Add(ref x, 0) = Unsafe.Add(ref d, 0) / bet;
+                for (int i = 1; i < size; i++)
+                {
+                    float gi = Unsafe.Add(ref c, i - 1) / bet;
+                    Unsafe.Add(ref gam, i) = gi;
+                    float ai = Unsafe.Add(ref a, i);
+                    bet = Unsafe.Add(ref b, i) - ai * gi;
+                    if (bet == 0.0f) throw new InvalidOperationException("Not a tridiagonal matrix!");
+                    Unsafe.Add(ref x, i) = (Unsafe.Add(ref d, i) - ai * Unsafe.Add(ref x, i - 1)) / bet;
+                }
+
+                for (int i = size - 2; i >= 0; i--)
+                {
+                    Unsafe.Add(ref x, i) -= Unsafe.Add(ref gam, i + 1) * Unsafe.Add(ref x, i + 1);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(gamArr);
+            }
+        }
+    }
+
+    private static void BandDiagonalMultiplyDirectCpu(
+        int leftSide, int bandWidth, Matrix<T> matrix, Vector<T> solutionVector, Vector<T> actualVector, int size)
+    {
+        int cols = matrix.Columns;
+        if (typeof(T) == typeof(double))
+        {
+            ref double m = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref double x = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actualVector.AsSpan()));
+            ref double y = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(solutionVector.AsWritableSpan()));
+            for (int i = 0; i < size; i++)
+            {
+                int rowOff = i * cols;
+                int baseCol = i - leftSide;
+                int jStart = baseCol < 0 ? -baseCol : 0;
+                int jEnd = baseCol + bandWidth > size ? size - baseCol : bandWidth;
+                double sum = 0.0;
+                for (int j = jStart; j < jEnd; j++)
+                {
+                    sum += Unsafe.Add(ref m, rowOff + j) * Unsafe.Add(ref x, baseCol + j);
+                }
+
+                Unsafe.Add(ref y, i) = sum;
+            }
+        }
+        else
+        {
+            ref float m = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+            ref float x = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actualVector.AsSpan()));
+            ref float y = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(solutionVector.AsWritableSpan()));
+            for (int i = 0; i < size; i++)
+            {
+                int rowOff = i * cols;
+                int baseCol = i - leftSide;
+                int jStart = baseCol < 0 ? -baseCol : 0;
+                int jEnd = baseCol + bandWidth > size ? size - baseCol : bandWidth;
+                float sum = 0.0f;
+                for (int j = jStart; j < jEnd; j++)
+                {
+                    sum += Unsafe.Add(ref m, rowOff + j) * Unsafe.Add(ref x, baseCol + j);
+                }
+
+                Unsafe.Add(ref y, i) = sum;
+            }
+        }
     }
 }

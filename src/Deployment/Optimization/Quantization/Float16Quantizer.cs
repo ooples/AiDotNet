@@ -1,6 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization;
 
@@ -79,10 +85,22 @@ public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutpu
 
     private Vector<T> QuantizeParametersToFp16(Vector<T> parameters)
     {
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
-        var quantizedValues = new T[parameters.Length];
+        int len = parameters.Length;
+        var quantizedValues = new T[len];
 
-        for (int i = 0; i < parameters.Length; i++)
+        if (len > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            QuantizeFp16DirectCpu(parameters.AsSpan(), quantizedValues);
+            return new Vector<T>(quantizedValues);
+        }
+
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
+
+        for (int i = 0; i < len; i++)
         {
             var value = sourceValues[i];
 
@@ -94,6 +112,81 @@ public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutpu
         }
 
         return new Vector<T>(quantizedValues);
+    }
+
+    private static void QuantizeFp16DirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr)
+    {
+        int len = srcSpan.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = 0; i < len; i++)
+            {
+                Unsafe.Add(ref dst, i) = RoundTripFloat16((float)Unsafe.Add(ref src, i));
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+            for (int i = 0; i < len; i++)
+            {
+                Unsafe.Add(ref dst, i) = RoundTripFloat16(Unsafe.Add(ref src, i));
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float RoundTripFloat16(float floatValue)
+    {
+        int bits = Unsafe.As<float, int>(ref floatValue);
+        int sign = (bits >> 31) & 0x1;
+        int exponent = (bits >> 23) & 0xFF;
+        int mantissa = bits & 0x7FFFFF;
+
+        ushort fp16;
+        if (exponent == 0xFF)
+        {
+            ushort nanMantissa = (ushort)(mantissa != 0 ? ((mantissa >> 13) | 0x200) : 0);
+            fp16 = (ushort)((sign << 15) | 0x7C00 | nanMantissa);
+        }
+        else if (exponent == 0 && mantissa == 0)
+        {
+            fp16 = (ushort)(sign << 15);
+        }
+        else
+        {
+            int fp16Exponent = exponent - 127 + 15;
+            if (fp16Exponent >= 31)
+            {
+                fp16 = (ushort)((sign << 15) | 0x7C00);
+            }
+            else if (fp16Exponent <= 0)
+            {
+                fp16 = (ushort)(sign << 15);
+            }
+            else
+            {
+                fp16 = (ushort)((sign << 15) | (fp16Exponent << 10) | (mantissa >> 13));
+            }
+        }
+
+        int fSign = (fp16 >> 15) & 0x1;
+        int fExp = (fp16 >> 10) & 0x1F;
+        int fMan = fp16 & 0x3FF;
+        if (fExp == 0x1F)
+        {
+            return fMan != 0 ? float.NaN : (fSign != 0 ? float.NegativeInfinity : float.PositiveInfinity);
+        }
+
+        if (fExp == 0 && fMan == 0)
+        {
+            return fSign != 0 ? -0.0f : 0.0f;
+        }
+
+        int outBits = (fSign << 31) | ((fExp - 15 + 127) << 23) | (fMan << 13);
+        return Unsafe.As<int, float>(ref outBits);
     }
 
     private ushort ConvertToFloat16(double value)

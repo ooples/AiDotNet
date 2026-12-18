@@ -1,4 +1,11 @@
-﻿namespace AiDotNet.Helpers;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
+
+namespace AiDotNet.Helpers;
 
 /// <summary>
 /// Helper class for tensor copy operations.
@@ -67,7 +74,13 @@ public static class TensorCopyHelper
 
         var newShape = (int[])source._shape.Clone();
         newShape[0] = batchSize;
-        return new Tensor<T>(newShape);
+        var result = TensorAllocator.Rent<T>(newShape);
+        if (result.Length > 0)
+        {
+            result.AsWritableSpan().Clear();
+        }
+
+        return result;
     }
 
     public static void CopySample<T>(Tensor<T> source, Tensor<T> dest, int sourceIndex, int destIndex)
@@ -144,6 +157,129 @@ public static class TensorCopyHelper
     internal static Tensor<TOut> CastLogical<T, TOut>(Tensor<T> source)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
+
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && GradientTape<TOut>.Current is null
+            && source is not SparseTensor<T>
+            && source.IsContiguous
+            && !source.HasPendingGpuData)
+        {
+            var direct = TryCastLogicalDirectCpu<T, TOut>(source);
+            if (direct is not null)
+            {
+                return direct;
+            }
+        }
+
         return new Tensor<T>(source.ToArray(), source.Shape.ToArray()).Cast<TOut>();
+    }
+
+    private static Tensor<TOut>? TryCastLogicalDirectCpu<T, TOut>(Tensor<T> source)
+    {
+        if (typeof(T) == typeof(TOut))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            if (srcSpan.Length > 0)
+            {
+                ref byte srcBytes = ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(srcSpan));
+                ref byte dstBytes = ref Unsafe.As<TOut, byte>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+                Unsafe.CopyBlockUnaligned(ref dstBytes, ref srcBytes, checked((uint)(srcSpan.Length * Unsafe.SizeOf<T>())));
+            }
+
+            return dst;
+        }
+
+        if (typeof(T) == typeof(double) && typeof(TOut) == typeof(float))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dstRef = ref Unsafe.As<TOut, float>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            int i = 0;
+            int limit = len - 3;
+            for (; i < limit; i += 4)
+            {
+                Unsafe.Add(ref dstRef, i) = (float)Unsafe.Add(ref srcRef, i);
+                Unsafe.Add(ref dstRef, i + 1) = (float)Unsafe.Add(ref srcRef, i + 1);
+                Unsafe.Add(ref dstRef, i + 2) = (float)Unsafe.Add(ref srcRef, i + 2);
+                Unsafe.Add(ref dstRef, i + 3) = (float)Unsafe.Add(ref srcRef, i + 3);
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref dstRef, i) = (float)Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+
+        if (typeof(T) == typeof(float) && typeof(TOut) == typeof(double))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dstRef = ref Unsafe.As<TOut, double>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            int i = 0;
+            int limit = len - 3;
+            for (; i < limit; i += 4)
+            {
+                Unsafe.Add(ref dstRef, i) = Unsafe.Add(ref srcRef, i);
+                Unsafe.Add(ref dstRef, i + 1) = Unsafe.Add(ref srcRef, i + 1);
+                Unsafe.Add(ref dstRef, i + 2) = Unsafe.Add(ref srcRef, i + 2);
+                Unsafe.Add(ref dstRef, i + 3) = Unsafe.Add(ref srcRef, i + 3);
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref dstRef, i) = Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(float) && typeof(TOut) == typeof(Half))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref Half dstRef = ref Unsafe.As<TOut, Half>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dstRef, i) = (Half)Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+
+        if (typeof(T) == typeof(Half) && typeof(TOut) == typeof(float))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref Half srcRef = ref Unsafe.As<T, Half>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dstRef = ref Unsafe.As<TOut, float>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dstRef, i) = (float)Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+
+        if (typeof(T) == typeof(double) && typeof(TOut) == typeof(Half))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref Half dstRef = ref Unsafe.As<TOut, Half>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dstRef, i) = (Half)Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+
+        if (typeof(T) == typeof(Half) && typeof(TOut) == typeof(double))
+        {
+            var dst = TensorAllocator.Rent<TOut>(source._shape);
+            var srcSpan = source.AsSpan();
+            int len = srcSpan.Length;
+            ref Half srcRef = ref Unsafe.As<T, Half>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dstRef = ref Unsafe.As<TOut, double>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dstRef, i) = (double)Unsafe.Add(ref srcRef, i);
+            return dst;
+        }
+#endif
+
+        return null;
     }
 }
