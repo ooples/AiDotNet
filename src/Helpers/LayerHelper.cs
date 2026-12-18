@@ -14877,8 +14877,8 @@ public static partial class LayerHelper<T>
     /// <param name="useLowRankCorrection">Whether to use DPLR (default: true).</param>
     /// <param name="lowRankRank">Rank of low-rank correction (default: 1).</param>
     /// <param name="numFeatures">Input features per time step (default: 1).</param>
-    /// <param name="hippoMethod">HiPPO initialization of each S4 layer: "legs" (default), "legt", "lagt" or "fourier".</param>
-    /// <param name="discretizationMethod">"bilinear" (default) or "zoh".</param>
+    /// <param name="hippoMethod">HiPPO initialization of each S4 layer (paper default <see cref="S4HippoMethod.LegS"/>).</param>
+    /// <param name="discretizationMethod">Discretization of each S4 layer (paper default <see cref="S4Discretization.Bilinear"/>).</param>
     /// <param name="dropoutRate">Dropout after each S4 layer and in the feed-forward block (default: 0.1).</param>
     /// <returns>An enumerable collection of layers for the S4 model.</returns>
     /// <remarks>
@@ -14907,8 +14907,8 @@ public static partial class LayerHelper<T>
         bool useLowRankCorrection = true,
         int lowRankRank = 1,
         int numFeatures = 1,
-        string hippoMethod = "legs",
-        string discretizationMethod = "bilinear",
+        S4HippoMethod hippoMethod = S4HippoMethod.LegS,
+        S4Discretization discretizationMethod = S4Discretization.Bilinear,
         double dropoutRate = 0.1)
     {
         // S4 (Gu, Goel and Re, ICLR 2022) keeps its parameter count independent of the sequence length: a
@@ -14974,8 +14974,8 @@ public static partial class LayerHelper<T>
         bool useLowRankCorrection = true,
         int lowRankRank = 1,
         int numFeatures = 1,
-        string hippoMethod = "legs",
-        string discretizationMethod = "bilinear",
+        S4HippoMethod hippoMethod = S4HippoMethod.LegS,
+        S4Discretization discretizationMethod = S4Discretization.Bilinear,
         double dropoutRate = 0.1)
         => CreateDefaultS4Layers(contextLength: contextLength, forecastHorizon: forecastHorizon, modelDim: modelDim, stateDim: stateDim, numLayers: numLayers, useLowRankCorrection: useLowRankCorrection, lowRankRank: lowRankRank, numFeatures: numFeatures, hippoMethod: hippoMethod, discretizationMethod: discretizationMethod, dropoutRate: dropoutRate);
 

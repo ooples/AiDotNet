@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -69,8 +70,8 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     private readonly int _sequenceLength;
     private readonly int _modelDimension;
     private readonly int _stateDimension;
-    private readonly string _hippoMethod;
-    private readonly string _discretizationMethod;
+    private readonly S4HippoMethod _hippoMethod;
+    private readonly S4Discretization _discretizationMethod;
     private readonly bool _useLowRankCorrection;
     private readonly int _lowRankRank;
     private readonly double _dtMin;
@@ -120,11 +121,11 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// <summary>Gets the state size N of each channel's state space model.</summary>
     public int StateDimension => _stateDimension;
 
-    /// <summary>Gets the HiPPO matrix A and B start from: "legs", "legt", "lagt" or "fourier".</summary>
-    public string HippoMethod => _hippoMethod;
+    /// <summary>Gets the HiPPO matrix A and B start from.</summary>
+    public S4HippoMethod HippoMethod => _hippoMethod;
 
-    /// <summary>Gets the discretization: "bilinear" or "zoh".</summary>
-    public string DiscretizationMethod => _discretizationMethod;
+    /// <summary>Gets the discretization of the continuous-time model.</summary>
+    public S4Discretization DiscretizationMethod => _discretizationMethod;
 
     /// <summary>Gets whether A carries the low-rank correction (A = A_N - P^T P) or only its normal part.</summary>
     public bool UseLowRankCorrection => _useLowRankCorrection;
@@ -161,10 +162,10 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// <param name="sequenceLength">Sequence length L of the inputs the layer is built for.</param>
     /// <param name="modelDimension">Channels H. Paper default: 256.</param>
     /// <param name="stateDimension">State size N per channel. Paper default: 64.</param>
-    /// <param name="hippoMethod">HiPPO initialization of A and B: "legs" (paper default), "legt", "lagt" or "fourier".</param>
-    /// <param name="discretizationMethod">"bilinear" (paper default) or "zoh".</param>
+    /// <param name="hippoMethod">HiPPO initialization of A and B. Paper default: <see cref="S4HippoMethod.LegS"/>.</param>
+    /// <param name="discretizationMethod">Discretization. Paper default: <see cref="S4Discretization.Bilinear"/>.</param>
     /// <param name="useLowRankCorrection">Whether A keeps the low-rank term of its normal-plus-low-rank form.</param>
-    /// <param name="lowRankRank">Rank r of the correction (1 by default; "legt" needs 2).</param>
+    /// <param name="lowRankRank">Rank r of the correction (1 by default; <see cref="S4HippoMethod.LegT"/> needs 2).</param>
     /// <param name="dtMin">Lower end of the log-uniform step-size initialization. Paper default: 0.001.</param>
     /// <param name="dtMax">Upper end of the log-uniform step-size initialization. Paper default: 0.1.</param>
     /// <param name="initializationStrategy">Initialization strategy; eager by default.</param>
@@ -172,8 +173,8 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         [LayerState] int sequenceLength,
         [LayerState] int modelDimension = 256,
         [LayerState] int stateDimension = 64,
-        [LayerState] string hippoMethod = "legs",
-        [LayerState] string discretizationMethod = "bilinear",
+        [LayerState] S4HippoMethod hippoMethod = S4HippoMethod.LegS,
+        [LayerState] S4Discretization discretizationMethod = S4Discretization.Bilinear,
         [LayerState] bool useLowRankCorrection = true,
         [LayerState] int lowRankRank = 1,
         [LayerState] double dtMin = 0.001,
@@ -195,16 +196,15 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         _sequenceLength = sequenceLength;
         _modelDimension = modelDimension;
         _stateDimension = stateDimension;
-        _hippoMethod = NormalizeHippoMethod(hippoMethod);
-        _discretizationMethod = (discretizationMethod ?? string.Empty).Trim().ToLowerInvariant() switch
-        {
-            "bilinear" or "tustin" => "bilinear",
-            "zoh" => "zoh",
-            _ => throw new ArgumentException("The discretization must be 'bilinear' or 'zoh'.", nameof(discretizationMethod)),
-        };
-        if (_hippoMethod == "fourier" && stateDimension % 2 != 0)
+        if (!Enum.IsDefined(typeof(S4HippoMethod), hippoMethod))
+            throw new ArgumentOutOfRangeException(nameof(hippoMethod), hippoMethod, "Unknown HiPPO method.");
+        if (!Enum.IsDefined(typeof(S4Discretization), discretizationMethod))
+            throw new ArgumentOutOfRangeException(nameof(discretizationMethod), discretizationMethod, "Unknown discretization.");
+        _hippoMethod = hippoMethod;
+        _discretizationMethod = discretizationMethod;
+        if (hippoMethod == S4HippoMethod.Fourier && stateDimension % 2 != 0)
             throw new ArgumentException("The Fourier HiPPO matrix pairs sine and cosine states, so N must be even.", nameof(stateDimension));
-        if (_hippoMethod == "legt" && lowRankRank < 2)
+        if (hippoMethod == S4HippoMethod.LegT && lowRankRank < 2)
             throw new ArgumentException("The LegT matrix needs a low-rank correction of rank 2 or more.", nameof(lowRankRank));
         _useLowRankCorrection = useLowRankCorrection;
         _lowRankRank = lowRankRank;
@@ -225,25 +225,16 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         InitializeParameters();
     }
 
-    private static string NormalizeHippoMethod(string? method) => (method ?? string.Empty).Trim().ToLowerInvariant() switch
-    {
-        "legs" => "legs",
-        "legt" => "legt",
-        "lagt" => "lagt",
-        "fourier" or "fout" => "fourier",
-        _ => throw new ArgumentException("The HiPPO method must be 'legs', 'legt', 'lagt' or 'fourier'.", nameof(method)),
-    };
-
     /// <summary>
     /// The HiPPO transition (A, B) of the reference <c>hippo.transition</c>, as row-major N x N and N arrays.
     /// </summary>
-    internal static (double[] A, double[] B) HippoTransition(string method, int n)
+    internal static (double[] A, double[] B) HippoTransition(S4HippoMethod method, int n)
     {
         var a = new double[n * n];
         var b = new double[n];
-        switch (NormalizeHippoMethod(method))
+        switch (method)
         {
-            case "legs":
+            case S4HippoMethod.LegS:
                 // A = T M T^-1 with M[i,j] = -(2j+1 if i >= j) + i*[i == j] and T = diag(sqrt(2i+1)): the reference's
                 // np.where(row >= col, r, 0) broadcasts r = 2q+1 along the column index.
                 for (int i = 0; i < n; i++)
@@ -256,7 +247,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
                     }
                 }
                 break;
-            case "legt":
+            case S4HippoMethod.LegT:
                 // A = -0.5 R[i] * (i < j ? (-1)^(i-j) : 1) * R[j], B = 0.5 R, R = sqrt(2i+1).
                 for (int i = 0; i < n; i++)
                 {
@@ -268,7 +259,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
                     }
                 }
                 break;
-            case "lagt":
+            case S4HippoMethod.LagT:
                 // A = I/2 - tril(ones), B = ones (beta = 1).
                 for (int i = 0; i < n; i++)
                 {
@@ -307,15 +298,15 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// The low-rank correction P (r x N, row-major) of the reference <c>hippo.rank_correction</c>, for which
     /// <c>A + P^T P</c> is normal. Rows past the method's own rank are zero.
     /// </summary>
-    internal static double[] HippoRankCorrection(string method, int n, int rank)
+    internal static double[] HippoRankCorrection(S4HippoMethod method, int n, int rank)
     {
         var p = new double[rank * n];
-        switch (NormalizeHippoMethod(method))
+        switch (method)
         {
-            case "legs":
+            case S4HippoMethod.LegS:
                 for (int j = 0; j < n; j++) p[j] = Math.Sqrt(0.5 + j);
                 break;
-            case "legt":
+            case S4HippoMethod.LegT:
                 for (int j = 0; j < n; j++)
                 {
                     double value = Math.Sqrt(1 + 2 * j) * Math.Sqrt(0.5);
@@ -323,7 +314,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
                     else p[n + j] = value;             // P1 zeroes the odd entries
                 }
                 break;
-            case "lagt":
+            case S4HippoMethod.LagT:
                 for (int j = 0; j < n; j++) p[j] = Math.Sqrt(0.5);
                 break;
             default:
@@ -453,7 +444,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 
         var step = Engine.Reshape(Engine.TensorExp(_logStep), [h, 1, 1]);
         var b = Engine.Reshape(_inputMatrix, [h, n, 1]);
-        var (discreteA, discreteB) = _discretizationMethod == "zoh"
+        var (discreteA, discreteB) = _discretizationMethod == S4Discretization.ZOH
             ? DiscretizeZeroOrderHold(a, b, step)
             : DiscretizeBilinear(a, b, step);
 
@@ -554,8 +545,8 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         var metadata = base.GetMetadata();
         metadata["ModelDimension"] = _modelDimension.ToString();
         metadata["StateDimension"] = _stateDimension.ToString();
-        metadata["HippoMethod"] = _hippoMethod;
-        metadata["DiscretizationMethod"] = _discretizationMethod;
+        metadata["HippoMethod"] = _hippoMethod.ToString();
+        metadata["DiscretizationMethod"] = _discretizationMethod.ToString();
         return metadata;
     }
 

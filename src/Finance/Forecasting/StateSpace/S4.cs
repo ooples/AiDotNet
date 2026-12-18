@@ -131,8 +131,8 @@ public partial class S4<T> : ForecastingModelBase<T>
     private int _numLayers;
     private bool _useLowRankCorrection;
     private int _lowRankRank;
-    private string _hippoMethod;
-    private string _discretizationMethod;
+    private S4HippoMethod _hippoMethod;
+    private S4Discretization _discretizationMethod;
     private int _numFeatures;
     #endregion
 
@@ -205,7 +205,7 @@ public partial class S4<T> : ForecastingModelBase<T>
     /// <para><b>For Beginners:</b> HiPPO defines how the state optimally compresses history.
     /// </para>
     /// </remarks>
-    public string HippoMethod => _hippoMethod;
+    public S4HippoMethod HippoMethod => _hippoMethod;
 
     /// <summary>
     /// Gets whether low-rank correction is used in DPLR decomposition.
@@ -496,8 +496,8 @@ public partial class S4<T> : ForecastingModelBase<T>
                 { "ModelDimension", _modelDimension },
                 { "StateDimension", _stateDimension },
                 { "NumLayers", _numLayers },
-                { "HippoMethod", _hippoMethod },
-                { "DiscretizationMethod", _discretizationMethod },
+                { "HippoMethod", _hippoMethod.ToString() },
+                { "DiscretizationMethod", _discretizationMethod.ToString() },
                 { "UseLowRankCorrection", _useLowRankCorrection },
                 { "LowRankRank", _lowRankRank },
                 { "UseNativeMode", _useNativeMode },
@@ -975,70 +975,6 @@ public partial class S4<T> : ForecastingModelBase<T>
     /// </summary>
     protected Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions)
         => ConcatenateFlatPredictions(predictions);
-
-    /// <summary>
-    /// Computes the HiPPO matrix for a given method.
-    /// </summary>
-    /// <param name="n">State dimension.</param>
-    /// <param name="method">HiPPO method (legs, legt, lagt, fourier).</param>
-    /// <returns>The N x N HiPPO matrix A.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> HiPPO (High-order Polynomial Projection Operators)
-    /// defines how the state optimally compresses input history:
-    /// - "legs": Projects onto Legendre polynomials (best general purpose)
-    /// - "legt": Translated Legendre for fixed context windows
-    /// - "lagt": Laguerre for infinite context with exponential decay
-    /// - "fourier": For periodic signals
-    ///
-    /// The matrix A defines the state dynamics: x'(t) = Ax(t) + Bu(t).
-    /// Different HiPPO methods give different A matrices optimized for
-    /// different types of sequence memory.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeHippoMatrix(int n, string method)
-    {
-        if (method != "legs" && method != "legt")
-        {
-            return ComputeHippoMatrix(n, "legs"); // Default to legs
-        }
-
-        // s_i = sqrt(2i + 1); the HiPPO matrices are signed/masked copies of the outer product s s^T.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        if (n == 0)
-            return new Tensor<T>(new[] { 0, 0 });
-        var root = Engine.TensorSqrt(Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(Engine.TensorArange<T>(0, n, 1), NumOps.FromDouble(2.0)), NumOps.One));
-        var outer = Engine.TensorMatMul(Engine.Reshape(root, new[] { n, 1 }), Engine.Reshape(root, new[] { 1, n }));
-        var negOuter = Engine.TensorNegate(outer);
-        var below = new int[n * n];
-        var diagonal = new int[n * n];
-        var sign = new int[n * n];
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < n; j++)
-            {
-                below[i * n + j] = i > j ? 1 : 0;
-                diagonal[i * n + j] = i == j ? i + 1 : 0;
-                sign[i * n + j] = (i - j) % 2 == 0 ? 1 : -1;
-            }
-        var square = new[] { n, n };
-        var belowMask = new Tensor<int>(square, new Vector<int>(below)).Cast<T>();
-        var diagonalShift = new Tensor<int>(square, new Vector<int>(diagonal)).Cast<T>();
-        var diagonalMask = Engine.TensorGreaterThan(diagonalShift, NumOps.Zero);
-
-        if (method == "legs")
-        {
-            // Legendre polynomial basis (HiPPO-LegS)
-            // A[i,j] = -sqrt(2i+1) * sqrt(2j+1) if i > j else -sqrt(2i+1) * sqrt(2j+1) - (i+1) if i == j
-            var onDiagonal = Engine.TensorSubtract(negOuter, diagonalShift);
-            return Engine.TensorWhere(belowMask, negOuter,
-                Engine.TensorWhere(diagonalMask, onDiagonal, Engine.TensorZerosLike(outer)));
-        }
-
-        // Translated Legendre (HiPPO-LegT): -s_i s_j on and below the diagonal, (-1)^(i-j) s_i s_j above.
-        var signed = Engine.TensorMultiply(outer, new Tensor<int>(square, new Vector<int>(sign)).Cast<T>());
-        var onOrBelow = Engine.TensorAdd(belowMask, Engine.TensorGreaterThan(diagonalShift, NumOps.Zero));
-        return Engine.TensorWhere(onOrBelow, negOuter, signed);
-    }
 
     #endregion
 

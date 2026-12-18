@@ -28900,17 +28900,31 @@ override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>
-AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.S4Layer(int sequenceLength, int modelDimension = 256, int stateDimension = 64, string! hippoMethod = "legs", string! discretizationMethod = "bilinear", bool useLowRankCorrection = true, int lowRankRank = 1, double dtMin = 0.001, double dtMax = 0.1, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.S4Layer(int sequenceLength, int modelDimension = 256, int stateDimension = 64, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, bool useLowRankCorrection = true, int lowRankRank = 1, double dtMin = 0.001, double dtMax = 0.1, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.SequenceLength.get -> int
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.ModelDimension.get -> int
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateDimension.get -> int
-AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.HippoMethod.get -> string!
-AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.DiscretizationMethod.get -> string!
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.DiscretizationMethod.get -> AiDotNet.Enums.S4Discretization
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.UseLowRankCorrection.get -> bool
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.LowRankRank.get -> int
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateSpaceMaxLearningRate.get -> double?
 AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.StateSpaceMaxLearningRate.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, string! hippoMethod = "legs", string! discretizationMethod = "bilinear", double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, string! hippoMethod = "legs", string! discretizationMethod = "bilinear", double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultS4Layers(int contextLength = 1024, int forecastHorizon = 96, int modelDim = 256, int stateDim = 64, int numLayers = 6, bool useLowRankCorrection = true, int lowRankRank = 1, int numFeatures = 1, AiDotNet.Enums.S4HippoMethod hippoMethod = AiDotNet.Enums.S4HippoMethod.LegS, AiDotNet.Enums.S4Discretization discretizationMethod = AiDotNet.Enums.S4Discretization.Bilinear, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LegS = 0 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LegT = 1 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.LagT = 2 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4HippoMethod.Fourier = 3 -> AiDotNet.Enums.S4HippoMethod
+AiDotNet.Enums.S4Discretization
+AiDotNet.Enums.S4Discretization.Bilinear = 0 -> AiDotNet.Enums.S4Discretization
+AiDotNet.Enums.S4Discretization.ZOH = 1 -> AiDotNet.Enums.S4Discretization
+*REMOVED*AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> string!
+AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+*REMOVED*AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> string!
+AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
+*REMOVED*AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> string!
+AiDotNet.Models.Options.S4Options<T>.DiscretizationMethod.get -> AiDotNet.Enums.S4Discretization
