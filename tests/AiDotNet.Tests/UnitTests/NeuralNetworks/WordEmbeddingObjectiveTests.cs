@@ -5,6 +5,7 @@ using AiDotNet;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
@@ -188,6 +189,38 @@ public class WordEmbeddingObjectiveTests
         var trained = Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.Model);
         double after = trained.EvaluateTrainingObjective(trainX, trainY);
         Assert.True(after < 0.5 * before, $"The GloVe objective went from {before} to {after} through BuildAsync.");
+    }
+
+    [Fact]
+    public void Optimizer_ScoresASelfSupervisedModelByItsOwnObjective()
+    {
+        // GloVe ignores the supplied targets, so the optimizer's fitness must be its Eq. 8 objective: scoring Predict
+        // against the placeholder targets ranks epochs by how small the embeddings are, not by how well they fit.
+        const int vocab = 8, dim = 4, sentences = 12, length = 6;
+        var x = new double[sentences * length];
+        for (int i = 0; i < x.Length; i++) x[i] = (i / 2 * 2 + i % 2) % vocab;
+        var trainX = new Tensor<double>(x, new[] { sentences, length });
+        var trainY = new Tensor<double>(new[] { sentences, length, dim });
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: length, outputSize: dim);
+        var glove = new GloVe<double>(architecture,
+            new GloVeOptions { VocabSize = vocab, EmbeddingDimension = dim, WindowSize = 2, XMax = 10.0 });
+        var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(glove,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.05, MaxIterations = 5, UseEarlyStopping = false, Tolerance = 0,
+            });
+
+        var result = adam.Optimize(new OptimizationInputData<double, Tensor<double>, Tensor<double>>
+        {
+            XTrain = trainX, YTrain = trainY, XValidation = trainX, YValidation = trainY, XTest = trainX, YTest = trainY,
+        });
+
+        var best = Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.BestSolution);
+        double objective = best.EvaluateTrainingObjective(trainX, best.ResolveTrainingTarget(trainX, trainY));
+        double fitness = result.BestFitnessScore;
+        // The objective is a weighted sum of squares (>= 0); a higher-is-better calculator receives it negated.
+        Assert.Equal(objective, Math.Abs(fitness), 9);
     }
 
     [Fact]
