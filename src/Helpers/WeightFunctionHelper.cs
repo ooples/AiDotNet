@@ -240,7 +240,8 @@ public static class WeightFunctionHelper<T>
                     if (Math.Abs(rVal) <= limit)
                     {
                         double uVal = rVal / tuningConstant;
-                        Unsafe.Add(ref dst, i) = Math.Sin(uVal) / uVal;
+                        // sin(u)/u -> 1 as u -> 0: a zero residual keeps its full weight.
+                        Unsafe.Add(ref dst, i) = uVal == 0 ? 1.0 : Math.Sin(uVal) / uVal;
                     }
                     else
                     {
@@ -260,7 +261,8 @@ public static class WeightFunctionHelper<T>
                     if (Math.Abs(rVal) <= limit)
                     {
                         float uVal = rVal / kF;
-                        Unsafe.Add(ref dst, i) = (float)Math.Sin(uVal) / uVal;
+                        // sin(u)/u -> 1 as u -> 0: a zero residual keeps its full weight.
+                        Unsafe.Add(ref dst, i) = uVal == 0 ? 1.0f : (float)Math.Sin(uVal) / uVal;
                     }
                     else
                     {
@@ -278,10 +280,15 @@ public static class WeightFunctionHelper<T>
         var r = Tensor<T>.FromVector(residuals);
         var absRes = engine.TensorAbs(r);
 
-        // sin(u)/u with u = r/k inside |r| <= k*pi, 0 outside.
+        // sin(u)/u with u = r/k inside |r| <= k*pi, 0 outside; its limit 1 where u is zero. Zero divisors are
+        // replaced by one before dividing, so no NaN is produced and then selected away.
         var u = engine.TensorDivideScalar(r, k);
+        var ones = Filled(r._shape, _numOps.One);
+        var isZero = engine.TensorEquals(u, _numOps.Zero);
+        var ratio = engine.TensorDivide(engine.TensorSin(u), engine.TensorWhere(isZero, ones, u));
+        var sinc = engine.TensorWhere(isZero, ones, ratio);
         var inside = engine.TensorLessEqual(absRes, Filled(r._shape, _numOps.Multiply(k, MathHelper.Pi<T>())));
-        return engine.TensorWhere(inside, engine.TensorDivide(engine.TensorSin(u), u), new Tensor<T>(r._shape))
+        return engine.TensorWhere(inside, sinc, new Tensor<T>(r._shape))
             .ToVector();
     }
 

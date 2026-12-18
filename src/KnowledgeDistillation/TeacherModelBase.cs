@@ -142,11 +142,14 @@ public abstract class TeacherModelBase<TInput, TOutput, T> : ITeacherModel<TInpu
                 if (v >= max) max = v;
             }
 
-            double invTemp = 1.0 / temperature;
+            // Each logit is divided by the temperature before the max is subtracted: a reciprocal of a tiny
+            // temperature overflows (1 / double.Epsilon), and a difference of opposite extreme logits overflows
+            // before it is scaled back into range.
+            double scaledMax = max / temperature;
             double sum = 0.0;
             for (int i = 0; i < n; i++)
             {
-                double e = Math.Exp((Unsafe.Add(ref sRef, i) - max) * invTemp);
+                double e = Math.Exp(Unsafe.Add(ref sRef, i) / temperature - scaledMax);
                 Unsafe.Add(ref dRef, i) = e;
                 sum += e;
             }
@@ -171,11 +174,12 @@ public abstract class TeacherModelBase<TInput, TOutput, T> : ITeacherModel<TInpu
                 if (v >= max) max = v;
             }
 
-            double invTemp = 1.0 / temperature;
+            // Widened and scaled before the max is subtracted (see the double branch).
+            double scaledMax = max / temperature;
             double sum = 0.0;
             for (int i = 0; i < n; i++)
             {
-                double e = Math.Exp((Unsafe.Add(ref sRef, i) - max) * invTemp);
+                double e = Math.Exp((double)Unsafe.Add(ref sRef, i) / temperature - scaledMax);
                 Unsafe.Add(ref dRef, i) = (float)e;
                 sum += e;
             }

@@ -1,6 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Helpers;
 
@@ -80,13 +83,13 @@ public static class VectorHelper
 
         if (norm < epsilon) return;
 
-        if (typeof(T) == typeof(double))
+        if (typeof(T) == typeof(double) && UseDirectCpuLoops<T>())
         {
             ScaleInPlaceDouble(vector.AsWritableSpan(), 1.0 / norm);
             return;
         }
 
-        if (typeof(T) == typeof(float))
+        if (typeof(T) == typeof(float) && UseDirectCpuLoops<T>())
         {
             ScaleInPlaceFloat(vector.AsWritableSpan(), (float)(1.0 / norm));
             return;
@@ -212,7 +215,7 @@ public static class VectorHelper
     {
         if (a is null) throw new ArgumentNullException(nameof(a));
         if (b is null) throw new ArgumentNullException(nameof(b));
-        if (a.Length == b.Length)
+        if (a.Length == b.Length && UseDirectCpuLoops<T>())
         {
             if (typeof(T) == typeof(double))
             {
@@ -232,6 +235,13 @@ public static class VectorHelper
         var absDiff = engine.Abs(diff);
         return engine.Sum(absDiff);
     }
+
+    /// <summary>
+    /// Whether the direct float/double loops may stand in for the configured engine: only the exact CPU engine
+    /// (a GPU engine derived from it keeps its own dispatch), outside graph capture and with no tape recording.
+    /// </summary>
+    private static bool UseDirectCpuLoops<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null;
 
     private static void ScaleInPlaceDouble<T>(Span<T> span, double scale)
     {
