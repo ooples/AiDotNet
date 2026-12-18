@@ -47,18 +47,19 @@ internal static class UniAudioOps<T>
 
     internal static int[] IdsOf(Tensor<T> ids)
     {
-        var result = new int[ids.Length];
-        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(NumOps.ToDouble(ids[i]));
+        var values = ConversionsHelper.ToDoubles<T>(ids.ToArray());
+        var result = new int[values.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(values[i]);
         return result;
     }
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
+        var mask = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
         for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+            mask.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(mask, new[] { length, length });
     }
 
     internal static Tensor<T> TeacherForcedLoss(IEngine engine, Tensor<T> logits, IReadOnlyList<int> sequence,
@@ -77,9 +78,10 @@ internal static class UniAudioOps<T>
         var log = engine.Reshape(engine.TensorLogSoftmax(logits, 1), new[] { rows * classes, 1 });
         var selected = Enumerable.Range(0, count).Where(i => !ignoreLabel.HasValue || labels[i] != ignoreLabel.Value).ToArray();
         if (selected.Length == 0) return new Tensor<T>(new[] { 1 });
-        var indices = new Tensor<int>(new[] { selected.Length });
+        var picks = new int[selected.Length];
         for (int i = 0; i < selected.Length; i++)
-            indices[i] = selected[i] * classes + MathPolyfill.Clamp(labels[selected[i]], 0, classes - 1);
+            picks[i] = selected[i] * classes + MathPolyfill.Clamp(labels[selected[i]], 0, classes - 1);
+        var indices = new Tensor<int>(picks, new[] { selected.Length });
         return engine.TensorNegate(engine.ReduceMean(engine.TensorIndexSelect(log, indices, 0), new[] { 0, 1 }, false));
     }
 }
@@ -302,8 +304,14 @@ internal sealed class UniAudioMultiScaleTransformer<T>
         var rows = _engine.Reshape(embedded, new[] { patches, _options.NumCodebooks * patchDim });
         var mask = UniAudioOps<T>.CausalMask(patches);
         if (_options.PrefixLanguageModel)
-            for (int i = 0; i < Math.Min(patches, prefixPatches); i++)
-                for (int j = i + 1; j < Math.Min(patches, prefixPatches); j++) mask[i, j] = UniAudioOps<T>.NumOps.Zero;
+        {
+            // The prefix attends bidirectionally: clear the mask above the diagonal within it.
+            if (!mask.IsContiguous) throw new InvalidOperationException("The causal mask is a contiguous tensor.");
+            var span = mask.AsWritableSpan();
+            T zero = UniAudioOps<T>.NumOps.Zero;
+            int prefix = Math.Min(patches, prefixPatches);
+            for (int i = 0; i < prefix; i++) span.Slice(i * patches + i + 1, prefix - i - 1).Fill(zero);
+        }
         return _global.Forward(UniAudioOps<T>.AddPositions(_engine, _globalPosition, rows), mask);
     }
 
@@ -326,10 +334,10 @@ internal sealed class UniAudioMultiScaleTransformer<T>
     {
         int first = _options.AudioTokenOffset + codebook * _options.CodebookSize;
         var candidates = new List<(int Id, double Logit)>(_options.CodebookSize + 1);
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());                // row 0 leads the flat logits
         for (int id = first; id < first + _options.CodebookSize; id++)
-            candidates.Add((id, UniAudioOps<T>.NumOps.ToDouble(logits[0, id])));
-        if (allowEnd) candidates.Add((_options.AudioEndToken,
-            UniAudioOps<T>.NumOps.ToDouble(logits[0, _options.AudioEndToken])));
+            candidates.Add((id, scores[id]));
+        if (allowEnd) candidates.Add((_options.AudioEndToken, scores[_options.AudioEndToken]));
         candidates.Sort((a, b) => b.Logit.CompareTo(a.Logit));
         int keep = Math.Min(Math.Max(1, _options.TopK), candidates.Count);
         candidates.RemoveRange(keep, candidates.Count - keep);

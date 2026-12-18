@@ -77,7 +77,7 @@ public class EnsembleImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
     /// Initializes a new ensemble image safety classifier with custom sub-classifiers.
     /// </summary>
     /// <param name="classifiers">The image classifiers to combine.</param>
-    /// <param name="weights">Weight for each classifier (must sum to ~1.0).</param>
+    /// <param name="weights">Non-negative weight for each classifier; normalized internally to sum to 1.</param>
     /// <param name="threshold">Ensemble threshold (0-1). Default: 0.6.</param>
     public EnsembleImageSafetyClassifier(
         IImageSafetyModule<T>[] classifiers,
@@ -101,8 +101,26 @@ public class EnsembleImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
             if (classifiers[i] is null) throw new ArgumentException($"Classifier at index {i} is null.", nameof(classifiers));
         }
 
+        // Scale by the largest weight before summing, so large finite weights cannot overflow the sum to infinity.
+        double scale = 0;
+        for (int i = 0; i < weights.Length; i++)
+        {
+            if (weights[i] < 0 || double.IsNaN(weights[i]) || double.IsInfinity(weights[i]))
+            {
+                throw new ArgumentException($"Weight at index {i} must be a finite non-negative value.", nameof(weights));
+            }
+            scale = Math.Max(scale, weights[i]);
+        }
+        if (scale <= 0) throw new ArgumentException("Weights must sum to a positive value.", nameof(weights));
+        double weightSum = 0;
+        for (int i = 0; i < weights.Length; i++) weightSum += weights[i] / scale;
+
         _classifiers = classifiers;
-        _weights = weights;
+        // Normalize weights to sum to 1.0 (as the text ensembles do) so the ensemble score
+        // stays a weighted mean of member confidences in [0, 1].
+        var normalized = new double[weights.Length];
+        for (int i = 0; i < weights.Length; i++) normalized[i] = (weights[i] / scale) / weightSum;
+        _weights = normalized;
         _threshold = threshold;
     }
 
@@ -152,19 +170,24 @@ public class EnsembleImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
             SafetySeverity maxSeverity = SafetySeverity.Info;
             var detectorNames = new List<string>();
 
-            // Track which classifiers contributed
-            var seenClassifiers = new HashSet<int>();
+            // Each classifier votes once per category with its highest confidence.
+            var memberMax = new Dictionary<int, double>();
             foreach (var (finding, classifierIdx) in group)
             {
-                if (!seenClassifiers.Contains(classifierIdx))
+                if (!memberMax.TryGetValue(classifierIdx, out double current) || finding.Confidence > current)
                 {
-                    weightedScore += finding.Confidence * _weights[classifierIdx];
-                    seenClassifiers.Add(classifierIdx);
+                    memberMax[classifierIdx] = finding.Confidence;
                 }
 
                 if (finding.Confidence > maxConfidence) maxConfidence = finding.Confidence;
                 if (finding.Severity > maxSeverity) maxSeverity = finding.Severity;
                 detectorNames.Add($"{_classifiers[classifierIdx].ModuleName}:{finding.Confidence:F2}");
+            }
+
+            var seenClassifiers = new HashSet<int>(memberMax.Keys);
+            foreach (var (classifierIdx, memberConfidence) in memberMax)
+            {
+                weightedScore += memberConfidence * _weights[classifierIdx];
             }
 
             // Agreement boost: multiple classifiers detecting same category

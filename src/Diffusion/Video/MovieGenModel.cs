@@ -108,14 +108,8 @@ public partial class MovieGenModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -166,4 +160,16 @@ public partial class MovieGenModel<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (Movie Gen (Sec. 3.1): flow matching with velocity prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

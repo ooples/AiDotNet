@@ -28,8 +28,11 @@ public sealed class DiscretizedRFScheduler<T> : NoiseSchedulerBase<T>
     /// <inheritdoc />
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
-        double t = (double)timestep / TrainTimesteps;
-        double dt = 1.0 / Math.Max(1, Timesteps.Length);
+        ValidateStepParameters(modelOutput, sample, timestep);
+
+        // Euler step of dx/dt = v over the gap to the next scheduled flow time (t = timestep / (N - 1)), as the
+        // other flow schedulers take it; a fixed 1/N step leaves the trailing grid's intermediate samples off the flow.
+        double dt = SchedulerTensorOps.FlowStepSize(Timesteps, timestep, TrainTimesteps, 1.0 / Math.Max(1, Timesteps.Length));
         var dtT = NumOps.FromDouble(dt);
 
         return Engine.Subtract(sample, Engine.Multiply(modelOutput, dtT));

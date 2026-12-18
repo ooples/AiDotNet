@@ -187,6 +187,36 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
     }
 
     /// <summary>
+    /// The adaptive spatial merge over a frame's first <paramref name="length"/> features: each adjacent pair whose
+    /// simplified cosine (a·b / ((|a| + 1e-8)(|b| + 1e-8))) exceeds <paramref name="threshold"/> becomes their mean.
+    /// The scan is sequential (a merge rewrites d + 1 before the next step reads it), so the next read sees the
+    /// merged value as stored in T.
+    /// </summary>
+    internal static void MergeSimilarNeighbours(T[] stored, int length, double threshold)
+    {
+        var values = ConversionsHelper.ToDoubles<T>(stored);
+        var mergedValue = new double[1];
+        var merged = new T[1];
+        for (int d = 0; d < length - 1; d++)
+        {
+            double a = values[d];
+            double b = values[d + 1];
+            double normA = Math.Abs(a) + 1e-8;
+            double normB = Math.Abs(b) + 1e-8;
+            double sim = (a * b) / (normA * normB);
+            if (sim > threshold)
+            {
+                mergedValue[0] = (a + b) / 2.0;
+                ConversionsHelper.FromDoubles<T>(mergedValue, merged);
+                stored[d] = merged[0];
+                stored[d + 1] = merged[0];
+                ConversionsHelper.ToDoubles<T>(merged, mergedValue);
+                values[d + 1] = mergedValue[0];
+            }
+        }
+    }
+
+    /// <summary>
     /// Generates output from video frames using VideoLLaMA 3's adaptive spatial-temporal token
     /// merging. Per the paper (Alibaba 2025), the any-resolution visual tokenizer processes
     /// each frame at native resolution, then adaptive token merging reduces redundancy in both
@@ -214,22 +244,9 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
         double spatialMergeThreshold = 0.85; // Cosine similarity threshold for merging
         for (int f = 0; f < count; f++)
         {
-            for (int d = 0; d < dim - 1; d++)
-            {
-                double a = NumOps.ToDouble(frameFeatures[f][d]);
-                double b = NumOps.ToDouble(frameFeatures[f][d + 1]);
-                // Compute local similarity (simplified cosine for adjacent tokens)
-                double normA = Math.Abs(a) + 1e-8;
-                double normB = Math.Abs(b) + 1e-8;
-                double sim = (a * b) / (normA * normB);
-                if (sim > spatialMergeThreshold)
-                {
-                    // Merge: average the two tokens
-                    double mergedVal = (a + b) / 2.0;
-                    frameFeatures[f][d] = NumOps.FromDouble(mergedVal);
-                    frameFeatures[f][d + 1] = NumOps.FromDouble(mergedVal);
-                }
-            }
+            var stored = frameFeatures[f].ToArray();
+            MergeSimilarNeighbours(stored, dim, spatialMergeThreshold);
+            frameFeatures[f] = new Tensor<T>(stored, frameFeatures[f]._shape);
         }
 
         // Step 3: Adaptive temporal token merging across frames

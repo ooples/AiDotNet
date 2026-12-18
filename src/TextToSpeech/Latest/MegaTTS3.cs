@@ -147,9 +147,9 @@ public partial class MegaTTS3<T> : TtsModelBase<T>, IEndToEndTts<T>
         var loaded = new AiDotNet.ComputerVision.Weights.WeightLoader().LoadWeights(path);
         if (loaded.Count != 1) throw new InvalidDataException("A latent file holds one array.");
         var array = loaded.Values.First();
-        var values = array.ToVector().Select(v => MathHelper.GetNumericOperations<T>().FromDouble(v)).ToArray();
+        var values = ConversionsHelper.FromDoubles<T>(array.ToArray().Select(v => (double)v).ToArray());
         int channels = array.Shape[array.Shape.Length - 1];
-        return new Tensor<T>(new[] { values.Length / channels, channels }, new Vector<T>(values));
+        return new Tensor<T>(values, new[] { values.Length / channels, channels });
     }
 
     /// <inheritdoc />
@@ -467,19 +467,18 @@ public partial class MegaTTS3<T> : TtsModelBase<T>, IEndToEndTts<T>
     private Tensor<T> Gaussian(int[] shape, Random random)
     {
         int count = shape.Aggregate(1, (a, b) => a * b);
-        var values = new T[count];
+        var values = new double[count];
         for (int i = 0; i < count; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            values[i] = NumOps.FromDouble(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+            values[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
-        return new Tensor<T>(shape, new Vector<T>(values));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), shape);
     }
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => MathHelper.GetNumericOperations<T>().ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) =>
-        new(new[] { samples.Length }, new Vector<T>(samples.Select(v => MathHelper.GetNumericOperations<T>().FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     // ---------------------------------------------------------------- weights
 

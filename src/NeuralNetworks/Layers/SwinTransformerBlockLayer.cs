@@ -122,6 +122,12 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>The attention window side.</summary>
     public int WindowSize => _windowSize;
 
+    /// <summary>Height of the token map the block reads; 0 when only square maps are accepted.</summary>
+    public int InputHeight { get; }
+
+    /// <summary>Width of the token map the block reads; 0 when only square maps are accepted.</summary>
+    public int InputWidth { get; }
+
     /// <summary>The block's sub-modules in the reference Swin naming (<c>norm1</c>, <c>attn.qkv</c>,
     /// <c>attn.proj</c>, <c>attn.relative_position_bias_table</c>, <c>norm2</c>, <c>mlp.fc1</c>, <c>mlp.fc2</c>), for
     /// loading published checkpoints.</summary>
@@ -140,6 +146,10 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="dropPathRate">Stochastic-depth rate of both residual branches (default: 0).</param>
     /// <param name="exactGelu">Use the exact (erf) GELU in the MLP, as PyTorch's <c>nn.GELU</c> does, instead of the
     /// tanh approximation (default: false). Required to reproduce a published PyTorch Swin checkpoint.</param>
+    /// <param name="inputHeight">Height of the row-major token map the block reads (transformers
+    /// <c>input_dimensions</c>). 0 with <paramref name="inputWidth"/> 0 accepts only square maps, whose side is the
+    /// square root of the token count; a non-square count then throws instead of guessing a factorization.</param>
+    /// <param name="inputWidth">Width of the token map; see <paramref name="inputHeight"/>.</param>
     /// <exception cref="ArgumentException">Thrown if dim is not divisible by numHeads.</exception>
     public SwinTransformerBlockLayer(
         int dim,
@@ -148,9 +158,14 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         int shiftSize = 0,
         int mlpRatio = 4,
         double dropPathRate = 0.0,
-        bool exactGelu = false)
+        bool exactGelu = false,
+        int inputHeight = 0,
+        int inputWidth = 0)
         : base([dim], [dim])
     {
+        SwinTokenGrid.Validate(inputHeight, inputWidth);
+        InputHeight = inputHeight;
+        InputWidth = inputWidth;
         if (dim % numHeads != 0)
             throw new ArgumentException($"Dimension ({dim}) must be divisible by number of heads ({numHeads}).", nameof(dim));
         if (dropPathRate < 0.0 || dropPathRate >= 1.0)
@@ -249,22 +264,9 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         int batch = input.Shape[0];
         int seqLen = input.Shape[1];
 
-        // Infer spatial dimensions (assume square or find valid factorization)
-        int h = (int)Math.Sqrt(seqLen);
-        int w = seqLen / h;
-        if (h * w != seqLen)
-        {
-            // Find valid factorization
-            for (int candidate = h; candidate >= 1; candidate--)
-            {
-                if (seqLen % candidate == 0)
-                {
-                    h = seqLen / candidate;
-                    w = candidate;
-                    break;
-                }
-            }
-        }
+        // The real grid: the one the block was built for, or a square map. Guessing a factorization read an
+        // 8 x 12 map as 12 x 8 and grouped non-neighbouring tokens into windows.
+        var (h, w) = SwinTokenGrid.Resolve(seqLen, InputHeight, InputWidth, nameof(SwinTransformerBlockLayer<T>));
         _cachedH = h;
         _cachedW = w;
 
@@ -641,6 +643,8 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         metadata["MlpRatio"] = _mlpRatio.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["DropPathRate"] = _dropPathRate.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         metadata["ExactGelu"] = _exactGelu.ToString();
+        metadata["InputHeight"] = InputHeight.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["InputWidth"] = InputWidth.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 

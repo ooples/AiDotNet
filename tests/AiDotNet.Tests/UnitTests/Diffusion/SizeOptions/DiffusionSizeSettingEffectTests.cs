@@ -146,7 +146,7 @@ public class DiffusionSizeSettingEffectTests
     [InlineData(2, 18)]
     public void UpscaleAVideo_TemporalDepthRepeatsEveryTemporalStage(int temporalLayers, int expectedModules)
     {
-        var options = new DiffusionModelOptions<float>
+        var options = new UpscaleAVideoOptions<float>
         {
             NoisePredictor = new DiffusionNoisePredictorOptions
             {

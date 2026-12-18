@@ -369,19 +369,21 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise using VideoUNet with image conditioning
             var noisePrediction = PredictVideoNoise(
-                latents,
+                modelInput,
                 timestep,
                 imageEmbedding,
                 motionEmbedding);
 
-            // Scheduler step for video latents
+            // Scheduler step for video modelInput
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
         }
 
@@ -612,13 +614,15 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var motionEmbedding = CreateMotionEmbedding(MotionBucketId, DefaultFPS);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising with end-image guidance blending
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise
-            var noisePrediction = PredictVideoNoise(latents, timestep, imageEmbedding, motionEmbedding);
+            var noisePrediction = PredictVideoNoise(modelInput, timestep, imageEmbedding, motionEmbedding);
 
             // Scheduler step
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);

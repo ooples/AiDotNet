@@ -631,13 +631,18 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         var spreads = new double[batch][];
         for (int b = 0; b < batch; b++) (means[b], spreads[b]) = Statistics(context, b);
 
-        var random = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
+        // One generator per series, each started as a single-series call starts it: path p of row b draws only from
+        // row b's generator, in the order it would alone, so a row's windows do not depend on the other rows in the
+        // batch. One shared generator interleaved every row's draws (#3004).
+        var randoms = new Random[batch];
+        for (int b = 0; b < batch; b++)
+            randoms[b] = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
         var x = new double[paths, Window, _numFeatures];
         for (int p = 0; p < paths; p++)
             for (int t = 0; t < Window; t++)
                 for (int f = 0; f < _numFeatures; f++)
-                    x[p, t, f] = StandardNormal(random);
-        ImposeContext(x, context, means, spreads, batch, _numDiffusionSteps - 1, random);
+                    x[p, t, f] = StandardNormal(randoms[p % batch]);
+        ImposeContext(x, context, means, spreads, batch, _numDiffusionSteps - 1, randoms);
 
         bool wasTraining = IsTrainingMode;
         if (wasTraining) SetTrainingMode(false);
@@ -669,11 +674,11 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
                         {
                             double predicted = Math.Max(-bound, Math.Min(bound, NumOps.ToDouble(clean[(p * Window + t) * _numFeatures + f])));
                             x[p, t, f] = k > 0
-                                ? _posteriorMeanClean[k] * predicted + _posteriorMeanNoisy[k] * x[p, t, f] + sigma * StandardNormal(random)
+                                ? _posteriorMeanClean[k] * predicted + _posteriorMeanNoisy[k] * x[p, t, f] + sigma * StandardNormal(randoms[p % batch])
                                 : predicted;
                         }
 
-                ImposeContext(x, context, means, spreads, batch, k - 1, random);
+                ImposeContext(x, context, means, spreads, batch, k - 1, randoms);
             }
         }
         finally
@@ -694,7 +699,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
     }
 
     // Writes the normalised context into the context positions at noise level `level` (exactly, when level < 0).
-    private void ImposeContext(double[,,] x, double[,,] context, double[][] means, double[][] spreads, int batch, int level, Random random)
+    private void ImposeContext(double[,,] x, double[,,] context, double[][] means, double[][] spreads, int batch, int level, Random[] randoms)
     {
         int paths = x.GetLength(0);
         for (int p = 0; p < paths; p++)
@@ -706,7 +711,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
                     double clean = (context[b, t, f] - means[b][f]) / spreads[b][f];
                     x[p, t, f] = level < 0
                         ? clean
-                        : _sqrtAlphasCumprod[level] * clean + _sqrtOneMinusAlphasCumprod[level] * StandardNormal(random);
+                        : _sqrtAlphasCumprod[level] * clean + _sqrtOneMinusAlphasCumprod[level] * StandardNormal(randoms[b]);
                 }
         }
     }

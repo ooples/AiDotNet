@@ -323,9 +323,12 @@ internal sealed class ChatterboxT3<T>
 
         var text = TextEmbedding.Forward(textIds);
         if (classifierFreeGuidance && batch > 1)
-            for (int i = 0; i < text.Shape[1]; i++)
-                for (int j = 0; j < text.Shape[2]; j++)
-                    text[1, i, j] = NumOps.Zero;
+        {
+            // text_emb[1].zero_(): the unconditional batch row's embeddings, written in place as the reference does.
+            if (!text.IsContiguous) text = text.Contiguous();
+            int row = text.Shape[1] * text.Shape[2];
+            text.AsWritableSpan().Slice(row, row).Fill(NumOps.Zero);
+        }
         // CFG drops lexical content before adding positions, as T3.prepare_input_embeds does.
         text = AddPositions(text, TextPositionEmbedding!, 0);
         var speech = AddPositions(SpeechEmbedding.Forward(speechIds), SpeechPositionEmbedding!, 0);

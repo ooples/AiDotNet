@@ -262,9 +262,9 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     // ---------------------------------------------------------------- speaker profiles
 

@@ -78,8 +78,9 @@ internal sealed class SparkTokenLanguageModel<T>
         int length = target.Length, vocabulary = _options.VocabSize;
         logits = _engine.TensorNarrow(logits, 1, firstTargetIndex - 1, length);
         var logProbabilities = _engine.Reshape(_engine.TensorLogSoftmax(logits, 2), new[] { length * vocabulary, 1 });
-        var indices = new Tensor<int>(new[] { length });
-        for (int i = 0; i < length; i++) indices[i] = i * vocabulary + target[i];
+        var picks = new int[length];
+        for (int i = 0; i < length; i++) picks[i] = i * vocabulary + target[i];
+        var indices = new Tensor<int>(picks, new[] { length });
         var selected = _engine.TensorIndexSelect(logProbabilities, indices, 0);
         return _engine.TensorMultiplyScalar(_engine.ReduceSum(selected, null), NumOps.FromDouble(-1.0 / length));
     }
@@ -115,8 +116,9 @@ internal sealed class SparkTokenLanguageModel<T>
     private int Sample(Tensor<T> logits, IEnumerable<int> candidates, Random random)
     {
         if (_options.Temperature <= 0) throw new InvalidOperationException("Temperature must be positive.");
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());                // row [0, 0] leads the flat logits
         var ranked = candidates
-            .Select(token => (Token: token, Value: NumOps.ToDouble(logits[0, 0, token]) / _options.Temperature))
+            .Select(token => (Token: token, Value: scores[token] / _options.Temperature))
             .OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Token).ToList();
         if (_options.TopK > 0 && ranked.Count > _options.TopK)
         {
@@ -458,7 +460,7 @@ internal sealed partial class SparkSnakeLayer<T> : LayerBase<T>
     {
         _channels = channels;
         _alpha = new Tensor<T>(new[] { channels });
-        for (int i = 0; i < channels; i++) _alpha[i] = NumOps.One;
+        _alpha.Fill(NumOps.One);
         RegisterTrainableParameter(_alpha, PersistentTensorRole.Weights);
     }
 
@@ -718,8 +720,9 @@ internal sealed class SparkBiCodec<T>
     public Tensor<T> Decode(Tensor<T> semanticTokens, Tensor<T> globalTokens)
     {
         int[,] codes = new int[1, semanticTokens.Length];
+        var tokenValues = ConversionsHelper.ToDoubles<T>(semanticTokens.ToArray());
         for (int i = 0; i < semanticTokens.Length; i++)
-            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(MathHelper.GetNumericOperations<T>().ToDouble(semanticTokens[i])), 0,
+            codes[0, i] = MathPolyfill.Clamp((int)Math.Round(tokenValues[i]), 0,
                 _options.CodebookSize - 1);
         var quantized = _semanticQuantizer.Decode(codes);
         var dVector = _speaker.Decode(globalTokens);

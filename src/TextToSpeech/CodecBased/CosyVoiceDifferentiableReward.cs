@@ -57,11 +57,14 @@ internal static class CosyVoiceDiffRO<T>
         // Gumbel noise from the caller's generator, redrawn on every compiled replay.
         var noise = AiDotNet.Training.CompiledStepRandom<T>.Draw(policyLogits.Shape.ToArray(), target =>
         {
-            for (int i = 0; i < target.Length; i++)
+            var draws = new double[target.Length];
+            for (int i = 0; i < draws.Length; i++)
             {
                 double uniform = MathPolyfill.Clamp(random.NextDouble(), 1e-12, 1 - 1e-12);
-                target.SetFlat(i, Ops.FromDouble(-Math.Log(-Math.Log(uniform))));
+                draws[i] = -Math.Log(-Math.Log(uniform));
             }
+            if (!target.IsContiguous) throw new InvalidOperationException("The Gumbel draw fills a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(draws, target.AsWritableSpan());
         });
         var soft = engine.Softmax(engine.TensorMultiplyScalar(engine.TensorAdd(policyLogits, noise),
             Ops.FromDouble(1 / options.Temperature)), axis: 1);
