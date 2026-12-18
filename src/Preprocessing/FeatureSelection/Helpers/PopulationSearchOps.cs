@@ -67,16 +67,28 @@ internal static class PopulationSearchOps
             ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsSpan()));
             double undef = Unsafe.As<T, double>(ref undefined);
 
+            // Values are divided by a power of two near their largest magnitude before summing (exact, so finite
+            // data gives the same result as summing raw values unless a raw sum would overflow), and the variance
+            // cutoff is applied to the deviation rescaled to the original units.
+            double yLargest = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double ay = Math.Abs(Unsafe.Add(ref yRef, i));
+                if (ay > yLargest) yLargest = ay;
+            }
+
+            double yScale = PowerOfTwoScale(yLargest);
             double yMean = 0.0;
-            for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref yRef, i);
+            for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref yRef, i) / yScale;
             yMean /= n;
 
             double syy = 0.0;
             double yMax = 0.0;
             for (int i = 0; i < n; i++)
             {
-                double dy = Unsafe.Add(ref yRef, i) - yMean;
-                syy += dy * dy;
+                double dy = Unsafe.Add(ref yRef, i) / yScale - yMean;
+                double dyRaw = dy * yScale;
+                syy += dyRaw * dyRaw;
                 double ay = Math.Abs(dy);
                 if (ay > yMax) yMax = ay;
             }
@@ -93,24 +105,38 @@ internal static class PopulationSearchOps
             double[] xMaxBuf = ArrayPool<double>.Shared.Rent(p);
             double[] sxyBuf = ArrayPool<double>.Shared.Rent(p);
             double[] sxxScaledBuf = ArrayPool<double>.Shared.Rent(p);
+            double[] xScaleBuf = ArrayPool<double>.Shared.Rent(p);
             try
             {
                 double syyScaled = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double ys = (Unsafe.Add(ref yRef, i) - yMean) / yMax;
+                    double ys = (Unsafe.Add(ref yRef, i) / yScale - yMean) / yMax;
                     ysBuf[i] = ys;
                     syyScaled += ys * ys;
                 }
 
                 double sqrtSyy = Math.Sqrt(syyScaled);
+                Array.Clear(xScaleBuf, 0, p);
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double ax = Math.Abs(Unsafe.Add(ref xRef, rowOff + j));
+                        if (ax > xScaleBuf[j]) xScaleBuf[j] = ax;
+                    }
+                }
+
+                for (int j = 0; j < p; j++) xScaleBuf[j] = PowerOfTwoScale(xScaleBuf[j]);
+
                 Array.Clear(xMeans, 0, p);
                 for (int i = 0; i < n; i++)
                 {
                     int rowOff = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        xMeans[j] += Unsafe.Add(ref xRef, rowOff + j);
+                        xMeans[j] += Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j];
                     }
                 }
 
@@ -123,8 +149,9 @@ internal static class PopulationSearchOps
                     int rowOff = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        double dx = Unsafe.Add(ref xRef, rowOff + j) - xMeans[j];
-                        sxxBuf[j] += dx * dx;
+                        double dx = Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j] - xMeans[j];
+                        double dxRaw = dx * xScaleBuf[j];
+                        sxxBuf[j] += dxRaw * dxRaw;
                         double ax = Math.Abs(dx);
                         if (ax > xMaxBuf[j]) xMaxBuf[j] = ax;
                     }
@@ -141,7 +168,7 @@ internal static class PopulationSearchOps
                         double xm = xMaxBuf[j];
                         if (xm > 0.0 && sxxBuf[j] > 1e-10)
                         {
-                            double xs = (Unsafe.Add(ref xRef, rowOff + j) - xMeans[j]) / xm;
+                            double xs = (Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j] - xMeans[j]) / xm;
                             sxyBuf[j] += xs * ys;
                             sxxScaledBuf[j] += xs * xs;
                         }
@@ -169,6 +196,7 @@ internal static class PopulationSearchOps
                 ArrayPool<double>.Shared.Return(xMaxBuf);
                 ArrayPool<double>.Shared.Return(sxyBuf);
                 ArrayPool<double>.Shared.Return(sxxScaledBuf);
+                ArrayPool<double>.Shared.Return(xScaleBuf);
             }
         }
         else
@@ -179,16 +207,28 @@ internal static class PopulationSearchOps
             float undef = Unsafe.As<T, float>(ref undefined);
             const float tiny = 1e-10f;
 
+            // Values are divided by a power of two near their largest magnitude before summing (exact, so finite
+            // data gives the same result as summing raw values unless a raw sum would overflow), and the variance
+            // cutoff is applied to the deviation rescaled to the original units.
+            float yLargest = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float ay = Math.Abs(Unsafe.Add(ref yRef, i));
+                if (ay > yLargest) yLargest = ay;
+            }
+
+            float yScale = (float)PowerOfTwoScale(yLargest);
             float yMean = 0f;
-            for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref yRef, i);
+            for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref yRef, i) / yScale;
             yMean /= n;
 
             float syy = 0f;
             float yMax = 0f;
             for (int i = 0; i < n; i++)
             {
-                float dy = Unsafe.Add(ref yRef, i) - yMean;
-                syy += dy * dy;
+                float dy = Unsafe.Add(ref yRef, i) / yScale - yMean;
+                float dyRaw = dy * yScale;
+                syy += dyRaw * dyRaw;
                 float ay = Math.Abs(dy);
                 if (ay > yMax) yMax = ay;
             }
@@ -205,24 +245,38 @@ internal static class PopulationSearchOps
             float[] xMaxBuf = ArrayPool<float>.Shared.Rent(p);
             float[] sxyBuf = ArrayPool<float>.Shared.Rent(p);
             float[] sxxScaledBuf = ArrayPool<float>.Shared.Rent(p);
+            float[] xScaleBuf = ArrayPool<float>.Shared.Rent(p);
             try
             {
                 float syyScaled = 0f;
                 for (int i = 0; i < n; i++)
                 {
-                    float ys = (Unsafe.Add(ref yRef, i) - yMean) / yMax;
+                    float ys = (Unsafe.Add(ref yRef, i) / yScale - yMean) / yMax;
                     ysBuf[i] = ys;
                     syyScaled += ys * ys;
                 }
 
                 float sqrtSyy = (float)Math.Sqrt(syyScaled);
+                Array.Clear(xScaleBuf, 0, p);
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        float ax = Math.Abs(Unsafe.Add(ref xRef, rowOff + j));
+                        if (ax > xScaleBuf[j]) xScaleBuf[j] = ax;
+                    }
+                }
+
+                for (int j = 0; j < p; j++) xScaleBuf[j] = (float)PowerOfTwoScale(xScaleBuf[j]);
+
                 Array.Clear(xMeans, 0, p);
                 for (int i = 0; i < n; i++)
                 {
                     int rowOff = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        xMeans[j] += Unsafe.Add(ref xRef, rowOff + j);
+                        xMeans[j] += Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j];
                     }
                 }
 
@@ -235,8 +289,9 @@ internal static class PopulationSearchOps
                     int rowOff = i * p;
                     for (int j = 0; j < p; j++)
                     {
-                        float dx = Unsafe.Add(ref xRef, rowOff + j) - xMeans[j];
-                        sxxBuf[j] += dx * dx;
+                        float dx = Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j] - xMeans[j];
+                        float dxRaw = dx * xScaleBuf[j];
+                        sxxBuf[j] += dxRaw * dxRaw;
                         float ax = Math.Abs(dx);
                         if (ax > xMaxBuf[j]) xMaxBuf[j] = ax;
                     }
@@ -253,7 +308,7 @@ internal static class PopulationSearchOps
                         float xm = xMaxBuf[j];
                         if (xm > 0f && sxxBuf[j] > tiny)
                         {
-                            float xs = (Unsafe.Add(ref xRef, rowOff + j) - xMeans[j]) / xm;
+                            float xs = (Unsafe.Add(ref xRef, rowOff + j) / xScaleBuf[j] - xMeans[j]) / xm;
                             sxyBuf[j] += xs * ys;
                             sxxScaledBuf[j] += xs * xs;
                         }
@@ -281,11 +336,19 @@ internal static class PopulationSearchOps
                 ArrayPool<float>.Shared.Return(xMaxBuf);
                 ArrayPool<float>.Shared.Return(sxyBuf);
                 ArrayPool<float>.Shared.Return(sxxScaledBuf);
+                ArrayPool<float>.Shared.Return(xScaleBuf);
             }
         }
 
         return new Tensor<T>(result, new[] { p });
     }
+
+    /// <summary>
+    /// The power of two at or below <paramref name="largest"/> (1 for zero, NaN or infinity). Dividing by it is exact,
+    /// and it keeps values below 2 in magnitude so a column sum cannot overflow before its mean is formed.
+    /// </summary>
+    private static double PowerOfTwoScale(double largest)
+        => largest > 0.0 && !double.IsInfinity(largest) ? Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0))) : 1.0;
 
     private static Tensor<T> AbsTargetCorrelationsCore<T>(Tensor<T> x, Tensor<T> y, T undefined)
     {
@@ -581,7 +644,7 @@ internal static class PopulationSearchOps
             int m = x.Shape[0];
             int p = x.Shape[1];
             int k = rows.Length;
-            var outArr = new T[k * p];
+            var outArr = new T[checked(k * p)];
             var src = x.AsSpan();
             var dst = outArr.AsSpan();
             for (int i = 0; i < k; i++)
@@ -627,7 +690,7 @@ internal static class PopulationSearchOps
             bool fullRows = values.Rank == 2 && values.Shape[0] == mRows && values.Shape[1] == pCols;
             if (singleRow || fullRows)
             {
-                var outArr = new T[mRows * pCols];
+                var outArr = new T[checked(mRows * pCols)];
                 var xSpan = x.AsSpan();
                 var vSpan = values.AsSpan();
                 var dSpan = outArr.AsSpan();
@@ -674,7 +737,7 @@ internal static class PopulationSearchOps
         {
             int m = x.Shape[0];
             int p = x.Shape[1];
-            var outArr = new T[m * p];
+            var outArr = new T[checked(m * p)];
             x.AsSpan().CopyTo(outArr);
             value.AsSpan().CopyTo(outArr.AsSpan(row * p, p));
             return new Tensor<T>(outArr, new[] { m, p });
@@ -716,7 +779,7 @@ internal static class PopulationSearchOps
         {
             int m = x.Shape[0];
             int p = x.Shape[1];
-            var outArr = new T[m * p];
+            var outArr = new T[checked(m * p)];
             x.AsSpan().CopyTo(outArr);
             var vSpan = values.AsSpan();
             var dSpan = outArr.AsSpan();
@@ -787,7 +850,7 @@ internal static class PopulationSearchOps
         {
             int mRows = x.Shape[0];
             int pCols = x.Shape[1];
-            var outArr = new T[mRows * pCols];
+            var outArr = new T[checked(mRows * pCols)];
             if (typeof(T) == typeof(double))
             {
                 ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));

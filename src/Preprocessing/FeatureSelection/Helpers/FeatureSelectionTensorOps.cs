@@ -216,7 +216,7 @@ internal static class FeatureSelectionTensorOps
             return x;
 
         if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && !ContainsNaN(x))
         {
             return SlidingExtremaDirect(x, halfWindow, isMax: true);
         }
@@ -234,13 +234,35 @@ internal static class FeatureSelectionTensorOps
             return x;
 
         if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && !ContainsNaN(x))
         {
             return SlidingExtremaDirect(x, halfWindow, isMax: false);
         }
 
         var engine = AiDotNetEngine.Current;
         return engine.TensorNegate(SlidingMax(engine.TensorNegate(x), halfWindow));
+    }
+
+    /// <summary>
+    /// True when a dense float or double tensor holds a NaN. The monotone deque in <see cref="SlidingExtremaDirect{T}"/>
+    /// orders values with comparisons that are all false for NaN, so NaN inputs take the engine's ReduceMax path.
+    /// </summary>
+    private static bool ContainsNaN<T>(Tensor<T> x)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int i = 0; i < x.Length; i++)
+                if (double.IsNaN(Unsafe.Add(ref src, i))) return true;
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int i = 0; i < x.Length; i++)
+                if (float.IsNaN(Unsafe.Add(ref src, i))) return true;
+        }
+
+        return false;
     }
 
     private static Tensor<T> SlidingExtremaDirect<T>(Tensor<T> x, int halfWindow, bool isMax)
@@ -373,7 +395,7 @@ internal static class FeatureSelectionTensorOps
             return new Tensor<T>(new[] { n, n });
 
         var order = StableOrder(distances, descending: false);
-        var positions = new int[n * take];
+        var positions = new int[checked(n * take)];
         var taken = new int[n];
         foreach (int position in order)
         {

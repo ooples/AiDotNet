@@ -630,7 +630,7 @@ internal static class SelectorTensorOps
                     {
                         int off = i * m;
                         for (int j = 0; j < m; j++)
-                            Unsafe.Add(ref dst, off + j) = (Unsafe.Add(ref src, off + j) - (float)buf[j]) * (float)buf[m + j];
+                            Unsafe.Add(ref dst, off + j) = (float)((Unsafe.Add(ref src, off + j) - buf[j]) * buf[m + j]);
                     }
                 }
             }

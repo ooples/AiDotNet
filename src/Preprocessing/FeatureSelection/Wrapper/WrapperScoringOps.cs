@@ -40,7 +40,7 @@ internal static class WrapperScoringOps
             int n = data.Rows;
             int cols = data.Columns;
             int k = features.Length;
-            var outArr = new T[n * k];
+            var outArr = new T[checked(n * k)];
             var src = data.AsSpan();
             for (int j = 0; j < k; j++)
             {
@@ -468,7 +468,7 @@ internal static class WrapperScoringOps
             int mRows = x.Shape[0];
             int kCols = x.Rank == 1 ? 1 : x.Shape[1];
             int outRows = mRows - (end - start);
-            var outArr = new T[outRows * kCols];
+            var outArr = new T[checked(outRows * kCols)];
             var src = x.AsSpan();
             var dst = outArr.AsSpan();
             if (start > 0) src.Slice(0, start * kCols).CopyTo(dst.Slice(0, start * kCols));
@@ -493,7 +493,7 @@ internal static class WrapperScoringOps
             && start >= 0 && count >= 0 && start + count <= x.Shape[0])
         {
             int kCols = x.Rank == 1 ? 1 : x.Shape[1];
-            var outArr = new T[count * kCols];
+            var outArr = new T[checked(count * kCols)];
             if (count > 0 && kCols > 0)
             {
                 x.AsSpan().Slice(start * kCols, count * kCols).CopyTo(outArr);
@@ -813,7 +813,7 @@ internal static class WrapperScoringOps
         if (CanUseDirectCpuReal<T>() && subsets.Count > 0)
         {
             int rows = subsets.Count;
-            var outArr = new T[rows * length];
+            var outArr = new T[checked(rows * length)];
             if (typeof(T) == typeof(double))
             {
                 ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outArr.AsSpan()));
