@@ -26,6 +26,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class SASolverScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers spaces this scheduler's linspace / leading grids over N + 1 points and drops the last.</remarks>
+    private protected override bool SpacesOverExtraStep => true;
+
     private readonly int _order;
     private readonly List<Vector<T>> _dataPredictions = new();
     private readonly List<T> _lambdas = new();

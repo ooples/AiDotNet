@@ -73,6 +73,11 @@ namespace AiDotNet.NeuralNetworks
         [TrainableParameter]
         private readonly List<Matrix<T>> _architectureParams;
 
+        // Which edges a materialized architecture keeps: entry EdgeIndex(node, from) is 1 for a kept edge and 0 for a
+        // removed one; null keeps every edge (the dense supernet).
+        [FittedParameter]
+        private int[]? _edgeMask;
+
         // Network weights - parameters for each operation
         [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Fit)]
         private readonly Dictionary<string, Vector<T>> _weights;
@@ -309,13 +314,108 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         private Tensor<T> Forward(Tensor<T> rows)
         {
+            var mixtures = new List<Tensor<T>>(_numNodes);
+            for (int node = 0; node < _numNodes; node++)
+            {
+                mixtures.Add(Engine.Softmax(ArchitectureView(node), axis: 1));
+            }
+
+            return GatedForward(rows, mixtures, EdgeActivity());
+        }
+
+        private static int EdgeIndex(int node, int from) => (node * (node + 1) / 2) + from;
+
+        /// <summary>
+        /// Keeps only the given incoming edges (<c>(node, from)</c>, node 0-based as in the alphas) of every node that
+        /// <paramref name="edges"/> names; a node it does not name keeps all of its edges. A searcher that derives a
+        /// sparse cell (a chain, or the top edges of each node) thereby gets that cell, not the dense one with the
+        /// unnamed edges filled in.
+        /// </summary>
+        internal void KeepOnlyEdges(IEnumerable<(int Node, int From)> edges)
+        {
+            var named = edges.Where(e => e.Node >= 0 && e.Node < _numNodes && e.From >= 0 && e.From <= e.Node).ToList();
+            if (named.Count == 0)
+            {
+                _edgeMask = null;
+                return;
+            }
+
+            var mask = Enumerable.Repeat(1, EdgeIndex(_numNodes, 0)).ToArray();
+            foreach (int node in named.Select(e => e.Node).Distinct())
+                for (int from = 0; from <= node; from++)
+                    mask[EdgeIndex(node, from)] = 0;
+            foreach (var (node, from) in named)
+                mask[EdgeIndex(node, from)] = 1;
+            _edgeMask = mask;
+        }
+
+        /// <summary>Whether edge <c>from -> node</c> is part of the cell (always, unless an edge mask removed it).</summary>
+        internal bool IsEdgeKept(int node, int from)
+            => _edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0) || _edgeMask[EdgeIndex(node, from)] != 0;
+
+        /// <summary>The (edge, operation) activity of every node under the edge mask, or null when every edge is kept.</summary>
+        private IReadOnlyList<bool[,]>? EdgeActivity()
+        {
+            if (_edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0))
+                return null;
+
+            var active = new List<bool[,]>(_numNodes);
+            for (int node = 0; node < _numNodes; node++)
+            {
+                var mask = new bool[node + 1, _numOperations];
+                for (int from = 0; from <= node; from++)
+                    for (int op = 0; op < _numOperations; op++)
+                        mask[from, op] = IsEdgeKept(node, from);
+                active.Add(mask);
+            }
+
+            return active;
+        }
+
+        /// <summary>The number of candidate operations on every edge.</summary>
+        internal int OperationCount => _numOperations;
+
+        /// <summary>Whether candidate operation <paramref name="op"/> is the zero operation (an absent edge).</summary>
+        internal bool IsZeroOperation(int op) => _operations[op].Kind == OperationKind.Zero;
+
+        /// <summary>
+        /// The task loss of the cell when node j mixes its edges with the given gate weights instead of
+        /// softmax(alpha_j), on the active tape. This is the forward pass of the sampling-based differentiable
+        /// searches: hard Gumbel-softmax gates with a straight-through gradient (GDAS), soft Gumbel-softmax
+        /// gates (FBNet) and binarized paths (ProxylessNAS).
+        /// </summary>
+        /// <param name="input">The inputs; the last axis holds the features.</param>
+        /// <param name="target">The targets, with the cell output's shape.</param>
+        /// <param name="gates">The mixing weights of every node, [node + 1, operations].</param>
+        /// <param name="active">Optionally, for every node, which (edge, operation) pairs to evaluate; the rest
+        /// are skipped (their gate is zero in the forward pass, e.g. the paths a hard sample did not pick).</param>
+        internal Tensor<T> GatedLoss(Tensor<T> input, Tensor<T> target, IReadOnlyList<Tensor<T>> gates,
+            IReadOnlyList<bool[,]>? active)
+            => _defaultLossFunction.ComputeTapeLoss(GatedForward(ToRows(input, out _), gates, active),
+                ToRows(target, out _));
+
+        /// <summary>
+        /// The cell's forward pass with explicit gate weights: node j is the gate-weighted sum of every candidate
+        /// operation applied to every earlier node (Liu et al. 2019, eqs. 1 and 2, with softmax(alpha_j) replaced
+        /// by the gates), and the cell's output is its last node.
+        /// </summary>
+        internal Tensor<T> GatedForward(Tensor<T> rows, IReadOnlyList<Tensor<T>> gates, IReadOnlyList<bool[,]>? active)
+        {
+            if (rows is null) throw new ArgumentNullException(nameof(rows));
+            if (gates is null) throw new ArgumentNullException(nameof(gates));
+            if (gates.Count != _numNodes)
+                throw new ArgumentException("There must be one gate tensor per node.", nameof(gates));
+            if (active is not null && active.Count != _numNodes)
+                throw new ArgumentException("There must be one activity mask per node.", nameof(active));
+
             int batch = rows.Shape[0];
             int features = rows.Shape[1];
             var nodes = new List<Tensor<T>>(_numNodes + 1) { rows };
 
             for (int node = 0; node < _numNodes; node++)
             {
-                var mixture = Engine.Softmax(ArchitectureView(node), axis: 1);
+                var mixture = gates[node];
+                var mask = active?[node];
                 Tensor<T>? output = null;
                 for (int from = 0; from <= node; from++)
                 {
@@ -323,6 +423,7 @@ namespace AiDotNet.NeuralNetworks
                     {
                         // The zero operation takes its share of the softmax and contributes nothing.
                         if (_operations[op].Kind == OperationKind.Zero) continue;
+                        if (mask is not null && !mask[from, op]) continue;
 
                         var weight = Engine.TensorTile(
                             Engine.TensorSlice(mixture, new[] { from, op }, new[] { 1, 1 }), new[] { batch, features });

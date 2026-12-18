@@ -86,9 +86,19 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </summary>
     /// <param name="input">The input vector.</param>
     /// <returns>A new vector with the activation function applied to each element.</returns>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans without allocating a Func<T, T> delegate per call")]
     public virtual Vector<T> Activate(Vector<T> input)
     {
-        return input.Transform(Activate);
+        int length = input.Length;
+        var result = new Vector<T>(length);
+        var src = input.AsSpan();
+        var dst = result.AsWritableSpan();
+        for (int i = 0; i < length; i++)
+        {
+            dst[i] = Activate(src[i]);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -105,7 +115,7 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </remarks>
     public virtual Matrix<T> Derivative(Vector<T> input)
     {
-        return Matrix<T>.CreateDiagonal(input.Transform(Derivative));
+        return ScalarDiagonalJacobian(input);
     }
 
     /// <summary>
@@ -120,15 +130,19 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// activation function to every single value in the tensor.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans")]
     public virtual Tensor<T> Activate(Tensor<T> input)
     {
         // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
         Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
         try
         {
-            for (int i = 0; i < input.Length; i++)
+            var srcTensor = input.IsContiguous ? input : input.Contiguous();
+            var src = srcTensor.AsSpan();
+            var dst = output.AsWritableSpan();
+            for (int i = 0; i < src.Length; i++)
             {
-                output[i] = Activate(input[i]);
+                dst[i] = Activate(src[i]);
             }
         }
         catch
@@ -145,12 +159,25 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </summary>
     /// <param name="input">The input tensor.</param>
     /// <returns>A new tensor containing derivatives for each input element.</returns>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Derivative(T) over contiguous spans with pooled uninitialized output")]
     public virtual Tensor<T> Derivative(Tensor<T> input)
     {
-        Tensor<T> output = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length; i++)
+        // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
+        Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
+        try
         {
-            output[i] = Derivative(input[i]);
+            var srcTensor = input.IsContiguous ? input : input.Contiguous();
+            var src = srcTensor.AsSpan();
+            var dst = output.AsWritableSpan();
+            for (int i = 0; i < src.Length; i++)
+            {
+                dst[i] = Derivative(src[i]);
+            }
+        }
+        catch
+        {
+            TensorAllocator.Return(output);
+            throw;
         }
 
         return output;
@@ -166,7 +193,7 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     {
         // Default: element-wise product of derivative and output gradient (Hadamard product)
         var derivative = Derivative(input);
-        return derivative.PointwiseMultiply(outputGradient);
+        return Engine.TensorMultiply(derivative, outputGradient);
     }
 
     /// <summary>

@@ -24,18 +24,19 @@ internal static class VoiceCraftOps<T>
 
     internal static int[] IdsOf(Tensor<T> values)
     {
-        var result = new int[values.Length];
-        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(NumOps.ToDouble(values[i]));
+        var doubles = ConversionsHelper.ToDoubles<T>(values.ToArray());
+        var result = new int[doubles.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = (int)Math.Round(doubles[i]);
         return result;
     }
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
+        var mask = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
         for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+            mask.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(mask, new[] { length, length });
     }
 }
 

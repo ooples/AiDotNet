@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -57,8 +57,10 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     private LSTDOptions<T> _options;
 
     private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
-    private Matrix<T> _A;  // A matrix for least-squares: [FeatureSize x FeatureSize]
-    private Vector<T> _b;  // b vector for least-squares: [FeatureSize]
+
+    /// <summary>The [ActionSize x FeatureSize] weight matrix (row a holds w_a).</summary>
+    internal Matrix<T> Weights => _weights;
+
     private List<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> _samples;
     private int _currentAction;
 
@@ -83,10 +85,8 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
         _samples = new List<(Vector<T>, int, T, Vector<T>, bool)>();
         _currentAction = 0;
 
-        // Initialize weights and matrices to zero
+        // Initialize weights to zero
         _weights = Matrix<T>.CreateDefault(_options.ActionSize, _options.FeatureSize, NumOps.Zero);
-        _A = Matrix<T>.CreateDefault(_options.FeatureSize, _options.FeatureSize, NumOps.Zero);
-        _b = Vector<T>.CreateDefault(_options.FeatureSize, NumOps.Zero);
     }
 
     /// <inheritdoc />
@@ -105,121 +105,43 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
+        Guard.NotNull(state);
+        Guard.NotNull(action);
+        Guard.NotNull(nextState);
+        // Validated before the sample is kept: an out-of-range action stays in the batch and fails every later Train.
+        if (action.Length != _options.ActionSize)
+            throw new ArgumentException(
+                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
         int actionIndex = ArgMax(action);
-        _samples.Add((state, actionIndex, reward, nextState, done));
+        if (actionIndex < 0 || actionIndex >= _options.ActionSize)
+            throw new ArgumentOutOfRangeException(nameof(action), "Action index is outside the configured action space.");
+        // Copies: the samples are kept for every later Train, and the caller may reuse its vectors.
+        _samples.Add((state.Clone(), actionIndex, reward, nextState.Clone(), done));
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// One LSTD-Q policy-evaluation step (Lagoudakis &amp; Parr 2003, Figure 5) over every stored sample: the policy
+    /// evaluated is the one greedy in the current weights, and the next-state value is
+    /// Q(s', pi(s')) = w_{pi(s')} . phi(s'), so all action blocks are solved jointly. Calling Train again evaluates
+    /// the improved greedy policy, i.e. repeated calls are the iterations of LSPI.
+    /// </remarks>
     public override T Train()
     {
         if (_samples.Count == 0) return NumOps.Zero;
 
-        // Solve LSTD for each action separately
-        for (int targetAction = 0; targetAction < _options.ActionSize; targetAction++)
-        {
-            // Accumulate A and b from samples where action was taken
-            var engine = AiDotNetEngine.Current;
-            var phiRows = new List<Vector<T>>();
-            var diffRows = new List<Vector<T>>();
-            var sampleRewards = new List<T>();
-            foreach (var (state, action, reward, nextState, done) in _samples)
-            {
-                if (action != targetAction) continue;
-
-                // Find best next action
-                int nextAction = done ? 0 : GetGreedyAction(nextState);
-
-                // phi(s,a) and the TD difference phi(s,a) - gamma * phi(s',a') (just phi at a terminal step)
-                Vector<T> phi = RLTensorOps.Head(state, _options.FeatureSize);
-                phiRows.Add(phi);
-                diffRows.Add(done
-                    ? phi
-                    : engine.Subtract(phi, engine.Multiply(RLTensorOps.Head(nextState, _options.FeatureSize), DiscountFactor)));
-                sampleRewards.Add(reward);
-            }
-
-            // A = sum phi (phi - gamma phi')^T and b = sum phi r over those samples
-            (_A, _b) = RLTensorOps.LeastSquaresTdSystem(phiRows, diffRows, sampleRewards, _options.FeatureSize);
-
-            // Add regularization: A += lambda I
-            T regParam = NumOps.FromDouble(_options.RegularizationParam);
-            _A = RLTensorOps.AddToDiagonal(_A, regParam);
-
-            // Solve: w = A^-1 * b using Gaussian elimination
-            Vector<T> w = SolveLinearSystem(_A, _b);
-
-            // Update weights for this action
-            AiDotNetEngine.Current.SetRow(_weights, targetAction, w);
-        }
+        int actionSize = _options.ActionSize;
+        int featureSize = _options.FeatureSize;
+        var policyWeights = _weights;
+        _weights = RLTensorOps.LstdqBlockBasis(
+            _samples,
+            nextState => RLTensorOps.ArgMax(RLTensorOps.LinearQValues(policyWeights, nextState)),
+            DiscountFactor,
+            _options.RegularizationParam,
+            actionSize,
+            featureSize);
 
         return NumOps.Zero;
-    }
-
-    private Vector<T> SolveLinearSystem(Matrix<T> A, Vector<T> b)
-    {
-        int n = _options.FeatureSize;
-        var augmented = new Matrix<T>(n, n + 1);
-
-        // Create augmented matrix [A|b]
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                augmented[i, j] = A[i, j];
-            }
-            augmented[i, n] = b[i];
-        }
-
-        // Gaussian elimination with partial pivoting
-        for (int k = 0; k < n; k++)
-        {
-            // Find pivot
-            int maxRow = k;
-            T maxVal = augmented[k, k];
-            for (int i = k + 1; i < n; i++)
-            {
-                if (NumOps.GreaterThan(NumOps.Abs(augmented[i, k]), NumOps.Abs(maxVal)))
-                {
-                    maxVal = augmented[i, k];
-                    maxRow = i;
-                }
-            }
-
-            // Swap rows
-            if (maxRow != k)
-            {
-                for (int j = 0; j <= n; j++)
-                {
-                    T temp = augmented[k, j];
-                    augmented[k, j] = augmented[maxRow, j];
-                    augmented[maxRow, j] = temp;
-                }
-            }
-
-            // Forward elimination
-            for (int i = k + 1; i < n; i++)
-            {
-                T factor = NumOps.Divide(augmented[i, k], augmented[k, k]);
-                for (int j = k; j <= n; j++)
-                {
-                    augmented[i, j] = NumOps.Subtract(augmented[i, j], NumOps.Multiply(factor, augmented[k, j]));
-                }
-            }
-        }
-
-        // Back substitution
-        var x = new Vector<T>(n);
-        for (int i = n - 1; i >= 0; i--)
-        {
-            T sum = augmented[i, n];
-            for (int j = i + 1; j < n; j++)
-            {
-                sum = NumOps.Subtract(sum, NumOps.Multiply(augmented[i, j], x[j]));
-            }
-            x[i] = NumOps.Divide(sum, augmented[i, i]);
-        }
-
-        return x;
     }
 
     private T ComputeQValue(Vector<T> features, int actionIndex)

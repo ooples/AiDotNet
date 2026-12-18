@@ -82,6 +82,10 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     private readonly List<ILayer<T>> _transformerLayers = [];
     private readonly List<ILayer<T>> _outputLayers = [];
 
+    // The visual token grid of the last visual stream, for the visual tokens' boxes in the spatial bias.
+    private int _visualGridH;
+    private int _visualGridW;
+
     // Learnable embeddings
 
     #endregion
@@ -526,7 +530,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         // since there is no image to encode (paper §3.1, §4.2).
         if (input.Rank <= 2)
         {
-            return ForwardFromLayer(input, VisualBackbonePrefixLength);
+            return RunMultimodal(input, null);
         }
 
         // Image-only path: normalize the image and run the real visual stream (backbone -> visual
@@ -534,37 +538,6 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         // backbone output into the text embedding layer.
         var preprocessedImage = PreprocessDocument(input);
         return RunMultimodal(null, preprocessedImage);
-    }
-
-    /// <summary>
-    /// Runs the layer chain starting at <paramref name="startIndex"/> instead of layer
-    /// zero — the text-only counterpart of <see cref="DocumentNeuralNetworkBase{T}.Forward"/>
-    /// that lets the paper-supported text-stream-only operating mode bypass the visual
-    /// backbone prefix. Reuses the base class's auto-reshape contract so the eventual
-    /// hand-off from any remaining spatial layers to the transformer is identical.
-    /// </summary>
-    private Tensor<T> ForwardFromLayer(Tensor<T> input, int startIndex)
-    {
-        if (startIndex < 0 || startIndex > Layers.Count)
-            throw new ArgumentOutOfRangeException(nameof(startIndex),
-                $"startIndex must be in [0, {Layers.Count}], got {startIndex}.");
-
-        Tensor<T> output = input;
-        Tensor<T>? encoderOutput = null;
-        for (int i = startIndex; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            if (layer is TransformerDecoderLayer<T> decoderLayer)
-            {
-                encoderOutput ??= output;
-                output = decoderLayer.Forward(output, encoderOutput);
-            }
-            else
-            {
-                output = layer.Forward(output);
-            }
-        }
-        return output;
     }
 
     // Layer roles in CreateDefaultLayoutXLMLayers order: [0..VisualBackbonePrefixLength) = visual
@@ -593,19 +566,20 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     }
 
     // Runs LayoutXLM's real two-stream forward: independent visual and text streams (whichever are
-    // present) concatenated on the sequence axis, then the shared multimodal transformer + head. Unlike
-    // ForwardFromLayer (text-only prefix skip), this actually encodes the image as visual tokens rather
-    // than chaining the conv backbone into the text embedding.
-    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage)
+    // present) concatenated on the sequence axis (text first), then the shared multimodal transformer + head with
+    // the spatial-aware attention bias. Text-only input skips the visual backbone; an image is encoded as visual
+    // tokens rather than chained from the conv backbone into the text embedding.
+    private Tensor<T> RunMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage,
+        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
-        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens) : null;
-        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage) : null;
+        Tensor<T>? textSeq = textTokens is not null ? RunTextStream(textTokens, onLayerOutput) : null;
+        Tensor<T>? visualSeq = documentImage is not null ? RunVisualStream(documentImage, onLayerOutput) : null;
 
         Tensor<T> seq;
         if (textSeq is not null && visualSeq is not null)
         {
-            // Fuse the two streams the way LayoutXLM (Xu et al. 2021, §3.1) does: stack the visual
-            // token sequence and the text token sequence along the SEQUENCE axis into one joint
+            // Fuse the two streams the way LayoutXLM (LayoutLMv2's architecture; transformers LayoutLMv2Model) does:
+            // stack the text token sequence and then the visual token sequence along the SEQUENCE axis into one joint
             // sequence, then run the shared multimodal transformer over it. Both streams must first
             // agree on layout — the visual backbone emits a batched [B, Lvis, D] but the text stream
             // can emit an unbatched [Ltext, D] (and a continuous-valued token tensor projects to
@@ -615,15 +589,42 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
             // unwritten tail happened to be zero.
             var vis = AlignToBatchedSequence(visualSeq);
             var txt = AlignToBatchedSequence(textSeq);
-            seq = Engine.TensorConcatenate([vis, txt], axis: 1);
+            seq = Engine.TensorConcatenate([txt, vis], axis: 1);
         }
         else
             seq = textSeq ?? visualSeq
                 ?? throw new ArgumentException("LayoutXLM requires text token IDs (rank <= 2) or a document image (rank >= 3).");
 
+        // Spatial-aware self-attention as LayoutLMv2: one bias over the joint sequence (text first), shared by every
+        // encoder layer, and XLM-RoBERTa's pad tokens (id 1) kept out of every token's attention.
+        var (tables, rest) = SplitSpatialBiasTables();
+        Tensor<T>? bias = null, keyMask = null;
+        if (tables.Length == 3)
+        {
+            int textLength = textSeq is null ? 0 : textSeq.Shape[textSeq.Rank - 2];
+            int visualLength = visualSeq is null ? 0 : visualSeq.Shape[visualSeq.Rank - 2];
+            (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, tables, textTokens,
+                seq.Rank == 3 ? seq.Shape[0] : 1, textLength, visualLength, _visualGridH, _visualGridW, padTokenId: 1, scale: 1.0);
+        }
+
+        return LayoutSpatialAttentionBias.RunLayers(rest, seq, bias, keyMask, onLayerOutput);
+    }
+
+    // The layers after the text embedding: the spatial bias tables (the EmbeddingLayers that open this section in
+    // CreateDefaultLayoutXLMLayers; none in a custom stack without them) and the transformer + head.
+    private (EmbeddingLayer<T>[] Tables, List<ILayer<T>> Remaining) SplitSpatialBiasTables()
+    {
+        var tables = new List<EmbeddingLayer<T>>();
+        var rest = new List<ILayer<T>>();
         for (int i = VisualBackbonePrefixLength + TextEmbeddingLayerCount; i < Layers.Count; i++)
-            seq = Layers[i].Forward(seq);
-        return seq;
+        {
+            if (rest.Count == 0 && tables.Count < 3 && Layers[i] is EmbeddingLayer<T> table)
+                tables.Add(table);
+            else
+                rest.Add(Layers[i]);
+        }
+
+        return (tables.ToArray(), rest);
     }
 
     // Normalizes a token sequence to a batched [B, L, D] layout so the two fusion streams concatenate
@@ -637,23 +638,38 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         throw new ArgumentException($"Fusion stream must be rank 2 or 3, got rank {t.Rank}.");
     }
 
-    private Tensor<T> RunTextStream(Tensor<T> textTokens)
+    private Tensor<T> RunTextStream(Tensor<T> textTokens, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = textTokens;
         for (int i = VisualBackbonePrefixLength; i < VisualBackbonePrefixLength + TextEmbeddingLayerCount && i < Layers.Count; i++)
+        {
             x = Layers[i].Forward(x);
+            onLayerOutput?.Invoke(Layers[i], x);
+        }
         return x;
     }
 
-    private Tensor<T> RunVisualStream(Tensor<T> documentImage)
+    private Tensor<T> RunVisualStream(Tensor<T> documentImage, Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
     {
         var x = documentImage;
         int projIndex = VisualBackbonePrefixLength - 1;
         for (int i = 0; i < projIndex; i++)
+        {
             x = Layers[i].Forward(x);
+            onLayerOutput?.Invoke(Layers[i], x);
+        }
+        if (x.Rank >= 3)
+        {
+            _visualGridH = x.Shape[x.Rank - 2];
+            _visualGridW = x.Shape[x.Rank - 1];
+        }
+
         x = FlattenSpatialToTokens(x);
         if (projIndex >= 0 && projIndex < Layers.Count)
+        {
             x = Layers[projIndex].Forward(x);
+            onLayerOutput?.Invoke(Layers[projIndex], x);
+        }
         return x;
     }
 
@@ -689,7 +705,7 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
 
         if (_useNativeMode && input.Rank <= 2)
         {
-            return ForwardFromLayer(input, VisualBackbonePrefixLength);
+            return RunMultimodal(input, null);
         }
         // Image-only training input: run the real visual stream, not the base linear chain.
         return _useNativeMode ? RunMultimodal(null, input) : base.ForwardForTraining(input);
@@ -714,24 +730,15 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        int startIndex = input.Rank <= 2 ? VisualBackbonePrefixLength : 0;
+        // The same RunMultimodal as the training forward, so the transformer runs with the spatial bias and the
+        // padding mask; the bias tables are read by the attention, not run on the sequence, and record nothing.
         var activations = new Dictionary<string, Tensor<T>>();
-        var current = input;
-        Tensor<T>? encoderOutput = null;
-        for (int i = startIndex; i < Layers.Count; i++)
-        {
-            var layer = Layers[i];
-            if (layer is TransformerDecoderLayer<T> decoderLayer)
-            {
-                encoderOutput ??= current;
-                current = decoderLayer.Forward(current, encoderOutput);
-            }
-            else
-            {
-                current = layer.Forward(current);
-            }
-            activations[$"Layer_{i}_{layer.GetType().Name}"] = current.Clone();
-        }
+        void Record(ILayer<T> layer, Tensor<T> layerOutput) =>
+            activations[$"Layer_{Layers.IndexOf(layer)}_{layer.GetType().Name}"] = layerOutput.Clone();
+        if (input.Rank <= 2)
+            RunMultimodal(input, null, Record);
+        else
+            RunMultimodal(null, input, Record);
         return activations;
     }
 

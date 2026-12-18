@@ -241,28 +241,32 @@ internal sealed class FishFireflyCodec<T>
         var c = Configuration;
         int length = audio.Length, fft = c.FftSize, hop = c.HopSize, bins = fft / 2 + 1;
         int left = (fft - hop) / 2, right = (fft - hop + 1) / 2, total = length + left + right, frames = (total - fft) / hop + 1;
-        var index = new Tensor<int>(new[] { frames * fft });
+        var indices = new int[frames * fft];
         for (int f = 0; f < frames; f++)
-            for (int n = 0; n < fft; n++) index[f * fft + n] = Vocoders.DifferentiableMel<T>.Reflect(f * hop + n - left, length);
+            for (int n = 0; n < fft; n++) indices[f * fft + n] = Vocoders.DifferentiableMel<T>.Reflect(f * hop + n - left, length);
+        var index = new Tensor<int>(indices, new[] { frames * fft });
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { frames, fft });
-        var cos = new Tensor<T>(new[] { fft, bins });
-        var sin = new Tensor<T>(new[] { fft, bins });
+        var cosValues = new double[fft * bins];
+        var sinValues = new double[fft * bins];
         for (int n = 0; n < fft; n++)
         {
             double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / fft);
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * n * k / fft;
-                cos[n, k] = NumOps.FromDouble(w * Math.Cos(a));
-                sin[n, k] = NumOps.FromDouble(-w * Math.Sin(a));
+                cosValues[n * bins + k] = w * Math.Cos(a);
+                sinValues[n * bins + k] = -w * Math.Sin(a);
             }
         }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { fft, bins });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { fft, bins });
         var re = _engine.TensorMatMul(framed, cos);
         var im = _engine.TensorMatMul(framed, sin);
         var magnitude = _engine.TensorSqrt(_engine.TensorAddScalar(_engine.TensorAdd(_engine.TensorMultiply(re, re), _engine.TensorMultiply(im, im)), NumOps.FromDouble(1e-6)));
-        var basis = new Tensor<T>(new[] { bins, c.MelChannels });
+        var basisValues = new double[bins * c.MelChannels];
         for (int k = 0; k < bins; k++)
-            for (int m = 0; m < c.MelChannels; m++) basis[k, m] = NumOps.FromDouble(_melBasis[k, m]);
+            for (int m = 0; m < c.MelChannels; m++) basisValues[k * c.MelChannels + m] = _melBasis[k, m];
+        var basis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(basisValues), new[] { bins, c.MelChannels });
         var mel = _engine.TensorMatMul(magnitude, basis);
         var floored = _engine.TensorAddScalar(_engine.ReLU(_engine.TensorAddScalar(mel, NumOps.FromDouble(-1e-5))), NumOps.FromDouble(1e-5));
         return _engine.Reshape(_engine.TensorTranspose(_engine.TensorLog(floored)), new[] { 1, c.MelChannels, frames });

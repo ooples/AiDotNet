@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -94,6 +94,11 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
                optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {
         _algoOptions = options;
+        // The basis and initial-coefficient gradients treat the adapted coefficients as their initialisation plus
+        // a constant; the full-order derivative through the coefficient adaptation is not implemented.
+        if (!options.UseFirstOrder)
+            throw new NotSupportedException(
+                "MetaLoRA computes first-order meta-gradients only; set UseFirstOrder = true.");
         _rank = Math.Max(1, options.Rank);
         if (options.ScalingAlpha <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ScalingAlpha must be positive.");
@@ -114,9 +119,12 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     {
         _paramDim = ParamModel.GetParameters().Length;
 
-        // Initialize basis vectors with small random values (Kaiming-like initialization)
+        // Random basis directions. With BasisInitStdDev = 0 (the default) each entry is N(0, 1 / paramDim), so every
+        // basis vector has unit norm in expectation and one inner step moves theta by about
+        // alpha * s^2 * (projection of the support gradient onto the basis), which changes the function. A fixed
+        // small std (the former 0.01) made that step ~1e-4 * alpha * paramDim * g, so adaptation did nothing.
         _loraBasis = new Vector<T>(_rank * _paramDim);
-        double initStd = _algoOptions.BasisInitStdDev;
+        double initStd = _algoOptions.BasisInitStdDev > 0 ? _algoOptions.BasisInitStdDev : 1.0 / Math.Sqrt(_paramDim);
         for (int i = 0; i < _loraBasis.Length; i++)
             _loraBasis[i] = NumOps.FromDouble(SampleNormal() * initStd);
     }
@@ -138,6 +146,8 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
         var losses = new List<T>();
         var metaGradients = new List<Vector<T>>();
+        var basisGradients = new List<Vector<T>>();
+        var coeffInitGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
 
         foreach (var task in taskBatch.Tasks)
@@ -151,21 +161,27 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
             losses.Add(queryLoss);
 
-            // Compute meta-gradient for base parameters
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            // First-order meta-gradients of L_query(theta + s * sum_i c_i v_i) at the adapted coefficients:
+            // d/dtheta = g, d/dv_i = s * c_i * g, d/dc0 = s * B g (the adapted c is treated as c0 plus a constant).
+            var queryGradient = ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
+            metaGradients.Add(queryGradient);
+            basisGradients.Add(BasisGradient(coeffs, queryGradient));
+            coeffInitGradients.Add(ProjectOntoBasis(queryGradient));
         }
 
-        // Outer loop: update base parameters
+        // Outer loop: update the base parameters, the basis and the coefficient init with their real gradients
         ParamModel.SetParameters(baseParams);
         if (metaGradients.Count > 0)
         {
-            var avgGrad = AverageVectors(metaGradients);
-            ParamModel.SetParameters(ApplyOuterGradients(baseParams, avgGrad, _algoOptions.OuterLearningRate));
+            var updated = ApplyOuterGradients(
+                _algoOptions.OuterLearningRate,
+                (baseParams, AverageVectors(metaGradients)),
+                (_loraBasis, AverageVectors(basisGradients)),
+                (_loraCoeffInit, AverageVectors(coeffInitGradients)));
+            ParamModel.SetParameters(updated[0]);
+            _loraBasis = updated[1];
+            _loraCoeffInit = updated[2];
         }
-
-        // Update basis vectors and initial coefficients via SPSA
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _loraBasis, _algoOptions.OuterLearningRate, ComputeLoRALoss);
-        UpdateAuxiliaryParamsSPSA(taskBatch, ref _loraCoeffInit, _algoOptions.OuterLearningRate, ComputeLoRALoss);
 
         return ComputeMean(losses);
     }
@@ -234,26 +250,17 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     }
 
     /// <summary>
-    /// Loss function for SPSA-based updates of basis vectors and initial coefficients.
+    /// dL/dv_i = s * c_i * g for every basis vector, laid out like the basis ([rank, paramDim] flattened): the outer
+    /// product of the scaled coefficients with the gradient.
     /// </summary>
-    private double ComputeLoRALoss(TaskBatch<T, TInput, TOutput> taskBatch)
+    private Vector<T> BasisGradient(Vector<T> coeffs, Vector<T> gradient)
     {
-        var baseParams = ParamModel.GetParameters();
-        var losses = new List<T>(taskBatch.Tasks.Length);
-
-        foreach (var task in taskBatch.Tasks)
-        {
-            // Quick adaptation
-            var coeffs = AdaptCoefficients(task, baseParams);
-
-            var finalAdapted = ComputeAdaptedParams(baseParams, coeffs);
-            ParamModel.SetParameters(finalAdapted);
-            losses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-        }
-
-        ParamModel.SetParameters(baseParams);
-
-        // The SPSA callback contract is a double; the batch mean is reduced in T and converted once.
-        return NumOps.ToDouble(ComputeMean(losses));
+        var g = gradient.Length == _paramDim ? gradient
+            : gradient.Length > _paramDim ? gradient.GetSubVector(0, _paramDim)
+            : Vector<T>.Concatenate(gradient, new Vector<T>(_paramDim - gradient.Length));
+        var scaled = Engine.Multiply(coeffs, NumOps.FromDouble(_scalingFactor));
+        return Engine.TensorMatMul(
+            Tensor<T>.FromVector(scaled, new[] { _rank, 1 }),
+            Tensor<T>.FromVector(g, new[] { 1, _paramDim })).ToVector();
     }
 }

@@ -50,7 +50,8 @@ internal sealed class SeedTTSSpeechTokenizer<T>
     public Tensor<T> Embed(Tensor<T> tokens)
     {
         var codes = new int[1, tokens.Length];
-        for (int i = 0; i < tokens.Length; i++) codes[0, i] = (int)Math.Round(NumOps.ToDouble(tokens[i]));
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
+        for (int i = 0; i < values.Length; i++) codes[0, i] = (int)Math.Round(values[i]);
         return Rows(Quantizer.Decode(codes));
     }
 
@@ -60,14 +61,11 @@ internal sealed class SeedTTSSpeechTokenizer<T>
         if (audio.Length == 0) throw new ArgumentException("Audio must contain at least one sample.", nameof(audio));
         int samples = _options.SamplesPerCodecFrame;
         int frames = Math.Max(1, (audio.Length + samples - 1) / samples);
-        var framed = new Tensor<T>(new[] { frames, samples });
-        for (int frame = 0; frame < frames; frame++)
-            for (int sample = 0; sample < samples; sample++)
-            {
-                int index = frame * samples + sample;
-                framed[frame, sample] = index < audio.Length ? audio[index] : NumOps.Zero;
-            }
-        return framed;
+        // The recording in frame-major order, zero-padded to whole frames.
+        var framed = new T[frames * samples];
+        audio.ToArray().AsSpan().CopyTo(framed);
+        framed.AsSpan(audio.Length).Fill(NumOps.Zero);
+        return new Tensor<T>(framed, new[] { frames, samples });
     }
 
     private static TLayer Own<TLayer>(List<LayerBase<T>> layers, TLayer layer) where TLayer : LayerBase<T>
@@ -189,8 +187,7 @@ internal sealed class SeedTTSTokenLanguageModel<T>
         for (int i = 0; i < length; i++) picks[i] = i * vocabulary + labels[i];
         var logProbabilities = _engine.Reshape(_engine.TensorLogSoftmax(logits, axis: 2),
             new[] { length * vocabulary, 1 });
-        var index = new Tensor<int>(new[] { picks.Length });
-        for (int i = 0; i < picks.Length; i++) index[i] = picks[i];
+        var index = new Tensor<int>(picks, new[] { picks.Length });
         var selected = _engine.TensorIndexSelect(logProbabilities, index, 0);
         return _engine.TensorMultiplyScalar(_engine.ReduceSum(selected, null), NumOps.FromDouble(-1.0 / length));
     }
@@ -200,8 +197,9 @@ internal sealed class SeedTTSTokenLanguageModel<T>
         if (_options.Temperature <= 0) throw new InvalidOperationException("Temperature must be positive.");
         int vocabulary = logits.Shape[2];
         int take = _options.TopK <= 0 ? vocabulary : Math.Min(_options.TopK, vocabulary);
+        var first = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(0, vocabulary));
         var ranked = Enumerable.Range(0, vocabulary)
-            .Select(token => (Token: token, Value: NumOps.ToDouble(logits[0, 0, token]) / _options.Temperature))
+            .Select(token => (Token: token, Value: first[token] / _options.Temperature))
             .OrderByDescending(pair => pair.Value).Take(take).ToArray();
         double max = ranked[0].Value;
         double total = ranked.Sum(pair => Math.Exp(pair.Value - max));
@@ -218,9 +216,10 @@ internal sealed class SeedTTSTokenLanguageModel<T>
     {
         int best = 0;
         double value = double.NegativeInfinity;
+        var first = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(0, _options.CodebookSize));
         for (int token = 0; token < _options.CodebookSize; token++)
         {
-            double candidate = NumOps.ToDouble(logits[0, 0, token]);
+            double candidate = first[token];
             if (candidate > value) { value = candidate; best = token; }
         }
         return best;

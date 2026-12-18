@@ -132,7 +132,9 @@ public partial class PCMModel<T> : LatentDiffusionModelBase<T>
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: channelMults,
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: attnRes,
             contextDim: contextDim, architecture: Architecture, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: _isXLVariant ? UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock : null,
+            addEmbeddingInputDim: _isXLVariant ? UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim : 0);
 
         double latentScale = _isXLVariant ? 0.13025 : 0.18215;
         _vae = vae ?? new StandardVAE<T>(

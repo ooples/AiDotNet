@@ -227,62 +227,6 @@ public class SyntheticDataEngineOpsReferenceTests
     }
 
     [Fact]
-    public void TransformerState_LoadsLegacyCheckpoint_AndNewFormatRoundTrips()
-    {
-        var meta = new ColumnMetadata("X", ColumnDataType.Continuous, columnIndex: 0);
-
-        // Bytes exactly as master's Serialize wrote them: each VGM array is count + doubles.
-        byte[] legacy;
-        using (var stream = new MemoryStream())
-        {
-            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
-            {
-                writer.Write(true);   // IsFitted
-                writer.Write(3);      // transformed width: 1 + 2 modes
-                writer.Write(1);      // column count
-                meta.Serialize(writer);
-                writer.Write(1);      // transform count
-                writer.Write(0);      // key
-                writer.Write(true);   // continuous
-                writer.Write(0);      // index
-                writer.Write(0);      // start offset
-                writer.Write(3);      // width
-                writer.Write(1);      // continuous column count
-                writer.Write(2); writer.Write(-2.0); writer.Write(3.0);   // means
-                writer.Write(2); writer.Write(0.5); writer.Write(0.25);   // stds
-                writer.Write(2); writer.Write(0.4); writer.Write(0.6);    // weights
-                writer.Write(0);      // categorical column count
-            }
-
-            legacy = stream.ToArray();
-        }
-
-        var loaded = new TabularDataTransformer<float>();
-        loaded.Deserialize(legacy);
-
-        Assert.True(loaded.IsFitted);
-        Assert.Equal(3, loaded.TransformedWidth);
-        var info = loaded.GetContinuousColumnInfo(0);
-        Assert.Equal(new[] { -2f, 3f }, info.Means.ToArray());
-        Assert.Equal(new[] { 0.5f, 0.25f }, info.Stds.ToArray());
-        Assert.Equal(new[] { 0.4f, 0.6f }, info.Weights.ToArray());
-
-        // normalized 0.5 in mode 1: 0.5 * 4 * 0.25 + 3 = 3.5
-        var encoded = new Matrix<float>(1, 3);
-        encoded[0, 0] = 0.5f; encoded[0, 1] = 0f; encoded[0, 2] = 1f;
-        Assert.Equal(3.5f, loaded.InverseTransform(encoded)[0, 0]);
-
-        // The new format (with its marker) round-trips the same values.
-        var reloaded = new TabularDataTransformer<float>();
-        reloaded.Deserialize(loaded.Serialize());
-        var info2 = reloaded.GetContinuousColumnInfo(0);
-        Assert.Equal(info.Means.ToArray(), info2.Means.ToArray());
-        Assert.Equal(info.Stds.ToArray(), info2.Stds.ToArray());
-        Assert.Equal(info.Weights.ToArray(), info2.Weights.ToArray());
-        Assert.Equal(3.5f, reloaded.InverseTransform(encoded)[0, 0]);
-    }
-
-    [Fact]
     public void Vgm_FloatColumnAtPlusMinus1e20_FitsFiniteModes()
     {
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Seed);

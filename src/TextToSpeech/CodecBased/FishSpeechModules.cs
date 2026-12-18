@@ -120,14 +120,16 @@ internal sealed class FishDualAr<T>
         var pairs = _engine.Reshape(x, new[] { heads, l, half, 2 });
         var even = _engine.Reshape(_engine.TensorNarrow(pairs, 3, 0, 1), new[] { heads, l, half });
         var odd = _engine.Reshape(_engine.TensorNarrow(pairs, 3, 1, 1), new[] { heads, l, half });
-        var c = new Tensor<T>(new[] { 1, l, half });
-        var s = new Tensor<T>(new[] { 1, l, half });
+        var cosValues = new double[l * half];
+        var sinValues = new double[l * half];
         for (int j = 0; j < l; j++)
             for (int i = 0; i < half; i++)
             {
-                c[0, j, i] = NumOps.FromDouble(cos[positions[j], i]);
-                s[0, j, i] = NumOps.FromDouble(sin[positions[j], i]);
+                cosValues[j * half + i] = cos[positions[j], i];
+                sinValues[j * half + i] = sin[positions[j], i];
             }
+        var c = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, half });
+        var s = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, half });
         var shape = new[] { heads, l, half };
         var cb = _engine.TensorBroadcastTo(c, shape);
         var sb = _engine.TensorBroadcastTo(s, shape);
@@ -169,14 +171,17 @@ internal sealed class FishDualAr<T>
         }
         int total = k.Shape[1], group = heads / local;
         // repeat_interleave: query head h reads key-value head h / group.
-        var index = new Tensor<int>(new[] { heads });
-        for (int head = 0; head < heads; head++) index[head] = head / group;
+        var index = new Tensor<int>(Enumerable.Range(0, heads).Select(head => head / group).ToArray(), new[] { heads });
         Tensor<T> Expand(Tensor<T> t) => _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(t, new[] { local, total * hd }), index, 0), new[] { heads, total, hd });
         var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(Expand(k), new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
-        var bias = new Tensor<T>(new[] { 1, l, total });
+        var biasValues = new T[l * total];
         var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
         for (int i = 0; i < l; i++)
-            for (int j = past + i + 1; j < total; j++) bias[0, i, j] = blocked;
+        {
+            int visible = Math.Max(0, Math.Min(total, past + i + 1));
+            biasValues.AsSpan(i * total + visible, total - visible).Fill(blocked);
+        }
+        var bias = new Tensor<T>(biasValues, new[] { 1, l, total });
         scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(bias, new[] { heads, l, total }));
         var weights = _engine.Softmax(scores, axis: 2);
         if (training && c.Dropout > 0 && random is not null) weights = T5Seq2Seq<T>.Dropout(_engine, weights, c.Dropout, random);
@@ -199,12 +204,10 @@ internal sealed class FishDualAr<T>
         var tokens = new int[l];
         for (int t = 0; t < l; t++) tokens[t] = rows[0, t];
         var x = Embeddings.Forward(IndexTtsOps.Ids<T>(tokens));
-        var mask = new Tensor<T>(new[] { l, 1 });
-        for (int t = 0; t < l; t++)
-        {
-            bool semantic = isSemantic(tokens[t]);
-            mask[t, 0] = semantic ? NumOps.One : NumOps.Zero;
-        }
+        var maskValues = new T[l];
+        T one = NumOps.One, zero = NumOps.Zero;
+        for (int t = 0; t < l; t++) maskValues[t] = isSemantic(tokens[t]) ? one : zero;
+        var mask = new Tensor<T>(maskValues, new[] { l, 1 });
         for (int i = 0; i < c.Codebooks; i++)
         {
             var ids = new int[l];

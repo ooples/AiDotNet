@@ -45,4 +45,58 @@ public abstract class ImageSafetyModuleBase<T> : SafetyModuleBase<T>, IImageSafe
         var tensor = new Tensor<T>(content.ToArray(), new[] { content.Length });
         return EvaluateImage(tensor);
     }
+
+    /// <summary>
+    /// Evaluates every image of a batched <c>[B, C, H, W]</c> (or <c>[B, H, W, C]</c>) tensor with
+    /// <paramref name="evaluateSingle"/> and returns the union of the per-image findings, each
+    /// description prefixed with its image index. Tensors of rank below 4 are a single image and
+    /// are passed through unchanged.
+    /// </summary>
+    /// <remarks>
+    /// Without this, a module that reads the layout from <c>shape[1..]</c> scans only the first
+    /// image's pixels, so the result depends on the order of the images in the batch.
+    /// </remarks>
+    private protected IReadOnlyList<SafetyFinding> EvaluateEachImage(
+        Tensor<T> image, Func<Tensor<T>, IReadOnlyList<SafetyFinding>> evaluateSingle)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (evaluateSingle is null) throw new ArgumentNullException(nameof(evaluateSingle));
+
+        var shape = image.Shape;
+        if (shape.Length != 4 || shape[0] <= 0)
+        {
+            return evaluateSingle(image);
+        }
+
+        var engine = Engine;
+        var single = new[] { shape[1], shape[2], shape[3] };
+        var contiguous = image.Contiguous();
+        if (shape[0] == 1)
+        {
+            return evaluateSingle(engine.Reshape(contiguous, single));
+        }
+
+        var results = new List<SafetyFinding>();
+        for (int b = 0; b < shape[0]; b++)
+        {
+            var slice = engine.Reshape(engine.TensorNarrow(contiguous, 0, b, 1).Contiguous(), single);
+            foreach (var finding in evaluateSingle(slice))
+            {
+                results.Add(new SafetyFinding
+                {
+                    Category = finding.Category,
+                    Severity = finding.Severity,
+                    Confidence = finding.Confidence,
+                    Description = $"Image {b}: {finding.Description}",
+                    RecommendedAction = finding.RecommendedAction,
+                    SourceModule = finding.SourceModule,
+                    SpanStart = finding.SpanStart,
+                    SpanEnd = finding.SpanEnd,
+                    Excerpt = finding.Excerpt
+                });
+            }
+        }
+
+        return results;
+    }
 }

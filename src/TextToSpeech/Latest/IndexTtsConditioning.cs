@@ -269,21 +269,23 @@ internal sealed class IndexTtsConformerEncoder<T>
     internal Tensor<T> PositionTable(int length)
     {
         int d = Configuration.OutputSize;
-        var table = new Tensor<T>(new[] { length, d });
+        var table = new double[length * d];
         if (_storedPositions is { } stored)
         {
             if (length * d > stored.Length) throw new ArgumentException($"The loaded position table holds {stored.Length / d} positions.", nameof(length));
-            for (int i = 0; i < length * d; i++) table[i / d, i % d] = NumOps.FromDouble(stored[i]);
-            return table;
+            for (int i = 0; i < table.Length; i++) table[i] = stored[i];
         }
-        for (int p = 0; p < length; p++)
-            for (int k = 0; k < d; k += 2)
-            {
-                double frequency = Math.Exp(k * -(Math.Log(10000.0) / d));
-                table[p, k] = NumOps.FromDouble(Math.Sin(p * frequency));
-                if (k + 1 < d) table[p, k + 1] = NumOps.FromDouble(Math.Cos(p * frequency));
-            }
-        return table;
+        else
+        {
+            for (int p = 0; p < length; p++)
+                for (int k = 0; k < d; k += 2)
+                {
+                    double frequency = Math.Exp(k * -(Math.Log(10000.0) / d));
+                    table[p * d + k] = Math.Sin(p * frequency);
+                    if (k + 1 < d) table[p * d + k + 1] = Math.Cos(p * frequency);
+                }
+        }
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { length, d });
     }
 
     /// <summary>The encoded states <c>[⌊(T−1)/2⌋, d]</c> of features <c>[T, InputSize]</c>.</summary>

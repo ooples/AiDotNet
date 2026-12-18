@@ -1,4 +1,6 @@
-﻿using AiDotNet.Tensors.Engines.Gpu;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -195,6 +197,14 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
 
         _indexTargetPredictedRank = predicted.Shape.Length;
         _indexTargetClasses = numClasses;
+
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && target.LazySource is null
+            && !Engine.SupportsGpu)
+        {
+            return BuildOneHotOnHost(predicted, target, numClasses);
+        }
+
         ValidateClassIndices(target, numClasses);
 
         // One-hot along the last axis: compare each class index against 0..numClasses-1.
@@ -212,12 +222,227 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     {
         if (target.LazySource is null)
         {
+            if (!Engine.SupportsGpu)
+            {
+                ValidateClassIndicesOnHost(target, numClasses);
+                return;
+            }
+
             using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
                 ValidateClassIndicesCore(target, numClasses);
             return;
         }
 
         ValidateClassIndicesCore(target, numClasses);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("single-pass host class-index validation avoids allocating 10+ intermediate tensors when validating integer labels on CPU")]
+    private void ValidateClassIndicesOnHost(Tensor<T> target, int numClasses)
+    {
+        int length = target.Length;
+        if (length == 0)
+        {
+            return;
+        }
+
+        var contiguous = target.IsContiguous ? target : target.Contiguous();
+        var span = contiguous.AsSpan();
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < length; i++)
+            {
+                float v = Unsafe.Add(ref srcRef, i);
+                double dv = v;
+                if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+                {
+                    throw new ArgumentException(
+                        $"Target value {v} at position {i} is not an integer class index.");
+                }
+
+                int classIdx = (int)dv;
+                if (classIdx < 0 || classIdx >= numClasses)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(target),
+                        $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                        "Target values must be valid class indices.");
+                }
+            }
+
+            return;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < length; i++)
+            {
+                double dv = Unsafe.Add(ref srcRef, i);
+                if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+                {
+                    throw new ArgumentException(
+                        $"Target value {dv} at position {i} is not an integer class index.");
+                }
+
+                int classIdx = (int)dv;
+                if (classIdx < 0 || classIdx >= numClasses)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(target),
+                        $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                        "Target values must be valid class indices.");
+                }
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < length; i++)
+        {
+            T raw = span[i];
+            double dv = NumOps.ToDouble(raw);
+            if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+            {
+                throw new ArgumentException(
+                    $"Target value {raw} at position {i} is not an integer class index.");
+            }
+
+            int classIdx = (int)dv;
+            // The double view can round a fractional label onto an integer (1.0000000000000000000000000001m
+            // becomes 1.0): the original value must equal its class index exactly.
+            if (!NumOps.Equals(raw, NumOps.FromDouble(classIdx)))
+            {
+                throw new ArgumentException(
+                    $"Target value {raw} at position {i} is not an integer class index.");
+            }
+
+            if (classIdx < 0 || classIdx >= numClasses)
+            {
+                throw new ArgumentOutOfRangeException(nameof(target),
+                    $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                    "Target values must be valid class indices.");
+            }
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("single-pass host class-index validation and one-hot scatter avoids allocating 10+ validation tensors and two full broadcast tensors on eager CPU")]
+    private Tensor<T> BuildOneHotOnHost(Tensor<T> predicted, Tensor<T> target, int numClasses)
+    {
+        var oneHot = TensorAllocator.RentUninitialized<T>(predicted._shape);
+        try
+        {
+            var dstSpan = oneHot.AsWritableSpan();
+            // default(T) is the numeric zero only for primitive types; others (e.g. Multivector<T>, a class)
+            // are filled with their own zero.
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                dstSpan.Clear();
+            }
+            else
+            {
+                dstSpan.Fill(NumOps.Zero);
+            }
+
+            int length = target.Length;
+            if (length == 0)
+            {
+                return oneHot;
+            }
+
+            var contiguous = target.IsContiguous ? target : target.Contiguous();
+            var srcSpan = contiguous.AsSpan();
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < length; i++)
+                {
+                    float v = Unsafe.Add(ref srcRef, i);
+                    double dv = v;
+                    if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+                    {
+                        throw new ArgumentException(
+                            $"Target value {v} at position {i} is not an integer class index.");
+                    }
+
+                    int classIdx = (int)dv;
+                    if (classIdx < 0 || classIdx >= numClasses)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(target),
+                            $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                            "Target values must be valid class indices.");
+                    }
+
+                    Unsafe.Add(ref dstRef, i * numClasses + classIdx) = 1f;
+                }
+
+                return oneHot;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < length; i++)
+                {
+                    double dv = Unsafe.Add(ref srcRef, i);
+                    if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+                    {
+                        throw new ArgumentException(
+                            $"Target value {dv} at position {i} is not an integer class index.");
+                    }
+
+                    int classIdx = (int)dv;
+                    if (classIdx < 0 || classIdx >= numClasses)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(target),
+                            $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                            "Target values must be valid class indices.");
+                    }
+
+                    Unsafe.Add(ref dstRef, i * numClasses + classIdx) = 1.0;
+                }
+
+                return oneHot;
+            }
+
+            T one = NumOps.One;
+            for (int i = 0; i < length; i++)
+            {
+                T raw = srcSpan[i];
+                double dv = NumOps.ToDouble(raw);
+                if (double.IsNaN(dv) || double.IsInfinity(dv) || dv != Math.Truncate(dv) || Math.Abs(dv) > int.MaxValue)
+                {
+                    throw new ArgumentException(
+                        $"Target value {raw} at position {i} is not an integer class index.");
+                }
+
+                int classIdx = (int)dv;
+                // Exact check on the original value (see ValidateClassIndicesOnHost).
+                if (!NumOps.Equals(raw, NumOps.FromDouble(classIdx)))
+                {
+                    throw new ArgumentException(
+                        $"Target value {raw} at position {i} is not an integer class index.");
+                }
+
+                if (classIdx < 0 || classIdx >= numClasses)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(target),
+                        $"Class index {classIdx} at position {i} is out of range [0, {numClasses}). " +
+                        "Target values must be valid class indices.");
+                }
+
+                dstSpan[i * numClasses + classIdx] = one;
+            }
+
+            return oneHot;
+        }
+        catch
+        {
+            TensorAllocator.Return(oneHot);
+            throw;
+        }
     }
 
     private void ValidateClassIndicesCore(Tensor<T> target, int numClasses)
