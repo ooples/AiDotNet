@@ -65,7 +65,10 @@ internal sealed class IgnoreIndexMaskedLoss<T> : LossFunctionBase<T>, IIgnoreInd
             return _inner.ComputeTapeLoss(predicted, target);
         bool unbatched = predicted.Rank == _spatialDims + 1;
         var batchedPrediction = unbatched ? Engine.Reshape(predicted, new[] { 1 }.Concat(predicted.Shape.ToArray()).ToArray()) : predicted;
-        var batchedTarget = unbatched ? Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray()) : target;
+        // The target gains the batch axis with an unbatched prediction, and also when only the image was batched: one
+        // sample's labels [spatial...] beside its prediction [1, C, spatial...].
+        bool unbatchedLabels = unbatched || (target.Rank == _spatialDims && predicted.Shape[0] == 1);
+        var batchedTarget = unbatchedLabels ? Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray()) : target;
         SegmentationTargets.ValidateClassLabels(batchedTarget, batchedPrediction.Shape[1], nameof(target), _ignoreIndex);
         var (oneHot, valid) = SegmentationTargets.MaskedOneHot(Engine, batchedPrediction.Shape.ToArray(), batchedTarget, _ignoreIndex);
         var masked = SegmentationTargets.MaskPixels(Engine, batchedPrediction, valid);

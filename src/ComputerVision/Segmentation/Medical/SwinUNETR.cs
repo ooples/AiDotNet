@@ -215,8 +215,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         _modelSize = _options.ModelSize;
         // Capability checks and slice or volume dispatch follow the export: a [B, C, H, W] export is 2D and a
         // [B, C, D, H, W] export 3D, whatever the options say; the options apply when the export declares no rank.
-        var declared = _onnxSession?.InputMetadata.Values.FirstOrDefault();
-        _spatialDims = declared is not null && declared.Dimensions.Length is 4 or 5 ? declared.Dimensions.Length - 2 : _options.SpatialDimensions;
+        _spatialDims = MedicalUNetIO<T>.SpatialDims(_onnxSession, _options.SpatialDimensions);
         InitializeLayers();
     }
     #endregion
