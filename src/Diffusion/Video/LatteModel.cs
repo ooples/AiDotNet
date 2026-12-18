@@ -235,14 +235,8 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -344,4 +338,17 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The checkpoint's noise process (maxin-cn/Latte-1: DDIMScheduler, VP linear 0.0001 to 0.02 with epsilon prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Leading
+        };
 }

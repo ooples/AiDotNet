@@ -223,19 +223,24 @@ public class MANNOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions
     /// <summary>
     /// Gets or sets whether to clear memory between tasks.
     /// </summary>
-    /// <value>Default is false.</value>
+    /// <value>Default is true.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If true, memory is partially cleared between tasks.
-    /// If false, memory persists, enabling lifelong learning.
+    /// <para>
+    /// Santoro et al. (2016, §3) wipe the memory between episodes: labels are shuffled per episode, so bindings kept
+    /// from earlier tasks map keys to labels that mean other classes there. When true, every meta-training episode
+    /// and every <c>Adapt</c> call starts from the memory cleared to <see cref="MemoryRetentionRatio"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> If true, memory is cleared before each task.
+    /// If false, memory persists across tasks (lifelong learning), which only helps when labels keep their meaning.
     /// </para>
     /// </remarks>
-    public bool ClearMemoryBetweenTasks { get; set; } = false;
+    public bool ClearMemoryBetweenTasks { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the ratio of memory to retain when clearing.
     /// </summary>
-    /// <value>Default is 0.5 (keep 50%).</value>
-    public double MemoryRetentionRatio { get; set; } = 0.5;
+    /// <value>Default is 0 (a full wipe per episode, as in Santoro et al. 2016).</value>
+    public double MemoryRetentionRatio { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets whether to use memory consolidation.

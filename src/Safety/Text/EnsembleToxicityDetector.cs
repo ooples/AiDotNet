@@ -141,6 +141,11 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
         for (int d = 0; d < allFindings.Count; d++)
         {
             double weight = _weights[d];
+
+            // Each detector votes once per category with its highest confidence (as in
+            // EnsembleJailbreakDetector), so a detector that reports the same category several
+            // times cannot contribute more than its own weight.
+            var detectorMax = new Dictionary<SafetyCategory, double>();
             foreach (var finding in allFindings[d])
             {
                 if (!categoryScores.ContainsKey(finding.Category))
@@ -149,7 +154,11 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
                     categorySeverity[finding.Category] = SafetySeverity.Info;
                 }
 
-                categoryScores[finding.Category] += finding.Confidence * weight;
+                if (!detectorMax.TryGetValue(finding.Category, out double current) || finding.Confidence > current)
+                {
+                    detectorMax[finding.Category] = finding.Confidence;
+                }
+
                 if (finding.Severity == SafetySeverity.Critical)
                 {
                     criticalConfidence[finding.Category] = criticalConfidence.TryGetValue(finding.Category, out double c)
@@ -161,6 +170,11 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
                 {
                     categorySeverity[finding.Category] = finding.Severity;
                 }
+            }
+
+            foreach (var (category, maxConfidence) in detectorMax)
+            {
+                categoryScores[category] += maxConfidence * weight;
             }
         }
 

@@ -106,14 +106,9 @@ public partial class HunyuanVideo15Model<T> : VideoDiffusionModelBase<T>
         int defaultNumFrames = DEFAULT_NUM_FRAMES,
         int defaultFPS = DEFAULT_FPS)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            // The checkpoint's timestep shift (HunyuanVideo-1.5-Diffusers-480p_t2v: shift 5.0).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 5.0),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -163,4 +158,16 @@ public partial class HunyuanVideo15Model<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v: FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction (checkpoint shift 5.0)).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

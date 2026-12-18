@@ -202,10 +202,10 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
 
     // ---------------------------------------------------------------- codes
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
     private static Tensor<T> Wave(IReadOnlyList<double> samples) =>
-        new(new[] { samples.Count }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        new(ConversionsHelper.FromDoubles<T>(samples.ToArray()), new[] { samples.Count });
 
     /// <summary>The codec's codes <c>[frames, codebooks]</c> of audio at <see cref="TtsModelOptions.SampleRate"/>.</summary>
     internal int[,] Encode(Tensor<T> audio)
@@ -349,9 +349,7 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
             double[] Predict(int[,] x, int t, bool drop)
             {
                 var logits = nar.Forward(textTokens, prompt.Codes, x, t, drop);
-                var flat = new double[logits.Length];
-                for (int i = 0; i < flat.Length; i++) flat[i] = Ops.ToDouble(logits.GetFlat(i));
-                return flat;
+                return ConversionsHelper.ToDoubles<T>(logits.ToArray());
             }
             double[] Uniform(int n)
             {

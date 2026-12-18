@@ -212,6 +212,34 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     public IQkvTransform<T>? QkvTransform { get; set; }
 
+    /// <summary>
+    /// The per-series scale tau of de-stationary attention, <c>[batch]</c> (Liu et al. 2022, eq. 6), or null.
+    /// </summary>
+    /// <remarks>
+    /// With <see cref="DeStationaryTau"/> and <see cref="DeStationaryDelta"/> the logits become
+    /// <c>(tau * Q K^T + 1 Delta^T) / sqrt(d_k)</c>: tau restores the scale the series had before normalization and
+    /// Delta its per-key offset, which a normalized input has lost. The owning model sets both for one forward and
+    /// clears them after it; they are not parameters of this layer. The scores are then materialized (the fused
+    /// kernels take neither factor), and the tape carries the gradient into whatever produced them.
+    /// </remarks>
+    internal Tensor<T>? DeStationaryTau { get; set; }
+
+    /// <summary>
+    /// The per-series, per-key offset Delta of de-stationary attention, <c>[batch, keys]</c>, or null. See
+    /// <see cref="DeStationaryTau"/>.
+    /// </summary>
+    internal Tensor<T>? DeStationaryDelta { get; set; }
+
+    /// <summary>
+    /// A bias added to the scaled logits, <c>[batch, heads, queries, keys]</c>, or null: <c>Q K^T / sqrt(d_k) + B</c>.
+    /// </summary>
+    /// <remarks>
+    /// For a model that conditions attention on pairwise evidence of its own, such as the signature-augmented bias of
+    /// the Signature-Informed Transformer (Hwang and Zohren 2025). Like <see cref="DeStationaryTau"/>, the owning
+    /// model sets it for one forward and clears it after; the tape carries the gradient into whatever produced it.
+    /// </remarks>
+    internal Tensor<T>? AdditiveLogitBias { get; set; }
+
     // Cached projected Q, K, V for backward pass (4D: [batch, heads, seq, head_dim])
     [Scratch]
     private Tensor<T>? _lastProjectedQueries = null;
@@ -1307,7 +1335,14 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         if (inputs.Length == 1) return ForwardInternal(inputs[0], inputs[0], inputs[0]);
         if (inputs.Length == 2) return ForwardInternal(inputs[0], inputs[1], inputs[1]); // Q, K=V (Cross Attention)
         if (inputs.Length == 3) return ForwardInternal(inputs[0], inputs[1], inputs[2]); // Q, K, V
-        throw new ArgumentException("MultiHeadAttentionLayer supports 1, 2, or 3 inputs.");
+        // Q, K, V and a key-padding mask: [batch, seqKv] (or [seqKv] for one sequence), 1 for a real key and 0 for
+        // padding. A masked key gets a -1e9 logit, so no query attends to it (torch's key_padding_mask, HF's
+        // attention_mask); a null mask is the unmasked forward.
+        if (inputs.Length == 4) return ForwardInternal(inputs[0], inputs[1], inputs[2], inputs[3]);
+        // ... and an additive attention-score bias [batch, heads, seqQ, seqKv], added to the scaled scores before the
+        // softmax (LayoutLMv2/v3's relative-position and spatial biases, T5's position bias). Either may be null.
+        if (inputs.Length == 5) return ForwardInternal(inputs[0], inputs[1], inputs[2], inputs[3], inputs[4]);
+        throw new ArgumentException("MultiHeadAttentionLayer supports 1, 2, 3, 4 (Q, K, V, key mask) or 5 (and a score bias) inputs.");
     }
 
     /// <summary>
@@ -1321,6 +1356,22 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     public AttentionKernelPath LastAttentionKernelPath { get; private set; }
         = AttentionKernelPath.None;
+
+    /// <summary>
+    /// The additive logit bias of a key-padding mask, <c>[batch * heads, seqQ, seqKv]</c>: 0 where the mask is 1 and
+    /// -1e9 where it is 0. A finite value (HF's choice) rather than -inf keeps a fully padded row finite.
+    /// </summary>
+    private Tensor<T> KeyPaddingBias(Tensor<T> keyMask, int batch, int seqKv, int seqQ)
+    {
+        if (keyMask.Length != batch * seqKv)
+            throw new ArgumentException(
+                $"The key-padding mask has {keyMask.Length} values; [batch, seqKv] = [{batch}, {seqKv}] needs {batch * seqKv}.",
+                nameof(keyMask));
+        var perKey = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(Engine.Reshape(keyMask, [batch, 1, 1, seqKv]),
+            NumOps.FromDouble(-1.0)), NumOps.FromDouble(1e9));
+        var expanded = Engine.TensorBroadcastTo(perKey, [batch, _headCount, seqQ, seqKv]);
+        return Engine.Reshape(expanded, [batch * _headCount, seqQ, seqKv]);
+    }
 
     /// <summary>
     /// Materializes the <c>[batch, heads, seq_q, seq_kv]</c> boolean causal mask that
@@ -1450,6 +1501,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // differentiable path explicitly while recording.
         if (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null) return false;
         if (_ropeLayer != null || _alibiLayer != null || UseCausalMask) return false;
+        if (DeStationaryTau is not null || DeStationaryDelta is not null || AdditiveLogitBias is not null) return false;
         if (!ReferenceEquals(query, key) || !ReferenceEquals(key, value)) return false;
 
         // Weights must be materialized (lazy-init Q/K/V start at [0,0]).
@@ -1532,7 +1584,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
     }
 
-    private Tensor<T> ForwardInternal(Tensor<T> query, Tensor<T> key, Tensor<T> value)
+    private Tensor<T> ForwardInternal(Tensor<T> query, Tensor<T> key, Tensor<T> value, Tensor<T>? keyMask = null,
+        Tensor<T>? scoreBias = null)
     {
         // Enter the common lazy-initialization gate rather than calling the private allocator
         // directly. Besides resolving and allocating Q/K/V/O, the gate commits streaming
@@ -1549,7 +1602,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // 50x scaling cliff is the decomposed per-op walk, not SDPA itself).
         // Inference-only (the forward kernel throws under a GradientTape); falls
         // back to the decomposed walk for anything it can't represent.
-        if (TryFusedAttentionInference(query, key, value, out var fusedResult))
+        if (keyMask is null && scoreBias is null && TryFusedAttentionInference(query, key, value, out var fusedResult))
             return fusedResult;
 
         // Industry standard: Support any-rank tensors (like PyTorch's MultiheadAttention)
@@ -1709,6 +1762,19 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             V_flat = ApplyQkvTransform(QkvTransform.TransformValue(V_flat), V_flat, "TransformValue");
         }
 
+        // De-stationary attention: tau * Q K^T is (tau Q) K^T, so tau scales each series' queries.
+        bool deStationary = DeStationaryTau is not null || DeStationaryDelta is not null || AdditiveLogitBias is not null;
+        if (DeStationaryTau is { } deStationaryTau)
+        {
+            if (deStationaryTau.Length != batchSize)
+                throw new InvalidOperationException(
+                    $"DeStationaryTau has {deStationaryTau.Length} values for a batch of {batchSize}.");
+            int queryWidth = Q_flat.Length / (batchSize * seqLengthQ);
+            var queriesByRow = Engine.Reshape(Q_flat, [batchSize, seqLengthQ, queryWidth]);
+            var rowScale = Engine.TensorBroadcastTo(Engine.Reshape(deStationaryTau, [batchSize, 1, 1]), queriesByRow._shape);
+            Q_flat = Engine.Reshape(Engine.TensorMultiply(queriesByRow, rowScale), Q_flat._shape);
+        }
+
         // Reshape and Transpose to [Batch, HeadCount, Seq, HeadDim]
         int targetQElems = batchSize * seqLengthQ * _headCount * _headDimension;
         if (Q_flat.Length != targetQElems)
@@ -1734,7 +1800,29 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // so a training forward with a positive rate takes the explicit composition further down.
         bool attentionDropoutActive = IsTrainingMode && _attentionDropout is not null;
 
-        if (typeof(T) == typeof(float) && !attentionDropoutActive
+        // A key-padding mask is an additive logit bias, which only the explicit composition below takes.
+        Tensor<T>? keyMaskBias = null;
+        if (keyMask is not null)
+        {
+            if (_attentionGroupSize > 1)
+                throw new NotSupportedException("A key-padding mask is not supported with grouped attention.");
+            keyMaskBias = KeyPaddingBias(keyMask, batchSize, seqLengthKV, seqLengthQ);
+        }
+
+        if (scoreBias is not null)
+        {
+            if (_attentionGroupSize > 1)
+                throw new NotSupportedException("An attention-score bias is not supported with grouped attention.");
+            if (scoreBias.Length != batchSize * _headCount * seqLengthQ * seqLengthKV)
+                throw new ArgumentException(
+                    $"The score bias has {scoreBias.Length} values; [batch, heads, seqQ, seqKv] = " +
+                    $"[{batchSize}, {_headCount}, {seqLengthQ}, {seqLengthKV}] needs {batchSize * _headCount * seqLengthQ * seqLengthKV}.",
+                    nameof(scoreBias));
+            var reshaped = Engine.Reshape(scoreBias, [batchSize * _headCount, seqLengthQ, seqLengthKV]);
+            keyMaskBias = keyMaskBias is null ? reshaped : Engine.TensorAdd(keyMaskBias, reshaped);
+        }
+
+        if (keyMaskBias is null && typeof(T) == typeof(float) && !attentionDropoutActive && !deStationary
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss
             && (!cacheForManualBackward || !IsTrainingMode || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
         {
@@ -1830,7 +1918,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         bool scoresNeeded = cacheForManualBackward || (UseAuxiliaryLoss && IsTrainingMode);
 
         if ((attentionDropoutActive && _attentionDropout is not null)
-            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            || keyMaskBias is not null
+            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            || deStationary)
         {
             // Training-time attention dropout or GraphMode trace (Engine.FlashAttention has no GraphMode
             // training recorder for non-float/causal attention): P = softmax(QK^T * scale + bias),
@@ -1848,6 +1938,29 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             var bias = AttentionDropoutLogitBias(bh, attentionSeqLengthQ, attentionSeqLengthKV);
             if (bias is not null)
                 logits = Engine.TensorAdd(logits, bias);
+            if (keyMaskBias is not null)
+                logits = Engine.TensorAdd(logits, keyMaskBias);
+            if (DeStationaryDelta is { } deStationaryDelta)
+            {
+                if (deStationaryDelta.Length != batchSize * attentionSeqLengthKV)
+                    throw new InvalidOperationException(
+                        $"DeStationaryDelta has {deStationaryDelta.Length} values; expected [{batchSize}, {attentionSeqLengthKV}].");
+                var keyOffset = Engine.TensorMultiplyScalar(
+                    Engine.Reshape(deStationaryDelta, [batchSize, 1, 1, attentionSeqLengthKV]),
+                    NumOps.FromDouble(1.0 / Math.Sqrt(attentionHeadDimension)));
+                logits = Engine.TensorAdd(logits, Engine.Reshape(
+                    Engine.TensorBroadcastTo(keyOffset, [batchSize, _headCount, attentionSeqLengthQ, attentionSeqLengthKV]),
+                    [bh, attentionSeqLengthQ, attentionSeqLengthKV]));
+            }
+            if (AdditiveLogitBias is { } additiveLogitBias)
+            {
+                if (additiveLogitBias.Length != bh * attentionSeqLengthQ * attentionSeqLengthKV)
+                    throw new InvalidOperationException(
+                        $"AdditiveLogitBias has {additiveLogitBias.Length} values; expected "
+                        + $"[{batchSize}, {_headCount}, {attentionSeqLengthQ}, {attentionSeqLengthKV}].");
+                logits = Engine.TensorAdd(logits,
+                    Engine.Reshape(additiveLogitBias, [bh, attentionSeqLengthQ, attentionSeqLengthKV]));
+            }
 
             var probabilities = Engine.Softmax(logits, -1);
             var effectiveWeights = attentionDropoutActive && _attentionDropout is { } attentionDropout

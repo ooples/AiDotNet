@@ -106,14 +106,8 @@ public partial class Mochi1PreviewModel<T> : VideoDiffusionModelBase<T>
         int defaultNumFrames = DEFAULT_NUM_FRAMES,
         int defaultFPS = DEFAULT_FPS)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -163,4 +157,16 @@ public partial class Mochi1PreviewModel<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (genmo/mochi-1-preview (diffusers MochiPipeline): FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

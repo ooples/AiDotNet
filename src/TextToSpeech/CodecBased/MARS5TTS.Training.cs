@@ -47,9 +47,10 @@ public partial class MARS5TTS<T>
         if (sample.Text is { } text) return TextTokens(text.Trim());
         int vocabulary = TextTokenizer.VocabSize;
         var tokens = new List<int>();
-        for (int i = 0; i < sample.Tokens.Length; i++)
+        var values = ConversionsHelper.ToDoubles<T>(sample.Tokens.ToArray());
+        for (int i = 0; i < values.Length; i++)
         {
-            int id = (int)Math.Round(Ops.ToDouble(sample.Tokens.GetFlat(i)));
+            int id = (int)Math.Round(values[i]);
             if (id < 0 || id >= vocabulary) throw new ArgumentOutOfRangeException(nameof(sample), $"Without Text, the sample's Tokens are text tokens in [0, {vocabulary}).");
             tokens.Add(id);
         }

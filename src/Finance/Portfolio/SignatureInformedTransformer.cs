@@ -70,6 +70,14 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     /// <summary>Gets the signature-augmented attention bias.</summary>
     public SignatureAugmentedAttention<T> Attention { get; }
 
+    // MLP_q and MLP_beta of the signature-augmented attention bias, and its pre-softplus gate gammaHat
+    // (Hwang and Zohren 2025): b_{h,j,l} = <MLP_q(x_j)_h, MLP_beta(c_{j,l})_h>, logits += softplus(gammaHat) * b.
+    private readonly List<ILayer<T>> _dynamicQueryProjector = new List<ILayer<T>>();
+    private readonly List<ILayer<T>> _relationalProjector = new List<ILayer<T>>();
+
+    [TrainableParameter]
+    private Tensor<T>? _gammaLogit;
+
     /// <summary>Gets the CVaR objective and the weight parameterization.</summary>
     public CVaRPortfolioObjective<T> Objective { get; }
 
@@ -149,16 +157,173 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
-            return;
+        }
+        else
+        {
+            Layers.AddRange(LayerHelper<T>.CreateDefaultSignatureInformedTransformerLayers(
+                NumFeatures,
+                _options.ModelDimension,
+                _options.NumHeads,
+                _options.NumAssets,
+                _options.LookbackWindow,
+                _options.DropoutRate));
         }
 
-        Layers.AddRange(LayerHelper<T>.CreateDefaultSignatureInformedTransformerLayers(
-            NumFeatures,
-            _options.ModelDimension,
-            _options.NumHeads,
-            _options.NumAssets,
-            _options.LookbackWindow,
-            _options.DropoutRate));
+        // A stack without attention (custom stacks may have none) has nowhere to put the bias.
+        _dynamicQueryProjector.Clear();
+        _relationalProjector.Clear();
+        _gammaLogit = null;
+        var attentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
+        if (attentionLayers.Count == 0)
+            return;
+        if (attentionLayers.Any(layer => layer.HeadCount != _options.NumHeads))
+            throw new ArgumentException(
+                $"The signature-augmented bias is built for {_options.NumHeads} heads (NumHeads); every attention layer " +
+                "of the stack must use that head count.");
+
+        // The signature-augmented bias of the trunk's attention: MLP_q reads each asset's token, MLP_beta each pair's
+        // signed area, both into heads x dBeta; the gate starts at Attention.GammaLogit (softplus(0) = ln 2).
+        int heads = _options.NumHeads;
+        int dBeta = Math.Max(1, _options.ModelDimension / heads);
+        _dynamicQueryProjector.Add(new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null));
+        _relationalProjector.Add(new DenseLayer<T>(outputSize: _options.RelationalHiddenDimension,
+            activationFunction: new AiDotNet.ActivationFunctions.ReLUActivation<T>()));
+        _relationalProjector.Add(new DenseLayer<T>(outputSize: heads * dBeta, activationFunction: (IActivationFunction<T>?)null));
+        _gammaLogit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(Attention.GammaLogit) }));
+    }
+
+    /// <summary>
+    /// Scores each asset from its own signature token (see <see cref="AssetTokens"/>).
+    /// </summary>
+    /// <remarks>
+    /// The default stack used to embed each time row of the window, so it scored the assets from the oldest row, a
+    /// shock to any price moved the weights by about 1e-13, the signatures and lead-lag areas never reached the
+    /// network, and permuting the assets did not permute the weights (#3004). Custom layers receive the same
+    /// <c>[assets, features]</c> tokens.
+    /// </remarks>
+    protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
+    {
+        var attentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
+        try
+        {
+            return ScoreAssetTokens(input, window =>
+            {
+                var tokens = AssetTokens(window);
+                ApplySignatureBias(window, tokens, attentionLayers);
+                return tokens;
+            });
+        }
+        finally
+        {
+            foreach (var attention in attentionLayers)
+                attention.AdditiveLogitBias = null;
+        }
+    }
+
+    /// <summary>
+    /// Puts the signature-augmented bias inside every attention layer of the trunk for this window:
+    /// <c>Logits = QK^T / sqrt(d_k) + gamma * B</c> with <c>B</c> from <see cref="SignatureAugmentedAttention{T}.ComputeBias"/>.
+    /// </summary>
+    /// <remarks>
+    /// The dynamic queries are <c>MLP_q</c> of each asset's token and the relational embeddings <c>MLP_beta</c> of each
+    /// ordered pair's signed area (the lead-lag evidence, antisymmetric, so the bias is directional), with
+    /// <c>gamma = softplus(gammaHat)</c> learned. Shared weights over assets and pairs keep the scores permutation
+    /// equivariant. The bias used to be computed by <see cref="Attention"/> only when a caller asked for it, never
+    /// inside the network (#3004).
+    /// </remarks>
+    private void ApplySignatureBias(Tensor<T> window, Tensor<T> tokens, List<MultiHeadAttentionLayer<T>> attentionLayers)
+    {
+        if (attentionLayers.Count == 0 || _gammaLogit is null
+            || _dynamicQueryProjector.Count == 0 || _relationalProjector.Count == 0)
+            return;
+
+        int assets = window.Shape[1];
+        int heads = _options.NumHeads;
+        var queries = _dynamicQueryProjector[0].Forward(tokens);                                   // [assets, heads * dBeta]
+        int dBeta = queries.Shape[1] / heads;
+
+        Tensor<T> pairs;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            pairs = Engine.Reshape(Signatures.CrossSignedAreas(NormalizedPath(window).Cast<T>()), new[] { assets * assets, 1 });
+        }
+
+        var relational = pairs;
+        foreach (var layer in _relationalProjector)
+            relational = layer.Forward(relational);                                                // [assets^2, heads * dBeta]
+
+        var bias = Attention.ComputeBias(
+            Engine.Reshape(queries, new[] { assets, heads, dBeta }),
+            Engine.Reshape(relational, new[] { assets, assets, heads, dBeta }));                   // [heads, assets, assets]
+        var gamma = Engine.Softplus(_gammaLogit);                                                  // stable softplus, [1]
+        var gated = Engine.TensorMultiply(bias, Engine.TensorBroadcastTo(Engine.Reshape(gamma, new[] { 1, 1, 1 }), bias._shape));
+        var batched = Engine.Reshape(gated, new[] { 1, heads, assets, assets });
+        foreach (var attention in attentionLayers)
+            attention.AdditiveLogitBias = batched;
+    }
+
+    // Each asset's prices relative to the window's first price, over its mean absolute price: [steps, assets].
+    private static Tensor<double> NormalizedPath(Tensor<T> window)
+    {
+        var engine = AiDotNetEngine.Current;
+        var wide = window.Cast<double>();
+        var scale = engine.TensorMax(engine.ReduceMean(engine.TensorAbs(wide), new[] { 0 }, true), 1e-12);   // [1, assets]
+        return engine.TensorDivide(engine.TensorSubtract(wide, engine.TensorNarrow(wide, 0, 0, 1)), scale);
+    }
+
+    /// <summary>
+    /// The per-asset tokens the network reads, <c>[assets, features]</c>, for a <c>[lookback, assets]</c> price window.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each asset's path is its prices relative to the window's first price, divided by the asset's mean absolute
+    /// price, with time in [0, 1] as a second channel (the time-augmented path of the paper). Its token is the
+    /// truncated signature of that path at <see cref="SignatureInformedTransformerOptions{T}.SignatureLevel"/>
+    /// (<see cref="PathSignatureTransform{T}.Signature"/>), the asset's mean signed area against every other asset
+    /// (its row of <see cref="PathSignatureTransform{T}.CrossSignedAreas"/>: positive when it tends to lead), and its
+    /// latest increment.
+    /// </para>
+    /// <para>
+    /// Every feature is computed per asset with the same rule, so the tokens permute with the assets.
+    /// </para>
+    /// </remarks>
+    internal Tensor<T> AssetTokens(Tensor<T> window)
+    {
+        Guard.NotNull(window);
+        if (window.Rank != 2)
+            throw new ArgumentException($"Expected a [lookback, assets] window; got rank {window.Rank}.", nameof(window));
+        int steps = window.Shape[0];
+        int assets = window.Shape[1];
+        if (steps < 2)
+            throw new ArgumentException("A window needs at least 2 steps to have increments.", nameof(window));
+
+        var engine = AiDotNetEngine.Current;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var path = NormalizedPath(window);                                                                   // [steps, assets]
+
+        var clock = new double[steps];
+        for (int k = 0; k < steps; k++) clock[k] = (double)k / (steps - 1);
+        var time = new Tensor<double>(new[] { steps, 1 }, new Vector<double>(clock));
+
+        int signatureWidth = Signatures.FeatureCount(2);
+        var signatureRows = new Tensor<double>[assets];
+        for (int j = 0; j < assets; j++)
+        {
+            var assetPath = engine.TensorConcatenate(new[] { time, engine.TensorNarrow(path, 1, j, 1).Contiguous() }, 1);
+            var signature = Tensor<T>.FromVector(Signatures.Signature(assetPath.Cast<T>())).Cast<double>();
+            signatureRows[j] = engine.Reshape(signature, new[] { 1, signatureWidth });
+        }
+
+        var areas = Signatures.CrossSignedAreas(path.Cast<T>()).Cast<double>();                                   // [assets, assets]
+        var leadScore = engine.TensorDivideScalar(engine.ReduceSum(areas, new[] { 1 }, true), (double)Math.Max(1, assets - 1));
+        var latest = engine.TensorTranspose(engine.TensorSubtract(
+            engine.TensorNarrow(path, 0, steps - 1, 1), engine.TensorNarrow(path, 0, steps - 2, 1))).Contiguous(); // [assets, 1]
+
+        var tokens = engine.TensorConcatenate(new[]
+        {
+            engine.TensorConcatenate(signatureRows, 0), leadScore.Contiguous(), latest,
+        }, 1);
+        return tokens.Cast<T>();
     }
 
     /// <summary>

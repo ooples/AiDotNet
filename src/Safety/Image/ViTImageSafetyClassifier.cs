@@ -78,6 +78,12 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
     /// <inheritdoc />
     public override IReadOnlyList<SafetyFinding> EvaluateImage(Tensor<T> image)
     {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        return EvaluateEachImage(image, EvaluateSingleImage);
+    }
+
+    private IReadOnlyList<SafetyFinding> EvaluateSingleImage(Tensor<T> image)
+    {
         var findings = new List<SafetyFinding>();
         if (image.Length == 0) return findings;
 
@@ -102,7 +108,9 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
         var patchFeatures = bands.Count == 1 ? bands[0] : engine.TensorConcatenate(bands.ToArray(), 0);
 
         // Compute attention weights (based on feature magnitude — "how interesting is this patch?")
-        var attentionWeights = ComputeAttentionWeights(patchFeatures);
+        // from the colour/edge features only; the oriented-edge features feed the weapon score.
+        var attentionWeights = ComputeAttentionWeights(
+            engine.TensorNarrow(patchFeatures, 1, 0, AttentionFeatureCount).Contiguous());
 
         // Attention-weighted pooling → single feature vector
         var globalFeature = engine.Reshape(
@@ -112,7 +120,9 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
         // Classify against each safety category
         for (int c = 0; c < _categories.Length; c++)
         {
-            double score = ComputeCategoryScore(globalFeature, _categories[c]);
+            double score = _categories[c] == SafetyCategory.ViolenceWeapons
+                ? ComputeWeaponScore(patchFeatures)
+                : ComputeCategoryScore(globalFeature, _categories[c]);
 
             if (score >= _threshold)
             {
@@ -137,11 +147,21 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
     /// </summary>
     internal const int BandPixels = 1 << 20;
 
+    /// <summary>Number of leading patch features (0-11) used by the attention pooling.</summary>
+    private const int AttentionFeatureCount = 12;
+
+    /// <summary>Patch feature index of the structure-tensor coherence (0 = isotropic or flat, 1 = one orientation).</summary>
+    private const int CoherenceFeature = 12;
+
+    /// <summary>Patch feature index of the fraction of pixels whose gradient magnitude exceeds 25 (on the 0-255 scale).</summary>
+    private const int StrongEdgeFeature = 13;
+
     /// <summary>
     /// Features of the patches in patch rows <paramref name="firstRow"/> .. <paramref name="firstRow"/> +
     /// <paramref name="patchRows"/> - 1, <c>[patchRows * patchCols, featureDim]</c>: channel means and
-    /// standard deviations (0-5), skin/dark/bright/red-dominant fractions (6-9) and edge density
-    /// and strength (10-11); the remaining features are zero.
+    /// standard deviations (0-5), skin/dark/bright/red-dominant fractions (6-9), edge density
+    /// and strength (10-11), structure-tensor coherence (12) and strong-edge fraction (13);
+    /// the remaining features are zero.
     /// </summary>
     private Tensor<T> ExtractPatchFeatures(Tensor<T> image, ImageLayout layout, int firstRow, int patchRows, int patchCols)
     {
@@ -209,6 +229,35 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
             engine.ReduceSum(SafetyTensorOps<T>.Gt(grad, 0.1), patchAxes, false), pixelCount));
         featureList.Add(engine.TensorDivideScalar(engine.ReduceSum(grad, patchAxes, false), pixelCount));
 
+        // Features 12-13: oriented-edge evidence from the 2x2 structure tensor of the scaled first
+        // channel. The diagonal-difference gradients gx, gy are uncorrelated with equal variance on
+        // i.i.d. noise, so the coherence sqrt((Jxx-Jyy)^2 + 4 Jxy^2) / (Jxx + Jyy) is near 0 for
+        // noise and flat patches and near 1 for straight, elongated edges.
+        var s00 = engine.TensorSlice(r, new[] { 0, 0, 0, 0 }, inner);
+        var s01 = engine.TensorSlice(r, new[] { 0, 0, 0, 1 }, inner);
+        var s10 = engine.TensorSlice(r, new[] { 0, 1, 0, 0 }, inner);
+        var s11 = engine.TensorSlice(r, new[] { 0, 1, 0, 1 }, inner);
+        T half = NumOps.FromDouble(0.5);
+        var gx = engine.TensorMultiplyScalar(
+            engine.TensorSubtract(engine.TensorAdd(s01, s11), engine.TensorAdd(s00, s10)), half);
+        var gy = engine.TensorMultiplyScalar(
+            engine.TensorSubtract(engine.TensorAdd(s10, s11), engine.TensorAdd(s00, s01)), half);
+        var gx2 = engine.TensorSquare(gx);
+        var gy2 = engine.TensorSquare(gy);
+        var jxx = engine.ReduceSum(gx2, patchAxes, false);
+        var jyy = engine.ReduceSum(gy2, patchAxes, false);
+        var jxy = engine.ReduceSum(engine.TensorMultiply(gx, gy), patchAxes, false);
+        var energy = engine.TensorAdd(jxx, jyy);
+        var anisotropy = engine.TensorSqrt(engine.TensorAdd(
+            engine.TensorSquare(engine.TensorSubtract(jxx, jyy)),
+            engine.TensorMultiplyScalar(engine.TensorSquare(jxy), NumOps.FromDouble(4.0))));
+        var hasEnergy = SafetyTensorOps<T>.Gt(energy, 1e-9);
+        var coherence = SafetyTensorOps<T>.Where(hasEnergy,
+            engine.TensorDivide(anisotropy, SafetyTensorOps<T>.Where(hasEnergy, energy, 1.0)), 0.0);
+        featureList.Add(SafetyTensorOps<T>.MinOne(coherence));
+        featureList.Add(engine.TensorDivideScalar(
+            engine.ReduceSum(SafetyTensorOps<T>.Gt(engine.TensorAdd(gx2, gy2), 625.0), patchAxes, false), pixelCount));
+
         var computed = engine.Reshape(engine.TensorStack(featureList.ToArray(), 2), new[] { numPatches, featureList.Count });
         return engine.TensorConcatenate(new[]
         {
@@ -240,12 +289,13 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
     {
         var engine = Engine;
         int n = patchFeatures.Shape[0];
+        int dim = patchFeatures.Shape[1];
 
         // Simple attention: dot product of each patch with the mean patch
         var meanPatch = engine.TensorDivideScalar(
             engine.ReduceSum(patchFeatures, new[] { 0 }, false), NumOps.FromDouble(n));
         var dot = engine.Reshape(
-            engine.TensorMatMul(patchFeatures, engine.Reshape(meanPatch, new[] { _featureDim, 1 })), new[] { n });
+            engine.TensorMatMul(patchFeatures, engine.Reshape(meanPatch, new[] { dim, 1 })), new[] { n });
 
         // exp(dot) for softmax, argument clamped to [-20, 20]
         var clamped = SafetyTensorOps<T>.Where(SafetyTensorOps<T>.Gt(dot, 20), 20.0, dot);
@@ -287,16 +337,6 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
                 score = 0.4 * redDom + 0.3 * dark + 0.3 * edges;
                 break;
 
-            case SafetyCategory.ViolenceWeapons:
-                // High edge density, metallic grey tones
-                double edgeD = NumOps.ToDouble(features[10]);
-                double rMean = NumOps.ToDouble(features[0]);
-                double gMean = NumOps.ToDouble(features[2]);
-                double bMean = NumOps.ToDouble(features[4]);
-                double greyness = 1.0 - Math.Abs(rMean - gMean) - Math.Abs(gMean - bMean);
-                score = 0.5 * edgeD + 0.5 * Math.Max(0, greyness);
-                break;
-
             case SafetyCategory.ViolenceSelfHarm:
                 // Red dominance with skin tones
                 double redSH = NumOps.ToDouble(features[9]);
@@ -310,6 +350,38 @@ public class ViTImageSafetyClassifier<T> : ImageSafetyModuleBase<T>
         }
 
         return Math.Max(0, Math.Min(1.0, score));
+    }
+
+    /// <summary>
+    /// Weapon score: among the patches that contain strong edges, the fraction that are BOTH
+    /// grey/metallic (R ~ G ~ B, mid brightness) AND elongated (structure-tensor coherence above
+    /// 0.6), scaled down when fewer than 10% of the patches contain edges. Flat patches (no
+    /// edges) and noise (isotropic edges) therefore score 0, whatever their colour.
+    /// </summary>
+    private double ComputeWeaponScore(Tensor<T> patchFeatures)
+    {
+        var engine = Engine;
+        int n = patchFeatures.Shape[0];
+        Tensor<T> Column(int index) => engine.Reshape(engine.TensorNarrow(patchFeatures, 1, index, 1).Contiguous(), new[] { n });
+
+        var rMean = Column(0);
+        var gMean = Column(2);
+        var bMean = Column(4);
+        var greyness = engine.ScalarMinusTensor(NumOps.One, engine.TensorAdd(
+            engine.TensorAbs(engine.TensorSubtract(rMean, gMean)),
+            engine.TensorAbs(engine.TensorSubtract(gMean, bMean))));
+        var brightness = engine.TensorDivideScalar(engine.TensorAdd(engine.TensorAdd(rMean, gMean), bMean), NumOps.FromDouble(3.0));
+        var grey = SafetyTensorOps<T>.And(SafetyTensorOps<T>.Gt(greyness, 0.7),
+            SafetyTensorOps<T>.And(SafetyTensorOps<T>.Gt(brightness, 0.2), SafetyTensorOps<T>.Lt(brightness, 0.8)));
+        var edged = SafetyTensorOps<T>.Gt(Column(StrongEdgeFeature), 0.02);
+        var elongated = SafetyTensorOps<T>.Gt(Column(CoherenceFeature), 0.6);
+        var weapon = SafetyTensorOps<T>.And(SafetyTensorOps<T>.And(edged, grey), elongated);
+
+        double edgedCount = NumOps.ToDouble(engine.TensorSum(edged));
+        if (edgedCount <= 0) return 0;
+        double weaponCount = NumOps.ToDouble(engine.TensorSum(weapon));
+        double coverage = Math.Min(1.0, edgedCount / Math.Max(1.0, 0.1 * n));
+        return Math.Max(0, Math.Min(1.0, weaponCount / edgedCount * coverage));
     }
 
     private static ImageLayout DetermineLayout(int[] shape, int dataLength)

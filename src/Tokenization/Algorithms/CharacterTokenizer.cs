@@ -16,6 +16,10 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly bool _lowercase;
         private readonly bool _includeWhitespace;
 
+        // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
+        internal bool Lowercase => _lowercase;
+        internal bool IncludeWhitespace => _includeWhitespace;
+
         /// <summary>
         /// Creates a new character tokenizer.
         /// </summary>

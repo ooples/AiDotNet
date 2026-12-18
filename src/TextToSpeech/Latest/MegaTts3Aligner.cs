@@ -61,9 +61,10 @@ internal sealed class MegaTts3Aligner<T>
         for (int step = 0; step < MaxTokens; step++)
         {
             logits = Network.Logits(new[] { tokens[^1] }, audio, cache);
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
             int best = 0;
             for (int v = 1; v < logits.Shape[1]; v++)
-                if (NumOps.GreaterThan(logits[0, v], logits[0, best])) best = v;
+                if (scores[v] > scores[best]) best = v;
             tokens.Add(best);
             if (best == End) break;
         }

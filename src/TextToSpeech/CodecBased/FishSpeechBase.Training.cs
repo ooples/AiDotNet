@@ -103,10 +103,11 @@ public abstract partial class FishSpeechBase<T>
             if (given.Rank != 2 || given.Shape[1] != _options.NumCodebooks)
                 throw new ArgumentException($"CodecTokens are [frames, {_options.NumCodebooks}].", nameof(sample));
             var codes = new int[given.Shape[1], given.Shape[0]];
+            var values = ConversionsHelper.ToDoubles<T>(given.ToArray());
             for (int t = 0; t < given.Shape[0]; t++)
                 for (int b = 0; b < given.Shape[1]; b++)
                 {
-                    codes[b, t] = (int)Math.Round(Ops.ToDouble(given[t, b]));
+                    codes[b, t] = (int)Math.Round(values[t * given.Shape[1] + b]);
                     if (codes[b, t] < 0 || codes[b, t] >= CodecTokenVocabulary)
                         throw new ArgumentOutOfRangeException(nameof(sample), $"Codes lie in [0, {CodecTokenVocabulary}).");
                 }
@@ -156,7 +157,9 @@ public abstract partial class FishSpeechBase<T>
         for (int k = 0; k < source.Count; k++)
         {
             if (source[k].Length != target[k].Length) throw new InvalidOperationException("The reference transformer's parameters do not line up with the model's.");
-            for (int i = 0; i < source[k].Length; i++) target[k][i] = source[k][i];
+            // Written into the reference's own parameter tensors, which its layers hold.
+            if (!target[k].IsContiguous) throw new InvalidOperationException("The reference transformer's parameters are contiguous.");
+            source[k].ToArray().AsSpan().CopyTo(target[k].AsWritableSpan());
         }
         _preferenceReference = reference!;
     }

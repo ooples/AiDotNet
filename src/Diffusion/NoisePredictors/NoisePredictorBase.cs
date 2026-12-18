@@ -2319,26 +2319,121 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// Cache for timestep embeddings to avoid recomputing sinusoidal embeddings
     /// for the same timestep during the denoising loop.
     /// </summary>
+    /// <summary>
+    /// The width of the sinusoidal timestep embedding <see cref="GetTimestepEmbedding(int)"/> emits: the input width of
+    /// the predictor's time MLP. It is <see cref="TimeEmbeddingDim"/> unless the predictor projects a narrower sinusoid
+    /// up to it, as the latent-diffusion U-Net does (diffusers' <c>Timesteps(block_out_channels[0])</c> feeding
+    /// <c>TimestepEmbedding(block_out_channels[0], 4 * block_out_channels[0])</c>).
+    /// </summary>
+    internal virtual int TimestepSinusoidDim => TimeEmbeddingDim;
+
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _timestepEmbeddingCache = new();
+
+    /// <summary>The continuous timestep of the prediction in progress (<see cref="PredictNoiseAtContinuousTimestep"/>).</summary>
+    [Scratch]
+    private double? _continuousTimestep;
+
+    /// <summary>
+    /// Maps an integer scheduler timestep to the continuous value the denoiser was trained on (EDM's c_noise =
+    /// ln(sigma) / 4), set by the diffusion model from a scheduler whose model timesteps are not integers; null for
+    /// integer timesteps.
+    /// </summary>
+    [Scratch]
+    private Func<int, double>? _continuousTimestepMap;
+
+    /// <summary>
+    /// Installs (or, with null, removes) the integer-to-continuous timestep map every <see cref="GetTimestepEmbedding(int)"/>
+    /// reads, so each predictor path that embeds its timestep through the base embeds the continuous value.
+    /// </summary>
+    internal void SetContinuousTimestepMap(Func<int, double>? map)
+    {
+        if (map is null && _continuousTimestepMap is null) return;
+        _continuousTimestepMap = map;
+        _timestepEmbeddingCache.Clear();
+    }
+
+    /// <summary>
+    /// Predicts the noise at a continuous (real-valued) timestep, such as EDM's preconditioned noise level
+    /// c_noise = ln(sigma) / 4 (Karras et al. 2022), which an integer timestep cannot carry.
+    /// </summary>
+    /// <param name="noisySample">The noisy sample.</param>
+    /// <param name="timestep">The continuous timestep the denoiser embeds.</param>
+    /// <param name="conditioning">Optional conditioning.</param>
+    /// <returns>The prediction.</returns>
+    /// <remarks>
+    /// Runs the predictor's integer path with every <see cref="GetTimestepEmbedding(int)"/> call answering the
+    /// sinusoidal embedding of <paramref name="timestep"/>, so every predictor that embeds its timestep through the
+    /// base supports it. The integer the path receives is the nearest non-negative one.
+    /// </remarks>
+    public virtual Tensor<T> PredictNoiseAtContinuousTimestep(Tensor<T> noisySample, double timestep, Tensor<T>? conditioning = null)
+    {
+        if (double.IsNaN(timestep) || double.IsInfinity(timestep))
+            throw new ArgumentOutOfRangeException(nameof(timestep), timestep, "The timestep must be finite.");
+        var previous = _continuousTimestep;
+        _continuousTimestep = timestep;
+        try
+        {
+            return PredictNoise(noisySample, Math.Max(0, (int)Math.Round(timestep)), conditioning);
+        }
+        finally
+        {
+            _continuousTimestep = previous;
+        }
+    }
+
+    /// <summary>
+    /// The sinusoidal embedding of a continuous timestep, [1, <see cref="TimestepSinusoidDim"/>]: sin(t f_i) and
+    /// cos(t f_i) with f_i = exp(-i ln(10000) / (half - 1)), the integer embedding's formula at a real t.
+    /// </summary>
+    /// <param name="timestep">The continuous timestep.</param>
+    /// <returns>The embedding.</returns>
+    public virtual Tensor<T> GetTimestepEmbedding(double timestep)
+    {
+        ThrowIfDisposed();
+        return SinusoidalTimestepEmbedding(timestep);
+    }
 
     /// <inheritdoc />
     public virtual Tensor<T> GetTimestepEmbedding(int timestep)
     {
         ThrowIfDisposed();
+        if (_continuousTimestep is double continuous)
+            return SinusoidalTimestepEmbedding(continuous);
         if (_timestepEmbeddingCache.TryGetValue(timestep, out var cached))
             return cached;
+        return _timestepEmbeddingCache[timestep] = SinusoidalTimestepEmbedding(ModelTimestep(timestep));
+    }
 
-        // Sinusoidal timestep embedding emitted as rank-2 [1, TimeEmbeddingDim].
+    /// <summary>
+    /// The value the denoiser embeds for integer scheduler timestep <paramref name="timestep"/>: the installed
+    /// continuous map's value (EDM's c_noise = ln(sigma) / 4), or the timestep itself when no map is installed.
+    /// </summary>
+    /// <param name="timestep">The integer scheduler timestep.</param>
+    /// <returns>The model timestep <see cref="GetTimestepEmbedding(int)"/> embeds.</returns>
+    /// <remarks>
+    /// The <see cref="GetTimestepEmbedding(Tensor{T})"/> overload embeds its values as given, so a caller that builds
+    /// a timestep tensor from integer timesteps writes these values into it: the two overloads then embed the same
+    /// coordinate, and the tensor stays a live input (a compiled plan replays each batch's own values).
+    /// </remarks>
+    internal double ModelTimestep(int timestep) =>
+        _continuousTimestepMap is { } map ? map(timestep) : timestep;
+
+    private Tensor<T> SinusoidalTimestepEmbedding(double timestep)
+    {
+        // Sinusoidal timestep embedding emitted as rank-2 [1, TimestepSinusoidDim].
         // DiffusionResBlock requires rank >= 2 to validate the timeEmbed contract
         // before its lazy time-MLP bakes the input feature dim from the last axis.
-        var halfDim = TimeEmbeddingDim / 2;
-        var embedding = new Tensor<T>(new[] { 1, TimeEmbeddingDim });
+        // An odd width carries one trailing zero (diffusers' get_timestep_embedding pads the same way), so the scalar
+        // and tensor overloads both emit exactly TimestepSinusoidDim features.
+        int width = TimestepSinusoidDim;
+        var halfDim = width / 2;
+        var embedding = new Tensor<T>(new[] { 1, width });
         var embSpan = embedding.AsWritableSpan();
 
-        var logScale = Math.Log(10000.0) / (halfDim - 1);
+        var logScale = TimestepLogScale(halfDim);
 
-        var values = new double[2 * halfDim];
+        var values = new double[width];
         for (int i = 0; i < halfDim; i++)
         {
             var freq = Math.Exp(-i * logScale);
@@ -2349,29 +2444,40 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         }
 
         ConversionsHelper.FromDoubles<T>(values, embSpan);
-
-        _timestepEmbeddingCache[timestep] = embedding;
         return embedding;
     }
 
     /// <summary>
-    /// The sinusoidal timestep embedding of a <c>[B]</c> tensor of timesteps, <c>[B, TimeEmbeddingDim]</c>, built
+    /// The sinusoidal timestep embedding of a <c>[B]</c> tensor of timesteps, <c>[B, TimestepSinusoidDim]</c>, built
     /// from engine ops.
     /// </summary>
     /// <remarks>
-    /// Row b equals <see cref="GetTimestepEmbedding"/> of timestep b. Because the timesteps arrive as a tensor
-    /// rather than an int, a compiled training plan can take them as an input and replay with each batch's own
-    /// timesteps; the int overload bakes the traced timestep into the plan.
+    /// The values are model timesteps: row b equals <see cref="GetTimestepEmbedding(double)"/> of value b, and
+    /// a tensor of <see cref="ModelTimestep"/> values gives row b equal to <see cref="GetTimestepEmbedding(int)"/> of
+    /// integer timestep b (with no continuous map installed the two are the same integers). Because the timesteps
+    /// arrive as a tensor rather than an int, a compiled training plan can take them as an input and replay with each
+    /// batch's own timesteps; the int overload bakes the traced timestep into the plan.
     /// </remarks>
     public virtual Tensor<T> GetTimestepEmbedding(Tensor<T> timesteps)
     {
         ThrowIfDisposed();
         int batch = timesteps.Length;
-        int halfDim = TimeEmbeddingDim / 2;
+        int width = TimestepSinusoidDim;
+        int halfDim = width / 2;
+        if (halfDim == 0)
+            return new Tensor<T>(new[] { batch, width });
         var angles = Engine.TensorMultiply(
             Engine.Reshape(timesteps, new[] { batch, 1 }), TimestepFrequencies(halfDim));      // [B, half]
-        return Engine.TensorConcatenate(new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }, 1);
+        var parts = width % 2 == 0
+            ? new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }
+            : new[] { Engine.TensorSin(angles), Engine.TensorCos(angles), new Tensor<T>(new[] { batch, 1 }) };
+        return Engine.TensorConcatenate(parts, 1);
     }
+
+    // ln(10000) / (half - 1), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
+    // the spacing is unused and zero rather than a division by zero.
+    private static double TimestepLogScale(int halfDim) =>
+        halfDim > 1 ? Math.Log(10000.0) / (halfDim - 1) : 0.0;
 
     [Scratch]
     private Tensor<T>? _timestepFrequencies;
@@ -2381,7 +2487,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         if (_timestepFrequencies is { } cached && cached.Length == halfDim)
             return cached;
-        var logScale = Math.Log(10000.0) / (halfDim - 1);
+        var logScale = TimestepLogScale(halfDim);
         var frequencies = new double[halfDim];
         for (int i = 0; i < halfDim; i++)
             frequencies[i] = Math.Exp(-i * logScale);

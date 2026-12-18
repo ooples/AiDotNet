@@ -239,9 +239,9 @@ public partial class IndexTTS<T> : TtsModelBase<T>
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     /// <summary>The 100-band log mel <c>[frames, mel]</c> of audio at the model's rate (the release's
     /// <c>MelSpectrogramFeatures</c>: torchaudio's centred magnitude mel, HTK scale, <c>log(max(x, 1e-7))</c>).</summary>
