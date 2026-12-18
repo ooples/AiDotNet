@@ -39,9 +39,11 @@ internal sealed class ZonosSpeakerEncoder<T>
         MelBins = melBins;
         _stft = new CenteredComplexStft<T>(engine, 512, 160, 400);
         var bank = MelFilterbanks.Htk(16000, 512, melBins, 0, 8000);                                            // [mels, bins]
-        _mel = new Tensor<T>(new[] { bank.GetLength(1), melBins });
+        int bins = bank.GetLength(1);
+        var melValues = new double[bins * melBins];
         for (int m = 0; m < melBins; m++)
-            for (int k = 0; k < bank.GetLength(1); k++) _mel[k, m] = NumOps.FromDouble(bank[m, k]);
+            for (int k = 0; k < bins; k++) melValues[k * melBins + m] = bank[m, k];
+        _mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(melValues), new[] { bins, melBins });
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -175,7 +177,7 @@ internal sealed class ZonosSpeakerEncoder<T>
         var pooled = _engine.TensorConcatenate(new[] { mu, sg }, 1);                                               // [1, 2·C·F]
         var embedding = Linear(Bottleneck, BottleneckBias, pooled);
         var lda = Linear(Lda, LdaBias, embedding);
-        return (embedding.ToArray().Select(v => NumOps.ToDouble(v)).ToArray(), lda.ToArray().Select(v => NumOps.ToDouble(v)).ToArray());
+        return (ConversionsHelper.ToDoubles<T>(embedding.ToArray()), ConversionsHelper.ToDoubles<T>(lda.ToArray()));
     }
 
     /// <summary>Loads <c>ResNet293_SimAM_ASP_base.pt</c> (names without a prefix) and the LDA (<c>lda.weight</c>,

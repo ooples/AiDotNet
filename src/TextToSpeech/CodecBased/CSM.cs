@@ -257,8 +257,28 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
         foreach (var layer in new[] { _textEmbeddings!, _audioEmbeddings!, _projection!, _codebook0Head! }.Concat(_audioHeads))
         {
             var weights = layer.Weights;
-            for (int i = 0; i < weights.Length; i++) weights[i] = Ops.FromDouble(Normal());
+            WriteDraws(weights, Normal);
             Engine.InvalidatePersistentTensor(weights);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="draw"/>'s values, in flat order, into the parameter tensor itself (nn.init.normal_ is
+    /// in place, so the layer keeps the tensor it registered).
+    /// </summary>
+    internal static void WriteDraws(Tensor<T> weights, Func<double> draw)
+    {
+        if (!weights.IsContiguous) throw new InvalidOperationException("Initialization writes a contiguous parameter tensor.");
+        // Draws go through a bounded buffer, chunk by chunk in flat order: a full-size double copy of the largest
+        // tensor (the 128256 x 2048 text embedding) would need another 2 GB on top of the parameters themselves.
+        const int ChunkSize = 1 << 16;
+        var destination = weights.AsWritableSpan();
+        var values = new double[Math.Min(ChunkSize, destination.Length)];
+        for (int start = 0; start < destination.Length; start += values.Length)
+        {
+            int count = Math.Min(values.Length, destination.Length - start);
+            for (int i = 0; i < count; i++) values[i] = draw();
+            ConversionsHelper.FromDoubles<T>(values.AsSpan(0, count), destination.Slice(start, count));
         }
     }
 
