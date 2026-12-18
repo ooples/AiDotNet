@@ -43,7 +43,7 @@ public class SafeTensorsLoaderDtypeEquivalenceTests
             + "\"i8\":{\"dtype\":\"I8\",\"shape\":[3],\"data_offsets\":[48,51]}"
             + "}";
         while (header.Length % 8 != 0) header += " ";
-        var headerBytes = Encoding.UTF8.GetBytes(header);
+        var headerBytes = System.Text.Encoding.UTF8.GetBytes(header);
 
         string path = Path.Combine(Path.GetTempPath(), "ew-safetensors-" + Guid.NewGuid().ToString("N") + ".safetensors");
         try
