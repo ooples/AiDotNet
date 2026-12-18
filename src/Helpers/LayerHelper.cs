@@ -12790,7 +12790,7 @@ public static partial class LayerHelper<T>
     /// <param name="numEncoderLayers">Number of encoder layers. Default: 2.</param>
     /// <param name="numDecoderLayers">Number of decoder layers. Default: 1.</param>
     /// <param name="numHeads">Number of attention heads. Default: 4.</param>
-    /// <param name="projectionDim">Dimension of de-stationarization projections. Default: 64.</param>
+    /// <param name="projectionDim">Hidden width of the tau and delta projector MLPs. Default: 128, the paper's p_hidden_dims.</param>
     /// <param name="dropout">Dropout rate. Default: 0.1.</param>
     /// <returns>Collection of layers for Non-stationary Transformer architecture.</returns>
     /// <remarks>
@@ -12814,7 +12814,7 @@ public static partial class LayerHelper<T>
         int numEncoderLayers = 2,
         int numDecoderLayers = 1,
         int numHeads = 4,
-        int projectionDim = 64,
+        int projectionDim = 128,
         double dropout = 0.1)
     {
         // Validate parameters
@@ -12886,7 +12886,7 @@ public static partial class LayerHelper<T>
         int numEncoderLayers = 2,
         int numDecoderLayers = 1,
         int numHeads = 4,
-        int projectionDim = 64,
+        int projectionDim = 128,
         double dropout = 0.1)
         => CreateDefaultNonStationaryTransformerLayers(sequenceLength: sequenceLength, predictionHorizon: predictionHorizon, numFeatures: numFeatures, modelDimension: modelDimension, feedForwardDim: feedForwardDim, numEncoderLayers: numEncoderLayers, numDecoderLayers: numDecoderLayers, numHeads: numHeads, projectionDim: projectionDim, dropout: dropout);
 
