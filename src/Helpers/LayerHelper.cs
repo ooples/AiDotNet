@@ -12875,6 +12875,9 @@ public static partial class LayerHelper<T>
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
     /// factory never read: the layers are sized from the other arguments (#2147).</summary>
+    // Both overloads carry optional parameters, as their shipped forms did. Changing the projector default made
+    // them new API entries, which RS0026 flags; the leading architecture argument keeps every call unambiguous.
+#pragma warning disable RS0026
     [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
     public static IEnumerable<ILayer<T>> CreateDefaultNonStationaryTransformerLayers(
         NeuralNetworkArchitecture<T> architecture,
@@ -12889,6 +12892,7 @@ public static partial class LayerHelper<T>
         int projectionDim = 128,
         double dropout = 0.1)
         => CreateDefaultNonStationaryTransformerLayers(sequenceLength: sequenceLength, predictionHorizon: predictionHorizon, numFeatures: numFeatures, modelDimension: modelDimension, feedForwardDim: feedForwardDim, numEncoderLayers: numEncoderLayers, numDecoderLayers: numDecoderLayers, numHeads: numHeads, projectionDim: projectionDim, dropout: dropout);
+#pragma warning restore RS0026
 
     /// <summary>
     /// Creates default layers for a TSMixer model.
