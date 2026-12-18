@@ -132,7 +132,7 @@ internal sealed class LicenseValidator
                 OnlineLicenseServices.RefreshRevocationListInBackground(ResolveValidateUrls());
             }
 
-            if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
+            if (OnlineLicenseServices.HasRecordedRevocation(MarkerKey(asymmetric)))
             {
                 _hasLocalResult = false;
                 return _cached = OnlineLicenseServices.RecordedRevocation();
@@ -159,7 +159,8 @@ internal sealed class LicenseValidator
     // token stays refused on this machine for the rest of its own lifetime.
     private LicenseValidationResult PersistIfRevoked(LicenseValidationResult result)
     {
-        if (result.Status == LicenseKeyStatus.Revoked && !OnlineLicenseServices.RecordRevocation(_licenseKey.Key))
+        if (result.Status == LicenseKeyStatus.Revoked
+            && !OnlineLicenseServices.RecordRevocation(MarkerKey(AsymmetricLicenseVerifier.LooksLikeToken(_licenseKey.Key))))
         {
             System.Diagnostics.Trace.TraceWarning(
                 "LicenseValidator: a revoked license token could not be recorded durably; check license-cache permissions.");
@@ -167,6 +168,11 @@ internal sealed class LicenseValidator
 
         return result;
     }
+
+    // The text a per-key revocation marker is keyed by. A signed token is identified by its trimmed text, so
+    // surrounding whitespace neither escapes a marker nor creates another one (its jti denial, recorded by
+    // LicenseRevocationProvider, covers every spelling anyway).
+    private string MarkerKey(bool asymmetric) => asymmetric ? _licenseKey.Key.Trim() : _licenseKey.Key;
 
     /// <summary>
     /// The environment variable that puts a host in fully offline mode (no network at all, including the
@@ -246,6 +252,14 @@ internal sealed class LicenseValidator
             if (!OnlineLicenseServices.RecordRevocation(_licenseKey.Key))
                 result = new LicenseValidationResult(LicenseKeyStatus.Revoked,
                     message: "License revoked; durable offline revocation is incomplete. Check license-cache permissions.");
+        }
+        else if (result.Status is LicenseKeyStatus.Expired or LicenseKeyStatus.Invalid or LicenseKeyStatus.SeatLimitReached)
+        {
+            // A definitive denial withdraws the earlier online success: a later outage must not let its receipt
+            // grant persistence again.
+            if (!OnlineValidationAttestation.TryInvalidate(_licenseKey.Key))
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseValidator: the previous online-validation receipt could not be withdrawn after a denial.");
         }
 
         return _cached = _lastOnline = result;

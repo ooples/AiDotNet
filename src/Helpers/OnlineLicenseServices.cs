@@ -219,8 +219,13 @@ internal static class OnlineLicenseServices
         long now = DateTime.UtcNow.Ticks;
         long last = System.Threading.Interlocked.Read(ref _lastRevocationListAttemptTicks);
         if (now - last < RevocationListRefreshInterval.Ticks) return;
-        if (System.Threading.Interlocked.CompareExchange(ref _lastRevocationListAttemptTicks, now, last) != last) return;
-        if (!RevocationListIsStale()) return;
+        // A cached list that is still fresh (perhaps fetched by another process) defers the next attempt only
+        // until it turns stale, not for a whole interval from now.
+        DateTime cachedAt = CachedCrlWriteTimeUtc();
+        bool stale = RevocationListIsStale();
+        long next = stale ? now : Math.Min(now, cachedAt.Ticks);
+        if (System.Threading.Interlocked.CompareExchange(ref _lastRevocationListAttemptTicks, next, last) != last) return;
+        if (!stale) return;
 
         try
         {
