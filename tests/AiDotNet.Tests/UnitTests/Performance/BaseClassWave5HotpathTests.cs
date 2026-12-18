@@ -30,11 +30,11 @@ public class BaseClassWave5HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -42,6 +42,16 @@ public class BaseClassWave5HotpathTests
         Array.Sort(times);
         Array.Sort(allocs);
         return (times[runs / 2], allocs[runs / 2]);
+    }
+
+    // net471 lacks GC.GetAllocatedBytesForCurrentThread: the allocation column reads 0 (unavailable) there.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
     }
 
     // -------------------------------------------------------------------------
@@ -85,12 +95,26 @@ public class BaseClassWave5HotpathTests
         Assert.True(double.IsNegativeInfinity(TensorReductionHelper.SumAsDouble(engine, withInf)));
         Assert.False(TensorReductionHelper.AllFinite(engine, withInf));
 
-        // Non-contiguous transposed tensor
+        // Non-contiguous transposed tensor: Tensor.Transpose returns a strided view (engine.TensorTranspose returns a
+        // contiguous copy outside graph mode, which would not reach the layout fallback).
         var mat = new Tensor<double>(new[] { 1.0, -2.0, 3.0, -4.0, 5.0, -6.0 }, new[] { 2, 3 });
-        var transposed = engine.TensorTranspose(mat);
+        var transposed = mat.Transpose(new[] { 1, 0 });
+        Assert.False(transposed.IsContiguous);
+        Assert.Equal(new[] { 3, 2 }, transposed.Shape.ToArray());
         Assert.Equal(21.0, TensorReductionHelper.SumAbsoluteAsDouble(engine, transposed), 12);
         Assert.Equal(-3.0, TensorReductionHelper.SumAsDouble(engine, transposed), 12);
+        Assert.Equal(91.0, TensorReductionHelper.SumOfSquaresAsDouble(engine, transposed), 12);
+        var trMv = TensorReductionHelper.MeanAndPopulationVarianceAsDouble(engine, transposed);
+        Assert.Equal(-0.5, trMv.Mean, 12);
+        Assert.Equal(91.0 / 6.0 - 0.25, trMv.Variance, 12);
         Assert.True(TensorReductionHelper.AllFinite(engine, transposed));
+
+        // Order-sensitive weighted sum: the logical transposed matrix is [[1, -4], [-2, 5], [3, -6]], so with weights
+        // [[1, 2], [3, 4], [5, 6]] the dot is 1 - 8 - 6 + 20 + 15 - 36 = -14. Reading the physical storage order instead
+        // would give 1 - 4 + 9 - 16 + 25 - 36 = -21.
+        var posWeights = new Tensor<double>(new[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 }, new[] { 3, 2 });
+        Assert.Equal(-14.0, TensorReductionHelper.DotAsDouble(engine, transposed, posWeights), 12);
+        Assert.Equal(-14.0, TensorReductionHelper.DotAsDouble(engine, posWeights, transposed), 12);
     }
 
     [Fact]
@@ -139,15 +163,23 @@ public class BaseClassWave5HotpathTests
 
         var repNan = NumericalStabilityHelper.ReplaceNaN(mixed, -9.0);
         Assert.NotNull(repNan);
+        Assert.Equal(6, repNan.Length);
+        Assert.Equal(1.0, repNan[0]);
         Assert.Equal(-9.0, repNan[1]);
         Assert.True(double.IsPositiveInfinity(repNan[2]));
+        Assert.Equal(-2.0, repNan[3]);
+        Assert.True(double.IsNegativeInfinity(repNan[4]));
         Assert.Equal(-9.0, repNan[5]);
 
         var repInf = NumericalStabilityHelper.ReplaceInfinity(mixed, 7.0);
         Assert.NotNull(repInf);
+        Assert.Equal(6, repInf.Length);
+        Assert.Equal(1.0, repInf[0]);
         Assert.True(double.IsNaN(repInf[1]));
         Assert.Equal(7.0, repInf[2]);
+        Assert.Equal(-2.0, repInf[3]);
         Assert.Equal(7.0, repInf[4]);
+        Assert.True(double.IsNaN(repInf[5]));
 
         var repNonFin = NumericalStabilityHelper.ReplaceNonFinite(mixed, 0.5);
         Assert.NotNull(repNonFin);
@@ -175,6 +207,15 @@ public class BaseClassWave5HotpathTests
         for (int i = 0; i < 3; i++)
         {
             Assert.Equal(Math.Log(sm[i]), lsm[i], 12);
+        }
+
+        // Independent values: shifted by the max (1002) the logits are [-2, -1, 0].
+        double smDenom = Math.Exp(-2.0) + Math.Exp(-1.0) + 1.0;
+        for (int i = 0; i < 3; i++)
+        {
+            double shifted = logits[i] - 1002.0;
+            Assert.Equal(Math.Exp(shifted) / smDenom, sm[i], 1e-12);
+            Assert.Equal(shifted - Math.Log(smDenom), lsm[i], 1e-12);
         }
 
         // Empty

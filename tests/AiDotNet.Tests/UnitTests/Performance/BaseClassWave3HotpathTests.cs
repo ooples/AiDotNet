@@ -431,6 +431,18 @@ public class BaseClassWave3HotpathTests
         }
         Assert.Equal(1.0, sum, precision: 12);
 
+        // Independent reference: logits / T = [50, 51, 49.5, 50.5]; shifted by the max (51) the unnormalized
+        // weights are [exp(-1), 1, exp(-1.5), exp(-0.5)]. The float logits [10, 12, 9, 11] / 2 give the same weights.
+        var refWeights = new[] { Math.Exp(-1.0), 1.0, Math.Exp(-1.5), Math.Exp(-0.5) };
+        double refTotal = refWeights[0] + refWeights[1] + refWeights[2] + refWeights[3];
+        var refProbs = new double[4];
+        for (int i = 0; i < 4; i++)
+        {
+            refProbs[i] = refWeights[i] / refTotal;
+            Assert.Equal(refProbs[i], dP1[i], 1e-12);
+            Assert.Equal(refProbs[i], dP2[i], 1e-12);
+        }
+
         // Float parity
         var fTeacher = new TestTeacher<float>();
         var fLogits = new Vector<float>(new float[] { 10.0f, 12.0f, 9.0f, 11.0f });
@@ -441,6 +453,8 @@ public class BaseClassWave3HotpathTests
         {
             Assert.Equal((double)fP1[i], dP1[i], precision: 6);
             Assert.Equal(fP1[i], fP2[i], precision: 6);
+            Assert.Equal(refProbs[i], (double)fP1[i], 1e-6);
+            Assert.Equal(refProbs[i], (double)fP2[i], 1e-6);
             fSum += fP1[i];
         }
         Assert.Equal(1.0f, fSum, precision: 5);
@@ -567,6 +581,94 @@ public class BaseClassWave3HotpathTests
         {
             for (int i = 0; i < 20; i++) _ = fTeacher.InvokeApplyTemperatureSoftmax(logitVec, 2.0);
         });
+
+        // Untimed validation of every benchmarked workload against independent references.
+        // 1. Tokenizer: [CLS] tok0..tok63 [SEP] then 62 [PAD]; mask 1 for the 66 real tokens; decode skips specials.
+        var expectedTokens = new List<string> { "[CLS]" };
+        for (int i = 0; i < 64; i++) expectedTokens.Add($"tok{i}");
+        expectedTokens.Add("[SEP]");
+        while (expectedTokens.Count < 128) expectedTokens.Add("[PAD]");
+        var reEncoded = tok.Encode(text, encOpts);
+        Assert.Equal(expectedTokens, reEncoded.Tokens);
+        Assert.Equal(128, reEncoded.TokenIds.Count);
+        for (int i = 0; i < 128; i++)
+        {
+            Assert.Equal(i < 66 ? 1 : 0, reEncoded.AttentionMask[i]);
+            Assert.Equal(i, reEncoded.PositionIds[i]);
+            Assert.Equal(0, reEncoded.TokenTypeIds[i]);
+        }
+        Assert.Equal(5, reEncoded.TokenIds[1]);
+        Assert.Equal(5 + 63, reEncoded.TokenIds[64]);
+        Assert.Equal(text, tok.Decode(reEncoded.TokenIds, skipSpecialTokens: true));
+
+        // 2. ModelBase: deserialize restores the serialized weights bit-for-bit; one gradient step is w - lr * g.
+        var checkModel = new FlatVectorModel<double>(new Vector<double>(paramCount));
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            checkModel.Deserialize(serialized);
+        }
+        Assert.Equal(wArr, checkModel.GetParameters().ToArray());
+        checkModel.ApplyGradients(gradVec, 0.01);
+        var stepped = checkModel.GetParameters();
+        for (int i = 0; i < paramCount; i++)
+        {
+            Assert.Equal(wArr[i] - 0.01 * gArr[i], stepped[i], 1e-12);
+        }
+
+        // 3. Weighted sampler CDF: brute-force running sum / total.
+        double wTotal = 0;
+        for (int i = 0; i < samplerWeights.Length; i++) wTotal += samplerWeights[i];
+        var benchCdf = sampler.ExposedCumulative;
+        Assert.Equal(samplerWeights.Length, benchCdf.Length);
+        double running = 0;
+        for (int i = 0; i < samplerWeights.Length; i++)
+        {
+            running += samplerWeights[i];
+            Assert.Equal(running / wTotal, benchCdf[i], 1e-9);
+        }
+        Assert.Equal(1.0, benchCdf[samplerWeights.Length - 1], 1e-12);
+
+        // 4. Evaluation ops: brute-force confusion counts, finite sum/count, and sorted order statistics.
+        int refTp = 0, refTn = 0, refFp = 0, refFn = 0;
+        for (int i = 0; i < evalN; i++)
+        {
+            bool p = ePred[i] == 1.0;
+            bool a = eAct[i] == 1.0;
+            if (p && a) refTp++;
+            else if (!p && !a) refTn++;
+            else if (p) refFp++;
+            else refFn++;
+        }
+        Assert.True(refTp > 0 && refTn > 0 && refFp > 0 && refFn > 0);
+        Assert.Equal((refTp, refTn, refFp, refFn), EvaluationTensorOps<double>.BinaryConfusion(ePred, eAct, 1.0));
+        Assert.Equal((refTp, refTn, refFp, refFn), EvaluationTensorOps<double>.ThresholdConfusion(ePred, eAct, 0.5));
+        var (benchSum, benchCount) = EvaluationTensorOps<double>.FiniteSumAndCount(eTensor);
+        Assert.Equal(evalN / 4.0, benchSum, 1e-9);
+        Assert.Equal(evalN, benchCount);
+        var sortedBoot = bootList.ToArray();
+        Array.Sort(sortedBoot);
+        var (benchLo, benchHi) = EvaluationTensorOps<double>.OrderStatistics(bootList, 25, 975);
+        Assert.Equal(sortedBoot[25], benchLo);
+        Assert.Equal(sortedBoot[975], benchHi);
+
+        // 5. Teacher softmax: double-precision reference exp((x - max) / T) / sum.
+        double logitMax = double.NegativeInfinity;
+        for (int i = 0; i < logitArr.Length; i++) logitMax = Math.Max(logitMax, logitArr[i]);
+        var refSoft = new double[logitArr.Length];
+        double refSoftSum = 0;
+        for (int i = 0; i < logitArr.Length; i++)
+        {
+            refSoft[i] = Math.Exp((logitArr[i] - logitMax) / 2.0);
+            refSoftSum += refSoft[i];
+        }
+        var benchSoft = fTeacher.InvokeSoftmax(logitVec, 2.0);
+        var benchApply = fTeacher.InvokeApplyTemperatureSoftmax(logitVec, 2.0);
+        for (int i = 0; i < logitArr.Length; i++)
+        {
+            double expected = refSoft[i] / refSoftSum;
+            Assert.Equal(expected, benchSoft[i], 1e-8);
+            Assert.Equal(expected, benchApply[i], 1e-8);
+        }
 
         _output.WriteLine($"BENCH_RESULT|TokenizerEncodePad(500x,128)|{tokEnc.MedianMs:F3} ms|{tokEnc.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|TokenizerDecode(2000x,128)|{tokDec.MedianMs:F3} ms|{tokDec.AllocBytes:N0} B");

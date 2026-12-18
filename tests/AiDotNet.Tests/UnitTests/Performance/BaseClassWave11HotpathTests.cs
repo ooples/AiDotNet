@@ -25,6 +25,15 @@ public class BaseClassWave11HotpathTests
         _output = output;
     }
 
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -37,11 +46,11 @@ public class BaseClassWave11HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -621,5 +630,230 @@ public class BaseClassWave11HotpathTests
 
         var r25 = Measure(() => { if (AudioEngineOps.RowFirstArgMax(engine, auSpec).Length == 0) throw new InvalidOperationException(); });
         _output.WriteLine($"BENCH|AudioEngineOps.RowFirstArgMax(256x256)|{r25.MedianMs:F4}|{r25.AllocBytes}");
+
+        // ---------------------------------------------------------------------
+        // Untimed validation of every benchmarked workload (outside Measure).
+        // Independent brute-force references where practical; the rest are compared
+        // with the tape-forced fallback (an active GradientTape routes each helper
+        // through its separate engine-composed implementation).
+        // ---------------------------------------------------------------------
+
+        // AddToDiagonalInPlace: the diagonal must move by exactly the added value, off-diagonals untouched.
+        int gpN = 512;
+        var gpSnap = new double[gpN, gpN];
+        for (int i = 0; i < gpN; i++)
+            for (int j = 0; j < gpN; j++)
+                gpSnap[i, j] = gpK[i, j];
+        GaussianProcessEngineOps.AddToDiagonalInPlace(gpK, 0.25);
+        for (int i = 0; i < gpN; i++)
+            for (int j = 0; j < gpN; j++)
+                Assert.Equal(i == j ? gpSnap[i, j] + 0.25 : gpSnap[i, j], gpK[i, j]);
+
+        // AddToDiagonal (vector): brute-force K + diag(d), input left unchanged.
+        var gpSum = GaussianProcessEngineOps.AddToDiagonal(gpK, gpD);
+        Assert.Equal(gpN, gpSum.Rows);
+        Assert.Equal(gpN, gpSum.Columns);
+        for (int i = 0; i < gpN; i++)
+            for (int j = 0; j < gpN; j++)
+            {
+                Assert.Equal(i == j ? gpK[i, j] + gpD[i] : gpK[i, j], gpSum[i, j]);
+                Assert.Equal(i == j ? gpSnap[i, j] + 0.25 : gpSnap[i, j], gpK[i, j]);
+            }
+
+        // AllFinite: true on the finite kernel, false once a single entry is NaN or infinite.
+        Assert.True(GaussianProcessEngineOps.AllFinite(gpK));
+        var gpBad = new Matrix<double>(gpN, gpN);
+        for (int i = 0; i < gpN; i++)
+            for (int j = 0; j < gpN; j++)
+                gpBad[i, j] = gpK[i, j];
+        gpBad[300, 17] = double.NaN;
+        Assert.False(GaussianProcessEngineOps.AllFinite(gpBad));
+        gpBad[300, 17] = double.PositiveInfinity;
+        Assert.False(GaussianProcessEngineOps.AllFinite(gpBad));
+
+        // SelectRows: rows in the given order.
+        var gpSel = GaussianProcessEngineOps.SelectRows(gpK, gpIdx);
+        Assert.Equal(gpIdx.Length, gpSel.Rows);
+        Assert.Equal(gpN, gpSel.Columns);
+        for (int i = 0; i < gpIdx.Length; i++)
+            for (int j = 0; j < gpN; j++)
+                Assert.Equal(gpK[gpIdx[i], j], gpSel[i, j]);
+
+        // PartitionByThreshold: ascending positions with values <= 0 on the left, the rest on the right.
+        var refLeft = new List<int>();
+        var refRight = new List<int>();
+        for (int i = 0; i < regV.Length; i++)
+        {
+            if (regV[i] <= 0.0) refLeft.Add(i);
+            else refRight.Add(i);
+        }
+
+        var (vLeft, vRight) = RegressionEngineOps.PartitionByThreshold(regV, 0.0);
+        Assert.Equal(refLeft.ToArray(), vLeft);
+        Assert.Equal(refRight.ToArray(), vRight);
+
+        AssertClose(RunFallback<double, Vector<double>>(() => RegressionEngineOps.WeightedSseFromMoments(regW, regWy, regWy2)),
+            RegressionEngineOps.WeightedSseFromMoments(regW, regWy, regWy2), 1e-9);
+
+        // PairwiseDistanceSums (squared, feature order) and RowSquaredDistances: brute force.
+        var vPair = RegressionEngineOps.PairwiseDistanceSums(regL, regR, false);
+        Assert.Equal(256, vPair.Rows);
+        Assert.Equal(256, vPair.Columns);
+        for (int i = 0; i < 256; i++)
+            for (int j = 0; j < 256; j++)
+            {
+                double acc = 0.0;
+                for (int f = 0; f < 32; f++)
+                {
+                    double d = regL[i, f] - regR[j, f];
+                    acc += d * d;
+                }
+
+                AssertClose(acc, vPair[i, j], 1e-12);
+            }
+
+        var vRowDist = RegressionEngineOps.RowSquaredDistances(regX, regQ);
+        Assert.Equal(4096, vRowDist.Length);
+        for (int i = 0; i < 4096; i++)
+        {
+            double acc = 0.0;
+            for (int f = 0; f < 32; f++)
+            {
+                double d = regX[i, f] - regQ[f];
+                acc += d * d;
+            }
+
+            AssertClose(acc, vRowDist[i], 1e-12);
+        }
+
+        // GeometryEngineOps
+        AssertClose(RunFallback<double, Tensor<double>>(() => GeometryEngineOps<double>.FaceCrossProducts(gPts, gFaces)),
+            GeometryEngineOps<double>.FaceCrossProducts(gPts, gFaces), 1e-10);
+
+        var ptsArr = gPts.ToArray();
+        var refUnit = new double[ptsArr.Length];
+        for (int i = 0; i < 16384; i++)
+        {
+            double x0 = ptsArr[i * 3], x1 = ptsArr[i * 3 + 1], x2 = ptsArr[i * 3 + 2];
+            double len = Math.Sqrt(x0 * x0 + x1 * x1 + x2 * x2);
+            refUnit[i * 3] = x0 / len;
+            refUnit[i * 3 + 1] = x1 / len;
+            refUnit[i * 3 + 2] = x2 / len;
+        }
+
+        AssertClose(new Tensor<double>(refUnit, new[] { 16384, 3 }), GeometryEngineOps<double>.NormalizeRowsOrZero(gPts), 1e-12);
+
+        var fromArr = gFrom.ToArray();
+        var toArr = gTo.ToArray();
+        var refFromMin = new double[512];
+        var refToMin = new double[512];
+        for (int i = 0; i < 512; i++) { refFromMin[i] = double.MaxValue; refToMin[i] = double.MaxValue; }
+        for (int i = 0; i < 512; i++)
+            for (int j = 0; j < 512; j++)
+            {
+                double acc = 0.0;
+                for (int c = 0; c < 3; c++)
+                {
+                    double d = fromArr[i * 3 + c] - toArr[j * 3 + c];
+                    acc += d * d;
+                }
+
+                if (acc < refFromMin[i]) refFromMin[i] = acc;
+                if (acc < refToMin[j]) refToMin[j] = acc;
+            }
+
+        var (vFromMin, vToMin) = GeometryEngineOps<double>.NearestSquaredDistances(gFrom, gTo);
+        AssertClose(refFromMin, vFromMin.ToArray(), 1e-10);
+        AssertClose(refToMin, vToMin.ToArray(), 1e-10);
+
+        var refMin = new[] { double.MaxValue, double.MaxValue, double.MaxValue };
+        var refMax = new[] { double.MinValue, double.MinValue, double.MinValue };
+        for (int i = 0; i < 16384; i++)
+            for (int c = 0; c < 3; c++)
+            {
+                refMin[c] = Math.Min(refMin[c], ptsArr[i * 3 + c]);
+                refMax[c] = Math.Max(refMax[c], ptsArr[i * 3 + c]);
+            }
+
+        var (vMin, vMax) = GeometryEngineOps<double>.ColumnBounds(gPts);
+        Assert.Equal(refMin, vMin.ToArray());
+        Assert.Equal(refMax, vMax.ToArray());
+
+        // TimeSeriesEngineOps: brute-force lag products, window sums, Toeplitz and population moments.
+        int tsN = tsY.Length;
+        var vLag = TimeSeriesEngineOps<double>.LagProductSums(tsY, 64);
+        Assert.Equal(65, vLag.Length);
+        for (int lag = 0; lag <= 64; lag++)
+        {
+            double acc = 0.0;
+            for (int i = 0; i + lag < tsN; i++) acc += tsY[i + lag] * tsY[i];
+            AssertClose(acc, vLag[lag], 1e-10);
+        }
+
+        var vWin = TimeSeriesEngineOps<double>.WindowSums(tsY, 64);
+        Assert.Equal(tsN - 64 + 1, vWin.Length);
+        for (int k = 0; k < vWin.Length; k++)
+        {
+            double acc = 0.0;
+            for (int i = k; i < k + 64; i++) acc += tsY[i];
+            AssertClose(acc, vWin[k], 1e-10);
+        }
+
+        var vToep = TimeSeriesEngineOps<double>.Toeplitz(tsY, 512);
+        Assert.Equal(512, vToep.Rows);
+        Assert.Equal(512, vToep.Columns);
+        for (int i = 0; i < 512; i++)
+            for (int j = 0; j < 512; j++)
+                Assert.Equal(tsY[Math.Abs(i - j)], vToep[i, j]);
+
+        double refMean = 0.0;
+        for (int i = 0; i < tsN; i++) refMean += tsY[i];
+        refMean /= tsN;
+        double refVar = 0.0;
+        for (int i = 0; i < tsN; i++) refVar += (tsY[i] - refMean) * (tsY[i] - refMean);
+        var (vMean, vStd) = TimeSeriesEngineOps<double>.PopulationMeanStd(tsY);
+        AssertClose(refMean, vMean, 1e-10);
+        AssertClose(Math.Sqrt(refVar / tsN), vStd, 1e-10);
+
+        // AudioEngineOps
+        var sigArr = auSig.ToArray();
+        int refCross = 0;
+        for (int i = 1; i < sigArr.Length; i++)
+            if ((sigArr[i - 1] >= 0.0) != (sigArr[i] >= 0.0)) refCross++;
+        Assert.True(refCross > 0);
+        Assert.Equal(refCross, AudioEngineOps.ZeroCrossingCount(engine, auSig));
+
+        AssertClose(RunFallback<double, double>(() => AudioEngineOps.SpectralFlatness(engine, auSpec)),
+            AudioEngineOps.SpectralFlatness(engine, auSpec), 1e-9);
+        AssertClose(RunFallback<double, Tensor<double>>(() => AudioEngineOps.Standardize(engine, auSig, 1e-6)),
+            AudioEngineOps.Standardize(engine, auSig, 1e-6), 1e-9);
+        AssertClose(RunFallback<double, double[]>(() => AudioEngineOps.SlidingCosineScores(engine, auQ, auR, 64, 8)),
+            AudioEngineOps.SlidingCosineScores(engine, auQ, auR, 64, 8), 1e-9);
+
+        var specArr = auSpec.ToArray();
+        var refArg = new int[256];
+        for (int i = 0; i < 256; i++)
+        {
+            double best = double.NegativeInfinity;
+            for (int c = 0; c < 256; c++)
+            {
+                double v = specArr[i * 256 + c];
+                if (v > best) { best = v; refArg[i] = c; }
+            }
+        }
+
+        Assert.Equal(refArg, AudioEngineOps.RowFirstArgMax(engine, auSpec));
+
+        // MaskVectorOps
+        AssertClose(RunFallback<double, Tensor<double>>(() => MaskVectorOps.ReplicateFilter2D(mask, kernel)),
+            MaskVectorOps.ReplicateFilter2D(mask, kernel), 1e-10);
+        AssertClose(RunFallback<double, Tensor<double>>(() => MaskVectorOps.ReplicateMaxFilter2D(mask, 5)),
+            MaskVectorOps.ReplicateMaxFilter2D(mask, 5));
+        AssertClose(RunFallback<double, Tensor<double>>(() => MaskVectorOps.Disk<double>(512, 512, 256, 256, 200 * 200)),
+            MaskVectorOps.Disk<double>(512, 512, 256, 256, 200 * 200));
+        var vLerp = MaskVectorOps.Lerp(mA, mB, mW);
+        Assert.Equal(mA.Length, vLerp.Length);
+        for (int i = 0; i < mA.Length; i++)
+            AssertClose((1.0 - mW[i]) * mA[i] + mW[i] * mB[i], vLerp[i], 1e-12);
     }
 }

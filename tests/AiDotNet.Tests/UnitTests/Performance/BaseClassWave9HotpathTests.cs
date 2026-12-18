@@ -44,6 +44,15 @@ public class BaseClassWave9HotpathTests
         public static double EvalBetaInc(double a, double b, double x) => BetaIncomplete(a, b, x);
     }
 
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -56,11 +65,11 @@ public class BaseClassWave9HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -271,6 +280,12 @@ public class BaseClassWave9HotpathTests
         var aff = SegmentationTensorOps.PixelAffinity(feat, feat);
         Assert.Equal(1.0, aff[0, 0], 12);
         Assert.Equal(1.0, aff[1, 1], 12);
+        // Orthogonal single-pixel channel vectors [1, 0] and [0, 1] have cosine similarity 0.
+        var featA = new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 2, 1, 1 });
+        var featB = new Tensor<double>(new[] { 0.0, 1.0 }, new[] { 2, 1, 1 });
+        var affOrth = SegmentationTensorOps.PixelAffinity(featA, featB);
+        Assert.Equal(new[] { 1, 1 }, affOrth.Shape.ToArray());
+        Assert.Equal(0.0, affOrth[0, 0], 12);
 
         // BoxMask
         var box = SegmentationTensorOps.BoxMask<double>(4, 4, 1, 1, 3, 3);
@@ -294,6 +309,10 @@ public class BaseClassWave9HotpathTests
         double norm2 = 0.0;
         for (int i = 0; i < tw.Length; i++) norm2 += tw[i] * tw[i];
         Assert.Equal(1.0, norm2, 10);
+        var tw2 = SegmentationTensorOps.TextToWeights("hello", 16);
+        Assert.Equal(16, tw.Length);
+        Assert.Equal(16, tw2.Length);
+        for (int i = 0; i < 16; i++) Assert.Equal(tw[i], tw2[i]);
     }
 
     // -------------------------------------------------------------------------
@@ -349,6 +368,8 @@ public class BaseClassWave9HotpathTests
         // DecodeCharCodes
         var codes = new Vector<double>(new[] { 65.0, 66.2, -1.0, 70000.0, double.PositiveInfinity });
         Assert.Equal("AB???", SafetyTensorOps<double>.DecodeCharCodes(codes));
+        // 66.7 rounds to 67 ('C'); truncation would give 66 ('B').
+        Assert.Equal("C", SafetyTensorOps<double>.DecodeCharCodes(new Vector<double>(new[] { 66.7 })));
 
         // HashedCounts
         var hc = SafetyTensorOps<double>.HashedCounts(4, new[] { 1, 5, -3 }, false);
@@ -369,6 +390,8 @@ public class BaseClassWave9HotpathTests
         Assert.Equal(0, hi.GetFlat(0));
         Assert.True(hi.GetFlat(1) >= 0);
         Assert.True(hi.GetFlat(2) >= 0);
+        // Exact values of the wrapping int32 finalizer, computed independently.
+        Assert.Equal(new[] { 0, 824515495, 1953478230 }, hi.ToArray());
     }
 
     // -------------------------------------------------------------------------
@@ -479,8 +502,15 @@ public class BaseClassWave9HotpathTests
         Assert.Equal(new[] { 1.0, 2.0, 3.0 }, interleaved.ToArray());
 
         // GaussianCopula round-trip
-        var col = new Tensor<double>(new[] { 10.0, 20.0, 30.0, 40.0, 50.0 }, new[] { 5 });
+        var col = new Tensor<double>(new[] { 30.0, 10.0, 50.0, 20.0, 40.0 }, new[] { 5 });
         var (z, sorted) = SyntheticTensorOps<double>.GaussianCopulaForward(col);
+        Assert.Equal(new[] { 10.0, 20.0, 30.0, 40.0, 50.0 }, sorted.ToArray());
+        // z = Phi^-1((rank + 1) / 6) at u = [3/6, 1/6, 5/6, 2/6, 4/6] (reference quantiles).
+        double[] expectedZ = { 0.0, -0.9674215661017014, 0.9674215661017014, -0.43072729929545744, 0.43072729929545733 };
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Equal(expectedZ[i], z.GetFlat(i), 9);
+        }
         var inv = SyntheticTensorOps<double>.GaussianCopulaInverse(z, sorted);
         for (int i = 0; i < 5; i++)
         {

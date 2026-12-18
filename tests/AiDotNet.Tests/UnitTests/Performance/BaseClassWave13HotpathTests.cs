@@ -36,11 +36,11 @@ public class BaseClassWave13HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -48,6 +48,15 @@ public class BaseClassWave13HotpathTests
         Array.Sort(times);
         Array.Sort(allocs);
         return (times[runs / 2], allocs[runs / 2]);
+    }
+
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
     }
 
     private static double[] MakeRandomDoubles(int count, int seed, double min = -5.0, double max = 5.0)
@@ -96,7 +105,13 @@ public class BaseClassWave13HotpathTests
         for (int i = 0; i < expected.Length; i++)
         {
             if (double.IsNaN(expected[i]) && double.IsNaN(actual[i])) continue;
-            if (double.IsInfinity(expected[i]) && expected[i] == actual[i]) continue;
+            if (double.IsInfinity(expected[i]) || double.IsInfinity(actual[i]))
+            {
+                // Mismatched or opposite-signed infinities must fail: infinite diff <= infinite tolerance would pass.
+                Assert.True(expected[i] == actual[i], $"{label}[{i}]: expected {expected[i]}, actual {actual[i]}");
+                continue;
+            }
+
             double diff = Math.Abs(expected[i] - actual[i]);
             double scale = Math.Max(1.0, Math.Max(Math.Abs(expected[i]), Math.Abs(actual[i])));
             Assert.True(diff <= tol * scale, $"{label}[{i}]: expected {expected[i]}, actual {actual[i]}, diff {diff}");
@@ -109,7 +124,13 @@ public class BaseClassWave13HotpathTests
         for (int i = 0; i < expected.Length; i++)
         {
             if (float.IsNaN(expected[i]) && float.IsNaN(actual[i])) continue;
-            if (float.IsInfinity(expected[i]) && expected[i] == actual[i]) continue;
+            if (float.IsInfinity(expected[i]) || float.IsInfinity(actual[i]))
+            {
+                // Mismatched or opposite-signed infinities must fail: infinite diff <= infinite tolerance would pass.
+                Assert.True(expected[i] == actual[i], $"{label}[{i}]: expected {expected[i]}, actual {actual[i]}");
+                continue;
+            }
+
             float diff = Math.Abs(expected[i] - actual[i]);
             float scale = Math.Max(1.0f, Math.Max(Math.Abs(expected[i]), Math.Abs(actual[i])));
             Assert.True(diff <= tol * scale, $"{label}[{i}]: expected {expected[i]}, actual {actual[i]}, diff {diff}");
@@ -282,6 +303,30 @@ public class BaseClassWave13HotpathTests
         AssertClose(expCounts, counts.AsSpan(), 0.0, "Bin.Counts");
         AssertClose(expScores, meanScores.AsSpan(), 1e-12, "Bin.MeanScores");
         AssertClose(expLabels, meanLabels.AsSpan(), 1e-12, "Bin.MeanLabels");
+
+        // Values where the uncorrected (int)(s * numBins) lands one bin off; the boundary corrections must fix them.
+        // 6 bins: 0.8333333333333333 is just below 5.0 / 6.0 (= 0.8333333333333334), so it belongs to bin 4
+        //   (uncorrected multiplication gives 5).
+        // 22 bins: 15.0 / 22.0 is the lower edge of bin 15 (uncorrected multiplication gives 14).
+        var boundaryCases = new (int Bins, double Score, int ExpectedBin)[]
+        {
+            (6, 0.8333333333333333, 4),
+            (22, 15.0 / 22.0, 15),
+        };
+        foreach (var (bins, score, expectedBin) in boundaryCases)
+        {
+            var bScores = new Tensor<double>(new[] { score }, new[] { 1 });
+            var bLabels = new Tensor<double>(new[] { 0.75 }, new[] { 1 });
+            var (bCounts, bMeanScores, bMeanLabels) = EvaluationBinOps.Averages(bScores, bLabels, bins);
+            Assert.Equal(bins, bCounts.Length);
+            for (int b = 0; b < bins; b++)
+            {
+                double expCount = b == expectedBin ? 1.0 : 0.0;
+                Assert.True(expCount == bCounts.GetFlat(b), $"Boundary({bins} bins, {score:R}): count[{b}] = {bCounts.GetFlat(b)}, expected {expCount}");
+                Assert.Equal(b == expectedBin ? score : 0.0, bMeanScores.GetFlat(b));
+                Assert.Equal(b == expectedBin ? 0.75 : 0.0, bMeanLabels.GetFlat(b));
+            }
+        }
     }
 
     [Fact]
@@ -520,5 +565,97 @@ public class BaseClassWave13HotpathTests
         var vadProbs = MakeRandomDoubles(262144, 40, 0.0, 1.0);
         var b19 = Measure(() => { if (VadEngineOps.SpeechMask(vadProbs, 0.5).Length == 0) throw new InvalidOperationException(); });
         _output.WriteLine($"BENCH|Vad.SpeechMask(262144)|{b19.MedianMs:F4}|{b19.AllocBytes}");
+
+        // Untimed validation of the benchmarked outputs against independent brute-force references.
+        // Speech mask: 1 exactly where p >= 0.5.
+        var vadMask = VadEngineOps.SpeechMask(vadProbs, 0.5);
+        Assert.Equal(vadProbs.Length, vadMask.Length);
+        for (int i = 0; i < vadProbs.Length; i++)
+        {
+            int expBit = vadProbs[i] >= 0.5 ? 1 : 0;
+            if (expBit != vadMask[i]) Assert.Fail($"SpeechMask[{i}]: p={vadProbs[i]:R}, expected {expBit}, actual {vadMask[i]}");
+        }
+
+        // Per-bin counts and means: every score is assigned to the bin b with b/20 <= s < (b+1)/20 (last bin closed).
+        var evScoreArr = evScores.ToArray();
+        var evLabelArr = evLabels.ToArray();
+        var evOut = EvaluationBinOps.Averages(evScores, evLabels, 20);
+        var evCounts = new double[20];
+        var evSumS = new double[20];
+        var evSumL = new double[20];
+        for (int i = 0; i < evScoreArr.Length; i++)
+        {
+            double s = evScoreArr[i];
+            for (int b = 0; b < 20; b++)
+            {
+                double lo = (double)b / 20;
+                double hi = (double)(b + 1) / 20;
+                if (s >= lo && (b == 19 ? s <= hi : s < hi))
+                {
+                    evCounts[b]++;
+                    evSumS[b] += s;
+                    evSumL[b] += evLabelArr[i];
+                    break;
+                }
+            }
+        }
+
+        double evTotal = 0;
+        for (int b = 0; b < 20; b++)
+        {
+            evTotal += evCounts[b];
+            if (evCounts[b] > 0)
+            {
+                evSumS[b] /= evCounts[b];
+                evSumL[b] /= evCounts[b];
+            }
+        }
+
+        Assert.Equal((double)evScoreArr.Length, evTotal);
+        AssertClose(evCounts, evOut.Counts.AsSpan(), 0.0, "Bench.Bin.Counts");
+        AssertClose(evSumS, evOut.MeanScores.AsSpan(), 1e-10, "Bench.Bin.MeanScores");
+        AssertClose(evSumL, evOut.MeanLabels.AsSpan(), 1e-10, "Bench.Bin.MeanLabels");
+
+        // ShiftWindow: steps 16..127 of the input are retained at 0..111, the 16 predicted steps are appended at 112..127.
+        var fwShifted = ForecastWindowOps.ShiftWindow(fwIn, fwPred, 128, 16);
+        Assert.Equal(new[] { 64, 128, 32 }, fwShifted.Shape.ToArray());
+        var fwInArr = fwIn.ToArray();
+        var fwPredArr = fwPred.ToArray();
+        var fwShiftArr = fwShifted.ToArray();
+        for (int b = 0; b < 64; b++)
+        {
+            for (int t = 0; t < 128; t++)
+            {
+                for (int f = 0; f < 32; f++)
+                {
+                    double exp = t < 112
+                        ? fwInArr[(b * 128 + t + 16) * 32 + f]
+                        : fwPredArr[(b * 16 + t - 112) * 32 + f];
+                    double act = fwShiftArr[(b * 128 + t) * 32 + f];
+                    if (exp != act) Assert.Fail($"ShiftWindow[{b},{t},{f}]: expected {exp:R}, actual {act:R}");
+                }
+            }
+        }
+
+        // ConcatenateLeadingSteps: chunk c fills steps c*16 .. c*16+15.
+        var fwCat = ForecastWindowOps.ConcatenateLeadingSteps(fwChunks, 128, 32);
+        Assert.Equal(new[] { 64, 128, 32 }, fwCat.Shape.ToArray());
+        var fwCatArr = fwCat.ToArray();
+        for (int c = 0; c < 8; c++)
+        {
+            var chunkArr = fwChunks[c].ToArray();
+            for (int b = 0; b < 64; b++)
+            {
+                for (int t = 0; t < 16; t++)
+                {
+                    for (int f = 0; f < 32; f++)
+                    {
+                        double exp = chunkArr[(b * 16 + t) * 32 + f];
+                        double act = fwCatArr[(b * 128 + c * 16 + t) * 32 + f];
+                        if (exp != act) Assert.Fail($"ConcatLeadingSteps[{b},{c * 16 + t},{f}]: expected {exp:R}, actual {act:R}");
+                    }
+                }
+            }
+        }
     }
 }
