@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { signCrl } from "../_shared/aidn2.ts";
+import { loadAllRevocations } from "../_shared/revocations.ts";
 
 // get-revocations — serves the signed CRL the SDK's LicenseRevocationProvider fetches, verifies (against the
 // embedded public key), caches, and enforces offline. Output shape:
@@ -43,7 +44,7 @@ serve(async (req: Request) => {
     }
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    const { data, error } = await supabase.from("revocations").select("jti, kid");
+    const { rows: data, error } = await loadAllRevocations(supabase);
     if (error) {
       console.error("revocations query error:", error);
       return new Response(JSON.stringify({ error: "server_error" }), {

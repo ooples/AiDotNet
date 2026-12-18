@@ -47,10 +47,12 @@ async function testSigningKey() {
   return { pkcs8, publicKey: pair.publicKey };
 }
 
-function fixture({ license, recordError, signingKey, user = 'admin' } = {}) {
+function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [] } = {}) {
   const logs = [];
   const capture = (...args) => logs.push(args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   const recorded = [];
+  const revoked = [];
+  const ranges = [];
   const row = license === null ? null : {
     id: LICENSE_ID, product: 'aidotnet', tier: 'enterprise', status: 'active', expires_at: null, ...license,
   };
@@ -72,6 +74,14 @@ function fixture({ license, recordError, signingKey, user = 'admin' } = {}) {
     assert.equal(key, 'service');
     return {
       from: (table) => {
+        if (table === 'revocations') {
+          const q = {
+            select: () => q,
+            order: (col) => { assert.equal(col, 'id'); return q; },
+            range: async (from, to) => { ranges.push([from, to]); return { data: revocations.slice(from, to + 1), error: null }; },
+          };
+          return q;
+        }
         assert.equal(table, 'license_keys');
         let selected = row ? [row] : [];
         const q = {
@@ -82,6 +92,10 @@ function fixture({ license, recordError, signingKey, user = 'admin' } = {}) {
         return q;
       },
       rpc: async (name, args) => {
+        if (name === 'revoke_offline_license_issuance') {
+          revoked.push(args);
+          return { data: null, error: revokeError ?? null };
+        }
         assert.equal(name, 'record_offline_license_issuance');
         recorded.push(args);
         return { data: null, error: recordError ?? null };
@@ -102,7 +116,7 @@ function fixture({ license, recordError, signingKey, user = 'admin' } = {}) {
       headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }));
-  return { send, recorded, logs };
+  return { send, recorded, revoked, ranges, logs };
 }
 
 function b64urlDecode(s) {
@@ -283,4 +297,58 @@ test('preflight and wrong methods follow the shared CORS contract', async () => 
   const evil = await handler(new Request('https://fixture.invalid/', { method: 'OPTIONS', headers: { Origin: 'https://attacker.example' } }));
   assert.equal(evil.headers.get('access-control-allow-origin'), null);
   assert.equal(f.recorded.length, 0);
+});
+
+test('revoke puts one issuance on the CRL and is admin-only', async () => {
+  const issuance = '99999999-8888-4777-8666-555555555555';
+  const plain = fixture({ user: 'plain' });
+  assert.equal((await plain.send({ action: 'revoke', issuance_id: issuance })).status, 403);
+  assert.equal(plain.revoked.length, 0);
+
+  const f = fixture({});
+  const res = await f.send({ action: 'revoke', issuance_id: issuance.toUpperCase(), reason: '  host decommissioned ' });
+  assert.equal(res.status, 200);
+  assert.equal(f.revoked.length, 1);
+  assert.equal(f.revoked[0].p_id, issuance);
+  assert.equal(f.revoked[0].p_reason, 'host decommissioned');
+
+  assert.equal((await fixture({}).send({ action: 'revoke', issuance_id: 'nope' })).status, 400);
+  const missing = fixture({ revokeError: { message: 'offline_license_not_found' } });
+  assert.equal((await missing.send({ action: 'revoke', issuance_id: issuance })).status, 404);
+  assert.equal((await fixture({}).send({ action: 'nuke' })).status, 400);
+});
+
+test('export_crl signs every revocation across pages, with a bounded lifetime', async () => {
+  const key = await testSigningKey();
+  const revocations = Array.from({ length: 2500 }, (_, i) => ({ id: String(i), jti: `jti-${i}`, kid: i === 7 ? 'old-kid' : null }));
+  const f = fixture({ signingKey: key, revocations });
+  const res = await f.send({ action: 'export_crl', expires_in_days: 180 });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.revoked_tokens, 2500);
+  assert.deepEqual(f.ranges, [[0, 999], [1000, 1999], [2000, 2999]]);
+
+  const env = JSON.parse(body.crl_file);
+  assert.equal(env.kid, 'test-kid-offline');
+  const payloadBytes = b64urlDecode(env.payload);
+  assert.equal(await webcrypto.subtle.verify({ name: 'Ed25519' }, key.publicKey, b64urlDecode(env.sig), payloadBytes), true);
+  const payload = JSON.parse(payloadBytes.toString('utf8'));
+  assert.equal(payload.rjti.length, 2500);
+  assert.deepEqual(payload.rkids, ['old-kid']);
+  assert.equal(payload.exp - payload.iat, 180 * DAY);
+
+  for (const days of [0, 366, 2.5, '30']) {
+    assert.equal((await fixture({ signingKey: key }).send({ action: 'export_crl', expires_in_days: days })).status, 400);
+  }
+  assert.equal((await fixture({ user: 'plain', signingKey: key }).send({ action: 'export_crl' })).status, 403);
+});
+
+test('the per-license offline seat limit is reported as a conflict', async () => {
+  const key = await testSigningKey();
+  const f = fixture({ signingKey: key, recordError: { message: 'offline_seat_limit', code: 'P0001' } });
+  const res = await f.send({ license_id: LICENSE_ID, machine_id_hash: MACHINE });
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.equal(body.error, 'offline_seat_limit');
+  assert.equal(body.license_file, undefined);
 });

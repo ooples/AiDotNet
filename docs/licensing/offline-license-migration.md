@@ -1,0 +1,83 @@
+# Offline licensing: migration and enterprise offline license files
+
+This release changes how AiDotNet validates a license without network access. It contains a **breaking
+change** for anyone who relied on legacy `aidn.{id}.{signature}` keys offline.
+
+## Breaking changes
+
+1. **Legacy HMAC keys no longer validate offline.** An `aidn.{id}.{signature}` key used to be accepted
+   offline when its HMAC-SHA256 signature matched the build key embedded in the package. That key ships in
+   every released package, so anyone could extract it and sign their own keys. Offline validation now
+   accepts only `aidn2.{claims}.{signature}` tokens, which are verified with an embedded Ed25519 **public**
+   key that cannot sign anything. An `aidn.` key is still sent to the license server like any other key;
+   only the offline path is gone.
+2. **A license result with no capabilities no longer unlocks saving and loading.** Persistence is unlocked
+   only by the capability it needs (`model:save`, `model:load`, ...). The hosted license server and every
+   `aidn2` token already carry capabilities. A self-hosted endpoint that omits the `capabilities` field must
+   add it.
+3. **An `aidn2` token whose signing key the build does not embed is rejected locally.** It is never sent to
+   a server, and `AiModelBuilder` no longer accepts "validation pending" for an `aidn2` token.
+
+The build key itself is unchanged and still protects model files (AIMF), so existing model files keep opening.
+It is no longer used for licensing.
+
+## What to do
+
+| You use | Action |
+| --- | --- |
+| `AIDN-*` key, online | Nothing. |
+| `aidn.` key, online (default `ServerUrl`) | Nothing. |
+| `aidn.` key offline (`ServerUrl = ""`, air-gapped) | Ask for an Enterprise offline license file (below) and replace the key with it. |
+| Self-hosted validation endpoint | Return `capabilities` (for example `["model:save","model:load","tensors:save","tensors:load"]`) in the validate response. |
+
+## Enterprise offline license files
+
+An offline license file is a text file. It holds `#` comment lines and one `aidn2` token: an Ed25519
+signature over JSON claims (license id, tier `enterprise`, capabilities including `offline`, expiry of at most
+one year, and normally the machine it is bound to). The SDK verifies it entirely offline for its whole lifetime.
+
+### Getting one
+
+1. On the host that will use it, print its machine id hash:
+   ```csharp
+   Console.WriteLine(AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash());
+   ```
+   Run it under the same account and .NET target the application uses.
+2. Send the 64-character value to the administrator, who uses **Issue offline license** on the Enterprise
+   license in `/admin/licenses`. The file downloads as `aidotnet-license-<license id>.lic`.
+
+An unbound file (no machine id) works on any machine and is a bearer credential. Admins issue one only
+for an air-gapped host whose id cannot be read, and must confirm it explicitly. The machine binding is a
+deterrent, not hardware attestation: cloned VM images share a machine id.
+
+### Installing it
+
+Use either of these:
+
+- save it as `~/.aidotnet/license.key`, or
+- set `AIDOTNET_LICENSE_FILE` to its path (useful for services and containers).
+
+`AIDOTNET_LICENSE_KEY` (the token itself) still takes precedence over both.
+
+### Renewal
+
+Files expire after at most a year and never outlive the license. Ask for a new file before then. Model files
+are encrypted with a key derived from the license id, not from the token, so models saved under the old file
+open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, still
+open: the old derivation is tried when the new one fails.
+
+### Revocation
+
+Revoking a license, cancelling or downgrading it off Enterprise, or deleting it revokes all of its offline
+files. A single file can be revoked with **Revoke offline file**, using the `# Issuance:` id from its header.
+Hosts learn about revocations from signed revocation lists:
+
+- **Online hosts** fetch the list automatically, and it lasts a day.
+- **Air-gapped hosts** never fetch it. Export one with **Export revocation list** (valid up to 365 days), copy
+  it to the host, and set `AIDOTNET_LICENSE_CRL_FILE` to its path. Re-export after every revocation and before
+  the list expires.
+
+When any valid list denies a token, the SDK records the denial on the machine (`~/.aidotnet`). The token stays
+refused after the list expires. Limitation: an air-gapped host that never receives a list cannot learn about a
+revocation, so a leaked file there stays usable until it expires. Keep lifetimes short for exposed hosts, and
+bind files to machines.

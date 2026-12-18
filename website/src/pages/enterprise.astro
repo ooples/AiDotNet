@@ -52,7 +52,8 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             and, by default, the machine it is bound to). The SDK verifies it against the public key built
             into the package, so validation runs entirely offline — no network callout to a CrowdTrainer
             LLC license server is required at any point during build, install, or runtime. Save the file as
-            <code>~/.aidotnet/license.key</code> or point <code>AIDOTNET_LICENSE_FILE</code> at it.
+            <code>~/.aidotnet/license.key</code> or point <code>AIDOTNET_LICENSE_FILE</code> at it. Revocations
+            reach air-gapped hosts as a signed revocation-list file (<code>AIDOTNET_LICENSE_CRL_FILE</code>).
             License files expire annually per BSL terms and can be renewed by contacting
             <a href="mailto:admin@aidotnet.dev" class="text-blue-600 dark:text-blue-400 hover:underline">admin@aidotnet.dev</a>.
           </p>

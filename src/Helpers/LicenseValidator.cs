@@ -288,7 +288,7 @@ internal sealed class LicenseValidator
         // Legacy v1 aidn.{id}.{signature} keys were verified with HMAC-SHA256 against the build key embedded
         // in every released package. A symmetric key that ships in the binary can be extracted and used to
         // forge keys, so offline HMAC verification was removed: offline use requires an aidn2 token, whose
-        // Ed25519 public key cannot sign anything. See MIGRATION.md (offline license keys).
+        // Ed25519 public key cannot sign anything. See docs/licensing/offline-license-migration.md.
         return new LicenseValidationResult(
             LicenseKeyStatus.Invalid,
             message: "Offline validation requires a signed aidn2 license token. Legacy aidn.{id}.{signature} " +

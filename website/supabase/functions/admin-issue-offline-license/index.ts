@@ -2,7 +2,8 @@ import { serve as serveHttp } from "https://deno.land/std@0.177.0/http/server.ts
 import { withCors } from "../_shared/cors.ts";
 const serve = (handler: (req: Request) => Response | Promise<Response>) => serveHttp(withCors(handler));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
-import { capsForTier, OFFLINE_LICENSE_MAX_DAYS, signOfflineLicenseToken } from "../_shared/aidn2.ts";
+import { capsForTier, OFFLINE_LICENSE_MAX_DAYS, signOfflineCrl, signOfflineLicenseToken } from "../_shared/aidn2.ts";
+import { loadAllRevocations } from "../_shared/revocations.ts";
 
 // Admin-only endpoint that issues an enterprise OFFLINE license file: a long-lived (<= 1 year) aidn2
 // token the SDK verifies with no network access (air-gapped hosts). Used by the "offline file" action on
@@ -13,8 +14,13 @@ import { capsForTier, OFFLINE_LICENSE_MAX_DAYS, signOfflineLicenseToken } from "
 //   2. The corresponding profile must satisfy public.is_admin() — same
 //      function the existing /admin/* RLS policies key off.
 //
-// Request:  { license_id, expires_in_days?: 1..365 (default 365), machine_id_hash?: 64 hex, allow_unbound?: true }
-// Response: { success, issuance_id, expires_at, machine_bound, file_name, license_file }
+// Actions (field "action", default "issue"):
+//   issue:      { license_id, expires_in_days?: 1..365 (default 365), machine_id_hash?: 64 hex, allow_unbound?: true }
+//               -> { success, issuance_id, expires_at, machine_bound, file_name, license_file }
+//   revoke:     { issuance_id, reason? } -> { success }   (puts that one file on the CRL)
+//   export_crl: { expires_in_days?: 1..365 (default 90) } -> { success, file_name, crl_file }
+//               A signed revocation list for air-gapped hosts (AIDOTNET_LICENSE_CRL_FILE); they never fetch
+//               the 1-day online list. Re-export and redeploy it whenever a file is revoked.
 //
 // Rules:
 //   * The license must be an active, enterprise-tier AiDotNet license (re-checked under a row lock by
@@ -95,11 +101,26 @@ serve(async (req: Request) => {
     return json({ success: false, error: "invalid_body", message: "Request body must be a JSON object." }, 400);
   }
   const input = body as {
+    action?: unknown;
     license_id?: unknown;
     expires_in_days?: unknown;
     machine_id_hash?: unknown;
     allow_unbound?: unknown;
+    issuance_id?: unknown;
+    reason?: unknown;
   };
+
+  // Service-role client for the cross-user license lookup. The is_admin()
+  // gate above is what authorizes this; service-role here just bypasses
+  // the per-user RLS so the row read works.
+  const serviceClient = createClient(supabaseUrl, supabaseServiceKey);
+
+  const action = input.action ?? "issue";
+  if (action === "revoke") return await revokeIssuance(serviceClient, input.issuance_id, input.reason);
+  if (action === "export_crl") return await exportCrl(serviceClient, input.expires_in_days);
+  if (action !== "issue") {
+    return json({ success: false, error: "invalid_action", message: "action must be issue, revoke or export_crl." }, 400);
+  }
 
   if (typeof input.license_id !== "string" || !UUID.test(input.license_id.trim())) {
     return json({ success: false, error: "invalid_license_id", message: "license_id must be a license UUID." }, 400);
@@ -154,11 +175,6 @@ serve(async (req: Request) => {
       message: "Supply either machine_id_hash or allow_unbound: true, not both.",
     }, 400);
   }
-
-  // Service-role client for the cross-user license lookup. The is_admin()
-  // gate above is what authorizes this; service-role here just bypasses
-  // the per-user RLS so the row read works.
-  const serviceClient = createClient(supabaseUrl, supabaseServiceKey);
 
   const { data: license, error: licenseError } = await serviceClient
     .from("license_keys")
@@ -237,7 +253,15 @@ serve(async (req: Request) => {
   if (recordError) {
     // The token is discarded: an unrecorded file could not be revoked.
     const code = typeof recordError.message === "string" ? recordError.message : "";
-    if (/^license_not_(found|aidotnet|enterprise|active)$/.test(code)) {
+    if (code === "offline_seat_limit") {
+      return json({
+        success: false,
+        error: code,
+        message: "This license already has as many live offline files as it has activations. "
+          + "Revoke one (action: revoke, with the Issuance id from the file header) or raise max_activations.",
+      }, 409);
+    }
+    if (/^(license_not_(found|aidotnet|enterprise|active)|offline_expiry_(out_of_range|after_license))$/.test(code)) {
       return json({
         success: false,
         error: code,
@@ -259,6 +283,71 @@ serve(async (req: Request) => {
     license_file: buildLicenseFile(token, license.id, issuanceId, expiresAtIso, machineIdHash),
   }, 200);
 });
+
+// deno-lint-ignore no-explicit-any
+async function revokeIssuance(serviceClient: any, rawId: unknown, rawReason: unknown): Promise<Response> {
+  if (typeof rawId !== "string" || !UUID.test(rawId.trim())) {
+    return json({ success: false, error: "invalid_issuance_id", message: "issuance_id must be the Issuance UUID from the file header." }, 400);
+  }
+  if (rawReason !== undefined && rawReason !== null && typeof rawReason !== "string") {
+    return json({ success: false, error: "invalid_reason", message: "reason must be a string." }, 400);
+  }
+  const reason = typeof rawReason === "string" && rawReason.trim().length > 0 ? rawReason.trim().slice(0, 500) : null;
+  const { error } = await serviceClient.rpc("revoke_offline_license_issuance", {
+    p_id: rawId.trim().toLowerCase(),
+    p_reason: reason,
+  });
+  if (error) {
+    if (error.message === "offline_license_not_found") {
+      return json({ success: false, error: "offline_license_not_found" }, 404);
+    }
+    console.error("admin-issue-offline-license: revoking an issuance failed:", error);
+    return json({ success: false, error: "revoke_failed" }, 500);
+  }
+  return json({
+    success: true,
+    message: "Offline license file revoked. Online hosts refuse it within a day; export a new revocation list for air-gapped hosts.",
+  }, 200);
+}
+
+const DEFAULT_CRL_EXPORT_DAYS = 90;
+
+// deno-lint-ignore no-explicit-any
+async function exportCrl(serviceClient: any, rawDays: unknown): Promise<Response> {
+  let days = DEFAULT_CRL_EXPORT_DAYS;
+  if (rawDays !== undefined && rawDays !== null) {
+    if (typeof rawDays !== "number" || !Number.isSafeInteger(rawDays) || rawDays < 1 || rawDays > OFFLINE_LICENSE_MAX_DAYS) {
+      return json({
+        success: false,
+        error: "invalid_expiry",
+        message: `expires_in_days must be a whole number of days from 1 to ${OFFLINE_LICENSE_MAX_DAYS}.`,
+      }, 400);
+    }
+    days = rawDays;
+  }
+  const { rows, error } = await loadAllRevocations(serviceClient);
+  if (error) {
+    console.error("admin-issue-offline-license: revocations query failed:", error);
+    return json({ success: false, error: "revocations_lookup_failed" }, 500);
+  }
+  const rjti = [...new Set(rows.map((r) => r.jti).filter((v): v is string => !!v))];
+  const rkids = [...new Set(rows.map((r) => r.kid).filter((v): v is string => !!v))];
+  let crl: string;
+  try {
+    crl = await signOfflineCrl(rjti, rkids, days);
+  } catch (e) {
+    console.error("admin-issue-offline-license: CRL signing failed:", e instanceof Error ? e.message : String(e));
+    return json({ success: false, error: "signing_unavailable" }, 503);
+  }
+  const stamp = new Date().toISOString().slice(0, 10);
+  return json({
+    success: true,
+    revoked_tokens: rjti.length,
+    revoked_keys: rkids.length,
+    file_name: `aidotnet-revocations-${stamp}.json`,
+    crl_file: crl,
+  }, 200);
+}
 
 function refuseLicense(license: { product: string; tier: string; status: string }):
   { error: string; message: string } | null {
