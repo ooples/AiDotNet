@@ -133,29 +133,108 @@ public class ImageGenerationReferenceTests
         Assert.Equal(count, vae.ParameterCount);
     }
 
-    private static StableCascadeModel<float> SmallCascade() => new StableCascadeModel<float>(
-        priorUnet: new UNetNoisePredictor<float>(inputChannels: 24, outputChannels: 24, baseChannels: 32,
-            channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 1280,
-            seed: 42, numHeads: 2, inputHeight: 4),
-        decoderUnet: new UNetNoisePredictor<float>(inputChannels: 28, outputChannels: 4, baseChannels: 32,
-            channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 1280,
-            seed: 42, numHeads: 2, inputHeight: 4),
-        vae: new StandardVAE<float>(inputChannels: 3, latentChannels: 4, baseChannels: 16,
-            channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, latentScaleFactor: 0.3611, seed: 42),
-        seed: 42);
+    // A 64x64 image: Stage C on the ceil(64 / 42.67) = 2x2 grid, Stage B on the 64 / 2 = 32x32 grid of the 2x VAE.
+    private static StableCascadeModel<float> SmallCascade(IConditioningModule<float>? conditioner = null) =>
+        new StableCascadeModel<float>(
+            priorUnet: new UNetNoisePredictor<float>(inputChannels: 24, outputChannels: 24, baseChannels: 32,
+                channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 1280,
+                seed: 42, numHeads: 2, inputHeight: 2),
+            decoderUnet: new UNetNoisePredictor<float>(inputChannels: 28, outputChannels: 4, baseChannels: 32,
+                channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 2 }, contextDim: 1280,
+                seed: 42, numHeads: 2, inputHeight: 32),
+            vae: new StandardVAE<float>(inputChannels: 3, latentChannels: 4, baseChannels: 16,
+                channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, latentScaleFactor: 0.3611, seed: 42),
+            conditioner: conditioner,
+            seed: 42);
 
     [Fact]
     public void Stable_cascade_generates_through_stage_b_and_still_round_trips()
     {
         var model = SmallCascade();
-        var image = model.Generate(new[] { 1, 3, 8, 8 }, 2, 7);
-        Assert.Equal(new[] { 1, 3, 8, 8 }, image.Shape.ToArray());
+        var image = model.Generate(new[] { 1, 3, 64, 64 }, 2, 7);
+        Assert.Equal(new[] { 1, 3, 64, 64 }, image.Shape.ToArray());
         Assert.All(image.ToArray(), v => Assert.False(float.IsNaN(v) || float.IsInfinity(v)));
-        Assert.Equal(image.ToArray(), model.Generate(new[] { 1, 3, 8, 8 }, 2, 7).ToArray());
+        Assert.Equal(image.ToArray(), model.Generate(new[] { 1, 3, 64, 64 }, 2, 7).ToArray());
 
         var restored = SmallCascade();
         restored.Deserialize(model.Serialize());
         Assert.Equal(model.GetParameters().ToArray(), restored.GetParameters().ToArray());
+    }
+
+    // Stable Cascade's image size is the one asked for: Stage C runs on the ceil(size / 42.67) grid and Stage B on
+    // size / (VAE downsample factor), so a 24x24 Stage C latent with the 8x VAE decodes to 1024x1024, not 192x192.
+    [Fact]
+    public void Stable_cascade_generates_the_requested_image_size()
+    {
+        var model = SmallCascade(new FixedTextConditioner(1280));
+        var image = model.GenerateFromText("a castle", width: 64, height: 64, numInferenceSteps: 2, guidanceScale: 1.0,
+            seed: 7);
+        Assert.Equal(new[] { 1, 3, 64, 64 }, image.Shape.ToArray());
+        Assert.All(image.ToArray(), v => Assert.False(float.IsNaN(v) || float.IsInfinity(v)));
+
+        // Without a requested size, a Stage C grid stands for grid * 42.67 pixels: 2 * 42.67 = 85 -> 84 (a multiple
+        // of the 2x VAE), so the Stage B grid is 42x42 rather than the Stage C grid's 2x2.
+        var prior = new Tensor<float>(Enumerable.Range(0, 24 * 2 * 2).Select(i => (i % 7 - 3) * 0.1f).ToArray(),
+            new[] { 1, 24, 2, 2 });
+        Assert.Equal(new[] { 1, 3, 84, 84 }, model.DecodeFromLatent(prior).Shape.ToArray());
+    }
+
+    // torch 2.15 (F:/refvenv), script stage_b_ref.py in the review scratchpad (b3ga-doc/stage_b_ref.py):
+    //   x = torch.tensor([0.5, -1.25, 2.0, 0.75, -0.3, 1.1, 0.0, -2.2], dtype=torch.float32).reshape(1, 2, 2, 2)
+    //   torch.nn.functional.interpolate(x, size=(5, 3), mode='bilinear', align_corners=True).flatten()
+    // the resize the official Stable Cascade Stage B (Stability-AI/StableCascade modules/stage_b.py) applies to the
+    // Stage C latent before its effnet mapper.
+    private static readonly float[] StageBConditioningReference =
+    {
+        0.5f, -0.375f, -1.25f, 0.875f, 0.0625f, -0.75f, 1.25f, 0.5f, -0.25f, 1.625f, 0.9375f, 0.25f, 2.0f, 1.375f,
+        0.75f, -0.3f, 0.4f, 1.1f, -0.225f, 0.025f, 0.275f, -0.15f, -0.35f, -0.55f, -0.075f, -0.725f, -1.3750001f,
+        0.0f, -1.1f, -2.2f,
+    };
+
+    [Fact]
+    public void Stable_cascade_stage_b_conditioning_matches_torch_bilinear_align_corners()
+    {
+        var model = SmallCascade();
+        var prior = new Tensor<float>(new[] { 0.5f, -1.25f, 2.0f, 0.75f, -0.3f, 1.1f, 0.0f, -2.2f }, new[] { 1, 2, 2, 2 });
+
+        var resized = model.StageBConditioning(prior, 5, 3);
+
+        Assert.Equal(new[] { 1, 2, 5, 3 }, resized.Shape.ToArray());
+        var actual = resized.ToArray();
+        for (int i = 0; i < actual.Length; i++)
+            Assert.Equal(StageBConditioningReference[i], actual[i], 5);
+    }
+
+    private sealed class FixedTextConditioner : IConditioningModule<float>
+    {
+        public FixedTextConditioner(int dimension) => EmbeddingDimension = dimension;
+
+        public int EmbeddingDimension { get; }
+        public ConditioningType ConditioningType => ConditioningType.Text;
+        public bool ProducesPooledOutput => false;
+        public int MaxSequenceLength => 1;
+
+        public Tensor<float> Encode(Tensor<float> input) => EncodeText(input);
+
+        public Tensor<float> EncodeText(Tensor<float> tokenIds, Tensor<float>? attentionMask = null)
+            => Filled(tokenIds.Shape[0], 0.01f, new[] { tokenIds.Shape[0], 1, EmbeddingDimension });
+
+        public Tensor<float> GetPooledEmbedding(Tensor<float> sequenceEmbeddings)
+            => Filled(sequenceEmbeddings.Shape[0], 0.02f, new[] { sequenceEmbeddings.Shape[0], EmbeddingDimension });
+
+        public Tensor<float> GetUnconditionalEmbedding(int batchSize)
+            => Filled(batchSize, -0.01f, new[] { batchSize, 1, EmbeddingDimension });
+
+        public Tensor<float> Tokenize(string text) => new(new float[1], new[] { 1, 1 });
+
+        public Tensor<float> TokenizeBatch(string[] texts) => new(new float[texts.Length], new[] { texts.Length, 1 });
+
+        private Tensor<float> Filled(int batch, float step, int[] shape)
+        {
+            var data = new float[batch * EmbeddingDimension];
+            for (int i = 0; i < data.Length; i++) data[i] = (i % 97 + 1) * step;
+            return new Tensor<float>(data, shape);
+        }
     }
 
     [Fact]
