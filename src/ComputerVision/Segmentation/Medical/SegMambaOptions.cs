@@ -30,6 +30,7 @@ public class SegMambaOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ChannelDimensions = other.ChannelDimensions.ToArray();
         StageDepths = other.StageDepths.ToArray();
         StateDimension = other.StateDimension;

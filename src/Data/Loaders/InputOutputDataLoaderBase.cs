@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using AiDotNet.LinearAlgebra;
@@ -131,10 +132,7 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
         // Get indices for this batch (respecting shuffle order)
         var currentIndices = Indices ?? throw new InvalidOperationException("Indices have not been initialized.");
         var batchIndices = new int[actualBatchSize];
-        for (int i = 0; i < actualBatchSize; i++)
-        {
-            batchIndices[i] = currentIndices[batchStart + i];
-        }
+        Array.Copy(currentIndices, batchStart, batchIndices, 0, actualBatchSize);
 
         // Extract features and labels for this batch
         var (features, labels) = ExtractBatch(batchIndices);
@@ -311,16 +309,44 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
             yield break;
         }
 
-        // Create a fresh indices array for this iteration (don't modify the shared Indices)
-        int[] iterationIndices = new int[totalSamples];
-        for (int i = 0; i < totalSamples; i++)
+        // Calculate number of batches
+        int numCompleteBatches = totalSamples / effectiveBatchSize;
+        int remainingSamples = totalSamples % effectiveBatchSize;
+        int numBatches = dropLast || remainingSamples == 0
+            ? numCompleteBatches
+            : numCompleteBatches + 1;
+
+        if (!shuffle)
         {
-            iterationIndices[i] = i;
+            // Unshuffled: avoid allocating a full totalSamples index array.
+            for (int batchIdx = 0; batchIdx < numBatches; batchIdx++)
+            {
+                int startIdx = batchIdx * effectiveBatchSize;
+                int currentBatchSize = batchIdx < numCompleteBatches
+                    ? effectiveBatchSize
+                    : remainingSamples;
+
+                int[] batchIndices = new int[currentBatchSize];
+                for (int i = 0; i < currentBatchSize; i++)
+                {
+                    batchIndices[i] = startIdx + i;
+                }
+
+                yield return ExtractBatch(batchIndices);
+            }
+
+            yield break;
         }
 
-        // Shuffle if requested using Fisher-Yates algorithm
-        if (shuffle)
+        // Rent a temporary index buffer from ArrayPool (never escapes this iterator)
+        int[] iterationIndices = ArrayPool<int>.Shared.Rent(totalSamples);
+        try
         {
+            for (int i = 0; i < totalSamples; i++)
+            {
+                iterationIndices[i] = i;
+            }
+
             var random = seed.HasValue
                 ? RandomHelper.CreateSeededRandom(seed.Value)
                 : RandomHelper.CreateSecureRandom();
@@ -330,29 +356,26 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
                 int j = random.Next(i + 1);
                 (iterationIndices[i], iterationIndices[j]) = (iterationIndices[j], iterationIndices[i]);
             }
+
+            // Yield batches using lazy evaluation
+            for (int batchIdx = 0; batchIdx < numBatches; batchIdx++)
+            {
+                int startIdx = batchIdx * effectiveBatchSize;
+                int currentBatchSize = batchIdx < numCompleteBatches
+                    ? effectiveBatchSize
+                    : remainingSamples;
+
+                // Extract batch indices
+                int[] batchIndices = new int[currentBatchSize];
+                Array.Copy(iterationIndices, startIdx, batchIndices, 0, currentBatchSize);
+
+                // Extract and yield batch data
+                yield return ExtractBatch(batchIndices);
+            }
         }
-
-        // Calculate number of batches
-        int numCompleteBatches = totalSamples / effectiveBatchSize;
-        int remainingSamples = totalSamples % effectiveBatchSize;
-        int numBatches = dropLast || remainingSamples == 0
-            ? numCompleteBatches
-            : numCompleteBatches + 1;
-
-        // Yield batches using lazy evaluation
-        for (int batchIdx = 0; batchIdx < numBatches; batchIdx++)
+        finally
         {
-            int startIdx = batchIdx * effectiveBatchSize;
-            int currentBatchSize = batchIdx < numCompleteBatches
-                ? effectiveBatchSize
-                : remainingSamples;
-
-            // Extract batch indices
-            int[] batchIndices = new int[currentBatchSize];
-            Array.Copy(iterationIndices, startIdx, batchIndices, 0, currentBatchSize);
-
-            // Extract and yield batch data
-            yield return ExtractBatch(batchIndices);
+            ArrayPool<int>.Shared.Return(iterationIndices);
         }
     }
 
@@ -416,18 +439,17 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
         // Start producer task
         var producerTask = Task.Run(async () =>
         {
+            int[]? iterationIndices = null;
             try
             {
-                // Create fresh indices for this iteration
-                int[] iterationIndices = new int[totalSamples];
-                for (int i = 0; i < totalSamples; i++)
-                {
-                    iterationIndices[i] = i;
-                }
-
-                // Shuffle if requested
                 if (shuffle)
                 {
+                    iterationIndices = ArrayPool<int>.Shared.Rent(totalSamples);
+                    for (int i = 0; i < totalSamples; i++)
+                    {
+                        iterationIndices[i] = i;
+                    }
+
                     var random = seed.HasValue
                         ? RandomHelper.CreateSeededRandom(seed.Value)
                         : RandomHelper.CreateSecureRandom();
@@ -457,7 +479,17 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
                         : remainingSamples;
 
                     int[] batchIndices = new int[currentBatchSize];
-                    Array.Copy(iterationIndices, startIdx, batchIndices, 0, currentBatchSize);
+                    if (iterationIndices is not null)
+                    {
+                        Array.Copy(iterationIndices, startIdx, batchIndices, 0, currentBatchSize);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < currentBatchSize; i++)
+                        {
+                            batchIndices[i] = startIdx + i;
+                        }
+                    }
 
                     var batch = ExtractBatch(batchIndices);
                     await channel.Writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
@@ -465,6 +497,10 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
             }
             finally
             {
+                if (iterationIndices is not null)
+                {
+                    ArrayPool<int>.Shared.Return(iterationIndices);
+                }
                 channel.Writer.Complete();
             }
         }, cancellationToken);
