@@ -208,16 +208,6 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     private int _numQuantiles;
     private int _quantileHeadDimension;
 
-    // RevIN (reversible instance normalization, Kim et al. 2022). TimesFM (Das
-    // et al. 2024 §3.1) scales each input context by its mean/std before the
-    // patch embedding and reverses the transform on the output, so the decoder
-    // only ever sees a zero-mean unit-std series and the forecast is restored to
-    // the input's level. Per-instance stats keyed by batch row.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
-
     #endregion
 
     #region IForecastingModel Properties
@@ -811,34 +801,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step: restores each instance's mean/std to the forecast so it
-    /// is expressed on the input's original scale (Kim et al. 2022). The forecast
-    /// rows align with the instances normalized in <see cref="ApplyInstanceNormalization"/>.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch)
-            return forecast;
-
-        // Build per-instance scale/shift as [batch, 1] constants that broadcast
-        // over the forecast's trailing dimension. The multiply/add go through the
-        // Engine so the forecast stays on the autodiff tape (a manual element fill
-        // would detach it and starve the forecast head of gradients).
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank < 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
+        => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -927,57 +890,52 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode)
             return ForecastOnnx(input);
 
-        // TimesFM (Das et al., 2024) decoder-only transformer. The helper
-        // emits ReshapeLayer → DenseLayer(patch embed) → N ×
-        // TransformerEncoderLayer (+ optional Dropout) → Dense(hiddenDim →
-        // output_patch_length) applied per-patch → FlattenLayer. The final
-        // output shape is [B, numPatches · output_patch_length]. Slice to
-        // [B, forecastHorizon] to honor the user's horizon (paper §4:
-        // "the last window of output_patch_length forecast values is used
-        // when the horizon is shorter; longer horizons are produced by
-        // autoregressively feeding back predictions").
-        // RevIN forward: normalize the context so the decoder sees a zero-mean
-        // unit-std series. The reverse transform after the head restores the
-        // input level, which is what makes distinct input levels produce
-        // distinct forecasts (paper §3.1).
-        var current = ApplyInstanceNormalization(input);
-
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
+        // TimesFM (Das et al., 2024): the last input patch's token is decoded into the next OutputPatchLength values,
+        // so a horizon H <= OutputPatchLength is the FIRST H of that patch; a longer horizon is produced
+        // autoregressively, each patch appended to the context for the next. Taking the last H values of the
+        // flattened head output instead returned steps OutputPatchLength - H + 1 .. OutputPatchLength (33 to 128
+        // with the defaults).
+        bool rank1 = input.Rank == 1;
+        int batch = rank1 ? 1 : input.Shape[0];
+        int context = input.Length / batch;
+        var window = Engine.Reshape(input, new[] { batch, context });
+        var pieces = new List<Tensor<T>>();
+        int produced = 0;
+        while (produced < _forecastHorizon)
         {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
+            int take = Math.Min(_outputPatchLength, _forecastHorizon - produced);
+            var patch = ForecastNextPatch(window, batch, take);
+            // A custom head narrower than OutputPatchLength emits fewer values per step; count what it produced.
+            take = patch.Shape[1];
+            pieces.Add(patch);
+            produced += take;
+            if (produced < _forecastHorizon)
+                window = Engine.TensorNarrow(Engine.TensorConcatenate(new[] { window, patch }, 1), 1, take, context);
         }
 
+        var current = pieces.Count == 1 ? pieces[0] : Engine.TensorConcatenate(pieces.ToArray(), 1);
+        return rank1 ? Engine.Reshape(current, new[] { _forecastHorizon }) : current;
+    }
+
+    /// <summary>
+    /// The first <paramref name="take"/> values of the output patch decoded from the last token of
+    /// <paramref name="window"/> ([batch, context]), on the window's own scale (RevIN forward, decoder, RevIN reverse).
+    /// A custom head that emits fewer than OutputPatchLength values yields at most what it emitted.
+    /// </summary>
+    private Tensor<T> ForecastNextPatch(Tensor<T> window, int batch, int take)
+    {
+        var current = NormalizeInstanceReversibly(window, out var revinMean, out var revinStd);
         foreach (var layer in Layers)
             current = layer.Forward(current);
 
-        // Slice current [B, numPatches * outputPatchLength] to [B, forecastHorizon].
-        // The last forecastHorizon elements of the flattened per-patch head output
-        // represent the most-recent-patch's forecasts (paper: patches roll forward,
-        // last patch predicts the furthest future). For forecastHorizon ≤
-        // outputPatchLength the last patch suffices; for longer horizons we take
-        // the tail of the full concatenated sequence.
-        int total = current.Shape.Length >= 2 ? current.Shape[current.Shape.Length - 1] : current.Length;
-        if (total > _forecastHorizon)
-        {
-            // Tape-aware narrow over the last axis. The manual copy-out path
-            // detached gradients from the flattened forecast head whenever
-            // total > forecastHorizon — which is the DEFAULT TimesFM case
-            // (outputPatchLength=128, forecastHorizon=96). TensorNarrow records
-            // a SliceNarrow backward that propagates the gradient slice back
-            // into the full pre-slice buffer.
-            int offset = total - _forecastHorizon;
-            current = Engine.TensorNarrow(current, current.Rank - 1, offset, _forecastHorizon);
-        }
-
-        // RevIN reverse: restore the input's per-instance level/scale.
-        current = DenormalizeForecast(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
+        // The head emits [batch, numPatches * OutputPatchLength]; the last token's patch is the final block.
+        current = Engine.Reshape(current, new[] { batch, current.Length / batch });
+        int total = current.Shape[1];
+        if (total < 1)
+            throw new InvalidOperationException("The TimesFM forecast head produced no values.");
+        int start = Math.Max(0, total - _outputPatchLength);
+        current = Engine.TensorNarrow(current, 1, start, Math.Min(take, total - start));
+        return DenormalizeInstance(current, revinMean, revinStd);
     }
 
     /// <summary>
