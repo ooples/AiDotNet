@@ -125,10 +125,18 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     }
 
     /// <summary>
+    /// Creates a new structured pruning strategy that prunes whole neurons.
+    /// </summary>
+    public StructuredPruningStrategy()
+        : this(StructurePruningType.Neuron)
+    {
+    }
+
+    /// <summary>
     /// Creates a new structured pruning strategy.
     /// </summary>
     /// <param name="pruningType">Type of structural pruning to perform</param>
-    public StructuredPruningStrategy(StructurePruningType pruningType = StructurePruningType.Neuron)
+    public StructuredPruningStrategy(StructurePruningType pruningType)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _pruningType = pruningType;

@@ -29327,3 +29327,7 @@ override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.ResolveLazyLay
 override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OnRandomSeedAssigned() -> void
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.ReleasesInferenceIntermediates.get -> bool
 override AiDotNet.UncertaintyQuantification.Layers.MCDropoutLayer<T>.KeepsResultsBetweenCalls.get -> bool
+*REMOVED*AiDotNet.Pruning.StructuredPruningStrategy<T>.StructuredPruningStrategy(AiDotNet.Pruning.StructuredPruningStrategy<T>.StructurePruningType pruningType = AiDotNet.Pruning.StructuredPruningStrategy<T>.StructurePruningType.Neuron) -> void
+AiDotNet.Pruning.StructuredPruningStrategy<T>.StructuredPruningStrategy() -> void
+AiDotNet.Pruning.StructuredPruningStrategy<T>.StructuredPruningStrategy(AiDotNet.Pruning.StructuredPruningStrategy<T>.StructurePruningType pruningType) -> void
+override AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.DeclaredParameterCountShapes() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.TensorShape>!
