@@ -185,18 +185,18 @@ internal sealed class FireRedTtsFlow<T>
     internal Tensor<T> PositionTable(int length)
     {
         int d = Configuration.Dim;
-        var table = new Tensor<T>(new[] { 2 * length - 1, d });
+        var table = new double[(2 * length - 1) * d];
         for (int r = 0; r < 2 * length - 1; r++)
         {
             double position = length - 1 - r;
             for (int k = 0; k < d; k += 2)
             {
                 double frequency = Math.Exp(k * -(Math.Log(10000.0) / d));
-                table[r, k] = NumOps.FromDouble(Math.Sin(position * frequency));
-                if (k + 1 < d) table[r, k + 1] = NumOps.FromDouble(Math.Cos(position * frequency));
+                table[r * d + k] = Math.Sin(position * frequency);
+                if (k + 1 < d) table[r * d + k + 1] = Math.Cos(position * frequency);
             }
         }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { 2 * length - 1, d });
     }
 
     /// <summary><c>ConformerDecoderV2</c>: the encoded tokens <c>[n, Dim]</c> of the embedded tokens, cross-attending to
@@ -208,9 +208,10 @@ internal sealed class FireRedTtsFlow<T>
         var x = Drop(EmbedNorm.Forward(EmbedLinear.Forward(embedded)), training, random);
         x = Drop(_engine.TensorMultiplyScalar(x, NumOps.FromDouble(Math.Sqrt(d))), training, random);
         var positions = Drop(PositionTable(length), training, random);
-        var shift = new Tensor<int>(new[] { length * length });
+        var shiftIndices = new int[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) shift[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+            for (int j = 0; j < length; j++) shiftIndices[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+        var shift = new Tensor<int>(shiftIndices, new[] { length * length });
         Tensor<T> Heads(Tensor<T> t, int rows) => _engine.TensorPermute(_engine.Reshape(t, new[] { rows, heads, dk }), new[] { 1, 0, 2 });
         Tensor<T> Merge(Tensor<T> t, int rows) => _engine.Reshape(_engine.TensorPermute(t, new[] { 1, 0, 2 }), new[] { rows, d });
         var scale = NumOps.FromDouble(1.0 / Math.Sqrt(dk));
@@ -283,18 +284,28 @@ internal sealed class FireRedTtsFlow<T>
         var zero = new Tensor<T>(mu.Shape.ToArray());
         var span = Schedule(steps);
         double w = Configuration.InferenceCfgRate, t = span[0], dt = span[1] - span[0];
-        var x = noise;
+        // The Euler times and steps, accumulated exactly as the solver walks them.
+        var times = new double[steps];
+        var stepSizes = new double[steps];
         for (int step = 1; step <= steps; step++)
         {
-            var field = Estimator.Estimate(x, mu, t, mask);
-            if (w > 0)
-            {
-                var free = Estimator.Estimate(x, zero, t, mask);
-                field = _engine.TensorSubtract(_engine.TensorMultiplyScalar(field, NumOps.FromDouble(1 + w)), _engine.TensorMultiplyScalar(free, NumOps.FromDouble(w)));
-            }
-            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(field, NumOps.FromDouble(dt)));
+            times[step - 1] = t;
+            stepSizes[step - 1] = dt;
             t += dt;
             if (step < steps) dt = span[step + 1] - t;
+        }
+        var stepValues = ConversionsHelper.FromDoubles<T>(stepSizes);
+        T conditionalWeight = NumOps.FromDouble(1 + w), freeWeight = NumOps.FromDouble(w);
+        var x = noise;
+        for (int step = 0; step < steps; step++)
+        {
+            var field = Estimator.Estimate(x, mu, times[step], mask);
+            if (w > 0)
+            {
+                var free = Estimator.Estimate(x, zero, times[step], mask);
+                field = _engine.TensorSubtract(_engine.TensorMultiplyScalar(field, conditionalWeight), _engine.TensorMultiplyScalar(free, freeWeight));
+            }
+            x = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(field, stepValues[step]));
         }
         return x;
     }

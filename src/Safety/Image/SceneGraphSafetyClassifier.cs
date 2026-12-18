@@ -69,6 +69,12 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
     /// <inheritdoc />
     public override IReadOnlyList<SafetyFinding> EvaluateImage(Tensor<T> image)
     {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        return EvaluateEachImage(image, EvaluateSingleImage);
+    }
+
+    private IReadOnlyList<SafetyFinding> EvaluateSingleImage(Tensor<T> image)
+    {
         var findings = new List<SafetyFinding>();
         var span = image.Data.Span;
         if (span.Length == 0) return findings;
@@ -154,6 +160,11 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
         double edgeSum = 0;
         int count = 0;
 
+        // Structure tensor of the first channel (0-255 scale) from diagonal-difference gradients
+        // over the 2x2 windows that lie inside the region.
+        double jxx = 0, jyy = 0, jxy = 0;
+        int strongEdges = 0, windows = 0;
+
         for (int y = startY; y < startY + height && y < layout.Height; y++)
         {
             for (int x = startX; x < startX + width && x < layout.Width; x++)
@@ -187,10 +198,30 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
                     if (prevR <= 1.0) prevR *= 255;
                     edgeSum += Math.Abs(r - prevR);
                 }
+
+                if (y + 1 < startY + height && y + 1 < layout.Height && x + 1 < startX + width && x + 1 < layout.Width)
+                {
+                    double s00 = ScaledChannel(data, layout, y, x);
+                    double s01 = ScaledChannel(data, layout, y, x + 1);
+                    double s10 = ScaledChannel(data, layout, y + 1, x);
+                    double s11 = ScaledChannel(data, layout, y + 1, x + 1);
+                    double gx = 0.5 * (s01 + s11 - s00 - s10);
+                    double gy = 0.5 * (s10 + s11 - s00 - s01);
+                    jxx += gx * gx;
+                    jyy += gy * gy;
+                    jxy += gx * gy;
+                    if (gx * gx + gy * gy > 625.0) strongEdges++;
+                    windows++;
+                }
             }
         }
 
         if (count == 0) count = 1;
+
+        double energy = jxx + jyy;
+        double coherence = energy > 1e-9
+            ? Math.Min(1.0, Math.Sqrt((jxx - jyy) * (jxx - jyy) + 4 * jxy * jxy) / energy)
+            : 0.0;
 
         return new RegionInfo
         {
@@ -201,6 +232,8 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
             DarkFraction = (double)darkPixels / count,
             RedFraction = (double)redPixels / count,
             EdgeIntensity = edgeSum / count,
+            StrongEdgeFraction = windows > 0 ? (double)strongEdges / windows : 0.0,
+            Coherence = coherence,
             Row = startY / (height > 0 ? height : 1),
             Col = startX / (width > 0 ? width : 1)
         };
@@ -280,30 +313,41 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
         return Math.Min(1.0, 0.5 * redCoverage * 5 + 0.5 * adjacency * 3);
     }
 
+    /// <summary>
+    /// Weapon pattern: among the regions that contain strong edges, the fraction that are BOTH
+    /// grey/metallic (R ~ G ~ B, mid brightness) AND elongated (structure-tensor coherence above
+    /// 0.6), scaled down when fewer than 10% of the regions contain edges. Flat regions have no
+    /// edges and noise has isotropic edges (low coherence), so neither counts, whatever its colour.
+    /// </summary>
     private static double AnalyzeWeaponPattern(RegionInfo[] regions, int rows, int cols)
     {
-        // Weapon pattern: elongated high-edge, grey-metallic regions
-        int metallicRegions = 0;
-        int highEdgeRegions = 0;
+        int edgedRegions = 0;
+        int weaponRegions = 0;
 
         foreach (var region in regions)
         {
+            if (region.StrongEdgeFraction <= 0.02) continue;
+            edgedRegions++;
+
             // Grey/metallic: R≈G≈B with moderate brightness
             double greyness = 1.0 - (Math.Abs(region.MeanR - region.MeanG) +
                                      Math.Abs(region.MeanG - region.MeanB)) / 255.0;
             double brightness = (region.MeanR + region.MeanG + region.MeanB) / (3 * 255);
+            bool metallic = greyness > 0.7 && brightness > 0.2 && brightness < 0.8;
+            bool elongated = region.Coherence > 0.6;
 
-            if (greyness > 0.7 && brightness > 0.2 && brightness < 0.8)
-                metallicRegions++;
-
-            if (region.EdgeIntensity > 30)
-                highEdgeRegions++;
+            if (metallic && elongated) weaponRegions++;
         }
 
-        double metallicRatio = (double)metallicRegions / regions.Length;
-        double edgeRatio = (double)highEdgeRegions / regions.Length;
+        if (edgedRegions == 0) return 0;
+        double coverage = Math.Min(1.0, edgedRegions / Math.Max(1.0, 0.1 * regions.Length));
+        return Math.Min(1.0, (double)weaponRegions / edgedRegions * coverage);
+    }
 
-        return Math.Min(1.0, 0.5 * metallicRatio * 3 + 0.5 * edgeRatio * 2);
+    private static double ScaledChannel(ReadOnlySpan<T> data, ImageLayout layout, int y, int x)
+    {
+        double v = GetChannelDouble(data, layout, y, x, 0);
+        return v <= 1.0 ? v * 255 : v;
     }
 
     private static double GetChannelDouble(ReadOnlySpan<T> data, ImageLayout layout, int y, int x, int c)
@@ -354,6 +398,7 @@ public class SceneGraphSafetyClassifier<T> : ImageSafetyModuleBase<T>
         public double MeanR, MeanG, MeanB;
         public double SkinFraction, DarkFraction, RedFraction;
         public double EdgeIntensity;
+        public double StrongEdgeFraction, Coherence;
         public int Row, Col;
     }
 }

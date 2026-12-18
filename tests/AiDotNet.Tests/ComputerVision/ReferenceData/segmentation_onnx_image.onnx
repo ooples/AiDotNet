@@ -1,0 +1,23 @@
+pytorch2.15.0:ó
+à
+input
+weight
+biaslogits/Conv"Conv*
+	dilations@@†*
+group†*
+kernel_shape@@†*
+pads@@@@†*
+strides@@†
+main_graph*ÄBweightJlﬂSæùÅ>–6∫ºFIg>;≥Ä>˙›*>æøìæ@§=Zq>ÚF8>úå Ω>„æÿ+æÍ%	>Ï]ÆΩvS>êG“<ê=Ç=ê¨iæ6Z#æ)çº@®=˙˝K>">Är4ª<e Ωö/Éæ*BbiasJºdï=≥ ü>">Z/
+input&
+$ 
+batch
+
+height
+widthb0
+logits&
+$ 
+batch
+
+height
+widthB

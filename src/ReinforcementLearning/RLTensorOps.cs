@@ -1,7 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -34,6 +38,46 @@ internal static class RLTensorOps
             _ = values[0];
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double best = src;
+                int bestIdx = 0;
+                for (int i = 1; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+
+                return bestIdx;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float best = src;
+                int bestIdx = 0;
+                for (int i = 1; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > best)
+                    {
+                        best = v;
+                        bestIdx = i;
+                    }
+                }
+
+                return bestIdx;
+            }
+        }
+
         return Engine.TensorArgMax(values.AsTensor(), 0)[0];
     }
 
@@ -61,6 +105,42 @@ internal static class RLTensorOps
         if (values.Length == 0)
         {
             return 0;
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double thr = Unsafe.As<T, double>(ref threshold);
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) > thr)
+                    {
+                        found = true;
+                        return i;
+                    }
+                }
+
+                return 0;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float thr = Unsafe.As<T, float>(ref threshold);
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) > thr)
+                    {
+                        found = true;
+                        return i;
+                    }
+                }
+
+                return 0;
+            }
         }
 
         // The comparison is 1 where values > 0 and 0 elsewhere (NaN compares false), so the first
@@ -107,6 +187,36 @@ internal static class RLTensorOps
             return true;
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double first = src;
+                if (double.IsNaN(first)) return false;
+                for (int i = 1; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) != first) return false;
+                }
+
+                return true;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float first = src;
+                if (float.IsNaN(first)) return false;
+                for (int i = 1; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) != first) return false;
+                }
+
+                return true;
+            }
+        }
+
         var equal = Engine.TensorEquals(values.AsTensor(), values[0]);
         return ops.Equals(Engine.TensorMinValue(equal), ops.One);
     }
@@ -135,6 +245,34 @@ internal static class RLTensorOps
         if (a.Length == 0)
         {
             return true;
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = a.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double sa = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double sb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref sa, i) != Unsafe.Add(ref sb, i)) return false;
+                }
+
+                return true;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float sa = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float sb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref sa, i) != Unsafe.Add(ref sb, i)) return false;
+                }
+
+                return true;
+            }
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
@@ -166,6 +304,41 @@ internal static class RLTensorOps
             return new Vector<T>(0);
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(count);
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                double cur = 1.0;
+                dst = cur;
+                for (int i = 1; i < count; i++)
+                {
+                    cur *= g;
+                    Unsafe.Add(ref dst, i) = cur;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(count);
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float g = Unsafe.As<T, float>(ref gamma);
+                float cur = 1.0f;
+                dst = cur;
+                for (int i = 1; i < count; i++)
+                {
+                    cur *= g;
+                    Unsafe.Add(ref dst, i) = cur;
+                }
+
+                return result;
+            }
+        }
+
         var factors = Vector<T>.CreateDefault(count, gamma);
         factors[0] = MathHelper.GetNumericOperations<T>().One;
         return Engine.TensorCumProd(factors.AsTensor(), 0).ToVector();
@@ -180,6 +353,42 @@ internal static class RLTensorOps
         if (rewards is null)
         {
             throw new ArgumentNullException(nameof(rewards));
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = rewards.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                double discount = 1.0;
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    sum += discount * Unsafe.Add(ref src, i);
+                    discount *= g;
+                }
+
+                nextDiscount = Unsafe.As<double, T>(ref discount);
+                return Unsafe.As<double, T>(ref sum);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                float g = Unsafe.As<T, float>(ref gamma);
+                float discount = 1.0f;
+                float sum = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    sum += discount * Unsafe.Add(ref src, i);
+                    discount *= g;
+                }
+
+                nextDiscount = Unsafe.As<float, T>(ref discount);
+                return Unsafe.As<float, T>(ref sum);
+            }
         }
 
         var powers = DiscountPowers(gamma, rewards.Length + 1);
@@ -238,6 +447,59 @@ internal static class RLTensorOps
             return fallback;
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = probabilities.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+                double cdfVal = 0.0;
+                if (strict)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        cdfVal += Unsafe.Add(ref src, i);
+                        if (uniform < cdfVal) return i;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        cdfVal += Unsafe.Add(ref src, i);
+                        if (uniform <= cdfVal) return i;
+                    }
+                }
+
+                return fallback;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+                float u = (float)uniform;
+                float cdfVal = 0.0f;
+                if (strict)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        cdfVal += Unsafe.Add(ref src, i);
+                        if (u < cdfVal) return i;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        cdfVal += Unsafe.Add(ref src, i);
+                        if (u <= cdfVal) return i;
+                    }
+                }
+
+                return fallback;
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         var cdf = Engine.TensorCumSum(probabilities.AsTensor(), 0);
         var target = new Tensor<T>(new[] { ops.FromDouble(uniform) }, new[] { 1 });
@@ -256,6 +518,50 @@ internal static class RLTensorOps
             throw new ArgumentNullException(nameof(logits));
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive && logits.Length > 0 && (uint)index < (uint)logits.Length)
+        {
+            int n = logits.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                double maxVal = src;
+                for (int i = 1; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > maxVal) maxVal = v;
+                }
+
+                double sumExp = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    sumExp += Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+                }
+
+                double res = (Unsafe.Add(ref src, index) - maxVal) - Math.Log(sumExp);
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                float maxVal = src;
+                for (int i = 1; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > maxVal) maxVal = v;
+                }
+
+                float sumExp = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    sumExp += (float)Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+                }
+
+                float res = (Unsafe.Add(ref src, index) - maxVal) - (float)Math.Log(sumExp);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         T max = Max(logits);
         T sum = Engine.TensorSum(Engine.TensorExp(Engine.TensorSubtractScalar(logits.AsTensor(), max)));
@@ -271,6 +577,47 @@ internal static class RLTensorOps
         if (mean is null)
         {
             throw new ArgumentNullException(nameof(mean));
+        }
+
+        if (logStd is null) throw new ArgumentNullException(nameof(logStd));
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (Engine is CpuEngine && !GraphMode.IsActive
+            && logStd.Length == mean.Length && value.Length == mean.Length)
+        {
+            int n = mean.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double rm = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+                ref double rls = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logStd.AsSpan()));
+                ref double rv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(value.AsSpan()));
+                double total = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double ls = Unsafe.Add(ref rls, i);
+                    double zVal = (Unsafe.Add(ref rv, i) - Unsafe.Add(ref rm, i)) / Math.Exp(ls);
+                    total += (zVal * zVal) * (-0.5) - ls;
+                }
+
+                double res = total - 0.5 * Math.Log(2.0 * Math.PI) * n;
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float rm = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+                ref float rls = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logStd.AsSpan()));
+                ref float rv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(value.AsSpan()));
+                float total = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float ls = Unsafe.Add(ref rls, i);
+                    float zVal = (Unsafe.Add(ref rv, i) - Unsafe.Add(ref rm, i)) / (float)Math.Exp(ls);
+                    total += (zVal * zVal) * (-0.5f) - ls;
+                }
+
+                float res = total - (float)(0.5 * Math.Log(2.0 * Math.PI) * n);
+                return Unsafe.As<float, T>(ref res);
+            }
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
@@ -327,6 +674,43 @@ internal static class RLTensorOps
             return new Vector<T>(0);
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double rx = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inputs.AsSpan()));
+                ref double rc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefficients.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double run = Unsafe.Add(ref rx, n - 1);
+                Unsafe.Add(ref dst, n - 1) = run;
+                for (int t = n - 2; t >= 0; t--)
+                {
+                    run = Unsafe.Add(ref rx, t) + Unsafe.Add(ref rc, t) * run;
+                    Unsafe.Add(ref dst, t) = run;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float rx = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inputs.AsSpan()));
+                ref float rc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefficients.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float run = Unsafe.Add(ref rx, n - 1);
+                Unsafe.Add(ref dst, n - 1) = run;
+                for (int t = n - 2; t >= 0; t--)
+                {
+                    run = Unsafe.Add(ref rx, t) + Unsafe.Add(ref rc, t) * run;
+                    Unsafe.Add(ref dst, t) = run;
+                }
+
+                return result;
+            }
+        }
+
         var x = inputs.AsTensor();
         var c = coefficients.AsTensor();
         var steps = new Tensor<T>[n];
@@ -366,6 +750,61 @@ internal static class RLTensorOps
             return (new Vector<T>(0), new Vector<T>(0));
         }
 
+        if (values is null) throw new ArgumentNullException(nameof(values));
+        if (nextValues is null) throw new ArgumentNullException(nameof(nextValues));
+        int n = rewards.Length;
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && values.Length == n && nextValues.Length == n && chainCut.Length == n)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var adv = new Vector<T>(n);
+                var ret = new Vector<T>(n);
+                ref double rr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref double rv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                ref double rnv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(nextValues.AsSpan()));
+                ref double da = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(adv.AsWritableSpan()));
+                ref double dr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ret.AsWritableSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                double gl = g * Unsafe.As<T, double>(ref lambda);
+                double runningAdv = 0.0;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    double vt = Unsafe.Add(ref rv, t);
+                    double delta = (Unsafe.Add(ref rr, t) + Unsafe.Add(ref rnv, t) * g) - vt;
+                    runningAdv = chainCut[t] ? delta : delta + gl * runningAdv;
+                    Unsafe.Add(ref da, t) = runningAdv;
+                    Unsafe.Add(ref dr, t) = runningAdv + vt;
+                }
+
+                return (adv, ret);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var adv = new Vector<T>(n);
+                var ret = new Vector<T>(n);
+                ref float rr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref float rv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                ref float rnv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(nextValues.AsSpan()));
+                ref float da = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(adv.AsWritableSpan()));
+                ref float dr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ret.AsWritableSpan()));
+                float g = Unsafe.As<T, float>(ref gamma);
+                float gl = g * Unsafe.As<T, float>(ref lambda);
+                float runningAdv = 0.0f;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    float vt = Unsafe.Add(ref rv, t);
+                    float delta = (Unsafe.Add(ref rr, t) + Unsafe.Add(ref rnv, t) * g) - vt;
+                    runningAdv = chainCut[t] ? delta : delta + gl * runningAdv;
+                    Unsafe.Add(ref da, t) = runningAdv;
+                    Unsafe.Add(ref dr, t) = runningAdv + vt;
+                }
+
+                return (adv, ret);
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         var deltas = Engine.Subtract(Engine.Add(rewards, Engine.Multiply(nextValues, gamma)), values);
         var coefficients = Engine.TensorWhere(
@@ -396,6 +835,50 @@ internal static class RLTensorOps
         if (rewards.Length == 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (nextValues is null) throw new ArgumentNullException(nameof(nextValues));
+        int n = rewards.Length;
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && nextValues.Length == n && chainCut.Length == n)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double rr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref double rnv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(nextValues.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                double running = 0.0;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    running = chainCut[t]
+                        ? Unsafe.Add(ref rr, t) + Unsafe.Add(ref rnv, t) * g
+                        : Unsafe.Add(ref rr, t) + g * running;
+                    Unsafe.Add(ref dst, t) = running;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float rr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref float rnv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(nextValues.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float g = Unsafe.As<T, float>(ref gamma);
+                float running = 0.0f;
+                for (int t = n - 1; t >= 0; t--)
+                {
+                    running = chainCut[t]
+                        ? Unsafe.Add(ref rr, t) + Unsafe.Add(ref rnv, t) * g
+                        : Unsafe.Add(ref rr, t) + g * running;
+                    Unsafe.Add(ref dst, t) = running;
+                }
+
+                return result;
+            }
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
@@ -578,6 +1061,12 @@ internal static class RLTensorOps
             throw new ArgumentNullException(nameof(output));
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && output is not SparseTensor<T> && output.IsContiguous && output.Length > 0)
+        {
+            return MemoryMarshal.GetReference(output.AsSpan());
+        }
+
         return output.ToVector()[0];
     }
 
@@ -620,6 +1109,29 @@ internal static class RLTensorOps
             return new Vector<T>(0);
         }
 
+        if (columns is null) throw new ArgumentNullException(nameof(columns));
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && batch is not SparseTensor<T> && batch.IsContiguous
+            && columns.Count >= count && batch.Length >= count * width)
+        {
+            var result = new Vector<T>(count);
+            ref T src = ref MemoryMarshal.GetReference(batch.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < count; r++)
+            {
+                int col = columns[r];
+                if ((uint)col >= (uint)width)
+                {
+                    goto Fallback;
+                }
+
+                Unsafe.Add(ref dst, r) = Unsafe.Add(ref src, r * width + col);
+            }
+
+            return result;
+        }
+
+    Fallback:
         var flatIndices = Enumerable.Range(0, count).Select(row => row * width + columns[row]).ToArray();
         var flat = Engine.Reshape(batch, [count * width]);
         return Engine.TensorGather(flat, new Tensor<int>(flatIndices, new[] { count }), 0).ToVector();
@@ -631,6 +1143,26 @@ internal static class RLTensorOps
         if (batch is null)
         {
             throw new ArgumentNullException(nameof(batch));
+        }
+
+        if (count == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && batch is not SparseTensor<T> && batch.IsContiguous && batch.Length >= count)
+        {
+            int w = batch.Length / count;
+            var result = new Vector<T>(count);
+            ref T src = ref MemoryMarshal.GetReference(batch.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < count; r++)
+            {
+                Unsafe.Add(ref dst, r) = Unsafe.Add(ref src, r * w);
+            }
+
+            return result;
         }
 
         int width = count == 0 ? 0 : batch.ToVector().Length / count;
@@ -653,6 +1185,45 @@ internal static class RLTensorOps
             return new Vector<T>(0);
         }
 
+        if (bootstrap is null) throw new ArgumentNullException(nameof(bootstrap));
+        if (done is null) throw new ArgumentNullException(nameof(done));
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && bootstrap.Length == rewards.Length && done.Length == rewards.Length)
+        {
+            int n = rewards.Length;
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double rr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(bootstrap.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double g = Unsafe.As<T, double>(ref gamma);
+                for (int i = 0; i < n; i++)
+                {
+                    double rVal = Unsafe.Add(ref rr, i);
+                    Unsafe.Add(ref dst, i) = done[i] ? rVal : rVal + Unsafe.Add(ref rb, i) * g;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float rr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewards.AsSpan()));
+                ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(bootstrap.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float g = Unsafe.As<T, float>(ref gamma);
+                for (int i = 0; i < n; i++)
+                {
+                    float rVal = Unsafe.Add(ref rr, i);
+                    Unsafe.Add(ref dst, i) = done[i] ? rVal : rVal + Unsafe.Add(ref rb, i) * g;
+                }
+
+                return result;
+            }
+        }
+
         var bootstrapped = Engine.Add(rewards, Engine.Multiply(bootstrap, gamma));
         return Engine.TensorWhere(done, rewards.AsTensor(), bootstrapped.AsTensor()).ToVector();
     }
@@ -665,6 +1236,44 @@ internal static class RLTensorOps
         if (target is null)
         {
             throw new ArgumentNullException(nameof(target));
+        }
+
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && source.Length >= target.Length)
+        {
+            int n = target.Length;
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double rs = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(source.AsSpan()));
+                ref double rt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double tVal = Unsafe.As<T, double>(ref tau);
+                double omt = 1.0 - tVal;
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref rs, i) * tVal + Unsafe.Add(ref rt, i) * omt;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float rs = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(source.AsSpan()));
+                ref float rt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float tVal = Unsafe.As<T, float>(ref tau);
+                float omt = 1.0f - tVal;
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref rs, i) * tVal + Unsafe.Add(ref rt, i) * omt;
+                }
+
+                return result;
+            }
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
@@ -686,6 +1295,66 @@ internal static class RLTensorOps
         if (logits is null)
         {
             throw new ArgumentNullException(nameof(logits));
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive && logits.Length > 0)
+        {
+            int n = logits.Length;
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double maxVal = src;
+                for (int i = 1; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > maxVal) maxVal = v;
+                }
+
+                double sumExp = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double e = Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+                    Unsafe.Add(ref dst, i) = e;
+                    sumExp += e;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) /= sumExp;
+                }
+
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                float maxVal = src;
+                for (int i = 1; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > maxVal) maxVal = v;
+                }
+
+                float sumExp = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float e = (float)Math.Exp(Unsafe.Add(ref src, i) - maxVal);
+                    Unsafe.Add(ref dst, i) = e;
+                    sumExp += e;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) /= sumExp;
+                }
+
+                return result;
+            }
         }
 
         T max = Max(logits);
@@ -792,6 +1461,34 @@ internal static class RLTensorOps
             return false;
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double thr = Unsafe.As<T, double>(ref threshold);
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) > thr) return true;
+                }
+
+                return false;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float thr = Unsafe.As<T, float>(ref threshold);
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref src, i) > thr) return true;
+                }
+
+                return false;
+            }
+        }
+
         var above = Engine.TensorGreaterThan(values.AsTensor(), threshold);
         var ops = MathHelper.GetNumericOperations<T>();
         return !ops.Equals(Engine.TensorMaxValue(above), ops.Zero);
@@ -829,6 +1526,48 @@ internal static class RLTensorOps
         if (values.Length == 0)
         {
             return 0;
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double curBest = Unsafe.As<T, double>(ref floor);
+                int bestIdx = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > curBest)
+                    {
+                        curBest = v;
+                        bestIdx = i;
+                    }
+                }
+
+                best = Unsafe.As<double, T>(ref curBest);
+                return bestIdx;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float curBest = Unsafe.As<T, float>(ref floor);
+                int bestIdx = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > curBest)
+                    {
+                        curBest = v;
+                        bestIdx = i;
+                    }
+                }
+
+                best = Unsafe.As<float, T>(ref curBest);
+                return bestIdx;
+            }
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
@@ -885,6 +1624,38 @@ internal static class RLTensorOps
             throw new ArgumentNullException(nameof(weights));
         }
 
+        if (features is null) throw new ArgumentNullException(nameof(features));
+        if (Engine is CpuEngine && !GraphMode.IsActive
+            && (uint)action < (uint)weights.Rows && features.Length >= weights.Columns)
+        {
+            int cols = weights.Columns;
+            if (typeof(T) == typeof(double))
+            {
+                ref double rw = ref Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsSpan())), action * cols);
+                ref double rf = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(features.AsSpan()));
+                double sum = 0.0;
+                for (int j = 0; j < cols; j++)
+                {
+                    sum += Unsafe.Add(ref rw, j) * Unsafe.Add(ref rf, j);
+                }
+
+                return Unsafe.As<double, T>(ref sum);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float rw = ref Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsSpan())), action * cols);
+                ref float rf = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(features.AsSpan()));
+                float sum = 0.0f;
+                for (int j = 0; j < cols; j++)
+                {
+                    sum += Unsafe.Add(ref rw, j) * Unsafe.Add(ref rf, j);
+                }
+
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
         return Engine.DotProduct(Engine.GetRow(weights, action), Head(features, weights.Columns));
     }
 
@@ -894,6 +1665,38 @@ internal static class RLTensorOps
         if (weights is null)
         {
             throw new ArgumentNullException(nameof(weights));
+        }
+
+        if (features is null) throw new ArgumentNullException(nameof(features));
+        if (Engine is CpuEngine && !GraphMode.IsActive
+            && (uint)action < (uint)weights.Rows && features.Length >= weights.Columns)
+        {
+            int cols = weights.Columns;
+            if (typeof(T) == typeof(double))
+            {
+                ref double rw = ref Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsWritableSpan())), action * cols);
+                ref double rf = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(features.AsSpan()));
+                double s = Unsafe.As<T, double>(ref scale);
+                for (int j = 0; j < cols; j++)
+                {
+                    Unsafe.Add(ref rw, j) += s * Unsafe.Add(ref rf, j);
+                }
+
+                return;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float rw = ref Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsWritableSpan())), action * cols);
+                ref float rf = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(features.AsSpan()));
+                float s = Unsafe.As<T, float>(ref scale);
+                for (int j = 0; j < cols; j++)
+                {
+                    Unsafe.Add(ref rw, j) += s * Unsafe.Add(ref rf, j);
+                }
+
+                return;
+            }
         }
 
         var row = Engine.GetRow(weights, action);
@@ -926,6 +1729,109 @@ internal static class RLTensorOps
         return (a, b);
     }
 
+    /// <summary>
+    /// LSTDQ (Lagoudakis &amp; Parr 2003, Figure 5): evaluates the policy <paramref name="policy"/> on every sample with
+    /// one joint system over the state-action features,
+    /// A = sum phi(s, a) (phi(s, a) - gamma phi(s', pi(s')))^T + lambda I and b = sum phi(s, a) r, and returns
+    /// w = A^-1 b laid out as the [actionSize x featureSize] weight matrix (row a = block a of w). A terminal sample has
+    /// no successor (phi(s', .) = 0). The next-state value couples the per-action blocks, which is why a separate
+    /// solve per action (the value of repeating one action forever) is not LSTDQ.
+    /// </summary>
+    internal static Matrix<T> Lstdq<T>(
+        IReadOnlyList<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> samples,
+        Func<Vector<T>, int, Vector<T>> stateActionFeatures,
+        Func<Vector<T>, int> policy,
+        T gamma,
+        double regularization,
+        int actionSize,
+        int featureSize)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        if (stateActionFeatures is null) throw new ArgumentNullException(nameof(stateActionFeatures));
+        if (policy is null) throw new ArgumentNullException(nameof(policy));
+
+        var ops = MathHelper.GetNumericOperations<T>();
+        int jointSize = actionSize * featureSize;
+        var phiRows = samples.Select(sample => stateActionFeatures(sample.state, sample.action)).ToList();
+        var diffRows = samples.Select((sample, i) => sample.done
+                ? phiRows[i]
+                : Engine.Subtract(phiRows[i], Engine.Multiply(
+                    stateActionFeatures(sample.nextState, policy(sample.nextState)), gamma)))
+            .ToList();
+        var rewards = samples.Select(sample => sample.reward).ToList();
+
+        var (a, b) = LeastSquaresTdSystem(phiRows, diffRows, rewards, jointSize);
+        a = AddToDiagonal(a, ops.FromDouble(regularization));
+
+        var solution = AiDotNet.Helpers.LinalgDispatch<T>.Solve(Tensor<T>.FromMatrix(a), new Tensor<T>(new[] { jointSize, 1 }, b));
+        var weights = new Matrix<T>(actionSize, featureSize);
+        solution.AsSpan().CopyTo(weights.AsWritableSpan());
+        return weights;
+    }
+
+    /// <summary>
+    /// <see cref="Lstdq{T}"/> on the block state-action basis (<see cref="BlockStateActionFeatures{T}"/>), solved
+    /// over the actions the samples took rather than all <paramref name="actionSize"/> blocks.
+    /// </summary>
+    /// <remarks>
+    /// A block whose action no sample took has a zero row in sum phi (phi - gamma phi')^T and a zero right-hand side,
+    /// so its equations read lambda w_a = 0 and its weights are zero; with lambda = 0 they are unconstrained and zero
+    /// is chosen. Those weights multiply every coupling term that reaches them, so the remaining blocks satisfy the
+    /// same system restricted to the sampled actions, cross-action terms included. The solve is then
+    /// (sampled actions * featureSize) square instead of (actionSize * featureSize) square, which a large action
+    /// space cannot allocate.
+    /// </remarks>
+    internal static Matrix<T> LstdqBlockBasis<T>(
+        IReadOnlyList<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> samples,
+        Func<Vector<T>, int> policy,
+        T gamma,
+        double regularization,
+        int actionSize,
+        int featureSize)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        if (policy is null) throw new ArgumentNullException(nameof(policy));
+
+        var sampled = samples.Select(sample => sample.action).Distinct().OrderBy(action => action).ToArray();
+        var block = new Dictionary<int, int>(sampled.Length);
+        for (int i = 0; i < sampled.Length; i++)
+        {
+            if (sampled[i] < 0 || sampled[i] >= actionSize)
+                throw new ArgumentOutOfRangeException(nameof(samples), $"Sample action {sampled[i]} is outside [0, {actionSize}).");
+            block[sampled[i]] = i;
+        }
+
+        int blocks = sampled.Length;
+        var reduced = Lstdq(
+            samples,
+            (state, action) => block.TryGetValue(action, out int index)
+                ? BlockStateActionFeatures(state, index, blocks, featureSize)
+                : new Vector<T>(blocks * featureSize),
+            policy,
+            gamma,
+            regularization,
+            blocks,
+            featureSize);
+
+        var weights = new Matrix<T>(actionSize, featureSize);
+        for (int i = 0; i < blocks; i++)
+            reduced.AsSpan().Slice(i * featureSize, featureSize).CopyTo(weights.AsWritableSpan().Slice(sampled[i] * featureSize, featureSize));
+        return weights;
+    }
+
+    /// <summary>
+    /// The block state-action basis of LSTDQ: the first <paramref name="featureSize"/> state entries placed in
+    /// <paramref name="action"/>'s block of an actionSize * featureSize vector, zeros elsewhere.
+    /// </summary>
+    internal static Vector<T> BlockStateActionFeatures<T>(Vector<T> state, int action, int actionSize, int featureSize)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        return Concat(
+            new Vector<T>(action * featureSize),
+            Head(state, featureSize),
+            new Vector<T>((actionSize - action - 1) * featureSize));
+    }
+
     /// <summary>A + value * I (ridge regularisation of a square matrix).</summary>
     internal static Matrix<T> AddToDiagonal<T>(Matrix<T> matrix, T value)
     {
@@ -951,6 +1857,38 @@ internal static class RLTensorOps
             return ops.Zero;
         }
 
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            int n = weights.Rows * weights.Columns;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    sum += v * v;
+                }
+
+                double res = Math.Sqrt(sum);
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights.AsSpan()));
+                float sum = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    sum += v * v;
+                }
+
+                float res = (float)Math.Sqrt(sum);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var flat = Vector<T>.FromSpan(weights.AsSpan());
         return ops.Sqrt(Engine.DotProduct(flat, flat));
     }
@@ -961,6 +1899,30 @@ internal static class RLTensorOps
         if (parts is null)
         {
             throw new ArgumentNullException(nameof(parts));
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int sumLen = 0;
+            for (int p = 0; p < parts.Length; p++)
+            {
+                sumLen += parts[p].Length;
+            }
+
+            var result = new Vector<T>(sumLen);
+            if (sumLen > 0)
+            {
+                var dst = result.AsWritableSpan();
+                int offset = 0;
+                for (int p = 0; p < parts.Length; p++)
+                {
+                    var span = parts[p].AsSpan();
+                    span.CopyTo(dst.Slice(offset, span.Length));
+                    offset += span.Length;
+                }
+            }
+
+            return result;
         }
 
         var tensors = new Tensor<T>[parts.Length];
@@ -985,6 +1947,35 @@ internal static class RLTensorOps
         if (rows is null)
         {
             throw new ArgumentNullException(nameof(rows));
+        }
+
+        if (Engine is CpuEngine && !GraphMode.IsActive && GradientTape<T>.Current is null && rows.Count > 0)
+        {
+            int width = rows[0].Length;
+            bool allEqual = true;
+            for (int r = 1; r < rows.Count; r++)
+            {
+                if (rows[r].Length != width)
+                {
+                    allEqual = false;
+                    break;
+                }
+            }
+
+            if (allEqual)
+            {
+                var result = new Tensor<T>(new[] { rows.Count, width });
+                if (width > 0)
+                {
+                    var dst = result.AsWritableSpan();
+                    for (int r = 0; r < rows.Count; r++)
+                    {
+                        rows[r].AsSpan().CopyTo(dst.Slice(r * width, width));
+                    }
+                }
+
+                return result;
+            }
         }
 
         var tensors = new Tensor<T>[rows.Count];

@@ -26,27 +26,63 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DPMSolverV3Scheduler<T> : NoiseSchedulerBase<T>
 {
+    // Without the empirical model statistics (EMS) of the denoiser, DPM-Solver-v3's predictor reduces to the
+    // DPM-Solver++ multistep data-prediction update on the variance-preserving path (Zheng et al. 2023, Sec. 3.2:
+    // l = 1, s = 0, b = 0). This scheduler has no EMS to load, so it is that solver.
+    private readonly DPMSolverMultistepScheduler<T> _solver;
     private readonly int _solverOrder;
-    private readonly List<Vector<T>> _previousOutputs = new();
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The wrapped <see cref="DPMSolverMultistepScheduler{T}"/> spaces its linspace / leading grids over N + 1 points,
+    /// so the grid this scheduler exposes must too: each update lands on the solver's next timestep, and the caller
+    /// evaluates the model there.
+    /// </remarks>
+    private protected override bool SpacesOverExtraStep => true;
+
+    /// <summary>
+    /// Initializes a new instance of the DPM-Solver-v3 scheduler.
+    /// </summary>
+    /// <param name="config">Configuration for the scheduler.</param>
+    /// <param name="solverOrder">The multistep order, clamped to 1..3. Default: 3 (the paper's order).</param>
     public DPMSolverV3Scheduler(SchedulerConfig<T> config, int solverOrder = 3) : base(config)
     {
         _solverOrder = Math.Max(1, Math.Min(solverOrder, 3));
+        _solver = new DPMSolverMultistepScheduler<T>(config, _solverOrder);
     }
 
     /// <inheritdoc />
+    public override void SetTimesteps(int inferenceSteps)
+    {
+        base.SetTimesteps(inferenceSteps);
+        _solver.SetTimesteps(inferenceSteps);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The sample is the variance-preserving x_t = sqrt(alpha_cumprod) x0 + sqrt(1 - alpha_cumprod) eps, and the model
+    /// output is interpreted by <see cref="SchedulerConfig{T}.PredictionType"/>, as in diffusers'
+    /// <c>DPMSolverMultistepScheduler(algorithm_type="dpmsolver++")</c>.
+    /// </remarks>
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
-        _previousOutputs.Add(modelOutput);
-        if (_previousOutputs.Count > _solverOrder)
-            _previousOutputs.RemoveAt(0);
+        ValidateStepParameters(modelOutput, sample, timestep);
+        return _solver.Step(modelOutput, timestep, sample, eta, noise);
+    }
 
-        int idx = Array.IndexOf(Timesteps, timestep);
-        double t = (double)timestep / TrainTimesteps;
-        double tNext = idx + 1 < Timesteps.Length ? (double)Timesteps[idx + 1] / TrainTimesteps : 0;
-        double dt = t - tNext;
-        var dtT = NumOps.FromDouble(dt);
+    /// <inheritdoc />
+    public override Dictionary<string, object> GetState()
+    {
+        var state = base.GetState();
+        state["solver_order"] = _solverOrder;
+        return state;
+    }
 
-        return Engine.Subtract(sample, Engine.Multiply(modelOutput, dtT));
+    /// <inheritdoc />
+    public override void LoadState(Dictionary<string, object> state)
+    {
+        base.LoadState(state);
+        if (Timesteps.Length > 0)
+            _solver.SetTimesteps(Timesteps.Length);
     }
 }

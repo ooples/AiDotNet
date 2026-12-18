@@ -24,7 +24,7 @@ public class StableCascadeModelTests : DiffusionModelTestBase<float>
     // (baseChannels 384/320 x [1,2,4,4] with multi-resolution attention, which peaks well past the
     // 16 GB CI runner during Training and times out). Shape-critical dims are preserved — prior
     // inputChannels = CASCADE_LATENT_CHANNELS (24), decoder inputChannels = CASCADE_STAGE_B_LATENT_CHANNELS
-    // (4), contextDim = CASCADE_CROSS_ATTENTION_DIM (1280) — so the two-stage forward is exercised
+    // + CASCADE_LATENT_CHANNELS (4 + 24, the Stage C latent concatenated), outputs 4, contextDim = CASCADE_CROSS_ATTENTION_DIM (1280) — so the two-stage forward is exercised
     // identically; only width/depth (and the VAE) shrink so the test stays exact, fast, and in the PR gate.
     protected override IDiffusionModel<float> CreateModel()
         => new StableCascadeModel<float>(
@@ -33,7 +33,7 @@ public class StableCascadeModelTests : DiffusionModelTestBase<float>
                 channelMultipliers: new[] { 1, 2, 4 }, numResBlocks: 1,
                 attentionResolutions: new[] { 1, 2 }, contextDim: 1280, seed: 42),
             decoderUnet: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<float>(
-                inputChannels: 4, outputChannels: 4, baseChannels: 32,
+                inputChannels: 28, outputChannels: 4, baseChannels: 32,
                 channelMultipliers: new[] { 1, 2, 4 }, numResBlocks: 1,
                 attentionResolutions: new[] { 1, 2 }, contextDim: 1280, seed: 42),
             vae: new AiDotNet.Diffusion.VAE.StandardVAE<float>(

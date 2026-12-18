@@ -477,6 +477,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// </summary>
     public override bool IsInitialized => !_weightsDeferred;
 
+    /// <inheritdoc />
+    private protected override void MaterializeDeferredOwnWeights() => EnsureWeightsMaterialized();
+
     /// <inheritdoc/>
     /// <remarks>Forces the deferred projection weights to materialize â€” the hook
     /// <see cref="LayerBase{T}.MaterializeParameters"/> invokes, so the foundation-scale chunk-streaming

@@ -68,10 +68,11 @@ internal partial class AudioCodecLayer<T> : LayerBase<T>, IShapeContract
         int codebooks = input.Shape[0];
         int frames = input.Shape[1];
         var tokens = new int[codebooks, frames];
+        var values = ConversionsHelper.ToDoubles<T>(input.ToArray());
         for (int codebook = 0; codebook < codebooks; codebook++)
         {
             for (int frame = 0; frame < frames; frame++)
-                tokens[codebook, frame] = Convert.ToInt32(NumOps.ToDouble(input[codebook, frame]));
+                tokens[codebook, frame] = Convert.ToInt32(values[codebook * frames + frame]);
         }
         return _codec.Decode(tokens);
     }

@@ -424,10 +424,12 @@ public partial class NaturalSpeech<T>
             {
                 var u = Prepare(new TtsTrainingSample<T> { Tokens = new Tensor<T>(new[] { 1 }), Audio = recording, Text = null });
                 var (z, _, _) = Core.Posterior.Forward(u.Spectrogram, null, Gaussian(new[] { 1, o.HiddenDim, u.Frames }, random));
+                var latent = ConversionsHelper.ToDoubles<T>(z.ToArray());                          // [1, hidden, frames]
+                int width = z.Shape[2];
                 for (int t = 0; t < u.Frames; t++)
                 {
                     var p = new double[o.HiddenDim];
-                    for (int c = 0; c < o.HiddenDim; c++) p[c] = Ops.ToDouble(z[0, c, t]);
+                    for (int c = 0; c < o.HiddenDim; c++) p[c] = latent[c * width + t];
                     points.Add(p);
                 }
             }

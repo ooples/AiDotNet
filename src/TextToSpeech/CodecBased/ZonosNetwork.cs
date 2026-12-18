@@ -186,15 +186,16 @@ internal sealed class ZonosNetwork<T>
         var c = Configuration;
         int b = codes.GetLength(0), books = codes.GetLength(1), l = codes.GetLength(2);
         if (books != c.Codebooks) throw new ArgumentException($"Zonos reads {c.Codebooks} codebooks.", nameof(codes));
-        var index = new Tensor<int>(new[] { b * l * books });
+        var indices = new int[b * l * books];
         for (int i = 0; i < b; i++)
             for (int t = 0; t < l; t++)
                 for (int k = 0; k < books; k++)
                 {
                     int code = codes[i, k, t];
                     if (code < 0 || code >= c.CodeVocab) throw new ArgumentOutOfRangeException(nameof(codes), code, $"Codes lie in [0, {c.CodeVocab}).");
-                    index[(i * l + t) * books + k] = k * c.CodeVocab + code;
+                    indices[(i * l + t) * books + k] = k * c.CodeVocab + code;
                 }
+        var index = new Tensor<int>(indices, new[] { b * l * books });
         var table = _engine.Reshape(Value(CodeTables), new[] { c.Codebooks * c.CodeVocab, c.Hidden });
         var rows = _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { b, l, books, c.Hidden });
         return _engine.ReduceSum(rows, new[] { 2 }, keepDims: false);
@@ -244,16 +245,17 @@ internal sealed class ZonosNetwork<T>
     {
         var c = Configuration;
         int half = c.RotaryDim / 2;
-        var cos = new Tensor<T>(new[] { 1, 1, length, half });
-        var sin = new Tensor<T>(new[] { 1, 1, length, half });
+        var cosValues = new double[length * half];
+        var sinValues = new double[length * half];
         for (int j = 0; j < length; j++)
             for (int k = 0; k < half; k++)
             {
                 double angle = (start + j) * (1.0 / Math.Pow(c.RotaryBase, 2.0 * k / c.RotaryDim));
-                cos[0, 0, j, k] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, 0, j, k] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[j * half + k] = Math.Cos(angle);
+                sinValues[j * half + k] = Math.Sin(angle);
             }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, 1, length, half }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, 1, length, half }));
     }
 
     // The rotary embedding on heads [B, H, L, d]: the first RotaryDim dimensions turned, as adjacent pairs (interleaved) or
@@ -318,11 +320,15 @@ internal sealed class ZonosNetwork<T>
         }
         var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(_engine.Reshape(q, new[] { b * c.Heads, l, d }),
             _engine.TensorPermute(_engine.Reshape(k, new[] { b * c.Heads, keys, d }), new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(d)));
-        var bias = new Tensor<T>(new[] { 1, l, keys });
+        var biasValues = new T[l * keys];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         int offset = keys - l;
         for (int i = 0; i < l; i++)
-            for (int j = offset + i + 1; j < keys; j++) bias[0, i, j] = blocked;
+        {
+            int visible = Math.Max(0, Math.Min(keys, offset + i + 1));
+            biasValues.AsSpan(i * keys + visible, keys - visible).Fill(blocked);
+        }
+        var bias = new Tensor<T>(biasValues, new[] { 1, l, keys });
         scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(bias, new[] { b * c.Heads, l, keys }));
         var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), _engine.Reshape(v, new[] { b * c.Heads, keys, d }));
         context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(context, new[] { b, c.Heads, l, d }), new[] { 0, 2, 1, 3 }), new[] { b, l, c.Heads * d });
@@ -415,10 +421,10 @@ internal sealed class ZonosNetwork<T>
         var difference = _engine.TensorSubtract(
             _engine.TensorBroadcastTo(_engine.Reshape(cumulative, new[] { b, h, chunks, q, 1 }), new[] { b, h, chunks, q, q }),
             _engine.TensorBroadcastTo(_engine.Reshape(cumulative, new[] { b, h, chunks, 1, q }), new[] { b, h, chunks, q, q }));
-        var future = new Tensor<T>(new[] { 1, 1, 1, q, q });
+        var futureValues = new T[q * q];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
-        for (int i = 0; i < q; i++)
-            for (int j = i + 1; j < q; j++) future[0, 0, 0, i, j] = blocked;
+        for (int i = 0; i < q; i++) futureValues.AsSpan(i * q + i + 1, q - i - 1).Fill(blocked);
+        var future = new Tensor<T>(futureValues, new[] { 1, 1, 1, q, q });
         var decay = _engine.TensorExp(_engine.TensorAdd(difference, _engine.TensorBroadcastTo(future, new[] { b, h, chunks, q, q })));
         var scores = _engine.BatchMatMul(_engine.Reshape(cc, new[] { batches, q, n }), _engine.TensorPermute(_engine.Reshape(bc, new[] { batches, q, n }), new[] { 0, 2, 1 }));
         var mixing = _engine.TensorMultiply(scores, _engine.Reshape(decay, new[] { batches, q, q }));

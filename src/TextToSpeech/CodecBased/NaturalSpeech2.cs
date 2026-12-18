@@ -254,7 +254,7 @@ public partial class NaturalSpeech2<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     private static Tensor<T> Wave(IReadOnlyList<double> samples) =>
-        new(new[] { samples.Count }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        new(ConversionsHelper.FromDoubles<T>(samples.ToArray()), new[] { samples.Count });
 
     private int[] PhonemeIds(Tensor<T> input, string name)
     {
@@ -392,9 +392,11 @@ public partial class NaturalSpeech2<T> : TtsModelBase<T>, IEndToEndTts<T>
 
     private static Tensor<T> Gaussian(int[] shape, Random random, double std = 1.0)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++) t.SetFlat(i, Ops.FromDouble(std * AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random)));
-        return t;
+        int count = 1;
+        foreach (int extent in shape) count *= extent;
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = std * AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     // ---------------------------------------------------------------- housekeeping

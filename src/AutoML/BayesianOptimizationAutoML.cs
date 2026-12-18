@@ -369,10 +369,7 @@ public sealed class BayesianOptimizationAutoML<T, TInput, TOutput> : BuiltInSupe
 
         if (range.Step.HasValue && range.Step.Value > 0)
         {
-            double step = range.Step.Value;
-            double steps = Math.Round((value - min) / step);
-            value = min + (steps * step);
-            value = Math.Max(min, Math.Min(max, value));
+            value = AutoMLParameterSampler.SnapToGrid(value, min, max, range.Step.Value);
         }
 
         return integer ? (object)Convert.ToInt32(Math.Round(value)) : value;

@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -13,7 +18,53 @@ internal static class KernelVectorOps<T>
     /// </summary>
     public static T SafeChiSquaredSum(Vector<T> x1, Vector<T> x2)
     {
+        if (x1 is null) throw new ArgumentNullException(nameof(x1));
+        if (x2 is null) throw new ArgumentNullException(nameof(x2));
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && x1.Length == x2.Length)
+        {
+            int n = x1.Length;
+            if (typeof(T) == typeof(double))
+            {
+                double sum = 0.0;
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double va = Unsafe.Add(ref a, i);
+                    double vb = Unsafe.Add(ref b, i);
+                    double denom = va + vb;
+                    if (denom != 0.0)
+                    {
+                        double d = va - vb;
+                        sum += (d * d) / denom;
+                    }
+                }
+
+                return Unsafe.As<double, T>(ref sum);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float sum = 0.0f;
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float va = Unsafe.Add(ref a, i);
+                    float vb = Unsafe.Add(ref b, i);
+                    float denom = va + vb;
+                    if (denom != 0.0f)
+                    {
+                        float d = va - vb;
+                        sum += (d * d) / denom;
+                    }
+                }
+
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
         var diff = engine.Subtract(x1, x2).AsTensor();
         var numerator = engine.TensorMultiply(diff, diff);
         var denominator = engine.Add(x1, x2).AsTensor();
@@ -34,8 +85,32 @@ internal static class KernelVectorOps<T>
         if (n == 0)
             return new Matrix<T>(0, 0);
 
-        T zero = NumOps.Zero;
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            var result = new Matrix<T>(n, n);
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int i = 0; i < n; i++)
+            {
+                Vector<T> pi = points[i];
+                int rowOffset = i * n;
+                for (int j = i + 1; j < n; j++)
+                {
+                    T val = kernel.Calculate(pi, points[j]);
+                    Unsafe.Add(ref dst, rowOffset + j) = val;
+                    Unsafe.Add(ref dst, j * n + i) = val;
+                }
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref dst, i * n + i) = kernel.Calculate(points[i], points[i]);
+            }
+
+            return result;
+        }
+
+        T zero = NumOps.Zero;
 
         // Strict upper triangle U and diagonal d, then K = U + U^T + diag(d).
         var upper = new Matrix<T>(Enumerable.Range(0, n)
@@ -92,6 +167,39 @@ internal static class KernelVectorOps<T>
         {
             logDeterminant = NumOps.Zero;
             return false;
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && factor.IsContiguous && !factor.HasPendingGpuData)
+        {
+            int n = matrix.Rows;
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(factor.AsSpan()));
+                double sumLog = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    sumLog += Math.Log(Unsafe.Add(ref src, i * stride));
+                }
+
+                double res = (2.0 * scale) * sumLog;
+                logDeterminant = Unsafe.As<double, T>(ref res);
+                return true;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(factor.AsSpan()));
+                float sumLog = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    sumLog += (float)Math.Log(Unsafe.Add(ref src, i * stride));
+                }
+
+                float res = (float)(2.0 * scale) * sumLog;
+                logDeterminant = Unsafe.As<float, T>(ref res);
+                return true;
+            }
         }
 
         var diagonal = LinalgDispatch<T>.Diagonal(factor);
