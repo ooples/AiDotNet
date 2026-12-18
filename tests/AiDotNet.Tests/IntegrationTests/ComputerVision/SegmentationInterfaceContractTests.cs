@@ -188,7 +188,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task FastSAM_PromptableInterface_SetImageAndSegmentFromPoints()
     {
-        var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { NumClasses = 1 });
+        var model = new FastSAM<float>(Arch(), options: new FastSAMOptions { ModelSize = FastSAMModelSize.S });
         var promptable = (IPromptableSegmentation<float>)model;
         promptable.SetImage(Rand(3, 32, 32));
         var result = promptable.SegmentFromPoints(Rand(1, 2), Rand(1));
