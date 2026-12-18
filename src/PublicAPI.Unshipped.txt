@@ -29212,3 +29212,5 @@ override AiDotNet.ReinforcementLearning.Agents.Planning.PrioritizedSweepingAgent
 override AiDotNet.ReinforcementLearning.Agents.EligibilityTraces.QLambdaAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.ReinforcementLearning.Agents.DynamicProgramming.ValueIterationAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.MetaLearning.Algorithms.NTMAlgorithm<T, TInput, TOutput>.ConvertToVector(TOutput output) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.ArchitectureInputSizesFromOptions.get -> System.Collections.Generic.IReadOnlyCollection<int>?
+override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
