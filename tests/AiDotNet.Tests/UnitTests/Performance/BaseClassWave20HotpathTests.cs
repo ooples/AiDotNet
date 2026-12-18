@@ -1,3 +1,5 @@
+// These measure per-call allocations with GC.GetAllocatedBytesForCurrentThread, which .NET Framework 4.7.1 lacks.
+#if NETCOREAPP3_0_OR_GREATER
 using System;
 using System.Diagnostics;
 using AiDotNet.Deployment.Optimization.Quantization;
@@ -533,3 +535,4 @@ public class BaseClassWave20HotpathTests
         }
     }
 }
+#endif
