@@ -29,7 +29,10 @@ public class PredictionCacheBoundaryTests
 
         network.Forward(input);
         var before = network.GetFlattenedParameters().ToArray();
-        network.UpdateWeights(new Vector<double>(new[] { 1.0, -0.5, 0.25 }), 0.01);
+        network.AccumulateGradients(new Vector<double>(new[] { 1.0, -0.5, 0.25 }));
+        // Accumulating differentiates at the current weights and leaves them unchanged; the step applies the sum.
+        Assert.True(before.SequenceEqual(network.GetFlattenedParameters().ToArray()));
+        network.ApplyAccumulatedGradients(0.01);
         Assert.False(before.SequenceEqual(network.GetFlattenedParameters().ToArray()));
     }
 

@@ -988,6 +988,45 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     }
 
     /// <summary>
+    /// Builds the optimizer a model trains with when the caller supplies none: the paper recipe the model declares with
+    /// <c>[PaperOptimizer]</c>, run at <paramref name="learningRate"/>, or Adam at <paramref name="learningRate"/> when the
+    /// model declares no recipe.
+    /// </summary>
+    /// <param name="learningRate">The model's configured learning rate (its options' <c>LearningRate</c>), or null when
+    /// the model's options have none, in which case the recipe's rate (or Adam's default) applies.</param>
+    /// <param name="warmupSteps">A warmup the model's options configure, applied to the recipe (0 for none).</param>
+    /// <remarks>
+    /// Every model's configured <c>LearningRate</c> reaches the optimizer through here. Asking the factory for the recipe
+    /// without the rate returned the paper's optimizer at the paper's rate whenever a recipe was declared, so the fallback
+    /// that read the option never ran and the option had no effect. The options' defaults are the paper rates, so a model
+    /// left at its defaults still trains at the published rate.
+    /// </remarks>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateRecipeOptimizer(
+        double? learningRate = null, int warmupSteps = 0)
+    {
+        try
+        {
+            if (learningRate is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
+                throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "LearningRate must be finite and positive.");
+
+            return AiDotNet.Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(
+                       this, warmupStepsOverride: warmupSteps, learningRateOverride: learningRate)
+                ?? (learningRate is { } configured
+                    ? new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = configured })
+                    : new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        }
+        catch
+        {
+            // Called from constructors, some after they opened an ONNX session: the half-built model is never returned,
+            // so nothing else can dispose that session.
+            OnnxSession?.Dispose();
+            OnnxSession = null;
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Runs one gradient step for this model.
     /// </summary>
     /// <param name="input">The training input.</param>

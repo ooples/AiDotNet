@@ -1418,7 +1418,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         var slots = new List<AiDotNet.Models.Parameters.ParameterSlotDescriptor>();
         long offset = 0;
@@ -1593,7 +1593,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // to itself has to reach its layers before that (see CompleteOwnOptionsSeedDeferral).
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // Size the flat buffer from the SAME quantity that fills it — each
         // layer's actual GetParameters().Length — mirroring PyTorch's
@@ -1721,7 +1721,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         get
         {
             EnsureParametersReady();
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
 
             static int ActualLayerLength(ILayer<T> layer)
                 => layer is Layers.LayerBase<T> layerBase
@@ -1807,7 +1807,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         // Enumerating the chunks materialises lazy weights, so the seeds training would use go on first.
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // SCOPE CONTRACT: chunks must match exactly the parameter set that
         // ParameterCount / GetParameters / SetParameters operate on, or a caller mixing the flat
@@ -3307,7 +3307,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Architecture-based shape walk covers layers whose input shape is inferable from
         // the declared architecture. This is idempotent and cheap — runs once per instance.
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // The architecture walk can't see shape transformations that happen INSIDE the
         // model class's forward BEFORE the input hits Layers[0] — e.g. NeRF's positional
@@ -6247,7 +6247,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 ReportLayerContractMismatches();
             }
             _layerOnlyInitialized = true;
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
             // Eager auto-detect for streaming (#1222 / #183). For models with
             // non-lazy layer construction (e.g. ResNet, VGG, classical CNNs)
             // ParameterCount is reliable here and the threshold check fires
@@ -6287,7 +6287,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // the next. ResolveFromShape is idempotent and only allocates
             // weight tensors for actually-lazy layers (eager layers
             // short-circuit on their already-resolved IsShapeResolved).
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
             // Eager auto-detect for streaming (#1222 / #183). See note on
             // the layer-only branch above — this is the parallel call for
             // architecture-driven models. Both paths converge through
@@ -6401,7 +6401,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // Drawing the weights is the last moment a pending options seed can still decide them.
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         if (Layers is not null)
         {
@@ -6424,7 +6424,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
         if (intent != AiDotNet.Models.Parameters.ParameterSurfaceIntent.Describe)
             MaterializeParameters();
 
@@ -6632,6 +6632,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// resolve either from its own <see cref="Architecture"/>, which mirrors only one of them.
     /// </summary>
     internal void ResolveLazyLayerShapesFromOwnArchitecture() => ResolveLazyLayerShapes();
+
+    /// <summary>
+    /// The base class's entry to <see cref="ResolveLazyLayerShapes"/>: skipped while a forward that carries the real
+    /// input is about to resolve the shapes (<c>_deferLazyShapeResolutionToForward</c>, set by Predict around its
+    /// training-mode switches).
+    /// </summary>
+    /// <remarks>
+    /// The base implementation already returns in that window, but most of the overrides (about 90 models) do not, and
+    /// several resolve by running a probe forward. Predict switched to inference mode, weight-streaming detection
+    /// read the parameter layout, the layout resolved shapes, and the override ran a whole extra forward right before
+    /// the real one: 2.2 s of every kMaX-DeepLab Predict on a fresh instance in a CI trace (#1622). Checking the window
+    /// here, at the base class's call sites, applies the documented contract to every override.
+    /// </remarks>
+    private void ResolveLazyLayerShapesUnlessDeferred()
+    {
+        if (_deferLazyShapeResolutionToForward) return;
+        ResolveLazyLayerShapes();
+    }
 
     protected virtual void ResolveLazyLayerShapes()
     {
@@ -13866,7 +13884,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // allocate a foundation model's native weights. Models without an estimate safely defer;
         // the second attempt after resolution observes their exact ParameterCount.
         TryAutoEnableWeightStreaming(isTrainingOverride: isTraining);
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
         // Pass the INCOMING mode explicitly: this runs before IsTrainingMode is updated below,
         // so relying on the field would finalize the streaming store dtype from the prior mode.
         TryAutoEnableWeightStreaming(isTrainingOverride: isTraining);
@@ -23311,6 +23329,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     private void WriteNetworkPayloadUnchecked(Stream destination)
     {
+        // A model that builds its layers on first use builds them now, so the layer walk below sees them.
+        EnsureParametersReady();
         // Record where layer-to-layer references point (a tied LM head's embedding) before this graph is copied.
         BindLayerGraphReferences();
         // MATERIALIZE BEFORE WRITING, so the saved form is not a function of the source's
@@ -23595,6 +23615,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int layerCount = reader.ReadInt32();
         if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
 
+        // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
+        // keep pointing at) those layer instances instead of a later build appending a second set.
+        EnsureParametersReady();
         var previousLayers = _layers.ToArray();
         ClearLayers();
 
@@ -24721,6 +24744,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             creditCopy._creditRule = _creditRule;
             creditCopy._creditRuleRandom = _creditRuleRandom;
+        }
+
+        // The traced chain validation is a one-time diagnostic of the layer graph's dataflow, and it costs an extra
+        // forward (see PredictAndValidateChain). A copy has its source's graph, so once the source has been validated
+        // its copies need not repeat it: kMaX-DeepLab paid 1.8 s per first Predict on every clone in a CI trace (#1622).
+        if (copy is NeuralNetworkBase<T> validatedCopy && _chainValidatedFromTrace)
+        {
+            validatedCopy._chainValidatedFromTrace = true;
         }
 
         return copy;

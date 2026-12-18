@@ -40,8 +40,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly Dictionary<string, int> _zeroPoints = new();
@@ -132,6 +130,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
         _activationStats = calibrationHelper.CollectActivationStatistics(model, dataList);
 
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
 
         // Extract max absolute activation values from statistics
@@ -146,7 +145,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
             _activationMaxValues = new double[n];
             for (int i = 0; i < n; i++)
             {
-                _activationMaxValues[i] = Math.Abs(Convert.ToDouble(parameters[i])) + 1e-6;
+                _activationMaxValues[i] = Math.Abs(sourceValues[i]) + 1e-6;
             }
         }
 
@@ -154,7 +153,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
         var weightStats = new double[n];
         for (int i = 0; i < n; i++)
         {
-            weightStats[i] = Math.Abs(Convert.ToDouble(parameters[i])) + 1e-6;
+            weightStats[i] = Math.Abs(sourceValues[i]) + 1e-6;
         }
 
         // Compute smoothing scales: s = (act_max)^α / (weight_max)^(1-α), with the per-channel activation
@@ -188,19 +187,20 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     /// </summary>
     internal Vector<T> QuantizeWithSmoothQuant(Vector<T> parameters, QuantizationConfiguration config)
     {
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
         int bitWidth = config.EffectiveBitWidth;
 
         double qMin = config.UseSymmetricQuantization ? -(1 << (bitWidth - 1)) : 0;
         double qMax = config.UseSymmetricQuantization ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
 
-        var result = new T[n];
+        var result = new double[n];
         var weights = new double[n];
 
         // Convert to double
         for (int i = 0; i < n; i++)
         {
-            weights[i] = Convert.ToDouble(parameters[i]);
+            weights[i] = sourceValues[i];
         }
 
         // Get smoothing scales
@@ -225,13 +225,14 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
             QuantizePerGroup(smoothedWeights, result, bitWidth, config, qMin, qMax);
         }
 
-        return new Vector<T>(result);
+        // One bulk conversion: the same value per element as NumOps.FromDouble.
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
     /// Performs per-channel quantization.
     /// </summary>
-    private void QuantizePerChannel(double[] weights, T[] result, int bitWidth,
+    private void QuantizePerChannel(double[] weights, double[] result, int bitWidth,
                                     QuantizationConfiguration config, double qMin, double qMax)
     {
         int n = weights.Length;
@@ -268,7 +269,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
                 double quantized = Math.Round(weights[i] / scale) + zeroPoint;
                 quantized = MathHelper.Clamp(quantized, qMin, qMax);
                 double dequantized = (quantized - zeroPoint) * scale;
-                result[i] = NumOps.FromDouble(dequantized);
+                result[i] = dequantized;
             }
         }
         else
@@ -318,7 +319,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
                     double quantized = Math.Round(weights[i] / scale) + zeroPoint;
                     quantized = MathHelper.Clamp(quantized, qMin, qMax);
                     double dequantized = (quantized - zeroPoint) * scale;
-                    result[i] = NumOps.FromDouble(dequantized);
+                    result[i] = dequantized;
                 }
             }
 
@@ -331,7 +332,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     /// <summary>
     /// Performs per-group quantization.
     /// </summary>
-    private void QuantizePerGroup(double[] weights, T[] result, int bitWidth,
+    private void QuantizePerGroup(double[] weights, double[] result, int bitWidth,
                                   QuantizationConfiguration config, double qMin, double qMax)
     {
         int n = weights.Length;
@@ -378,7 +379,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
                 double quantized = Math.Round(weights[i] / scale) + zeroPoint;
                 quantized = MathHelper.Clamp(quantized, qMin, qMax);
                 double dequantized = (quantized - zeroPoint) * scale;
-                result[i] = NumOps.FromDouble(dequantized);
+                result[i] = dequantized;
             }
         }
 

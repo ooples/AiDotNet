@@ -189,13 +189,11 @@ public class SmoothedLossDifficultyEstimator<T, TInput, TOutput> : LossBasedDiff
         {
             // Apply exponential moving average
             var oneMinusAlpha = NumOps.Subtract(NumOps.One, _smoothingFactor);
-            for (int i = 0; i < _smoothedLosses.Length; i++)
-            {
-                // smoothed = alpha * previous + (1 - alpha) * current
-                _smoothedLosses[i] = NumOps.Add(
-                    NumOps.Multiply(_smoothingFactor, _smoothedLosses[i]),
-                    NumOps.Multiply(oneMinusAlpha, currentLosses[i]));
-            }
+            // smoothed = alpha * previous + (1 - alpha) * current, as engine scales and one add
+            var engine = AiDotNetEngine.Current;
+            _smoothedLosses = engine.Add(
+                engine.Multiply(_smoothedLosses, _smoothingFactor),
+                engine.Multiply(currentLosses, oneMinusAlpha));
         }
 
         return _smoothedLosses;

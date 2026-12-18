@@ -543,11 +543,8 @@ public partial class RainbowDQNAgent<T> : DeepReinforcementLearningAgentBase<T>,
         var tdErrors = engine.Subtract(targets, RLTensorOps.PickPerRow(currentQBatch, n, actionSize, takenActions));
         priorities.AddRange(engine.Abs(tdErrors).AsTensor().Cast<double>().ToVector());
 
-        var targetQ = RLTensorOps.ReplaceTakenActionValues(currentQBatch, n, actionSize, takenActions, targets);
-
-        // Single batched training step -- tape-based forward + loss + optimizer update.
-        _onlineNetwork.Train(states, targetQ);
-        return _onlineNetwork.GetLastLoss();
+        // One minibatch step on the loss of Q(s, a) for the action taken, averaged over the batch.
+        return TrainOnTakenActions(_onlineNetwork, states, takenActions, targets, actionSize, LossFunction);
     }
 
     /// <summary>

@@ -257,11 +257,9 @@ internal static class TensorParallelPartitioner<T>
     // The output bias is the final `count` entries of the layer's parameter vector (after the weight matrices).
     private static Tensor<T> ParamTail(Vector<T> p, int count)
     {
-        var t = new Tensor<T>(new[] { count });
         int start = p.Length - count;
         if (start < 0) return Zeros(count);
-        for (int i = 0; i < count; i++) t[i] = p[start + i];
-        return t;
+        return new Tensor<T>(p.AsSpan().Slice(start, count).ToArray(), new[] { count });
     }
 
     // Reads the full [vocab, embedDim] embedding matrix by looking up every token id.
@@ -273,11 +271,8 @@ internal static class TensorParallelPartitioner<T>
         try { table = embedding.GetTokenEmbeddings(ids); }
         catch { return null; }
         if (table.Rows != vocab || table.Columns != embedDim) return null;
-        var t = new Tensor<T>(new[] { vocab, embedDim });
-        for (int v = 0; v < vocab; v++)
-            for (int d = 0; d < embedDim; d++)
-                t[v, d] = table[v, d];
-        return t;
+        // The table is row-major [vocab, embedDim], the same layout as the tensor.
+        return new Tensor<T>(table.AsSpan().ToArray(), new[] { vocab, embedDim });
     }
 
     // Transposes a stored [in, out] weight matrix into the TP model's [out, in] row-major convention.
@@ -286,18 +281,19 @@ internal static class TensorParallelPartitioner<T>
         if (weight.Rank != 2) return null;
         // Stored convention is [inputSize, outputSize].
         if (weight.Shape[0] != inDim || weight.Shape[1] != outDim) return null;
-        var t = new Tensor<T>(new[] { outDim, inDim });
+        var source = weight.ToArray();
+        var transposed = new T[outDim * inDim];
         for (int o = 0; o < outDim; o++)
             for (int i = 0; i < inDim; i++)
-                t[o, i] = weight[i, o];
-        return t;
+                transposed[o * inDim + i] = source[i * outDim + o];
+        return new Tensor<T>(transposed, new[] { outDim, inDim });
     }
 
     private static Tensor<T> Zeros(int n)
     {
         var t = new Tensor<T>(new[] { n });
         var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < n; i++) t[i] = numOps.Zero;
+        t.AsWritableSpan().Fill(numOps.Zero);
         return t;
     }
 
@@ -305,11 +301,9 @@ internal static class TensorParallelPartitioner<T>
     private static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
     {
         var p = dense.GetParameters();
-        var t = new Tensor<T>(new[] { outDim });
         int start = p.Length - outDim;
         if (start < 0) return Zeros(outDim);
-        for (int i = 0; i < outDim; i++) t[i] = p[start + i];
-        return t;
+        return new Tensor<T>(p.AsSpan().Slice(start, outDim).ToArray(), new[] { outDim });
     }
 
     private static int MaxTokenId(EmbeddingLayer<T> embedding)

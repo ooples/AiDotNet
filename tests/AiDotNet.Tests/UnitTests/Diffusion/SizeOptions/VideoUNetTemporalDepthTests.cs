@@ -15,8 +15,8 @@ public class VideoUNetTemporalDepthTests
 {
     // Two levels, one ResNet per level, attention at level 1 only. Per temporal layer that is 8 temporal ResNet blocks
     // (encoder 2, middle 2, decoder 2 x 2) and 4 temporal attentions (encoder level 1, the attention middle block,
-    // decoder level 1 x 2).
-    private const int TemporalLayersPerDepth = 12;
+    // decoder level 1 x 2), each with its pre-norm.
+    private const int TemporalLayersPerDepth = 16;
 
     private static VideoUNetPredictor<float> SmallPredictor(int? numTemporalLayers)
     {

@@ -411,6 +411,10 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         return frames;
     }
 
+    /// <summary>Multiplies one decoded chunk by its encoder scale (one scalar per chunk, not per element).</summary>
+    private Tensor<T> ScaleChunk(Tensor<T> chunk, double scale)
+        => scale == 1.0 ? chunk : Engine.TensorMultiplyScalar(chunk, NumOps.FromDouble(scale));
+
     /// <summary>Decodes chunks and joins them by linear overlap-add with triangular weights (reference
     /// <c>_linear_overlap_add</c>).</summary>
     public Tensor<T> DecodeFrames(IReadOnlyList<EncodedFrame> frames)
@@ -418,10 +422,12 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         ThrowIfDisposed();
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var decoded = frames.Select(f =>
+        // Each frame's scale converts once, outside the per-frame decode.
+        var scales = AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(frames.Select(f => f.Scale).ToArray());
+        var decoded = frames.Select((f, i) =>
         {
             var y = DecodeLatent(Quantizer!.Decode(f.Codes));
-            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, NumOps.FromDouble(f.Scale));
+            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, scales[i]);
         }).ToList();
         if (decoded.Count == 1) return decoded[0];
         int stride = Chunked ? ChunkGeometry().Stride : decoded[0].Shape[2];

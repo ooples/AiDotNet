@@ -327,16 +327,20 @@ public partial class UViTNoisePredictor<T> : NoisePredictorBase<T>
 
         int halfLayers = _numLayers / 2;
 
-        // Encoder: store activations for skip connections.
+        // Encoder: each in-block's OUTPUT is a long skip (U-ViT libs/uvit.py: x = blk(x); skips.append(x)), so the
+        // first decoder block reads the last encoder block's output and no decoder block reads the raw patch
+        // embedding.
         // G4 (#1624): each block is checkpointed individually (recompute its activations in backward) —
         // gradient-equivalent. Per-block rather than one whole-stack checkpoint because the long skip
-        // connections need each pre-block activation captured, which a single fused segment would hide.
+        // connections need each block's output captured, which a single fused segment would hide.
         var skipActivations = new Tensor<T>[halfLayers];
         for (int i = 0; i < halfLayers; i++)
         {
-            skipActivations[i] = CloneTensor(patches);
             var encBlock = _encoderBlocks[i];
             patches = CheckpointBlocks(new System.Func<Tensor<T>, Tensor<T>>[] { h => ApplyBlock(encBlock, h) }, patches);
+            // The block output itself (Engine results are not mutated afterwards), so the skip stays on the tape:
+            // a host copy here cut the gradient the decoder sends back through every long skip.
+            skipActivations[i] = patches;
         }
 
         // Middle block
@@ -485,14 +489,6 @@ public partial class UViTNoisePredictor<T> : NoisePredictorBase<T>
         for (int b = 0; b < batch; b++) copies[b] = single;
         return Engine.Concat(copies, 0);
     }
-    private static Tensor<T> CloneTensor(Tensor<T> t)
-    {
-        var span = t.AsSpan();
-        var data = new T[span.Length];
-        span.CopyTo(data);
-        return new Tensor<T>(t._shape, new Vector<T>(data));
-    }
-
     private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
     {
         return AiDotNetEngine.Current.TensorAdd(a, b);

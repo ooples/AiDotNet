@@ -134,15 +134,10 @@ public sealed partial class TensorParallelTransformerBlock<T> : LayerBase<T>, IS
 
     private Tensor<T> AddResidual(Tensor<T> a, Tensor<T> b)
     {
-        var dims = new int[a.Shape.Length];
-        for (int i = 0; i < dims.Length; i++) dims[i] = a.Shape[i];
-        var result = new Tensor<T>(dims);
-        var ra = a.AsSpan();
-        var rb = b.AsSpan();
-        var rr = result.AsWritableSpan();
-        for (int i = 0; i < rr.Length; i++)
-            rr[i] = NumOps.Add(ra[i], rb[i]);
-        return result;
+        // Element-wise a + b in a's shape, as one tensor add without copying either operand. b is viewed in a's
+        // shape first when its shape differs (the sub-blocks produce the same element count), as the flat add did.
+        var addend = b.Shape == a.Shape ? b : b.Reshape(a.Shape.ToArray());
+        return Engine.TensorAdd(a, addend);
     }
 
     /// <inheritdoc />
