@@ -199,6 +199,13 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
         }
 
         // Combine per-sample
+        // Each estimator's difficulties as a plain array, read once.
+        var estimatorValues = new T[allDifficulties.Length][];
+        for (int i = 0; i < allDifficulties.Length; i++)
+        {
+            estimatorValues[i] = allDifficulties[i].AsSpan().ToArray();
+        }
+
         var combined = new T[dataset.Count];
 
         for (int sampleIdx = 0; sampleIdx < dataset.Count; sampleIdx++)
@@ -206,7 +213,7 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
             var sampleDifficulties = new T[_estimators.Count];
             for (int estIdx = 0; estIdx < _estimators.Count; estIdx++)
             {
-                sampleDifficulties[estIdx] = allDifficulties[estIdx][sampleIdx];
+                sampleDifficulties[estIdx] = estimatorValues[estIdx][sampleIdx];
             }
             combined[sampleIdx] = CombineDifficulties(sampleDifficulties);
         }
@@ -266,14 +273,16 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
     /// </summary>
     private T CombineWeightedAverage(T[] difficulties)
     {
-        var sum = NumOps.Zero;
-        var weightSum = NumOps.Zero;
-
-        for (int i = 0; i < difficulties.Length; i++)
+        if (difficulties.Length == 0)
         {
-            sum = NumOps.Add(sum, NumOps.Multiply(_weights[i], difficulties[i]));
-            weightSum = NumOps.Add(weightSum, _weights[i]);
+            return NumOps.Zero;
         }
+
+        // Σ wᵢ dᵢ / Σ wᵢ, with both sums as engine reductions.
+        var engine = AiDotNetEngine.Current;
+        var weights = new Vector<T>(_weights.GetRange(0, difficulties.Length).ToArray());
+        var sum = engine.DotProduct(weights, new Vector<T>(difficulties));
+        var weightSum = engine.Sum(weights);
 
         return NumOps.Compare(weightSum, NumOps.Zero) > 0
             ? NumOps.Divide(sum, weightSum)
@@ -287,16 +296,11 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
     {
         if (difficulties.Length == 0) return NumOps.Zero;
 
-        var max = difficulties[0];
-        for (int i = 1; i < difficulties.Length; i++)
-        {
-            if (NumOps.Compare(difficulties[i], max) > 0)
-            {
-                max = difficulties[i];
-            }
-        }
-        return max;
+        return difficulties[ExtremeIndex(difficulties, +1)];
     }
+
+    // Index of the first largest (sign +1) or smallest (sign −1) value under NumOps.Compare, in T.
+    private static int ExtremeIndex(T[] values, int sign) => NumericOrdering.IndexOfExtreme<T>(values, sign);
 
     /// <summary>
     /// Combines using minimum.
@@ -305,15 +309,7 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
     {
         if (difficulties.Length == 0) return NumOps.Zero;
 
-        var min = difficulties[0];
-        for (int i = 1; i < difficulties.Length; i++)
-        {
-            if (NumOps.Compare(difficulties[i], min) < 0)
-            {
-                min = difficulties[i];
-            }
-        }
-        return min;
+        return difficulties[ExtremeIndex(difficulties, -1)];
     }
 
     /// <summary>
@@ -343,17 +339,15 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
     {
         if (difficulties.Length == 0) return NumOps.Zero;
 
-        var logSum = NumOps.Zero;
-        var epsilon = NumOps.FromDouble(1e-10);
-
-        foreach (var d in difficulties)
+        // exp(mean log max(d, ε)) in double; ε goes through T so the floor is unchanged.
+        double epsilon = NumOps.ToDouble(NumOps.FromDouble(1e-10));
+        double logSum = 0.0;
+        foreach (double d in ConversionsHelper.ToDoubles<T>(difficulties))
         {
-            var adjusted = NumOps.Compare(d, epsilon) > 0 ? d : epsilon;
-            logSum = NumOps.Add(logSum, NumOps.Log(adjusted));
+            logSum += Math.Log(d.CompareTo(epsilon) > 0 ? d : epsilon);
         }
 
-        var avgLog = NumOps.Divide(logSum, NumOps.FromDouble(difficulties.Length));
-        return NumOps.Exp(avgLog);
+        return NumOps.FromDouble(Math.Exp(logSum / difficulties.Length));
     }
 
     /// <summary>
@@ -363,16 +357,15 @@ public class EnsembleDifficultyEstimator<T, TInput, TOutput>
     {
         if (difficulties.Length == 0) return NumOps.Zero;
 
-        var reciprocalSum = NumOps.Zero;
-        var epsilon = NumOps.FromDouble(1e-10);
-
-        foreach (var d in difficulties)
+        // n / Σ 1/max(d, ε) in double; ε goes through T so the floor is unchanged.
+        double epsilon = NumOps.ToDouble(NumOps.FromDouble(1e-10));
+        double reciprocalSum = 0.0;
+        foreach (double d in ConversionsHelper.ToDoubles<T>(difficulties))
         {
-            var adjusted = NumOps.Compare(d, epsilon) > 0 ? d : epsilon;
-            reciprocalSum = NumOps.Add(reciprocalSum, NumOps.Divide(NumOps.One, adjusted));
+            reciprocalSum += 1.0 / (d.CompareTo(epsilon) > 0 ? d : epsilon);
         }
 
-        return NumOps.Divide(NumOps.FromDouble(difficulties.Length), reciprocalSum);
+        return NumOps.FromDouble(difficulties.Length / reciprocalSum);
     }
 }
 

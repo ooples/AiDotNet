@@ -155,15 +155,10 @@ public abstract class DifficultyEstimatorBase<T, TInput, TOutput> : IDifficultyE
             return new Vector<T>(Enumerable.Repeat(NumOps.Zero, difficulties.Length));
         }
 
+        // (d − min) / (max − min) as two engine ops.
         var range = NumOps.Subtract(max, min);
-        var normalized = new Vector<T>(difficulties.Length);
-
-        for (int i = 0; i < difficulties.Length; i++)
-        {
-            normalized[i] = NumOps.Divide(NumOps.Subtract(difficulties[i], min), range);
-        }
-
-        return normalized;
+        var engine = AiDotNetEngine.Current;
+        return engine.Divide(engine.Subtract(difficulties, Vector<T>.CreateDefault(difficulties.Length, min)), range);
     }
 
     /// <summary>
@@ -176,13 +171,7 @@ public abstract class DifficultyEstimatorBase<T, TInput, TOutput> : IDifficultyE
             return NumOps.Zero;
         }
 
-        var sum = NumOps.Zero;
-        foreach (var value in values)
-        {
-            sum = NumOps.Add(sum, value);
-        }
-
-        return NumOps.Divide(sum, NumOps.FromDouble(values.Length));
+        return NumOps.Divide(AiDotNetEngine.Current.Sum(values), NumOps.FromDouble(values.Length));
     }
 
     /// <summary>
@@ -195,14 +184,10 @@ public abstract class DifficultyEstimatorBase<T, TInput, TOutput> : IDifficultyE
             return NumOps.Zero;
         }
 
-        var sumSquaredDiffs = NumOps.Zero;
-        foreach (var value in values)
-        {
-            var diff = NumOps.Subtract(value, mean);
-            sumSquaredDiffs = NumOps.Add(sumSquaredDiffs, NumOps.Multiply(diff, diff));
-        }
-
-        var variance = NumOps.Divide(sumSquaredDiffs, NumOps.FromDouble(values.Length - 1));
+        // Sample standard deviation: Σ (v − mean)² as an engine subtract and dot product.
+        var engine = AiDotNetEngine.Current;
+        var diff = engine.Subtract(values, Vector<T>.CreateDefault(values.Length, mean));
+        var variance = NumOps.Divide(engine.DotProduct(diff, diff), NumOps.FromDouble(values.Length - 1));
         return NumOps.Sqrt(variance);
     }
 }

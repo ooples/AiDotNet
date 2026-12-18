@@ -1026,37 +1026,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
             return (Vector<T>)(object)reduced;
         }
 #endif
-        var result = new T[length];
-
-        for (int i = 0; i < length; i++)
-        {
-            T value = vectors[0][i];
-
-            for (int j = 1; j < vectors.Count; j++)
-            {
-                value = ApplyReductionOperation(value, vectors[j][i], operation);
-            }
-
-            // Apply averaging if needed
-            // Average operation: First accumulates using Sum (via ApplyReductionOperation which treats
-            // Average same as Sum per CommunicationBackendBase.cs:296), then divides by the count of
-            // vectors to compute the mean.
-            // AVERAGE OPERATION CLARIFICATION:
-            // This is mathematically correct: average = (v0 + v1 + ... + vn-1) / n
-            // Implementation: First accumulate using Sum logic (lines above), then divide by count.
-            // This is the standard and most efficient way to compute element-wise averages.
-            // The division applies to the accumulated sum, not to each element before summing.
-            if (operation == ReductionOperation.Average)
-            {
-                // CRITICAL: Ensure we use the proper numeric type conversion for division
-                // vectors.Count is int, must convert to T to ensure type-safe division
-                var count = NumOps.FromDouble(vectors.Count);
-                value = NumOps.Divide(value, count);
-            }
-
-            result[i] = value;
-        }
-
-        return new Vector<T>(result);
+        // Element-wise fold in rank order, one engine op per rank (Average divides by the count at the end).
+        return DistributedVectorMath.Reduce(vectors, operation);
     }
 }

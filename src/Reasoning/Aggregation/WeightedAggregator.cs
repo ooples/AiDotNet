@@ -62,7 +62,9 @@ internal class WeightedAggregator<T> : IAnswerAggregator<T>
             throw new ArgumentException("Confidence scores must match answers length", nameof(confidenceScores));
 
         // Accumulate weighted scores for each answer
-        var answerWeights = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        // Scores converted once; each distinct answer's weight is summed in double.
+        var answerWeights = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var scores = ConversionsHelper.ToDoubles<T>(confidenceScores.AsSpan());
 
         for (int i = 0; i < answers.Count; i++)
         {
@@ -71,11 +73,11 @@ internal class WeightedAggregator<T> : IAnswerAggregator<T>
                 continue;
 
             string normalized = answer.Trim();
-            T score = confidenceScores[i];
+            double score = scores[i];
 
             if (answerWeights.ContainsKey(normalized))
             {
-                answerWeights[normalized] = _numOps.Add(answerWeights[normalized], score);
+                answerWeights[normalized] += score;
             }
             else
             {
@@ -87,7 +89,7 @@ internal class WeightedAggregator<T> : IAnswerAggregator<T>
             throw new InvalidOperationException("No valid answers to aggregate");
 
         // Find the answer with the highest total weight
-        var winner = answerWeights.OrderByDescending(kvp => _numOps.ToDouble(kvp.Value)).First();
+        var winner = answerWeights.OrderByDescending(kvp => kvp.Value).First();
 
         return winner.Key;
     }
