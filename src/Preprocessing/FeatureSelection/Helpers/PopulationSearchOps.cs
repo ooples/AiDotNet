@@ -348,7 +348,14 @@ internal static class PopulationSearchOps
     /// and it keeps values below 2 in magnitude so a column sum cannot overflow before its mean is formed.
     /// </summary>
     private static double PowerOfTwoScale(double largest)
-        => largest > 0.0 && !double.IsInfinity(largest) ? Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0))) : 1.0;
+    {
+        if (!(largest > 0.0) || double.IsInfinity(largest)) return 1.0;
+
+        // Math.Log rounds: near double.MaxValue it returns exactly 1024, whose power of two is infinite.
+        double scale = Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0)));
+        while (scale > largest) scale *= 0.5;
+        return scale;
+    }
 
     private static Tensor<T> AbsTargetCorrelationsCore<T>(Tensor<T> x, Tensor<T> y, T undefined)
     {
