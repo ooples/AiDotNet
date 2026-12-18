@@ -1180,6 +1180,16 @@ public class ExternalMemory<T>
     public void ClearRecent(double retentionRatio)
     {
         int numToKeep = (int)(Size * retentionRatio);
+        if (numToKeep <= 0)
+        {
+            // A full wipe needs no ordering: skip the Size x Size ranking and zero every slot directly.
+            _memoryKeys.AsWritableSpan().Clear();
+            _memoryValues.AsWritableSpan().Clear();
+            _usage.AsWritableSpan().Clear();
+            _previousReadWeights.AsWritableSpan().Clear();
+            return;
+        }
+
         var keep = Engine.TensorLessThan(Ranks(_usage, descending: true), _numOps.FromDouble(numToKeep));
         ClearWhere(keep);
     }

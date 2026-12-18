@@ -430,7 +430,8 @@ public class NTMPaperTests
         // The same weights in an algorithm that has never trained (its first Adapt resolves the input width).
         var untrained = Algorithm(NTMControllerType.LSTM, 0.01);
         untrained.Adapt(task);
-        untrained.Controller.SetParameters(trained.Controller.GetParameters());
+        // The whole predictor: the trainable meta-model as well as the controller core.
+        untrained.SetParameters(trained.GetParameters());
 
         AssertSamePredictions(
             untrained.Adapt(task).Predict(task.QuerySetX),

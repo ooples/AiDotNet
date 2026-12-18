@@ -3,7 +3,8 @@
 A seeded transcript on a 5-state stochastic chain (state 5 terminal) is replayed through textbook implementations:
 value iteration on the count-based empirical model (Sutton & Barto 2018, Sec. 4.4), n-step SARSA (S&B 2018, Sec. 7.2),
 Watkins's Q(lambda) (S&B 1998, Fig. 7.14), LSTD-Q (Lagoudakis & Parr 2003, Fig. 5) and semi-gradient SARSA
-(S&B 2018, Sec. 10.1). Run: python tabular_rl_reference.py > tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/tabular_rl_reference.json
+(S&B 2018, Sec. 10.1). From the repository root, run:
+python tools/reference-data/tabular_rl_reference.py > tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/tabular_rl_reference.json
 """
 import json
 import numpy as np

@@ -94,6 +94,11 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
                optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {
         _algoOptions = options;
+        // The basis and initial-coefficient gradients treat the adapted coefficients as their initialisation plus
+        // a constant; the full-order derivative through the coefficient adaptation is not implemented.
+        if (!options.UseFirstOrder)
+            throw new NotSupportedException(
+                "MetaLoRA computes first-order meta-gradients only; set UseFirstOrder = true.");
         _rank = Math.Max(1, options.Rank);
         if (options.ScalingAlpha <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ScalingAlpha must be positive.");

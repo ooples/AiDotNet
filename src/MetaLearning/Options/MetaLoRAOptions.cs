@@ -47,7 +47,10 @@ public class MetaLoRAOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
     public bool EnableCheckpointing { get; set; } = false;
     /// <inheritdoc/>
     public int CheckpointFrequency { get; set; } = 500;
-    /// <summary>Whether to use the first-order approximation of the meta-gradient. Default: true.</summary>
+    /// <summary>
+    /// Whether to use the first-order approximation of the meta-gradient. Default: true. MetaLoRA implements only
+    /// the first-order meta-gradient, so its constructor rejects <c>false</c>.
+    /// </summary>
     public bool UseFirstOrder { get; set; } = true;
     /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
     public ILossFunction<T>? LossFunction { get; set; }

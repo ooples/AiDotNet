@@ -41,7 +41,10 @@ public class SupportLabelConditioningTests
     {
         var learner = create();
         if (metaTrainFirst)
-            learner.MetaTrain(new TaskBatch<double, Matrix<double>, Vector<double>>(new[] { Task(Labels) }));
+            // Both labelings, so a bank-based learner holds distinct adapters to select between: a single adapter
+            // gets weight 1 for every embedding and would make the comparison vacuous.
+            learner.MetaTrain(new TaskBatch<double, Matrix<double>, Vector<double>>(
+                new[] { Task(Labels), Task(Relabeled) }));
         return learner.Adapt(Task(labels)).Predict(new Matrix<double>(QueryX)).ToArray();
     }
 
