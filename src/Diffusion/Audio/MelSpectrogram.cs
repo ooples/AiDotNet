@@ -262,8 +262,7 @@ public partial class MelSpectrogram<T>
     {
         // Uncentered framing needs one whole nFft frame (librosa stft(center=False) raises otherwise); the STFT would
         // otherwise reflect-fill the missing samples and return coefficients for a frame that does not exist.
-        if (signal is null)
-            throw new ArgumentNullException(nameof(signal));
+        if (signal is null) throw new ArgumentNullException(nameof(signal));
         if (!_center && signal.Shape[signal.Rank - 1] < _nFft)
             throw new ArgumentException(
                 $"An uncentered spectrogram needs at least nFft = {_nFft} samples; got {signal.Shape[signal.Rank - 1]}.", nameof(signal));

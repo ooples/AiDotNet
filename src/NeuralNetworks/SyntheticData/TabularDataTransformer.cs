@@ -40,6 +40,9 @@ public class TabularDataTransformer<T> : IModelSerializer
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    /// <summary>The third stored bound of a fitted continuous column is its is-discrete flag (one value per column).</summary>
+    private static bool DiscreteFlagSet(T[] bounds) => !NumOps.Equals(bounds[2], NumOps.Zero);
+
     private readonly int _vgmModes;
     private readonly Random _random;
 
@@ -277,7 +280,7 @@ public class TabularDataTransformer<T> : IModelSerializer
             AuxLayerSerialization.WriteElements(writer, info.Stds.ToVector());
             AuxLayerSerialization.WriteElements(writer, info.Weights.ToVector());
             // The fitted Discrete flag rides as a third bound element: the column metadata can be edited after Fit,
-            // and decoding must follow what was fitted.
+            // and decoding must follow what was fitted. Payloads with two bounds predate the flag.
             AuxLayerSerialization.WriteElements(writer, new Vector<T>(new[]
             {
                 info.Min, info.Max, info.IsDiscrete ? NumOps.One : NumOps.Zero,
@@ -334,18 +337,15 @@ public class TabularDataTransformer<T> : IModelSerializer
         }
 
         int continuousCount = reader.ReadInt32();
+        var fittedDiscrete = new bool?[continuousCount];
         for (int i = 0; i < continuousCount; i++)
         {
             var means = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
-            // [min, max, fitted Discrete flag]: the only layout the writer produces.
-            if (bounds.Length != 3)
-                throw new InvalidDataException(
-                    $"Continuous column {i} stores {bounds.Length} bound elements; expected 3 (min, max, discrete flag).");
-            bool isDiscrete = !EqualityComparer<T>.Default.Equals(bounds[2], default!);
-            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, isDiscrete, bounds[0], bounds[1]));
+            if (bounds.Length >= 3) fittedDiscrete[i] = DiscreteFlagSet(bounds);
+            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, fittedDiscrete[i] ?? false, bounds[0], bounds[1]));
         }
 
         int categoricalCount = reader.ReadInt32();
@@ -360,6 +360,17 @@ public class TabularDataTransformer<T> : IModelSerializer
                 categoryToIndex[categories[c]] = c;
             }
             _categoricalColumnInfos.Add(new CategoricalColumnInfo(categories, categoryToIndex));
+        }
+
+        // Older payloads carry no fitted flag: there a continuous info is Discrete exactly when its column is
+        // declared Discrete.
+        foreach (var pair in _columnTransforms)
+        {
+            if (pair.Value.IsContinuous && pair.Key < _columns.Count && pair.Value.Index < _continuousColumnInfos.Count
+                && fittedDiscrete[pair.Value.Index] is null)
+            {
+                _continuousColumnInfos[pair.Value.Index].IsDiscrete = _columns[pair.Key].DataType == ColumnDataType.Discrete;
+            }
         }
     }
 
