@@ -209,8 +209,13 @@ test('every file of a license carries the same model-key secret; another license
   const renewal = await mkOf(await fixture({ signingKey: key, modelKeys }).send({ license_id: LICENSE_ID, machine_id_hash: MACHINE, expires_in_days: 30 }));
   assert.equal(renewal, first);
 
-  const other = await mkOf(await fixture({ signingKey: key }).send({ license_id: LICENSE_ID, machine_id_hash: MACHINE }));
-  assert.notEqual(other, first, 'a fresh secret is random');
+  // Another license, same shared store: it gets its own secret.
+  const OTHER_ID = '7c0a3f52-1e2b-4c3d-9e8f-0a1b2c3d4e5f';
+  const otherLicense = { id: OTHER_ID, product: 'aidotnet', tier: 'enterprise', status: 'active', expires_at: null };
+  const other = await mkOf(await fixture({ signingKey: key, modelKeys, license: otherLicense })
+    .send({ license_id: OTHER_ID, machine_id_hash: MACHINE }));
+  assert.notEqual(other, first, 'each license has its own secret');
+  assert.equal(modelKeys.size, 2);
 });
 
 test('an unbound file needs allow_unbound and carries no machine claim', async () => {

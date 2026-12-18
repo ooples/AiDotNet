@@ -5,7 +5,7 @@
 -- online AND N more from offline files.
 --
 -- Only the two seat-count queries change, and only for enterprise keys; everything else is copied verbatim from
--- 20261213000000. Offline files exist only for enterprise licenses (a tier change revokes them), so every other
+-- 20261213000000, except that the post-lock re-read now also matches the key and handles a vanished row. Offline files exist only for enterprise licenses (a tier change revokes them), so every other
 -- tier keeps the original activation-only count and its latency. Measured locally (PostgreSQL 17, pgbench, one
 -- client, async commit, renewal of an existing activation, 5 activations + 3 live files): enterprise renewals
 -- went from about 1.3 ms to 1.8 ms per call (median of three 20 s runs each); other tiers are unchanged.
@@ -54,7 +54,12 @@ begin
 
     -- Status and expiry are judged after the lock, on a fresh read and the decision-time clock: a key revoked or
     -- expiring while this request waited must not be admitted on the state read before it waited.
-    select * into v_license from public.license_keys where id = v_license.id;
+    -- Re-read by id AND key: a license deleted, or whose key was rotated, while this request waited is
+    -- refused as an unknown key rather than erroring or admitting the old key.
+    select * into v_license from public.license_keys where id = v_license.id and license_key = p_license_key;
+    if not found then
+        return jsonb_build_object('valid', false, 'error', 'invalid_key', 'message', 'License key not found.');
+    end if;
     if v_license.status != 'active' then
         v_status_code := 403;
         v_response := jsonb_build_object('valid', false, 'error', 'license_' || v_license.status::text,
