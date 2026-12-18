@@ -150,11 +150,11 @@ public class ModelTypeRegistryTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task CreateInstance_TypeWithOnlyAnAllOptionalConstructor_RunsThatConstructor()
+    public async Task CreateInstance_ModelWithoutAParameterlessConstructor_DeserializesAndPredicts()
     {
-        // RidgeRegression has no parameterless constructor, only (options = null, regularization = null).
-        // It must be constructed (field initializers run), not created uninitialized: an uninitialized
-        // instance has a null state registry and throws from Deserialize.
+        // RidgeRegression has no parameterless constructor, so the registry creates it uninitialized (no
+        // constructor runs for a type named in a file header). Its field initializers never ran; Deserialize
+        // must still restore a working model (it threw on a null state registry).
         await Task.Yield();
         var trained = new AiDotNet.Regression.RidgeRegression<double>();
         var x = new AiDotNet.Tensors.LinearAlgebra.Matrix<double>(6, 1);
@@ -175,5 +175,22 @@ public class ModelTypeRegistryTests
 
         var restored = Assert.IsType<AiDotNet.Regression.RidgeRegression<double>>(created);
         Assert.Equal(trained.Predict(x).ToArray(), restored.Predict(x).ToArray());
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CreateInstance_TypeThatIsNotAModel_IsRejectedWithoutBeingConstructed()
+    {
+        await Task.Yield();
+        ConstructionProbe.Constructed = 0;
+        var ex = Assert.Throws<InvalidOperationException>(() => ModelTypeRegistry.CreateInstance<double>(typeof(ConstructionProbe)));
+        Assert.Contains("does not implement IModelSerializer", ex.Message);
+        Assert.Equal(0, ConstructionProbe.Constructed);
+    }
+
+    private sealed class ConstructionProbe
+    {
+        public static int Constructed;
+
+        public ConstructionProbe() => Constructed++;
     }
 }

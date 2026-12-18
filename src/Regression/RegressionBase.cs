@@ -380,7 +380,10 @@ public abstract partial class RegressionBase<T> : IRegression<T>, IConfigurableM
     /// same interfaces -- so the registry wiring is repeated here while the logic itself lives once
     /// in <see cref="ModelStateRegistry{T}"/>.
     /// </remarks>
-    private readonly ModelStateRegistry<T> _stateRegistry = new();
+    // Not readonly and created on first use as well: ModelTypeRegistry creates a model that has no
+    // parameterless constructor (RidgeRegression, ...) uninitialized before Deserialize, so field
+    // initializers never ran and this would otherwise be null.
+    private ModelStateRegistry<T>? _stateRegistry = new();
     private bool _stateRegistered;
 
     /// <summary>
@@ -407,13 +410,14 @@ public abstract partial class RegressionBase<T> : IRegression<T>, IConfigurableM
     {
         get
         {
+            var registry = _stateRegistry ??= new ModelStateRegistry<T>();
             if (!_stateRegistered)
             {
                 _stateRegistered = true;
-                RegisterGeneratedState(_stateRegistry);
-                RegisterState(_stateRegistry);
+                RegisterGeneratedState(registry);
+                RegisterState(registry);
             }
-            return _stateRegistry;
+            return registry;
         }
     }
 
