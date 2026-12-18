@@ -779,6 +779,19 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     #region NeuralNetworkBase Implementation
 
     /// <summary>
+    /// Deferred to the first forward. The base walk treats <see cref="Layers"/> as one chain, and the spatial-bias
+    /// bucket tables are graph roots there, so it handed their <c>[.., numHeads]</c> output to the next layer and
+    /// sized every lazy transformer layer to <c>numHeads</c> instead of the hidden width (an image-shaped
+    /// architecture reaches them; "Input embedding dimension (16) does not match weight dimension (2)"). The tables
+    /// are read by the attention, not run on the sequence, so only the modality routing in
+    /// <see cref="RunModalityForward"/> sees the real shapes.
+    /// </summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_spatialBiasTables.Count == 0) base.ResolveLazyLayerShapes();
+    }
+
+    /// <summary>
     /// Overrides Forward to handle LayoutLMv3's multimodal architecture.
     /// Image input is routed through image embedding (skipping text embedding),
     /// then through transformer layers and classification head.
@@ -786,7 +799,7 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     protected override Tensor<T> Forward(Tensor<T> input)
         => RunModalityForward(input);
 
-    // Modality-robust routing (LayoutLMv3, Huang et al. 2022): a token-ID input [Rank <= 2] runs the
+    // Modality-robust routing (LayoutLMv3, Huang et al. 2022): a token-ID input [Rank <= 2, or packed [batch, seq, 5] rows] runs the
     // word-embedding stream while a document image [Rank >= 3] runs the ViT patch-embedding stream; both
     // then flow through the shared multimodal transformer and classification head. The previous Forward
     // ALWAYS ran the image (patch) embedding regardless of modality, so a token input hit
@@ -808,8 +821,11 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             return base.Forward(input);
 
         // Route the input through the embedding stream that matches its modality.
-        Tensor<T>? textRows = input.Rank <= 2 ? input : null;
-        Tensor<T>? image = input.Rank <= 2 ? null : input;
+        // A token input (ids, or packed (id, x0, y0, x1, y1) rows when PackedLayoutRows is set) runs the text stream;
+        // a page image runs the patch stream.
+        bool tokenInput = IsTokenSequenceInput(input);
+        Tensor<T>? textRows = tokenInput ? AsTokenGrid(input) : null;
+        Tensor<T>? image = tokenInput ? null : input;
         var output = RunSharedEncoder(textRows, image);
 
         // Classification head: every layer not in an embedding/transformer group.
@@ -948,7 +964,8 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             activations[$"Layer_{idx++}_{layer.GetType().Name}"] = layerOutput.Clone();
 
         // The same shared-encoder path as Forward, so the transformer runs with the spatial bias and the padding mask.
-        var output = RunSharedEncoder(input.Rank <= 2 ? input : null, input.Rank <= 2 ? null : input, Record);
+        bool tokenInput = IsTokenSequenceInput(input);
+        var output = RunSharedEncoder(tokenInput ? AsTokenGrid(input) : null, tokenInput ? null : input, Record);
 
         var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
         foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
@@ -962,6 +979,9 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         }
         return activations;
     }
+
+    /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)

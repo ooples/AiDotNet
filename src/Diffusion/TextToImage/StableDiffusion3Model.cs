@@ -186,7 +186,8 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 3.0 (stable-diffusion-3-medium scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0),
             architecture)
     {
         _conditioner = conditioner;
