@@ -1,10 +1,17 @@
 ﻿
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -157,6 +164,15 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
     /// </remarks>
     public override Tensor<T> Derivative(Tensor<T> input)
     {
+        if (CanUseDirectCpu()
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         var sigmoid = Activate(input);
         var oneMinusSigmoid = Engine.ScalarMinusTensor(NumOps.One, sigmoid);
         return Engine.TensorMultiply(sigmoid, oneMinusSigmoid);
@@ -192,7 +208,84 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
     /// </summary>
     public Tensor<T> DerivativeFromOutput(Tensor<T> output)
     {
+        if (CanUseDirectCpu()
+            && output.Length > 0
+            && output is not SparseTensor<T>
+            && output.IsContiguous
+            && !output.HasPendingGpuData)
+        {
+            return ComputeDerivativeFromOutputDirectCpu(output);
+        }
+
         var oneMinusOutput = Engine.ScalarMinusTensor(NumOps.One, output);
         return Engine.TensorMultiply(output, oneMinusOutput);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double s = 1.0 / (1.0 + Math.Exp(-Unsafe.Add(ref inRef, i)));
+                Unsafe.Add(ref outRef, i) = s * (1.0 - s);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double s = 1.0 / (1.0 + Math.Exp(-(double)Unsafe.Add(ref inRef, i)));
+                Unsafe.Add(ref outRef, i) = (float)(s * (1.0 - s));
+            }
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> ComputeDerivativeFromOutputDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double y = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = y * (1.0 - y);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float y = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = y * (1.0f - y);
+            }
+        }
+
+        return output;
     }
 }

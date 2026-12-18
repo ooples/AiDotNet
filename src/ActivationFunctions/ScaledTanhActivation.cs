@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -130,10 +137,57 @@ public class ScaledTanhActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpu(input, NumOps.ToDouble(_halfBeta), _saturationThreshold);
+        }
+
         var scaled = Engine.TensorMultiplyScalar(input, _halfBeta);
         // Match scalar path: clamp to saturation threshold to prevent overflow
         var clamped = Engine.TensorClamp(scaled, _negSaturationThreshold, _posSaturationThreshold);
         return Engine.Tanh(clamped);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double halfBeta, double threshold)
+    {
+        int n = input.Length;
+        double negThreshold = -threshold;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double v = halfBeta * Unsafe.Add(ref inRef, i);
+                if (v < negThreshold) v = negThreshold;
+                else if (v > threshold) v = threshold;
+                Unsafe.Add(ref outRef, i) = Math.Tanh(v);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double v = halfBeta * Unsafe.Add(ref inRef, i);
+                if (v < negThreshold) v = negThreshold;
+                else if (v > threshold) v = threshold;
+                Unsafe.Add(ref outRef, i) = (float)Math.Tanh(v);
+            }
+        }
+
+        return output;
     }
 
     /// <summary>
