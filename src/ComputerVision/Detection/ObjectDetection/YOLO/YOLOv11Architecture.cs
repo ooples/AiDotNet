@@ -82,6 +82,15 @@ public partial class C3kBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>C3k</c> (<c>cv1</c>, <c>cv2</c>, <c>cv3</c>, bottlenecks <c>m.i</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        _cv1.LoadTorchWeights(source, prefix + ".cv1");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+        _cv3.LoadTorchWeights(source, prefix + ".cv3");
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}");
+    }
 }
 /// <summary>YOLO11's C3k2: the C2f layout (split, every inner block's output concatenated), with C3k inner blocks when <c>c3k</c> is set and plain bottlenecks otherwise.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -100,10 +109,24 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
     private readonly YoloConv<T> _cv1a;
     private readonly YoloConv<T> _cv1b;
     private readonly List<LayerBase<T>> _blocks;
+    private readonly bool _attention;
+    private readonly List<PSABlock<T>> _attentionBlocks;
     private readonly YoloConv<T> _cv2;
 
     /// <summary>Creates the block.</summary>
     public C3k2Block([LayerState] int outChannels, [LayerState] int depth, [LayerState] bool c3k, [LayerState] double expansion = 0.5, [LayerState] bool shortcut = true)
+        : this(outChannels, depth, c3k, expansion, shortcut, attention: false)
+    {
+    }
+
+    /// <summary>
+    /// Creates the block; with <paramref name="attention"/> every inner block is ultralytics'
+    /// <c>Sequential(Bottleneck(c, c, shortcut), PSABlock(c, attn_ratio=0.5, num_heads=max(c // 64, 1)))</c>
+    /// (<c>C3k2(..., attn=True)</c>, YOLO26's last neck stage), whatever <paramref name="c3k"/> says.
+    /// </summary>
+    /// <remarks>Its parameters are the saved construction state, so a clone rebuilds YOLO26's attention block as one.</remarks>
+    internal C3k2Block([LayerState] int outChannels, [LayerState] int depth, [LayerState] bool c3k, [LayerState] double expansion,
+        [LayerState] bool shortcut, [LayerState] bool attention)
         : base(new[] { -1, -1, -1 }, new[] { outChannels, -1, -1 }, (IActivationFunction<T>)new IdentityActivation<T>())
     {
         _outChannels = outChannels; _depth = depth; _c3k = c3k; _expansion = expansion; _shortcut = shortcut;
@@ -113,15 +136,23 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
         _blocks = Enumerable.Range(0, Math.Max(1, depth))
             // Ultralytics C3k2 builds its plain inner blocks as Bottleneck(c, c, shortcut, g), i.e. Bottleneck's
             // default e = 0.5; only C2f and C3k pass e = 1.0. YoloBottleneck defaults to 1.0 (the C2f case).
-            .Select(_ => c3k ? (LayerBase<T>)new C3kBlock<T>(hidden, 2, shortcut) : new YoloBottleneck<T>(hidden, shortcut, expansion: 0.5))
+            .Select(_ => c3k && !attention ? (LayerBase<T>)new C3kBlock<T>(hidden, 2, shortcut) : new YoloBottleneck<T>(hidden, shortcut, expansion: 0.5))
             .ToList();
+        _attention = attention;
+        _attentionBlocks = attention
+            ? _blocks.Select(_ => new PSABlock<T>(hidden, Math.Max(1, hidden / 64))).ToList()
+            : new List<PSABlock<T>>();
         _cv2 = new YoloConv<T>(outChannels);
     }
 
     internal IEnumerable<LayerBase<T>> Children()
     {
         yield return _cv1a; yield return _cv1b;
-        foreach (var b in _blocks) yield return b;
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            yield return _blocks[i];
+            if (_attentionBlocks.Count > 0) yield return _attentionBlocks[i];
+        }
         yield return _cv2;
     }
 
@@ -145,7 +176,11 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
     {
         EnsureInitializedFromInput(input);
         var parts = new List<Tensor<T>> { _cv1a.Forward(input), _cv1b.Forward(input) };
-        foreach (var block in _blocks) parts.Add(block.Forward(parts[^1]));
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            var y = _blocks[i].Forward(parts[^1]);
+            parts.Add(_attentionBlocks.Count > 0 ? _attentionBlocks[i].Forward(y) : y);
+        }
         return _cv2.Forward(AiDotNetEngine.Current.TensorConcatenate(parts.ToArray(), axis: 1));
     }
 
@@ -157,6 +192,27 @@ public partial class C3k2Block<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>C3k2</c>: one <c>cv1</c> split into two halves, the inner blocks, <c>cv2</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int hidden = _cv1a.OutChannels;
+        _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(0, hidden));
+        _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(hidden, hidden));
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            // The attention variant is Sequential(Bottleneck, PSABlock): its children are m.i.0 and m.i.1.
+            string name = _attentionBlocks.Count > 0 ? $"{prefix}.m.{i}.0" : $"{prefix}.m.{i}";
+            switch (_blocks[i])
+            {
+                case C3kBlock<T> c3k: c3k.LoadTorchWeights(source, name); break;
+                case YoloBottleneck<T> bottleneck: bottleneck.LoadTorchWeights(source, name); break;
+                default: throw new InvalidOperationException($"C3k2 holds an unexpected {_blocks[i].GetType().Name}.");
+            }
+            if (_attentionBlocks.Count > 0) _attentionBlocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}.1");
+        }
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 /// <summary>YOLO11's PSABlock: multi-head self-attention with a depthwise positional encoding on the values, then a 2x FFN, each added back to its input.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -249,6 +305,29 @@ public partial class PSABlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>
+    /// Loads an ultralytics <c>PSABlock</c>. Its <c>attn.qkv</c> is one convolution whose output is viewed as
+    /// <c>[heads, 2 * key_dim + head_dim]</c>, so each head's query, key and value rows are interleaved.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int headDim = _channels / _heads, perHead = 2 * _keyDim + headDim, stored = _heads * perHead;
+        var q = new List<int>(); var k = new List<int>(); var v = new List<int>();
+        for (int h = 0; h < _heads; h++)
+        {
+            q.AddRange(YoloTorchWeights.Range(h * perHead, _keyDim));
+            k.AddRange(YoloTorchWeights.Range(h * perHead + _keyDim, _keyDim));
+            v.AddRange(YoloTorchWeights.Range(h * perHead + 2 * _keyDim, headDim));
+        }
+        _q.LoadTorchWeightRows(source, prefix + ".attn.qkv", stored, q);
+        _k.LoadTorchWeightRows(source, prefix + ".attn.qkv", stored, k);
+        _v.LoadTorchWeightRows(source, prefix + ".attn.qkv", stored, v);
+        _pe.LoadTorchWeights(source, prefix + ".attn.pe");
+        _proj.LoadTorchWeights(source, prefix + ".attn.proj");
+        _ffn1.LoadTorchWeights(source, prefix + ".ffn.0");
+        _ffn2.LoadTorchWeights(source, prefix + ".ffn.1");
+    }
 }
 /// <summary>YOLO11's C2PSA: split in two, run <c>depth</c> PSABlocks on one half, and fuse both halves with a 1x1 Conv.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -317,6 +396,16 @@ public partial class C2PSABlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads an ultralytics <c>C2PSA</c>: one <c>cv1</c> split into two halves, <c>m.i</c>, <c>cv2</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int hidden = _cv1a.OutChannels;
+        _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(0, hidden));
+        _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(hidden, hidden));
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}");
+        _cv2.LoadTorchWeights(source, prefix + ".cv2");
+    }
 }
 /// <summary>
 /// YOLO11's backbone (ultralytics yolo11.yaml): Conv/C3k2 stages, SPPF, then C2PSA attention on P5.
@@ -343,22 +432,32 @@ public partial class YOLOv11Backbone<T> : YoloStagedBackboneBase<T>
     {
         var resolved = YoloBackboneOptions.OrDefault(options);
         resolved.Validate();
+        foreach (var stage in CreateStages(resolved.Size)) AddStage(stage);
         var s = YoloScale.ForV11(resolved.Size);
+        CompleteStages(new[] { 4, 6, 10 }, new[] { s.Channels(512), s.Channels(512), s.Channels(1024) });
+    }
+
+    /// <summary>The backbone's stages in YAML order (ultralytics <c>model.0</c> onward), at the given scale.</summary>
+    internal static List<LayerBase<T>> CreateStages(ModelSize size)
+    {
+        var s = YoloScale.ForV11(size);
         bool c3k = s.ForcesC3k;
         int c64 = s.Channels(64), c128 = s.Channels(128), c256 = s.Channels(256), c512 = s.Channels(512), c1024 = s.Channels(1024);
         int n = s.Repeats(2);
-        AddStage(new YoloConv<T>(c64, 3, 2));                        // 0  P1/2
-        AddStage(new YoloConv<T>(c128, 3, 2));                       // 1  P2/4
-        AddStage(new C3k2Block<T>(c256, n, c3k, 0.25));              // 2
-        AddStage(new YoloConv<T>(c256, 3, 2));                       // 3  P3/8
-        AddStage(new C3k2Block<T>(c512, n, c3k, 0.25));              // 4  -> P3
-        AddStage(new YoloConv<T>(c512, 3, 2));                       // 5  P4/16
-        AddStage(new C3k2Block<T>(c512, n, true));                   // 6  -> P4
-        AddStage(new YoloConv<T>(c1024, 3, 2));                      // 7  P5/32
-        AddStage(new C3k2Block<T>(c1024, n, true));                  // 8
-        AddStage(new SPPFLayer<T>(c1024, c1024, 5));                 // 9
-        AddStage(new C2PSABlock<T>(c1024, n));                       // 10 -> P5
-        CompleteStages(new[] { 4, 6, 10 }, new[] { c512, c512, c1024 });
+        return new List<LayerBase<T>>
+        {
+            new YoloConv<T>(c64, 3, 2),                        // 0  P1/2
+            new YoloConv<T>(c128, 3, 2),                       // 1  P2/4
+            new C3k2Block<T>(c256, n, c3k, 0.25),              // 2
+            new YoloConv<T>(c256, 3, 2),                       // 3  P3/8
+            new C3k2Block<T>(c512, n, c3k, 0.25),              // 4  -> P3
+            new YoloConv<T>(c512, 3, 2),                       // 5  P4/16
+            new C3k2Block<T>(c512, n, true),                   // 6  -> P4
+            new YoloConv<T>(c1024, 3, 2),                      // 7  P5/32
+            new C3k2Block<T>(c1024, n, true),                  // 8
+            new SPPFLayer<T>(c1024, c1024, 5),                 // 9
+            new C2PSABlock<T>(c1024, n),                       // 10 -> P5
+        };
     }
 }
 
@@ -380,7 +479,7 @@ public partial class YOLOv11Neck<T> : YoloPanNeckBase<T>
     {
     }
 
-    private static YoloPanBlocks<T> BuildBlocks(ModelSize size)
+    internal static YoloPanBlocks<T> BuildBlocks(ModelSize size)
     {
         var s = YoloScale.ForV11(size);
         bool c3k = s.ForcesC3k;
