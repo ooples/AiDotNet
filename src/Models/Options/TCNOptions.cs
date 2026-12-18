@@ -179,13 +179,13 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the learning rate for training.
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.001.</value>
+    /// <value>The learning rate, defaulting to 0.002, the rate of Bai et al. 2018 (Sec. 5: Adam at 0.002 for TCN).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big of a step to take when updating the model.
-    /// Smaller values learn slower but more precisely. 0.001 is a standard starting point.
+    /// Smaller values learn slower but more precisely. The paper's 0.002 is the default.
     /// </para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 0.002;
 
     /// <summary>
     /// Gets or sets the number of training epochs.

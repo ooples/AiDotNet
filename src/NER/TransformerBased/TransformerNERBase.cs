@@ -358,26 +358,14 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
             int seqLen3 = rawEmbeddings.Shape[1];
             if (seqLen3 == maxLen) return rawEmbeddings;
 
-            var padded3 = new Tensor<T>([batch, maxLen, hidDim]);
-            int copyLen3 = Math.Min(seqLen3, maxLen);
-            for (int b = 0; b < batch; b++)
-                for (int s = 0; s < copyLen3; s++)
-                    for (int d = 0; d < hidDim; d++)
-                        padded3[b, s, d] = rawEmbeddings[b, s, d];
-            return padded3;
+            return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
         }
 
         // Rank-2 [seqLen, hidDim]
         int seqLen = rawEmbeddings.Shape[0];
         if (seqLen == maxLen) return rawEmbeddings;
 
-        var padded = new Tensor<T>([maxLen, hidDim]);
-        int copyLen = Math.Min(seqLen, maxLen);
-        for (int s = 0; s < copyLen; s++)
-            for (int d = 0; d < hidDim; d++)
-                padded[s, d] = rawEmbeddings[s, d];
-
-        return padded;
+        return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
     }
 
     /// <inheritdoc />

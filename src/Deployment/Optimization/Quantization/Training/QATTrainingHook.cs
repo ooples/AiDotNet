@@ -48,8 +48,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Training;
 /// <typeparam name="T">The numeric type used in the model</typeparam>
 public class QATTrainingHook<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, QuantizationState> _layerStates = new();
     private readonly Dictionary<string, PvTuningLayerState> _pvTuningStates = new();
@@ -949,9 +947,8 @@ public class QATTrainingHook<T>
         double minVal = double.MaxValue;
         double maxVal = double.MinValue;
 
-        for (int i = 0; i < weights.Length; i++)
+        foreach (double val in ConversionsHelper.ToDoubles<T>(weights.AsSpan()))
         {
-            double val = Convert.ToDouble(weights[i]);
             minVal = Math.Min(minVal, val);
             maxVal = Math.Max(maxVal, val);
         }
@@ -994,9 +991,8 @@ public class QATTrainingHook<T>
         double minVal = double.MaxValue;
         double maxVal = double.MinValue;
 
-        for (int i = 0; i < activations.Length; i++)
+        foreach (double val in ConversionsHelper.ToDoubles<T>(activations.AsSpan()))
         {
-            double val = Convert.ToDouble(activations[i]);
             minVal = Math.Min(minVal, val);
             maxVal = Math.Max(maxVal, val);
         }
@@ -1459,7 +1455,8 @@ public class QATTrainingHook<T>
         }
 
         int n = input.Length;
-        var result = new T[n];
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(input.AsSpan());
 
         double scale = state.Scale;
         int zeroPoint = state.ZeroPoint;
@@ -1469,7 +1466,7 @@ public class QATTrainingHook<T>
 
         for (int i = 0; i < n; i++)
         {
-            double val = Convert.ToDouble(input[i]);
+            double val = source[i];
 
             // Quantize: q = clamp(round(x / scale) + zero_point, qMin, qMax)
             double quantized = Math.Round(val / scale) + zeroPoint;
@@ -1479,10 +1476,10 @@ public class QATTrainingHook<T>
             double dequantized = (quantized - zeroPoint) * scale;
 
             double output = alpha < 1.0 ? oneMinusAlpha * val + alpha * dequantized : dequantized;
-            result[i] = NumOps.FromDouble(output);
+            result[i] = output;
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 }
 

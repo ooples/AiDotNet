@@ -155,13 +155,10 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
                 // Collect output magnitude for activation-aware scaling
                 if (output is Vector<T> vec)
                 {
-                    for (int i = 0; i < vec.Length; i++)
+                    T absVal = MaxAbs(vec);
+                    if (NumOps.Compare(absVal, activationScale) > 0)
                     {
-                        T absVal = NumOps.Abs(vec[i]);
-                        if (NumOps.Compare(absVal, activationScale) > 0)
-                        {
-                            activationScale = absVal;
-                        }
+                        activationScale = absVal;
                     }
                 }
                 sampleCount++;
@@ -209,173 +206,129 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     private Matrix<T> LearnRotationMatrix(Vector<T> weights, QuantizationConfiguration config)
     {
         int n = weights.Length;
-
-        // Determine rotation matrix size (use block-diagonal for large weights)
         int rotationSize = _blockSize > 0 ? Math.Min(_blockSize, n) : Math.Min(n, 256);
 
-        // Initialize as identity matrix
+        // Initialize rotation as identity
         var rotation = Matrix<T>.CreateIdentity(rotationSize);
 
-        // Initialize Cayley parameter (skew-symmetric matrix)
+        // Cayley parameterization: R = (I - A)(I + A)^(-1), where A is skew-symmetric
         var cayleyParam = new Matrix<T>(rotationSize, rotationSize);
 
-        // Optimization loop
+        // The gradient threshold goes through T, so the double comparison matches the comparison in T.
+        double gradientThreshold = NumOps.ToDouble(NumOps.FromDouble(1e-10));
+        T zero = NumOps.Zero;
+
         for (int iter = 0; iter < _numIterations; iter++)
         {
-            // Compute gradient of quantization error with respect to Cayley parameter
             var gradient = ComputeRotationGradient(weights, rotation, rotationSize, config);
 
-            // Update Cayley parameter - only update upper triangular (i < j)
-            // then enforce skew-symmetry after all updates to avoid overwriting
-            T gradientThreshold = NumOps.FromDouble(1e-10);
+            // A[i, j] -= lr * G[i, j] above the diagonal where |G[i, j]| reaches the threshold, as one engine
+            // scale and subtract; the other entries keep their value.
+            var stepped = Engine.MatrixSubtract(cayleyParam, Engine.MatrixMultiplyScalar(gradient, _learningRate)).AsSpan();
+            var gradientValues = ConversionsHelper.ToDoubles<T>(gradient.AsSpan());
+            var current = cayleyParam.AsSpan();
+            var upper = new T[rotationSize * rotationSize];
             for (int i = 0; i < rotationSize; i++)
             {
                 for (int j = i + 1; j < rotationSize; j++)
                 {
-                    // Skip negligible gradients to reduce floating point operations
-                    T grad = gradient[i, j];
-                    if (NumOps.Compare(NumOps.Abs(grad), gradientThreshold) >= 0)
-                    {
-                        cayleyParam[i, j] = NumOps.Subtract(cayleyParam[i, j], NumOps.Multiply(_learningRate, grad));
-                    }
+                    int k = i * rotationSize + j;
+                    upper[k] = Math.Abs(gradientValues[k]) >= gradientThreshold ? stepped[k] : current[k];
                 }
             }
 
-            // Enforce skew-symmetry after all updates: A[j,i] = -A[i,j]
+            // Skew-symmetric: zero diagonal, A[j, i] = −A[i, j].
+            var upperMatrix = FromRowMajor(upper, rotationSize);
+            var negated = Engine.MatrixMultiplyScalar(upperMatrix, NumOps.Negate(NumOps.One)).AsSpan();
+            var skew = new T[rotationSize * rotationSize];
             for (int i = 0; i < rotationSize; i++)
             {
-                cayleyParam[i, i] = NumOps.Zero; // Diagonal must be zero
+                skew[i * rotationSize + i] = zero;
                 for (int j = i + 1; j < rotationSize; j++)
                 {
-                    cayleyParam[j, i] = NumOps.Negate(cayleyParam[i, j]);
+                    skew[i * rotationSize + j] = upper[i * rotationSize + j];
+                    skew[j * rotationSize + i] = negated[i * rotationSize + j];
                 }
             }
 
-            // Convert Cayley parameter to rotation matrix: R = (I + A)^-1 * (I - A)
+            cayleyParam = FromRowMajor(skew, rotationSize);
+
+            // Convert Cayley parameters to rotation matrix
             rotation = CayleyToRotation(cayleyParam);
         }
 
         return rotation;
     }
 
-    /// <summary>
-    /// Computes gradient of quantization error with respect to rotation parameters.
-    /// </summary>
     private Matrix<T> ComputeRotationGradient(Vector<T> weights, Matrix<T> currentRotation, int size, QuantizationConfiguration config)
     {
-        var gradient = new Matrix<T>(size, size);
-
-        // Extract a block of weights for rotation
+        // Work on the first block of weights that the rotation covers.
         int blockCount = Math.Min(size, weights.Length);
-        var weightBlock = new Vector<T>(blockCount);
-        for (int i = 0; i < blockCount; i++)
-        {
-            weightBlock[i] = weights[i];
-        }
+        var weightBlock = new Vector<T>(weights.AsSpan().Slice(0, blockCount).ToArray());
 
-        // Compute rotated weights
-        var rotatedBlock = new Vector<T>(blockCount);
-        for (int i = 0; i < blockCount; i++)
-        {
-            T sum = NumOps.Zero;
-            for (int j = 0; j < blockCount; j++)
-            {
-                int ri = Math.Min(i, size - 1);
-                int rj = Math.Min(j, size - 1);
-                sum = NumOps.Add(sum, NumOps.Multiply(currentRotation[ri, rj], weightBlock[j]));
-            }
-            rotatedBlock[i] = sum;
-        }
-
-        // Compute quantization error gradient
-        // The gradient points in the direction that reduces quantization error
         T qMax = NumOps.FromDouble((1L << (config.EffectiveBitWidth - 1)) - 1);
 
-        for (int i = 0; i < size; i++)
+        // Central finite differences on every rotation entry: eps = max(1e-5, |R[i, j]|·1e-6).
+        var rotationValues = currentRotation.AsSpan();
+        var rotationVector = new Vector<T>(rotationValues.ToArray());
+        var magnitudes = ConversionsHelper.ToDoubles<T>(rotationValues);
+        var epsValues = new double[magnitudes.Length];
+        for (int k = 0; k < epsValues.Length; k++) epsValues[k] = Math.Max(1e-5, Math.Abs(magnitudes[k]) * 1e-6);
+        var eps = new Vector<T>(ConversionsHelper.FromDoubles<T>(epsValues));
+        var plus = Engine.Add(rotationVector, eps).AsSpan();
+        var minus = Engine.Subtract(rotationVector, eps).AsSpan();
+
+        // The error only reads the leading n x n block of the rotation (n = block length <= size). Build that block
+        // once and perturb/restore its entries in place; an entry outside it cannot change the error, so its two
+        // evaluations are equal and its gradient is zero.
+        int n = weightBlock.Length;
+        var working = new Matrix<T>(n, n);
+        var cells = working.AsWritableSpan();
+        for (int r = 0; r < n; r++)
         {
-            for (int j = 0; j < size; j++)
-            {
-                // Finite difference approximation of gradient with adaptive epsilon
-                // Scale epsilon with rotation value magnitude for numerical stability
-                T absRotation = NumOps.Abs(currentRotation[i, j]);
-                T eps = NumOps.FromDouble(Math.Max(1e-5, NumOps.ToDouble(absRotation) * 1e-6));
-
-                // Perturb rotation - clone the matrix
-                var perturbedRotation = currentRotation.Clone();
-                perturbedRotation[i, j] = NumOps.Add(perturbedRotation[i, j], eps);
-
-                // Compute error with perturbation
-                T errorPlus = ComputeQuantizationError(weightBlock, perturbedRotation, qMax);
-
-                perturbedRotation[i, j] = NumOps.Subtract(currentRotation[i, j], eps);
-                T errorMinus = ComputeQuantizationError(weightBlock, perturbedRotation, qMax);
-
-                T two = NumOps.FromDouble(2.0);
-                gradient[i, j] = NumOps.Divide(NumOps.Subtract(errorPlus, errorMinus), NumOps.Multiply(two, eps));
-            }
+            rotationValues.Slice(r * size, n).CopyTo(cells.Slice(r * n, n));
         }
 
-        return gradient;
+        T baseError = ComputeQuantizationError(weightBlock, working, qMax);
+        var errorPlus = new T[rotationValues.Length];
+        var errorMinus = new T[rotationValues.Length];
+        for (int k = 0; k < rotationValues.Length; k++)
+        {
+            int row = k / size, column = k % size;
+            if (row >= n || column >= n)
+            {
+                errorPlus[k] = baseError;
+                errorMinus[k] = baseError;
+                continue;
+            }
+
+            // The writable span is taken again for every write: taking it marks the matrix's host data dirty, so an
+            // engine that cached a device copy of the working matrix re-uploads it before the next evaluation.
+            int cell = row * n + column;
+            T original = cells[cell];
+            working.AsWritableSpan()[cell] = plus[k];
+            errorPlus[k] = ComputeQuantizationError(weightBlock, working, qMax);
+            working.AsWritableSpan()[cell] = minus[k];
+            errorMinus[k] = ComputeQuantizationError(weightBlock, working, qMax);
+            working.AsWritableSpan()[cell] = original;
+        }
+
+        // gradient = (error+ − error−) / (2·eps)
+        var difference = Engine.Subtract(new Vector<T>(errorPlus), new Vector<T>(errorMinus));
+        var gradient = Engine.Divide(difference, Engine.Multiply(eps, NumOps.FromDouble(2.0)));
+        return FromRowMajor(gradient.AsSpan().ToArray(), size);
     }
 
-    /// <summary>
-    /// Computes quantization error for a weight block with given rotation.
-    /// </summary>
+    // rotation is the n x n block that multiplies the n weights (rotated = R·w).
     private T ComputeQuantizationError(Vector<T> weights, Matrix<T> rotation, T qMax)
     {
-        int n = weights.Length;
-        int size = rotation.Rows;
-        T totalError = NumOps.Zero;
+        var rotated = Engine.MatrixVectorMultiply(rotation, weights);
+        T scale = SymmetricScale(MaxAbs(rotated), qMax);
 
-        // Compute max abs for scale
-        T maxAbs = NumOps.Zero;
-        for (int i = 0; i < n; i++)
-        {
-            T rotated = NumOps.Zero;
-            for (int j = 0; j < n; j++)
-            {
-                int ri = Math.Min(i, size - 1);
-                int rj = Math.Min(j, size - 1);
-                rotated = NumOps.Add(rotated, NumOps.Multiply(rotation[ri, rj], weights[j]));
-            }
-            T absRotated = NumOps.Abs(rotated);
-            if (NumOps.Compare(absRotated, maxAbs) > 0)
-            {
-                maxAbs = absRotated;
-            }
-        }
-
-        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0
-            ? NumOps.Divide(maxAbs, qMax)
-            : NumOps.One;
-
-        // Compute quantization error
-        for (int i = 0; i < n; i++)
-        {
-            T rotated = NumOps.Zero;
-            for (int j = 0; j < n; j++)
-            {
-                int ri = Math.Min(i, size - 1);
-                int rj = Math.Min(j, size - 1);
-                rotated = NumOps.Add(rotated, NumOps.Multiply(rotation[ri, rj], weights[j]));
-            }
-
-            T quantized = NumOps.Round(NumOps.Divide(rotated, scale));
-            T negQMax = NumOps.Negate(qMax);
-
-            // Clamp to quantization range
-            if (NumOps.Compare(quantized, negQMax) < 0)
-                quantized = negQMax;
-            else if (NumOps.Compare(quantized, qMax) > 0)
-                quantized = qMax;
-
-            T dequantized = NumOps.Multiply(quantized, scale);
-
-            T error = NumOps.Subtract(rotated, dequantized);
-            totalError = NumOps.Add(totalError, NumOps.Multiply(error, error));
-        }
-
-        return totalError;
+        // Symmetric round-trip and the squared error, summed by the engine.
+        var quantized = Engine.Clamp(Engine.Round(Engine.Divide(rotated, scale)), NumOps.Negate(qMax), qMax);
+        var error = Engine.Subtract(rotated, Engine.Multiply(quantized, scale));
+        return Engine.DotProduct(error, error);
     }
 
     /// <summary>
@@ -402,58 +355,30 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     {
         int n = weights.Length;
         int size = rotation.Rows;
-        var result = new Vector<T>(n);
+        var result = new T[n];
+        var source = weights.AsSpan();
+        var rotationValues = rotation.AsSpan();
 
-        // Apply rotation in blocks
+        // Rotate each block of `size` weights by the leading blockLen × blockLen part of the rotation.
         for (int blockStart = 0; blockStart < n; blockStart += size)
         {
             int blockEnd = Math.Min(blockStart + size, n);
             int blockLen = blockEnd - blockStart;
-
-            // Extract weight block as Vector<T>
-            var weightBlock = new Vector<T>(blockLen);
-            for (int j = 0; j < blockLen; j++)
-            {
-                weightBlock[j] = weights[blockStart + j];
-            }
+            var weightBlock = new Vector<T>(source.Slice(blockStart, blockLen).ToArray());
 
             for (int i = 0; i < blockLen; i++)
             {
-                var rotRow = rotation.GetRow(i);
-                if (rotRow.Length == blockLen)
-                {
-                    result[blockStart + i] = Engine.DotProduct(rotRow, weightBlock);
-                }
-                else
-                {
-                    // Handle case where rotation is larger than block
-                    var rotSlice = new Vector<T>(blockLen);
-                    for (int j = 0; j < blockLen; j++)
-                    {
-                        rotSlice[j] = rotation[i, j];
-                    }
-                    result[blockStart + i] = Engine.DotProduct(rotSlice, weightBlock);
-                }
+                var rotRow = new Vector<T>(rotationValues.Slice(i * rotation.Columns, blockLen).ToArray());
+                result[blockStart + i] = Engine.DotProduct(rotRow, weightBlock);
             }
         }
 
-        return result;
+        return new Vector<T>(result);
     }
 
-    /// <summary>
-    /// Computes scale factors from parameter statistics.
-    /// </summary>
     private void ComputeScaleFactors(Vector<T> parameters, QuantizationConfiguration config)
     {
-        T maxAbs = NumOps.Zero;
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            T absVal = NumOps.Abs(parameters[i]);
-            if (NumOps.Compare(absVal, maxAbs) > 0)
-            {
-                maxAbs = absVal;
-            }
-        }
+        T maxAbs = MaxAbs(parameters);
 
         T qMax = NumOps.FromDouble((1L << (config.EffectiveBitWidth - 1)) - 1);
         _scaleFactors["global"] = NumOps.Compare(maxAbs, NumOps.Zero) > 0
@@ -461,49 +386,52 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
             : NumOps.One;
     }
 
-    /// <summary>
-    /// Performs symmetric quantization on rotated parameters.
-    /// </summary>
     private Vector<T> QuantizeSymmetric(Vector<T> parameters, QuantizationConfiguration config)
     {
-        int n = parameters.Length;
-        var result = new Vector<T>(n);
-
         T qMax = NumOps.FromDouble((1L << (config.EffectiveBitWidth - 1)) - 1);
         T qMin = NumOps.Negate(qMax);
 
-        // Compute scale from rotated parameters
-        T maxAbs = NumOps.Zero;
-        for (int i = 0; i < n; i++)
+        T scale = SymmetricScale(MaxAbs(parameters), qMax);
+
+        _scaleFactors["global"] = scale;
+
+        // clamp(round(x / scale), −qMax, qMax) · scale for every element.
+        var quantized = Engine.Clamp(Engine.Round(Engine.Divide(parameters, scale)), qMin, qMax);
+        return Engine.Multiply(quantized, scale);
+    }
+
+    // maxAbs / qMax, or one when that is not positive: an all-zero input, or a subnormal maxAbs whose quotient
+    // underflows to zero. Dividing by a zero scale would throw on the engine path; with one, tiny values round to zero.
+    private static T SymmetricScale(T maxAbs, T qMax)
+    {
+        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0 ? NumOps.Divide(maxAbs, qMax) : NumOps.Zero;
+        return NumOps.Compare(scale, NumOps.Zero) > 0 ? scale : NumOps.One;
+    }
+
+    // The largest |x|: located in double (order-preserving), then taken in T. Zero for an empty or all-zero vector.
+    private static T MaxAbs(Vector<T> values)
+    {
+        var source = values.AsSpan();
+        var magnitudes = ConversionsHelper.ToDoubles<T>(source);
+        int best = -1;
+        double bestAbs = 0.0;
+        for (int i = 0; i < magnitudes.Length; i++)
         {
-            T absVal = NumOps.Abs(parameters[i]);
-            if (NumOps.Compare(absVal, maxAbs) > 0)
+            double a = Math.Abs(magnitudes[i]);
+            if (a > bestAbs)
             {
-                maxAbs = absVal;
+                bestAbs = a;
+                best = i;
             }
         }
 
-        T scale = NumOps.Compare(maxAbs, NumOps.Zero) > 0
-            ? NumOps.Divide(maxAbs, qMax)
-            : NumOps.One;
-        _scaleFactors["global"] = scale;
+        return best < 0 ? NumOps.Zero : NumOps.Abs(source[best]);
+    }
 
-        // Quantize
-        for (int i = 0; i < n; i++)
-        {
-            T value = parameters[i];
-            T quantized = NumOps.Round(NumOps.Divide(value, scale));
-
-            // Clamp to quantization range
-            if (NumOps.Compare(quantized, qMin) < 0)
-                quantized = qMin;
-            else if (NumOps.Compare(quantized, qMax) > 0)
-                quantized = qMax;
-
-            T dequantized = NumOps.Multiply(quantized, scale);
-            result[i] = dequantized;
-        }
-
-        return result;
+    private static Matrix<T> FromRowMajor(T[] values, int size)
+    {
+        var matrix = new Matrix<T>(size, size);
+        values.AsSpan().CopyTo(matrix.AsWritableSpan());
+        return matrix;
     }
 }

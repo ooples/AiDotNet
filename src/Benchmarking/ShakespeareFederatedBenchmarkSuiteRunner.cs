@@ -131,11 +131,13 @@ internal static class ShakespeareFederatedBenchmarkSuiteRunner
             ReturnOffsets = false
         };
 
+        var labelIds = new double[testSamplesUsed];
         for (int i = 0; i < testSamplesUsed; i++)
         {
-            int labelId = EncodeSingleTokenLabel(testLabels[i], tokenizer, labelEncodingOptions);
-            testY[i] = numOps.FromDouble(labelId);
+            labelIds[i] = EncodeSingleTokenLabel(testLabels[i], tokenizer, labelEncodingOptions);
         }
+
+        ConversionsHelper.FromDoubles<T>(labelIds, testY.AsWritableSpan().Slice(0, testSamplesUsed));
 
         var predicted = typedModel.Predict(testX);
         if (predicted.Length != testY.Length)
@@ -316,27 +318,19 @@ internal static class ShakespeareFederatedBenchmarkSuiteRunner
         int padTokenId,
         INumericOperations<T> numOps)
     {
+        // The row's ids, padded to maxSequenceLength, written in one conversion.
         int count = tokenIds?.Count ?? 0;
-        if (count == 0)
-        {
-            for (int col = 0; col < maxSequenceLength; col++)
-            {
-                matrix[row, col] = numOps.FromDouble(padTokenId);
-            }
-
-            return;
-        }
-
-        var ids = tokenIds;
+        var values = new double[maxSequenceLength];
+        values.AsSpan().Fill(padTokenId);
         int take = Math.Min(count, maxSequenceLength);
         for (int col = 0; col < take; col++)
         {
-            matrix[row, col] = numOps.FromDouble((ids ?? throw new InvalidOperationException("ids is null where it is required."))[col]);
+            values[col] = (tokenIds ?? throw new InvalidOperationException("ids is null where it is required."))[col];
         }
 
-        for (int col = take; col < maxSequenceLength; col++)
+        if (maxSequenceLength > 0)
         {
-            matrix[row, col] = numOps.FromDouble(padTokenId);
+            ConversionsHelper.FromDoubles<T>(values, matrix.AsWritableSpan().Slice(row * matrix.Columns, maxSequenceLength));
         }
     }
 
@@ -347,10 +341,13 @@ internal static class ShakespeareFederatedBenchmarkSuiteRunner
             return (0.0, 0.0);
         }
 
+        // Both vectors converted to double in bulk, then the same squared-difference sum.
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, actual.Length));
         double sum = 0.0;
-        for (int i = 0; i < actual.Length; i++)
+        for (int i = 0; i < actualValues.Length; i++)
         {
-            double diff = numOps.ToDouble(actual[i]) - numOps.ToDouble(predicted[i]);
+            double diff = actualValues[i] - predictedValues[i];
             sum += diff * diff;
         }
 

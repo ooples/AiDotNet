@@ -183,10 +183,13 @@ internal static class LeafFederatedBenchmarkSuiteRunner
             return (0.0, 0.0);
         }
 
+        // Both vectors converted to double in bulk, then the same squared-difference sum.
+        var actualValues = ConversionsHelper.ToDoubles<T>(actual.AsSpan());
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, actual.Length));
         double sum = 0.0;
-        for (int i = 0; i < actual.Length; i++)
+        for (int i = 0; i < actualValues.Length; i++)
         {
-            double diff = numOps.ToDouble(actual[i]) - numOps.ToDouble(predicted[i]);
+            double diff = actualValues[i] - predictedValues[i];
             sum += diff * diff;
         }
 
@@ -243,11 +246,13 @@ internal static class LeafFederatedBenchmarkSuiteRunner
             var newX = new Matrix<T>(take, x.Columns);
             var newY = new Vector<T>(take);
 
+            var labels = y.AsSpan();
+            var newLabels = newY.AsWritableSpan();
             for (int row = 0; row < take; row++)
             {
                 int sourceRow = selected[row];
                 newX.SetRow(row, x.GetRow(sourceRow));
-                newY[row] = y[sourceRow];
+                newLabels[row] = labels[sourceRow];
             }
 
             sampled[clientId] = new FederatedClientDataset<Matrix<T>, Vector<T>>(newX, newY, take);
@@ -291,10 +296,11 @@ internal static class LeafFederatedBenchmarkSuiteRunner
             var x = dataset.Features;
             var y = dataset.Labels;
 
+            // Labels copy as one span; rows go through SetRow as before.
+            y.AsSpan().Slice(0, dataset.SampleCount).CopyTo(allY.AsWritableSpan().Slice(rowIndex, dataset.SampleCount));
             for (int i = 0; i < dataset.SampleCount; i++)
             {
                 allX.SetRow(rowIndex, x.GetRow(i));
-                allY[rowIndex] = y[i];
                 rowIndex++;
             }
         }

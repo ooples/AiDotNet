@@ -274,8 +274,9 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     /// </summary>
     private IEnumerable<LayerBase<T>> AuxiliaryParameterLayers()
     {
-        if (_tokenEmbedding is not null) yield return _tokenEmbedding;
-        if (_positionEmbedding is not null) yield return _positionEmbedding;
+        // Independent components (disposal list), not a sequential chain: each embedding reads its own ids.
+        if (_tokenEmbedding is not null) yield return LayerGraphContract.FromExternalInput(_tokenEmbedding);
+        if (_positionEmbedding is not null) yield return LayerGraphContract.FromExternalInput(_positionEmbedding);
         for (int l = 0; l < _attentionQueryLayers.Count; l++)
         {
             yield return _attentionQueryLayers[l];
@@ -297,13 +298,6 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         }
 
         return false;
-    }
-
-    /// <summary>Folds the fitted embeddings, attention projections and heads into the flat parameter API.</summary>
-    protected override IEnumerable<LayerBase<T>?> GetExtraTrainableLayers()
-    {
-        foreach (var layer in base.GetExtraTrainableLayers()) yield return layer;
-        foreach (var layer in AuxiliaryParameterLayers()) yield return layer;
     }
 
     /// <summary>Disposes and forgets every auxiliary layer (and dropout block) this generator owns.</summary>

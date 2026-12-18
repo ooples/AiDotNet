@@ -592,20 +592,16 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
             handle.Free();
         }
 
-        // Copy result back to vector
-        for (int i = 0; i < count; i++)
-        {
-            data[i] = dataArray[i];
-        }
-
-        // Apply averaging if needed (NCCL Sum was used)
+        // Apply averaging if needed (NCCL Sum was used), then copy the result back to the vector
         if (operation == ReductionOperation.Average)
         {
-            for (int i = 0; i < count; i++)
-            {
-                data[i] = NumOps.Divide(data[i], NumOps.FromDouble(_worldSize));
-            }
+            DistributedVectorMath.DivideInPlace<T>(dataArray.AsSpan(0, count), _worldSize);
         }
+
+        dataArray.AsSpan(0, count).CopyTo(data.AsWritableSpan());
+        // A span write bypasses the vector's write notification (the indexer ran it per element): run it once so
+        // cached device copies of data's storage, including a wrapped external array, are invalidated.
+        data.NotifyWrittenThroughLease();
     }
 
     /// <inheritdoc/>
@@ -942,10 +938,7 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
         // Apply averaging if needed
         if (operation == ReductionOperation.Average)
         {
-            for (int i = 0; i < recvCount; i++)
-            {
-                recvArray[i] = NumOps.Divide(recvArray[i], NumOps.FromDouble(_worldSize));
-            }
+            DistributedVectorMath.DivideInPlace<T>(recvArray.AsSpan(0, recvCount), _worldSize);
         }
 
         return new Vector<T>(recvArray);
@@ -1078,16 +1071,12 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
 
         if (operation == ReductionOperation.Average)
         {
-            for (int i = 0; i < dataArray.Length; i++)
-            {
-                dataArray[i] = NumOps.Divide(dataArray[i], NumOps.FromDouble(_worldSize));
-            }
+            DistributedVectorMath.DivideInPlace<T>(dataArray, _worldSize);
         }
 
-        for (int i = 0; i < dataArray.Length; i++)
-        {
-            data[i] = dataArray[i];
-        }
+        dataArray.AsSpan().CopyTo(data.AsWritableSpan());
+        // As in the NCCL path: notify once after the span write so cached device copies are invalidated.
+        data.NotifyWrittenThroughLease();
     }
 
     private Vector<T> PerformTcpAllGather(Vector<T> sendData)
@@ -1183,10 +1172,7 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
 
         if (operation == ReductionOperation.Average)
         {
-            for (int i = 0; i < myChunk.Length; i++)
-            {
-                myChunk[i] = NumOps.Divide(myChunk[i], NumOps.FromDouble(_worldSize));
-            }
+            DistributedVectorMath.DivideInPlace<T>(myChunk, _worldSize);
         }
 
         return new Vector<T>(myChunk);
@@ -1218,9 +1204,9 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
             var writer = new BinaryWriter(stream);
 
             writer.Write(data.Length);
-            for (int i = 0; i < data.Length; i++)
+            foreach (double value in ConversionsHelper.ToDoubles<T>(data.AsSpan()))
             {
-                writer.Write(Convert.ToDouble(data[i]));
+                writer.Write(value);
             }
             writer.Flush();
         }
@@ -1246,12 +1232,12 @@ public class NCCLCommunicationBackend<T> : CommunicationBackendBase<T>
                     $"Expected {expectedLength} elements but received {length}");
             }
 
-            var result = new T[length];
+            var values = new double[length];
             for (int i = 0; i < length; i++)
             {
-                result[i] = NumOps.FromDouble(reader.ReadDouble());
+                values[i] = reader.ReadDouble();
             }
-            return result;
+            return ConversionsHelper.FromDoubles<T>(values);
         }
     }
 
