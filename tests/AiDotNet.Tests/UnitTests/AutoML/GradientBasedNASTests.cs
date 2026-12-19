@@ -352,5 +352,45 @@ namespace AiDotNet.Tests.UnitTests.AutoML
             // Assert
             Assert.NotEqual(originalParams[0], ((IParameterizable<double, Tensor<double>, Tensor<double>>)clone).GetParameters()[0]);
         }
+
+        [Fact(Timeout = 300000)]
+        public async Task SuperNet_SaveModel_LoadModel_Preserves_Pruned_Edge_Mask()
+        {
+            var searchSpace = new SearchSpaceBase<double>();
+            var supernet = new SuperNet<double>(searchSpace, numNodes: 3);
+            var data = new Tensor<double>(new[] { 2, 5 });
+            for (int i = 0; i < 2; i++)
+                for (int j = 0; j < 5; j++)
+                    data[i, j] = 0.1 * (i + 1) + 0.05 * j;
+
+            supernet.Predict(data);
+            // Node 1 keeps only 0 -> 1 and node 2 keeps only 1 -> 2; every other incoming edge is pruned.
+            supernet.KeepOnlyEdges(new[] { (1, 0), (2, 1) });
+            var expected = supernet.Predict(data);
+
+            // SaveModel only writes inside the current directory, so the temp file lives there.
+            string path = System.IO.Path.Combine(Environment.CurrentDirectory, $"supernet-mask-{Guid.NewGuid():N}.bin");
+            try
+            {
+                supernet.SaveModel(path);
+                var restored = new SuperNet<double>(new SearchSpaceBase<double>(), numNodes: 3);
+                restored.LoadModel(path);
+
+                for (int node = 0; node < 3; node++)
+                    for (int from = 0; from <= node; from++)
+                        Assert.Equal(supernet.IsEdgeKept(node, from), restored.IsEdgeKept(node, from));
+                Assert.False(restored.IsEdgeKept(1, 1));
+                Assert.False(restored.IsEdgeKept(2, 0));
+
+                var actual = restored.Predict(data);
+                Assert.Equal(expected.Length, actual.Length);
+                for (int i = 0; i < expected.Length; i++)
+                    Assert.Equal(expected.GetFlat(i), actual.GetFlat(i));
+            }
+            finally
+            {
+                if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+            }
+        }
     }
 }
