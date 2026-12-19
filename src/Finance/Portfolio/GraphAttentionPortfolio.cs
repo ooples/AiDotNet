@@ -286,7 +286,8 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     /// <param name="input">The return window the allocation is made on, shaped <c>[lookback, assets]</c>.</param>
     /// <param name="target">The asset returns realised over the holding period after the window, shaped
     /// <c>[horizon, assets]</c> with <c>horizon &gt;= 2</c>.</param>
-    /// <returns>One objective over the window's asset tokens, its graph and the holding-period returns.</returns>
+    /// <returns>One objective over the window's asset tokens, its graph and the holding-period returns; null (the
+    /// standard supervised step) when the pair is not a single window and the returns that follow it.</returns>
     /// <remarks>
     /// <para>
     /// Korangi, Mues and Bravo (2024), Sec. 3: the loss is <c>LF = -ln(mu_p) + ln(sigma_p)</c> over the portfolio
@@ -313,15 +314,12 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(input);
         Guard.NotNull(target);
-        if (input.Rank != 2)
-            throw new ArgumentException(
-                $"GraphAttentionPortfolio trains on one [lookback, assets] return window; got rank {input.Rank}.",
-                nameof(input));
+        // The Sharpe objective needs one [lookback, assets] window and the [horizon, assets] returns after it. Any
+        // other pair is the inherited supervised contract (a batch of windows, or per-asset score targets shaped like
+        // the prediction), which keeps the standard step.
+        if (input.Rank != 2 || target.Rank != 2 || target.Shape[1] != input.Shape[1])
+            return null;
         int assets = input.Shape[1];
-        if (target.Rank != 2 || target.Shape[1] != assets)
-            throw new ArgumentException(
-                $"The target must be the [horizon, {assets}] asset returns realised after the window; got " +
-                $"[{string.Join(", ", target.Shape.ToArray())}].", nameof(target));
         if (target.Shape[0] < 2)
             throw new ArgumentException(
                 "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
