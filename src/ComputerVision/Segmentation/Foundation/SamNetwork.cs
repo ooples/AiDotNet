@@ -54,6 +54,13 @@ internal sealed record SamConfiguration
     /// <summary>The prompt encoder and mask decoder variant (SAM's by default).</summary>
     public SamDecoderStyle DecoderStyle { get; init; } = SamDecoderStyle.Sam;
 
+    /// <summary>
+    /// HQ-SAM's mask decoder (SysCV/sam-hq <c>MaskDecoderHQ</c>): SAM's decoder plus the HQ output token, its 3-layer
+    /// MLP, and the global-local fusion of the first global-attention block's ViT features with the final embedding
+    /// (<see cref="SamNetwork{T}.HighQuality"/>). Needs SAM's ViT encoder.
+    /// </summary>
+    public bool HighQuality { get; init; }
+
     /// <summary>EfficientSAM's prompt length: its points (a box being two) are padded with invalid points, or cut, to this
     /// many (<c>decoder_max_num_input_points</c>, 6).</summary>
     public int MaxPromptPoints { get; init; } = 6;
@@ -189,7 +196,31 @@ internal sealed class SamNetwork<T>
         for (int i = 0; i < c.IouDepth - 1; i++) iou.Add(Linear(c.IouHidden));
         iou.Add(Linear(c.MaskTokens));
         IouHead = iou.ToArray();
+        if (c.HighQuality)
+        {
+            if (c.Encoder != SamEncoderKind.ViT || efficient)
+                throw new ArgumentException("HQ-SAM's decoder extends SAM's decoder over SAM's ViT encoder.");
+            HighQuality = new HighQualityParts(Values(p), new[] { Linear(p), Linear(p), Linear(p / 8) },
+                new TransposedConvolution2x2<T>(engine, Own, c.EncoderDim, p), Norm(p), new TransposedConvolution2x2<T>(engine, Own, p, p / 8),
+                new TransposedConvolution2x2<T>(engine, Own, p, p / 4), Norm(p / 4), new TransposedConvolution2x2<T>(engine, Own, p / 4, p / 8),
+                Conv(p / 8, p / 4, 3, 1, bias: true), Norm(p / 4), Conv(p / 4, p / 8, 3, 1, bias: true));
+        }
     }
+
+    /// <summary>
+    /// HQ-SAM's additions to SAM's mask decoder (SysCV/sam-hq <c>MaskDecoderHQ</c>): the HQ output token and its 3-layer
+    /// MLP (<c>hf_token</c>, <c>hf_mlp</c>); the early ViT features compressed by two transposed convolutions
+    /// (<c>compress_vit_feat</c>: ViT width → 256 → 32, LayerNorm and GELU between); the final embedding upscaled likewise
+    /// (<c>embedding_encoder</c>: 256 → 64 → 32); and the 3×3 convolutions that refine the decoder's upscaled mask features
+    /// (<c>embedding_maskfeature</c>: 32 → 64 → 32) before the fused features are added.
+    /// </summary>
+    internal sealed record HighQualityParts(BiasFreeLinearLayer<T> Token, DenseLayer<T>[] Mlp,
+        TransposedConvolution2x2<T> Compress1, LayerNormalizationLayer<T> CompressNorm, TransposedConvolution2x2<T> Compress2,
+        TransposedConvolution2x2<T> Embedding1, LayerNormalizationLayer<T> EmbeddingNorm, TransposedConvolution2x2<T> Embedding2,
+        ConvolutionalLayer<T> MaskFeature1, LayerNormalizationLayer<T> MaskFeatureNorm, ConvolutionalLayer<T> MaskFeature2);
+
+    /// <summary>HQ-SAM's decoder additions, or null for SAM's decoder.</summary>
+    public HighQualityParts? HighQuality { get; }
 
     /// <summary>An attention block's projections (the cross-attentions project to half width) and head count.</summary>
     internal sealed record Attention(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, int Heads);
@@ -301,13 +332,18 @@ internal sealed class SamNetwork<T>
         return x;
     }
 
-    /// <summary>The image embedding <c>[B, OutChannels, Grid, Grid]</c> of a preprocessed batch.</summary>
+    /// <summary>The image embedding <c>[B, OutChannels, Grid, Grid]</c> of a preprocessed batch. With HQ-SAM's decoder
+    /// the first global-attention block's ViT features follow the embedding's channels (<c>[B, OutChannels +
+    /// EncoderDim, Grid, Grid]</c>), so the cached embedding carries everything the decoder reads.</summary>
     public Tensor<T> EncodeImage(Tensor<T> preprocessed)
     {
-        var embedding = ImageEncoder.Encode(preprocessed);
+        Tensor<T> embedding;
+        Tensor<T>? early = null;
+        if (HighQuality is not null && ImageEncoder is SamViTImageEncoder<T> vit) (embedding, early) = vit.EncodeWithEarlyFeatures(preprocessed);
+        else embedding = ImageEncoder.Encode(preprocessed);
         // The image embedding is the feature SAM-family distillation matches (MobileSAM, EdgeSAM, SlimSAM).
         KnowledgeDistillation.DistillationFeatureTap<T>.Record("image_encoder", embedding);
-        return embedding;
+        return early is null ? embedding : _engine.TensorConcatenate(new[] { embedding, early }, 1);
     }
 
     // ------------------------------------------------------------------ prompt encoder
@@ -590,12 +626,30 @@ internal sealed class SamNetwork<T>
         int n = sparse.Shape[0], p = c.PromptDim, g = c.Grid, hw = g * g, m = c.MaskTokens;
         if (sparseValidity is not null && (sparseValidity.Rank != 2 || sparseValidity.Shape[0] != n || sparseValidity.Shape[1] != sparse.Shape[1]))
             throw new ArgumentException("Sparse validity must have one entry for each sparse prompt.", nameof(sparseValidity));
-        var output = _engine.TensorConcatenate(new[] { _engine.Reshape(Value(IouToken), new[] { 1, 1, p }), _engine.Reshape(Value(MaskTokenTable), new[] { 1, m, p }) }, 1);
-        var tokens = _engine.TensorBroadcastTo(output, new[] { n, 1 + m, p });
+        var hq = HighQuality;
+        Tensor<T>? hqFeatures = null;
+        if (hq is not null)
+        {
+            if (allMasks) throw new NotSupportedException("HQ-SAM's decoder returns its fused mask, not every mask token's.");
+            int b0 = embedding.Shape[0], vitDim = embedding.Shape[1] - p;
+            if (vitDim != c.EncoderDim)
+                throw new ArgumentException("HQ-SAM's decoder reads the embedding EncodeImage returns, with the early ViT features after its channels.", nameof(embedding));
+            var early = _engine.TensorSlice(embedding, new[] { 0, p, 0, 0 }, new[] { b0, vitDim, g, g });
+            embedding = _engine.TensorSlice(embedding, new[] { 0, 0, 0, 0 }, new[] { b0, p, g, g });
+            // hq_features = embedding_encoder(image_embeddings) + compress_vit_feat(vit_features)
+            var global = hq.Embedding2.Forward(Gelu(ChannelNorm(hq.EmbeddingNorm, hq.Embedding1.Forward(embedding))));
+            var local = hq.Compress2.Forward(Gelu(ChannelNorm(hq.CompressNorm, hq.Compress1.Forward(early))));
+            hqFeatures = _engine.TensorAdd(global, local);
+        }
+        int outputTokens = 1 + m + (hq is null ? 0 : 1);
+        var output = _engine.TensorConcatenate(hq is null
+            ? new[] { _engine.Reshape(Value(IouToken), new[] { 1, 1, p }), _engine.Reshape(Value(MaskTokenTable), new[] { 1, m, p }) }
+            : new[] { _engine.Reshape(Value(IouToken), new[] { 1, 1, p }), _engine.Reshape(Value(MaskTokenTable), new[] { 1, m, p }), _engine.Reshape(Value(hq.Token), new[] { 1, 1, p }) }, 1);
+        var tokens = _engine.TensorBroadcastTo(output, new[] { n, outputTokens, p });
         if (sparse.Shape[1] > 0) tokens = _engine.TensorConcatenate(new[] { tokens, sparse }, 1);
         var tokenValidity = sparseValidity is null ? null : _engine.TensorConcatenate(new[]
         {
-            Tensor<T>.CreateDefault(new[] { n, 1 + m }, NumOps.One), sparseValidity,
+            Tensor<T>.CreateDefault(new[] { n, outputTokens }, NumOps.One), sparseValidity,
         }, 1);
         // EfficientSAM has no dense prompt embedding: the image embedding alone enters the transformer.
         var src = Efficient ? _engine.TensorBroadcastTo(embedding, new[] { n, p, g, g })
@@ -657,9 +711,47 @@ internal sealed class SamNetwork<T>
             iou = IouHead[i].Forward(iou);
             if (i < IouHead.Length - 1) iou = Activation(iou);
         }
+        if (hq is not null && hqFeatures is not null) return HighQualityMasks(hq, hqFeatures, queries, up, masks, iou, multimask);
         int first = multimask && !allMasks ? 1 : 0, count = allMasks ? m : multimask ? m - 1 : 1;
         return (_engine.TensorSlice(masks, new[] { 0, first, 0, 0 }, new[] { n, count, side, side }),
             _engine.TensorSlice(iou, new[] { 0, first }, new[] { n, count }));
+    }
+
+    /// <summary>
+    /// HQ-SAM's output (<c>MaskDecoderHQ.forward</c> with <c>hq_token_only=False</c>): the HQ token's MLP weights the
+    /// refined mask features plus the fused early/final ViT features (<c>embedding_maskfeature(upscaled) +
+    /// hq_features</c>); the HQ mask is added to SAM's mask, which is the first mask token's, or with
+    /// <paramref name="multimask"/> the multimask token of highest predicted IoU (whose IoU is reported).
+    /// </summary>
+    private (Tensor<T> Logits, Tensor<T> Iou) HighQualityMasks(HighQualityParts hq, Tensor<T> hqFeatures, Tensor<T> queries,
+        Tensor<T> upscaled, Tensor<T> masks, Tensor<T> iou, bool multimask)
+    {
+        int n = masks.Shape[0], m = Configuration.MaskTokens, p = Configuration.PromptDim, low = upscaled.Shape[1], side = upscaled.Shape[2];
+        var refined = hq.MaskFeature2.Forward(Gelu(ChannelNorm(hq.MaskFeatureNorm, hq.MaskFeature1.Forward(upscaled))));
+        var features = _engine.TensorAdd(refined, _engine.TensorBroadcastTo(hqFeatures, new[] { n, low, side, side }));
+        var t = _engine.Reshape(_engine.TensorSlice(queries, new[] { 0, 1 + m, 0 }, new[] { n, 1, p }), new[] { n, p });
+        t = _engine.ReLU(hq.Mlp[0].Forward(t));
+        t = _engine.ReLU(hq.Mlp[1].Forward(t));
+        var weights = _engine.Reshape(hq.Mlp[2].Forward(t), new[] { n, 1, low });
+        var hqMask = _engine.Reshape(_engine.BatchMatMul(weights, _engine.Reshape(features, new[] { n, low, side * side })), new[] { n, 1, side, side });
+        var samMasks = new Tensor<T>[n];
+        var samIou = new Tensor<T>[n];
+        for (int i = 0; i < n; i++)
+        {
+            int chosen = 0;
+            if (multimask)
+            {
+                // torch.max over the multimask IoU predictions (the first maximum on ties).
+                chosen = 1;
+                for (int k = 2; k < m; k++)
+                    if (NumOps.ToDouble(iou[i, k]) > NumOps.ToDouble(iou[i, chosen])) chosen = k;
+            }
+            samMasks[i] = _engine.TensorSlice(masks, new[] { i, chosen, 0, 0 }, new[] { 1, 1, side, side });
+            samIou[i] = _engine.TensorSlice(iou, new[] { i, chosen }, new[] { 1, 1 });
+        }
+        var sam = n == 1 ? samMasks[0] : _engine.TensorConcatenate(samMasks, 0);
+        var quality = n == 1 ? samIou[0] : _engine.TensorConcatenate(samIou, 0);
+        return (_engine.TensorAdd(sam, hqMask), quality);
     }
 
     /// <summary>The official <c>Sam.postprocess_masks</c>: bilinear to the encoder size, crop to the unpadded input,
@@ -821,6 +913,23 @@ internal sealed class SamNetwork<T>
             int inputs = i == 0 ? p : c.IouHidden, outputs = i == IouHead.Length - 1 ? c.MaskTokens : c.IouHidden;
             Linear(IouHead[i], MlpLayer("mask_decoder.iou_prediction_head", i, IouHead.Length), inputs, outputs);
         }
+        if (HighQuality is { } hq)
+        {
+            const string d = "mask_decoder.";
+            Values(hq.Token, $"{d}hf_token.weight", new[] { 1, p });
+            Linear(hq.Mlp[0], $"{d}hf_mlp.layers.0", p, p);
+            Linear(hq.Mlp[1], $"{d}hf_mlp.layers.1", p, p);
+            Linear(hq.Mlp[2], $"{d}hf_mlp.layers.2", p, p / 8);
+            hq.Compress1.Load(source, $"{d}compress_vit_feat.0.weight", $"{d}compress_vit_feat.0.bias");
+            Norm(hq.CompressNorm, $"{d}compress_vit_feat.1");
+            hq.Compress2.Load(source, $"{d}compress_vit_feat.3.weight", $"{d}compress_vit_feat.3.bias");
+            hq.Embedding1.Load(source, $"{d}embedding_encoder.0.weight", $"{d}embedding_encoder.0.bias");
+            Norm(hq.EmbeddingNorm, $"{d}embedding_encoder.1");
+            hq.Embedding2.Load(source, $"{d}embedding_encoder.3.weight", $"{d}embedding_encoder.3.bias");
+            Conv(hq.MaskFeature1, $"{d}embedding_maskfeature.0", new[] { p / 4, p / 8, 3, 3 });
+            Norm(hq.MaskFeatureNorm, $"{d}embedding_maskfeature.1");
+            Conv(hq.MaskFeature2, $"{d}embedding_maskfeature.3", new[] { p / 8, p / 4, 3, 3 });
+        }
     }
 
     /// <summary>
@@ -861,7 +970,8 @@ internal sealed class SamNetwork<T>
             }
             bool layerNorm = name.Contains(".norm") || name.Contains("norm_final_attn") || name.EndsWith("neck.1.weight") || name.EndsWith("neck.1.bias")
                 || name.EndsWith("neck.3.weight") || name.EndsWith("neck.3.bias") || name.Contains("mask_downscaling.1.") || name.Contains("mask_downscaling.4.")
-                || name.Contains("output_upscaling.1.") || name.Contains("final_output_upscaling_layers.0.1.");
+                || name.Contains("output_upscaling.1.") || name.Contains("final_output_upscaling_layers.0.1.")
+                || name.Contains("compress_vit_feat.1.") || name.Contains("embedding_encoder.1.") || name.Contains("embedding_maskfeature.1.");
             if (layerNorm)
             {
                 if (name.EndsWith(".weight", StringComparison.Ordinal)) Fill(1.0);
@@ -869,7 +979,7 @@ internal sealed class SamNetwork<T>
             }
             if (name.Contains("pos_embed") || name.Contains("rel_pos") || name.Contains("attention_biases")) return values;
             if (name.Contains("embed.weight") || name.Contains("embeddings.") || name.Contains("embeddings.weight") || name.Contains("invalid_points")
-                || name.Contains(".iou_token.") || name.Contains(".mask_tokens.") || name.Contains("gaussian_matrix"))
+                || name.Contains(".iou_token.") || name.Contains(".mask_tokens.") || name.Contains(".hf_token.") || name.Contains("gaussian_matrix"))
             {
                 for (int i = 0; i < count; i++) values[i] = Normal();
                 return values;

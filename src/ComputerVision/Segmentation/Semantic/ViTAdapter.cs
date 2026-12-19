@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -93,6 +94,10 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
     private readonly int[] _depths;
     private readonly int[] _numHeads;
     private readonly double _dropRate;
+
+    private UPerNetHead<T>? _head;
+    private int[] _stageEnds = Array.Empty<int>();
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     #endregion
 
@@ -206,24 +211,64 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
     {
         return modelSize switch
         {
-            ViTAdapterModelSize.Small => (384, [2, 2, 2, 2], [6, 6, 6, 6], 256),
+            // czczup/ViT-Adapter segmentation/configs/ade20k/upernet_*_adapter_*: every UperNet head is mmseg's
+            // default 512 channels.
+            ViTAdapterModelSize.Small => (384, [2, 2, 2, 2], [6, 6, 6, 6], 512),
             ViTAdapterModelSize.Base => (768, [2, 2, 2, 2], [12, 12, 12, 12], 512),
-            ViTAdapterModelSize.Large => (1024, [2, 2, 2, 2], [16, 16, 16, 16], 768),
+            ViTAdapterModelSize.Large => (1024, [2, 2, 2, 2], [16, 16, 16, 16], 512),
             _ => (768, [2, 2, 2, 2], [12, 12, 12, 12], 512)
         };
+    }
+
+    /// <summary>The exclusive end index of each stage: a patch-embedding convolution, then three layers per block.</summary>
+    internal static int[] StageEnds(int[] depths)
+    {
+        var ends = new int[4];
+        int end = 0;
+        for (int stage = 0; stage < 4; stage++)
+        {
+            end += 1 + 3 * depths[stage];
+            ends[stage] = end;
+        }
+        return ends;
+    }
+
+    /// <summary>The encoder's four pyramid widths, [D/4, D/2, D, D] (the reference pyramid is D wide at every level).</summary>
+    internal static int[] StageChannels(int embedDim) => new[] { embedDim / 4, embedDim / 2, embedDim, embedDim };
+
+    /// <summary>The embedding width and decode-head width of a size.</summary>
+    internal static (int EmbedDim, int DecoderDim) HeadConfig(ViTAdapterModelSize size)
+    {
+        var (dim, _, _, decoder) = GetModelConfig(size);
+        return (dim, decoder);
     }
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
+        if (_head is null) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        // The four encoder stage outputs (1/4 ... 1/32) feed the UperNet decode head.
+        var stages = StagedEncoder.Run(Layers, _stageEnds, input);
+        var logits = _head.Forward(stages, IsTrainingMode, _trainingRandom);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The decode head reads every encoder stage, so the training forward runs the same graph as prediction.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_head is null) base.ResolveLazyLayerShapes();
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _head is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -272,18 +317,17 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
                 _channels, _height, _width, _embedDim, _depths, _numHeads, _dropRate).ToList();
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
+            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
+            _stageEnds = StageEnds(_depths);
 
-            int[] patchKernels = [7, 3, 3, 3]; int[] patchStrides = [4, 2, 2, 2]; int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height, featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
-
-            int encoderOutputChannels = _embedDim; // last stage uses full embed dim
-            Layers.AddRange(LayerHelper<T>.CreateViTAdapterDecoderLayers(
-                encoderOutputChannels, _decoderDim, _numClasses, featureH, featureW));
+            // UperNet decode head of the reference mmseg configs: PPM (pool scales 1, 2, 3, 6) on the last stage,
+            // FPN laterals on the others, 3x3 fusion, dropout (DropRate, the reference 0.1) and a 1x1 classifier, all at 512 channels.
+            var headLayers = new List<LayerBase<T>>();
+            _head = new UPerNetHead<T>(Engine, headLayers, StageChannels(_embedDim), _decoderDim, _numClasses, new[] { 1, 2, 3, 6 }, _dropRate);
+            int seed = _options.Seed ?? 42;
+            _head.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+            Layers.AddRange(headLayers);
         }
     }
 

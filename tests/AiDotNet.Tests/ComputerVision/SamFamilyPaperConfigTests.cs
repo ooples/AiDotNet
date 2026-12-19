@@ -1,0 +1,313 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Segmentation.Efficient;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ComputerVision;
+
+/// <summary>
+/// RepViT-SAM (THU-MIG/RepViT <c>sam/</c>) and HQ-SAM (SysCV/sam-hq) on the shared SAM network: the paper configurations'
+/// parameter counts, computed by a formula that mirrors the construction, against the official checkpoints' counts
+/// (the tensors of <c>repvit_sam.pt</c> and <c>sam_hq_vit_{b,l,h}.pth</c>, BatchNorm statistics and the prompt encoder's
+/// fixed Fourier matrix left out), the same formula against the built network of a small configuration, and that the
+/// small configuration predicts at the image's size and trains.
+/// </summary>
+public class SamFamilyPaperConfigTests
+{
+    // ------------------------------------------------------------------ shared counts
+
+    /// <summary>SAM's prompt encoder and two-way mask decoder (segment_anything's <c>PromptEncoder</c> and
+    /// <c>MaskDecoder</c>), as trainable parameters.</summary>
+    internal static long SamPromptAndMaskDecoder(int p = 256, int mlp = 2048, int depth = 2, int maskIn = 16, int iouHidden = 256, int maskTokens = 4)
+    {
+        long prompt = 4L * p + p + p                                                  // point embeddings, not-a-point, no-mask
+            + (4 * (maskIn / 4) + maskIn / 4) + 2 * (maskIn / 4)                      // mask_downscaling.0, .1
+            + (4L * (maskIn / 4) * maskIn + maskIn) + 2 * maskIn                       // .3, .4
+            + ((long)maskIn * p + p);                                                  // .6
+        long crossAttention = 3L * (p * (p / 2) + p / 2) + (long)(p / 2) * p + p;      // q, k, v at half width; out
+        long layer = 4L * (p * p + p) + 2 * crossAttention + 4 * 2 * p + ((long)p * mlp + mlp + (long)mlp * p + p);
+        long decoder = p + (long)maskTokens * p + depth * layer + crossAttention + 2 * p
+            + ((long)p * (p / 4) * 4 + p / 4) + 2 * (p / 4) + ((long)(p / 4) * (p / 8) * 4 + p / 8)
+            + maskTokens * (2L * (p * p + p) + (long)p * (p / 8) + p / 8)
+            + ((long)p * iouHidden + iouHidden) + ((long)iouHidden * iouHidden + iouHidden) + ((long)iouHidden * maskTokens + maskTokens);
+        return prompt + decoder;
+    }
+
+    /// <summary>The image encoder's neck: 1×1 and 3×3 bias-free convolutions, each followed by a LayerNorm.</summary>
+    private static long Neck(int inputs, int o = 256) => (long)inputs * o + 2 * o + (long)o * o * 9 + 2 * o;
+
+    // ------------------------------------------------------------------ RepViT-SAM
+
+    /// <summary>timm's <c>make_divisible(0.25·c, 8)</c>.</summary>
+    private static int ReducedWidth(int c)
+    {
+        int r = Math.Max(8, (int)(c * 0.25 + 4) / 8 * 8);
+        if (r < 0.9 * c * 0.25) r += 8;
+        return r;
+    }
+
+    /// <summary>
+    /// RepViT-SAM's image encoder as trainable parameters, and the BatchNorm channels whose running mean and variance the
+    /// layers also hold: the stem's two <c>Conv2d_BN</c>s, each block (a stride-1 block's <c>RepVGGDW</c> — 3×3
+    /// depthwise <c>Conv2d_BN</c>, 1×1 depthwise convolution with bias, outer BatchNorm — and squeeze-and-excitation; a
+    /// downsampling block's depthwise and pointwise <c>Conv2d_BN</c>s; then the channel mixer's two <c>Conv2d_BN</c>s),
+    /// and SAM's neck on the last stage.
+    /// </summary>
+    private static (long Parameters, long BatchNormChannels) RepViTSamEncoder(int[] widths, int[] depths)
+    {
+        var rows = RepViTConfiguration.Stages4(widths, depths);
+        int c0 = widths[0];
+        long n = 27L * (c0 / 2) + 2 * (c0 / 2) + 9L * (c0 / 2) * c0 + 2 * c0;
+        long bn = c0 / 2 + c0;
+        int input = c0;
+        foreach (var row in rows)
+        {
+            int c = row.Channels;
+            if (row.Stride == 1)
+            {
+                n += 9L * c + 2 * c + 2L * c + 2 * c;
+                bn += 2 * c;
+                if (row.SqueezeExcite)
+                {
+                    int r = ReducedWidth(c);
+                    n += (long)r * c + r + (long)c * r + c;
+                }
+            }
+            else
+            {
+                n += 9L * input + 2 * input + (long)input * c + 2 * c;
+                bn += input + c;
+            }
+            n += 2L * c * c + 4 * c + 2L * c * c + 2 * c;
+            bn += 3 * c;
+            input = c;
+        }
+        return (n + Neck(input), bn);
+    }
+
+    [Fact]
+    public void RepViTSam_Table_IsTheOfficialRepViTTable()
+    {
+        // sam/repvit_sam/modeling/repvit.py, repvit(): (channels, use_se, stride) of each active row (54 rows).
+        string official =
+            "80,1,1 80,0,1 80,1,1 80,0,1 80,1,1 80,0,1 80,0,1 "
+            + "160,0,2 160,1,1 160,0,1 160,1,1 160,0,1 160,1,1 160,0,1 160,0,1 "
+            + "320,0,2 " + string.Concat(Enumerable.Repeat("320,1,1 320,0,1 ", 17)) + "320,0,1 "
+            + "640,0,2 640,1,1 640,0,1";
+        var table = RepViTConfiguration.Stages4(new[] { 80, 160, 320, 640 }, new[] { 7, 8, 36, 3 });
+        Assert.Equal(official, string.Join(" ", table.Select(r => $"{r.Channels},{(r.SqueezeExcite ? 1 : 0)},{r.Stride}")));
+        Assert.Equal(official, string.Join(" ", RepViTConfiguration.M2_3.Select(r => $"{r.Channels},{(r.SqueezeExcite ? 1 : 0)},{r.Stride}")));
+        Assert.All(table, r => Assert.Equal(r.Channels >= 320, r.HardSwish));
+    }
+
+    [Fact]
+    public void RepViTSam_PaperConfig_ParameterCount_IsTheOfficialCheckpoints()
+    {
+        var options = new RepViTSAMOptions();
+        var (encoder, _) = RepViTSamEncoder(options.StageWidths, options.StageDepths);
+        Assert.Equal(23_158_920L, encoder);                                    // repvit_sam.pt image_encoder.*
+        Assert.Equal(6_220L + 4_058_340L, SamPromptAndMaskDecoder());          // prompt_encoder.* + mask_decoder.*
+        Assert.Equal(27_223_480L, encoder + SamPromptAndMaskDecoder());        // the whole released checkpoint
+    }
+
+    private static RepViTSAMOptions TinyRepViTSam() => new()
+    {
+        StageWidths = new[] { 16, 24, 32, 40 },
+        StageDepths = new[] { 3, 2, 3, 2 },
+        Seed = 5,
+    };
+
+    private static NeuralNetworkArchitecture<double> Architecture(int size) => new(
+        inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+        inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 1);
+
+    private static Tensor<double> Picture(int channels, int height, int width, double phase = 0)
+    {
+        var values = new double[channels * height * width];
+        for (int i = 0; i < values.Length; i++) values[i] = 127.5 + 100 * Math.Sin(0.13 * i + phase) * Math.Cos(0.07 * (i / width) - phase);
+        return new Tensor<double>(values, new[] { 1, channels, height, width });
+    }
+
+    private static Tensor<double> Mask(int height, int width)
+        => new(Enumerable.Range(0, height * width).Select(i => (i % width >= width / 4 && i / width < 3 * height / 4) ? 1.0 : 0.0).ToArray(),
+            new[] { height * width });
+
+    [Fact(Timeout = 300000)]
+    public async Task RepViTSam_TinyConfig_ParameterCount_MatchesTheFormula()
+    {
+        await Task.Run(() =>
+        {
+            var options = TinyRepViTSam();
+            var model = new RepViTSAM<double>(Architecture(32), options: options);
+            var (encoder, batchNorm) = RepViTSamEncoder(options.StageWidths, options.StageDepths);
+            long trainable = encoder + SamPromptAndMaskDecoder();
+            Assert.Equal(trainable, model.Network.OwnedLayers.Sum(l => (long)l.TrainableParameterCount));
+            // ParameterCount also holds each BatchNorm's running mean and variance.
+            Assert.Equal(trainable + 2 * batchNorm, model.GetParameterCount());
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task RepViTSam_TinyConfig_PredictsAtTheImagesSize_AndTrains()
+    {
+        await Task.Run(() =>
+        {
+            var model = new RepViTSAM<double>(Architecture(32), options: TinyRepViTSam());
+            var embedding = model.Network.EncodeImage(model.Network.Preprocess(Picture(3, 32, 32)));
+            Assert.Equal(new[] { 1, 256, 2, 2 }, embedding.Shape.ToArray());                       // stride 16
+            model.SetTrainingMode(false);
+            var image = Picture(3, 32, 32);
+            var before = model.Predict(image).ToArray();
+            Assert.Equal(new[] { 1, 1, 32, 32 }, model.Predict(image).Shape.ToArray());
+            var parameters = model.GetParameters().ToArray();
+            model.SetTrainingMode(true);
+            model.Train(image, Mask(32, 32));
+            var after = model.GetParameters().ToArray();
+            Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            Assert.Contains(Enumerable.Range(0, parameters.Length), i => parameters[i] != after[i]);
+            model.SetTrainingMode(false);
+            var trained = model.Predict(image).ToArray();
+            Assert.All(trained, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != trained[i]);
+        });
+    }
+
+    [Fact]
+    public void RepViTBlock_RepViTSamForm_KeepsResolution_AndSurvivesRebuild()
+    {
+        var block = new RepViTBlockLayer<double>(16, 24, 2, true, RepViTTokenMixerForm.OuterNormBiasFree, keepsResolution: true);
+        var input = new Tensor<double>(new[] { 1, 16, 6, 6 });
+        for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.37 * i + 0.1);
+        block.SetTrainingMode(false);
+        var original = block.Forward(input);
+        Assert.Equal(new[] { 1, 24, 6, 6 }, original.Shape.ToArray());
+        var metadata = block.GetMetadata().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        var rebuilt = Assert.IsType<RepViTBlockLayer<double>>(AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "RepViTBlockLayer`1", new[] { 16, -1, -1 }, new[] { 24, -1, -1 }, metadata));
+        rebuilt.SetTrainingMode(false);
+        rebuilt.Forward(input);
+        Assert.Equal("OuterNormBiasFree", rebuilt.GetMetadata()["TokenMixerForm"]);
+        Assert.Equal("True", rebuilt.GetMetadata()["KeepsResolution"]);
+        Assert.Equal(block.ParameterCount, rebuilt.ParameterCount);
+        rebuilt.SetParameters(block.GetParameters());
+        var again = rebuilt.Forward(input).ToArray();
+        var expected = original.ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - again[i]) <= 1e-12, $"rebuilt block differs at {i}.");
+
+        // A stride-1 block's squeeze-and-excitation is timm's at the rounded width: 80 channels reduce to 24.
+        var se = new RepViTBlockLayer<double>(80, 80, 1, true, RepViTTokenMixerForm.OuterNormBiasFree);
+        se.Forward(new Tensor<double>(new[] { 1, 80, 4, 4 }));
+        // dw 3×3 + BN, 1×1 dw with bias, outer BN, SE (80·24 + 24 + 24·80 + 80), channel mixer (two Conv2d_BN).
+        long trainable = 9 * 80 + 160 + 160 + 160 + (80 * 24 + 24 + 24 * 80 + 80) + (80 * 160 + 320 + 160 * 80 + 160);
+        Assert.Equal(trainable, se.TrainableParameterCount);
+    }
+
+    // ------------------------------------------------------------------ HQ-SAM
+
+    /// <summary>SAM's ViT image encoder (<c>ImageEncoderViT</c>) as trainable parameters.</summary>
+    private static long SamViT(int dim, int depth, int heads, int[] global, int grid, int window = 14, int channels = 3)
+    {
+        int hd = dim / heads;
+        long n = (long)dim * channels * 256 + dim + (long)grid * grid * dim;
+        for (int i = 0; i < depth; i++)
+        {
+            int span = global.Contains(i) ? grid : window;
+            n += 4L * dim + 3L * dim * dim + 3 * dim + (long)dim * dim + dim + 2L * (2 * span - 1) * hd
+                + 4L * dim * dim + 4 * dim + 4L * dim * dim + dim;
+        }
+        return n + Neck(dim);
+    }
+
+    /// <summary>HQ-SAM's decoder additions (<c>MaskDecoderHQ</c>): <c>hf_token</c>, <c>hf_mlp</c>,
+    /// <c>compress_vit_feat</c>, <c>embedding_encoder</c> and <c>embedding_maskfeature</c>.</summary>
+    private static long HqAdditions(int vitDim, int p = 256)
+        => p + 2L * (p * p + p) + (long)p * (p / 8) + p / 8
+            + ((long)vitDim * p * 4 + p) + 2 * p + ((long)p * (p / 8) * 4 + p / 8)
+            + ((long)p * (p / 4) * 4 + p / 4) + 2 * (p / 4) + ((long)(p / 4) * (p / 8) * 4 + p / 8)
+            + ((long)(p / 8) * (p / 4) * 9 + p / 4) + 2 * (p / 4) + ((long)(p / 4) * (p / 8) * 9 + p / 8);
+
+    [Theory]
+    [InlineData(SAMHQModelSize.ViTBase, 94_806_576L, 4.1)]
+    [InlineData(SAMHQModelSize.ViTLarge, 313_676_080L, 5.1)]
+    [InlineData(SAMHQModelSize.ViTHuge, 642_686_000L, 6.1)]
+    public void SamHq_PaperConfigs_ParameterCount_IsTheOfficialCheckpoints(SAMHQModelSize size, long checkpoint, double learnableMegabytes)
+    {
+        var c = SAMHQ<double>.Configuration(new SAMHQOptions { ModelSize = size }, 1024, 1024, 3);
+        Assert.True(c.HighQuality);
+        long total = SamViT(c.EncoderDim, c.EncoderDepth, c.EncoderHeads, c.GlobalAttention, c.Grid) + SamPromptAndMaskDecoder() + HqAdditions(c.EncoderDim);
+        Assert.Equal(checkpoint, total);                                       // sam_hq_vit_{b,l,h}.pth
+        // The paper's Table 10 "Learnable" column, in MB of float32 (4.1, 5.1, 6.1).
+        Assert.Equal(learnableMegabytes, Math.Round(HqAdditions(c.EncoderDim) * 4.0 / (1 << 20), 1));
+    }
+
+    private static SAMHQOptions TinySamHq() => new()
+    {
+        ModelSize = SAMHQModelSize.ViTBase,
+        EncoderDim = 32,
+        EncoderDepth = 3,
+        EncoderHeads = 2,
+        GlobalAttentionBlocks = new[] { 1 },
+        Seed = 3,
+    };
+
+    [Fact(Timeout = 300000)]
+    public async Task SamHq_TinyConfig_ParameterCount_MatchesTheFormula()
+    {
+        await Task.Run(() =>
+        {
+            var model = new SAMHQ<double>(Architecture(32), options: TinySamHq());
+            long expected = SamViT(32, 3, 2, new[] { 1 }, grid: 2) + SamPromptAndMaskDecoder() + HqAdditions(32);
+            Assert.Equal(expected, model.GetParameterCount());
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task SamHq_TinyConfig_FusesTheEarlyFeatures_PredictsAtTheImagesSize_AndTrains()
+    {
+        await Task.Run(() =>
+        {
+            var model = new SAMHQ<double>(Architecture(32), options: TinySamHq());
+            var net = model.Network;
+            var image = Picture(3, 32, 32);
+            var embedding = net.EncodeImage(net.Preprocess(image));
+            // The final 256-channel embedding, then the first global block's 32-channel ViT features.
+            Assert.Equal(new[] { 1, 256 + 32, 2, 2 }, embedding.Shape.ToArray());
+            var (sparse, dense) = net.EncodePrompts(null, null, new Tensor<double>(new[] { 4.0, 4.0, 20.0, 24.0 }, new[] { 1, 4 }), null);
+            var (single, singleIou) = net.DecodeMasks(embedding, net.DensePositional(), sparse, dense, multimask: false);
+            Assert.Equal(new[] { 1, 1, 8, 8 }, single.Shape.ToArray());
+            Assert.Equal(new[] { 1, 1 }, singleIou.Shape.ToArray());
+            var (multi, multiIou) = net.DecodeMasks(embedding, net.DensePositional(), sparse, dense, multimask: true);
+            Assert.Equal(new[] { 1, 1, 8, 8 }, multi.Shape.ToArray());                 // SAM's best multimask + HQ
+            Assert.Equal(new[] { 1, 1 }, multiIou.Shape.ToArray());
+
+            model.SetTrainingMode(false);
+            var before = model.Predict(image).ToArray();
+            Assert.Equal(new[] { 1, 1, 32, 32 }, model.Predict(image).Shape.ToArray());
+            var parameters = model.GetParameters().ToArray();
+            model.SetTrainingMode(true);
+            model.Train(image, Mask(32, 32));
+            var after = model.GetParameters().ToArray();
+            Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            Assert.Contains(Enumerable.Range(0, parameters.Length), i => parameters[i] != after[i]);
+            model.SetTrainingMode(false);
+            var trained = model.Predict(image).ToArray();
+            Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != trained[i]);
+        });
+    }
+
+    [Fact]
+    public void SamHq_Options_RejectOtherClassCounts_AndNoGlobalBlock()
+    {
+        Assert.Throws<ArgumentException>(() => new SAMHQOptions { NumClasses = 2 }.Validate());
+        Assert.Throws<ArgumentException>(() => new SAMHQOptions { GlobalAttentionBlocks = Array.Empty<int>() }.Validate());
+        Assert.Equal(SAMHQModelSize.ViTLarge, new SAMHQOptions().ModelSize);
+        Assert.Throws<ArgumentException>(() => new RepViTSAMOptions { StageWidths = new[] { 16, 24, 32 } }.Validate());
+    }
+}

@@ -3,6 +3,7 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -41,6 +42,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// - SOTA on ADE20K, Cityscapes, and COCO across all three tasks with a single model
 /// </para>
 /// <para>
+/// <b>Architecture:</b> the native model builds the official SHI-Labs/OneFormer network: the Swin-L backbone (window 12,
+/// drop path 0.3), Mask2Former's MSDeformAttn pixel decoder, the task token (a 2-layer MLP over the CLIP-BPE ids of
+/// "the task is {task}", normalized by the decoder norm), the 2-layer class transformer that turns it into the
+/// task-conditioned initial queries, and the 9-layer masked-attention decoder (250 queries, hidden 256, FFN 2048) with a
+/// linear <c>K + 1</c> class head and a 3-layer mask MLP. Prediction runs the semantic task through Mask2Former's
+/// semantic inference. The DiNAT-L variant falls back to the Swin-L layout (the library has no DiNAT), and the
+/// training-only text encoder of the query-text contrastive loss is not built.
+/// </para>
+/// <para>
 /// <b>Reference:</b> Jain et al., "OneFormer: One Transformer to Rule Universal Image
 /// Segmentation", CVPR 2023.
 /// </para>
@@ -74,13 +84,9 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
 {
     private readonly OneFormerOptions _options;
 
-    #region Fields
-
     // Only OneFormer's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly int _numQueries;
-    private readonly OneFormerModelSize _modelSize;
     private readonly int[] _channelDims;
     private readonly int _decoderDim;
     private readonly int[] _depths;
@@ -88,41 +94,24 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     private readonly int _windowSize;
     private readonly int _patchSize;
     private readonly int _mlpRatio;
-    private readonly double _dropRate;
+    private readonly bool _usesSetPredictionLoss;
+    private OneFormerNetwork<T>? _network;
+    private bool _lazyShapesResolved;
 
-    #endregion
-
-    #region Properties
-
-    // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
-    // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
-    internal OneFormerModelSize ModelSize => _modelSize;
+    internal OneFormerModelSize ModelSize => _options.ModelSize;
 
-    #endregion
-
-    #region Constructors
+    /// <summary>The native network, or null for custom layers or ONNX.</summary>
+    internal OneFormerNetwork<T>? Network => _network;
 
     /// <summary>
     /// Initializes OneFormer in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW with weight decay 0.05,
-    /// as specified in the OneFormer paper).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="numClasses">Number of output classes (default: 150 for ADE20K).</param>
-    /// <param name="numQueries">Number of object queries (default: 150, higher than Mask2Former
-    /// to accommodate multi-task predictions).</param>
-    /// <param name="modelSize">Backbone size (default: SwinLarge).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
+    /// <param name="lossFunction">Loss function. When omitted the model trains with the Mask2Former set-prediction loss
+    /// on the semantic task.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable OneFormer. Training is done on panoptic data
-    /// which automatically teaches the model semantic and instance segmentation as well.
-    /// A text encoder conditions the queries on the target task at inference time.
-    /// </para>
-    /// </remarks>
     public OneFormer(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -137,23 +126,17 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction)
-
-        // The base resolves height/width/channels/options.NumClasses/native-mode from the architecture.
-        // OneFormer keeps its own class-axis-1 loss default, which the base does not know about.
         : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses) ?? new CrossEntropyWithLogitsLoss<T>(classAxis: 1),
                options.NumClasses, Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
+        _usesSetPredictionLoss = lossFunction is null;
         // Resolved EAGERLY, not through the base's lazy CreateDefaultOptimizer(): OneFormer's
         // override validates LearningRate/WeightDecay/MaxGradientNorm, and that validation has
         // always fired at construction time rather than at the first training step.
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-
         (_channelDims, _depths, _decoderDim) = ResolveModelConfig(options.ModelSize, _options);
         (_attentionHeads, _windowSize, _patchSize, _mlpRatio) = ResolveEncoderConfig(_options, _channelDims);
         InitializeLayers();
@@ -164,18 +147,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture configuration.</param>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="numClasses">Number of classes (default: 150).</param>
-    /// <param name="numQueries">Number of queries (default: 150).</param>
-    /// <param name="modelSize">Model size for metadata (default: SwinLarge).</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained OneFormer for multi-task segmentation inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if file not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if ONNX load fails.</exception>
     public OneFormer(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -188,9 +160,6 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         OneFormerOptions options,
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath)
-
-        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
-        // geometry and opens the InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, options.NumClasses,
                Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
@@ -200,39 +169,18 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         LossFunction = new CrossEntropyWithLogitsLoss<T>(classAxis: 1);
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
-
         (_channelDims, _depths, _decoderDim) = ResolveModelConfig(options.ModelSize, _options);
         (_attentionHeads, _windowSize, _patchSize, _mlpRatio) = ResolveEncoderConfig(_options, _channelDims);
-
         InitializeLayers();
     }
 
-    #endregion
-
-    #region Public Methods
-
-    /// <summary>
-    /// Runs a forward pass through OneFormer for task-conditioned segmentation.
-    /// </summary>
-    /// <param name="input">Input image tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Per-pixel class logits tensor. The output depends on the task conditioning.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> OneFormer processes the image through a backbone encoder and
-    /// text-conditioned transformer decoder. The text prompt ("the task is semantic/instance/panoptic")
-    /// guides which type of segmentation output is produced.
-    /// </para>
-    /// </remarks>
+    /// <summary>Runs the semantic task (Mask2Former's semantic inference of the "the task is semantic" queries).</summary>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return !_useNativeMode ? PredictOnnx(input) : Forward(input);
     }
 
-    /// <inheritdoc/>
-    /// <remarks>A single <c>[C, H, W]</c> image is batched, with its <c>[H, W]</c> or <c>[C, H, W]</c> target.</remarks>
+    /// <inheritdoc />
     protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
     {
         if (input.Rank != 3) return (input, target);
@@ -240,21 +188,16 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
             target is not null && target.Rank is 2 or 3 ? AddLeadingBatchDimension(target) : target);
     }
 
-    #endregion
-
-    #region Private Methods
-
+    // DiNAT-L is not in the library; it falls back to the Swin-L layout of the same widths.
     private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(OneFormerModelSize modelSize)
     {
-        return modelSize switch
-        {
-            OneFormerModelSize.SwinLarge => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
-            OneFormerModelSize.DiNATLarge => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
-            _ => ([192, 384, 768, 1536], [2, 2, 18, 2], 256)
-        };
+        _ = modelSize;
+        return ([192, 384, 768, 1536], [2, 2, 18, 2], 256);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Builds the optimizer used when the constructor was given none: AdamW from the options, with gradient clipping.
+    /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_options.LearningRate <= 0.0)
@@ -283,7 +226,6 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         int[] channelDims = options.ChannelDimensions?.ToArray() ?? defaults.ChannelDims;
         int[] depths = options.StageDepths?.ToArray() ?? defaults.Depths;
         int decoderDim = options.DecoderDimension ?? defaults.DecoderDim;
-
         ValidateFourPositive(channelDims, nameof(options.ChannelDimensions));
         ValidateFourPositive(depths, nameof(options.StageDepths));
         for (int i = 1; i < channelDims.Length; i++)
@@ -291,8 +233,8 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
             if (channelDims[i] != channelDims[i - 1] * 2)
                 throw new ArgumentException("Each OneFormer channel dimension must be twice the preceding stage.", nameof(options.ChannelDimensions));
         }
-        if (decoderDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options.DecoderDimension), "Decoder dimension must be positive.");
+        if (decoderDim <= 0 || decoderDim % 8 != 0)
+            throw new ArgumentOutOfRangeException(nameof(options.DecoderDimension), "Decoder dimension must be a positive multiple of the 8 attention heads.");
         return (channelDims, depths, decoderDim);
     }
 
@@ -318,21 +260,70 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
             throw new ArgumentException("OneFormer requires exactly four positive stage values.", parameterName);
     }
 
+    /// <summary>
+    /// The paper configuration (oneformer_swin_large_bs16_160k.yaml): Swin-L (window 12, drop path 0.3), the
+    /// MSDeformAttn pixel decoder and the 9-layer decoder whose initial queries come from the task token.
+    /// </summary>
+    internal static Common.Mask2FormerNetworkConfiguration PaperConfiguration(int classes, int queries, int height, int width,
+        int channels = 3, double dropPath = 0.3)
+        => new()
+        {
+            Backbone = Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
+            Classes = classes,
+            Queries = queries,
+            LearnedQueryFeatures = false,
+        };
+
+    private Common.Mask2FormerNetworkConfiguration Configuration()
+    {
+        var backbone = new Common.MultiScaleBackboneConfiguration
+        {
+            Kind = Common.MultiScaleBackboneKind.Swin,
+            InputChannels = _channels,
+            ImageHeight = _height,
+            ImageWidth = _width,
+            Depths = _depths,
+            Widths = _channelDims,
+            Heads = _attentionHeads,
+            WindowSize = _windowSize,
+            PatchSize = _patchSize,
+            MlpRatio = _mlpRatio,
+            DropPathRate = _options.DropRate,
+        };
+        return new Common.Mask2FormerNetworkConfiguration
+        {
+            Backbone = backbone,
+            Dim = _decoderDim,
+            Classes = _numClasses,
+            Queries = _options.NumQueries,
+            LearnedQueryFeatures = false,
+        };
+    }
+
     /// <inheritdoc />
-    protected override Tensor<T> Forward(Tensor<T> input)
+    protected override Tensor<T> Forward(Tensor<T> input) => Forward(input, OneFormerTask.Semantic);
+
+    /// <summary>The semantic-inference scores <c>[B, K, H, W]</c> of the queries conditioned on <paramref name="task"/>.</summary>
+    internal Tensor<T> Forward(Tensor<T> input, OneFormerTask task)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        Tensor<T> output;
+        if (_network is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _network.Forward(input, task);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
     }
 
-    /// <summary>
-    /// Routes training through OneFormer's native NCHW path without removing the batch dimension.
-    /// </summary>
+    /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (!_useNativeMode) return PredictOnnx(input);
@@ -341,13 +332,33 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     }
 
     /// <summary>
-    /// Captures activations after applying OneFormer's required leading batch reshape.
+    /// Trains the semantic task with the Mask2Former set-prediction loss (OneFormer's mask and class losses) when no
+    /// loss function was given to the constructor.
     /// </summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>The set-prediction loss of one training batch on the semantic task.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : AddLeadingBatchDimension(expected);
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched, OneFormerTask.Semantic), target,
+            _numClasses, _options.IgnoreIndex);
+    }
+
+    /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
-        if (!_useNativeMode) return base.GetNamedLayerActivations(input);
         if (input.Rank != 4) input = AddBatchDimension(input);
-        return base.GetNamedLayerActivations(input);
+        return _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
     }
 
     /// <inheritdoc />
@@ -367,8 +378,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
 
     // DELIBERATELY NOT the base's AddBatchDimension/RemoveBatchDimension. Those allocate a new
     // tensor and copy into it; OneFormer reshapes through the Engine so the operation stays on the
-    // gradient tape, which its ForwardForTraining path depends on. Hiding is intentional, and safe
-    // because OneFormer overrides Forward and PredictOnnx, so no base method reaches the base pair.
+    // gradient tape, which its ForwardForTraining path depends on.
     private new Tensor<T> AddBatchDimension(Tensor<T> tensor)
         => Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2]]);
 
@@ -387,83 +397,192 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         return Engine.Reshape(tensor, newShape);
     }
 
-    #endregion
-
-    #region Abstract Implementation
-
-    /// <summary>
-    /// Initializes the backbone encoder, text encoder, and transformer decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates the backbone for multi-scale feature extraction and a
-    /// text-conditioned transformer decoder that uses task-guided queries.
-    /// </para>
-    /// </remarks>
+    /// <summary>Builds the Swin backbone, the MSDeformAttn pixel decoder, the task MLP, the class transformer and the
+    /// masked-attention decoder.</summary>
     protected override void InitializeLayers()
     {
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            Layers.AddRange(Architecture.Layers);
+            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
             _encoderLayerEnd = Architecture.Layers.Count / 2;
+            return;
         }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateOneFormerEncoderLayers(
-                _height, _width, _channelDims, _depths, _dropRate,
-                _attentionHeads, _windowSize, _patchSize, _mlpRatio).ToList();
-            _encoderLayerEnd = encoderLayers.Count;
-            Layers.AddRange(encoderLayers);
 
-            int fH = Math.Max(1, _height / (_patchSize * 8));
-            int fW = Math.Max(1, _width / (_patchSize * 8));
-
-            Layers.AddRange(LayerHelper<T>.CreateOneFormerDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, fH, fW));
-        }
+        var layers = new List<LayerBase<T>>();
+        _network = new OneFormerNetwork<T>(Engine, layers, Configuration(),
+            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects model metadata.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Summary of the model for saving, comparing, or display.
-    /// </para>
-    /// </remarks>
+    /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("oneformer-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.Image.PixelDecoder.EncoderLayers;
+
+    /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_lazyShapesResolved) return;
+        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using (InferenceMode.Enter())
+        {
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, _height, _width }), OneFormerTask.Semantic);
+        }
+        _lazyShapesResolved = true;
+    }
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
         {
             AdditionalInfo = new Dictionary<string, object>
             {
-                { "ModelName", "OneFormer" }, { "Description", "OneFormer Universal Segmentation (Text-Conditioned)" },
+                { "ModelName", "OneFormer" }, { "Description", "OneFormer Universal Segmentation (Task-Conditioned)" },
                 { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-                { "NumClasses", _numClasses }, { "NumQueries", _numQueries },
-                { "ModelSize", _modelSize.ToString() }, { "DecoderDim", _decoderDim },
-                { "DropRate", _dropRate }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+                { "NumClasses", _numClasses }, { "NumQueries", _options.NumQueries },
+                { "ModelSize", _options.ModelSize.ToString() }, { "DecoderDim", _decoderDim },
+                { "DropRate", _options.DropRate }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
 
-    // Dispose is inherited: SegmentationModelBase already disposes _onnxSession and sets _disposed,
-    // and OneFormer owns no further unmanaged resources.
-
-    #endregion
-
-    #region IPanopticSegmentation Implementation
-
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, NumStuffClasses and NumThingClasses
-    // are all supplied by SegmentationModelBase / PanopticSegmentationBase.
-
-    /// <inheritdoc/>
+    /// <inheritdoc />
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
         => SegmentPanopticFromSemanticPrediction(image);
+}
 
-    #endregion
+/// <summary>The task OneFormer's queries are conditioned on.</summary>
+internal enum OneFormerTask
+{
+    Semantic,
+    Instance,
+    Panoptic,
+}
+
+/// <summary>
+/// OneFormer's network (SHI-Labs/OneFormer): the Mask2Former backbone and MSDeformAttn pixel decoder, the task token
+/// (<c>task_mlp</c>, a 2-layer MLP over the 77 CLIP-BPE ids of "the task is {task}"), the class transformer (2 DETR
+/// decoder layers whose targets are the normalized task token, attending to the projected 1/4 mask features) whose
+/// <c>N - 1</c> outputs plus the task token are the initial queries, and the 9-layer masked-attention decoder.
+/// </summary>
+internal sealed class OneFormerNetwork<T>
+{
+    /// <summary><c>TASK_SEQ_LEN</c>.</summary>
+    internal const int TaskLength = 77;
+
+    /// <summary><c>CLASS_DEC_LAYERS</c>.</summary>
+    internal const int ClassDecoderLayers = 2;
+
+    private const int ClassLayerCount = 13;
+
+    private readonly IEngine _engine;
+    private readonly DenseLayer<T> _taskHidden;
+    private readonly DenseLayer<T> _taskOutput;
+    private readonly ConvolutionalLayer<T> _classInputProjection;
+    private readonly List<LayerBase<T>> _classLayers = new();
+    private readonly LayerNormalizationLayer<T> _classNorm;
+
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random)
+    {
+        _engine = engine;
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random);
+        int d = configuration.Dim;
+        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        IActivationFunction<T> relu = new AiDotNet.ActivationFunctions.ReLUActivation<T>();
+        _taskHidden = Own(new DenseLayer<T>(d, relu));
+        _taskOutput = Own(new DenseLayer<T>(d));
+        _classInputProjection = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
+        for (int l = 0; l < ClassDecoderLayers; l++)
+        {
+            for (int p = 0; p < 4; p++) _classLayers.Add(Own(new DenseLayer<T>(d)));          // self-attention Q, K, V, O
+            _classLayers.Add(Own(new LayerNormalizationLayer<T>(d)));
+            for (int p = 0; p < 4; p++) _classLayers.Add(Own(new DenseLayer<T>(d)));          // cross-attention Q, K, V, O
+            _classLayers.Add(Own(new LayerNormalizationLayer<T>(d)));
+            _classLayers.Add(Own(new DenseLayer<T>(configuration.FeedForward, relu)));
+            _classLayers.Add(Own(new DenseLayer<T>(d)));
+            _classLayers.Add(Own(new LayerNormalizationLayer<T>(d)));
+        }
+        _classNorm = Own(new LayerNormalizationLayer<T>(d));
+    }
+
+    public Common.Mask2FormerNetwork<T> Image { get; }
+
+    /// <summary>
+    /// OneFormer's parameter count: the Mask2Former network without the learned query table, plus the task MLP, the class
+    /// input projection and the class transformer.
+    /// </summary>
+    internal static long ParameterCount(Common.Mask2FormerNetworkConfiguration configuration)
+    {
+        var c = configuration with { LearnedQueryFeatures = false };
+        long d = c.Dim, f = c.FeedForward;
+        long classLayer = 8 * (d * d + d) + 3 * (2 * d) + (d * f + f) + (f * d + d);
+        return c.ParameterCount() + (TaskLength * d + d) + (d * d + d) + (d * d + d) + ClassDecoderLayers * classLayer + 2 * d;
+    }
+
+    /// <summary>The 77 CLIP-BPE ids of "the task is {task}" (start, text, end, zero padding), as OneFormer's tokenizer gives.</summary>
+    internal static double[] TaskTokens(OneFormerTask task)
+    {
+        int[] ids = task switch
+        {
+            OneFormerTask.Instance => new[] { 49406, 518, 10549, 533, 34572, 49407 },
+            OneFormerTask.Panoptic => new[] { 49406, 518, 10549, 533, 1072, 24755, 49407 },
+            _ => new[] { 49406, 518, 10549, 533, 29119, 1550, 49407 },
+        };
+        var tokens = new double[TaskLength];
+        for (int i = 0; i < ids.Length; i++) tokens[i] = ids[i];
+        return tokens;
+    }
+
+    public IReadOnlyList<Common.Mask2FormerPrediction<T>> Forward(Tensor<T> image, OneFormerTask task)
+    {
+        var (maskFeatures, levels) = Image.Encode(image);
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], h = maskFeatures.Shape[2], w = maskFeatures.Shape[3], hw = h * w;
+        var spec = Image.Spec;
+        int n = spec.Queries, heads = spec.Heads;
+
+        var tokens = new Tensor<double>(new[] { 1, TaskLength }, new Vector<double>(TaskTokens(task))).Cast<T>();
+        var taskToken = _taskOutput.Forward(_taskHidden.Forward(_engine.TensorBroadcastTo(tokens, new[] { b, TaskLength }))); // [B, D]
+        taskToken = Common.KMaXTransformerDecoder.Rows(Image.DecoderLayers[spec.NormIndex],
+            _engine.Reshape(taskToken, new[] { b, 1, d }));                                       // use_task_norm: decoder_norm
+
+        var identity = _engine.TensorOneHot<T>(_engine.TensorArange<int>(0, n, 1), n);
+        var queryEmbed = Image.DecoderLayers[spec.QueryEmbedIndex].Forward(identity);             // [N, D]
+        var queryPosition = _engine.TensorBroadcastTo(_engine.Reshape(
+            _engine.TensorSlice(queryEmbed, new[] { 0, 0 }, new[] { n - 1, d }), new[] { 1, n - 1, d }), new[] { b, n - 1, d });
+
+        var memory = _engine.TensorPermute(_engine.Reshape(_classInputProjection.Forward(maskFeatures), new[] { b, d, hw }), new[] { 0, 2, 1 });
+        var memoryKey = _engine.TensorAdd(memory, _engine.TensorBroadcastTo(_engine.Reshape(
+            Common.Mask2FormerTransformerDecoder.SinePositionEmbedding<T>(d, h, w), new[] { 1, hw, d }), new[] { b, hw, d }));
+        var target = _engine.TensorBroadcastTo(taskToken, new[] { b, n - 1, d });
+        for (int l = 0; l < ClassDecoderLayers; l++)
+        {
+            int s = l * ClassLayerCount;
+            Tensor<T> R(int i, Tensor<T> x) => Common.KMaXTransformerDecoder.Rows(_classLayers[s + i], x);
+            var positioned = _engine.TensorAdd(target, queryPosition);
+            var self = Common.Mask2FormerTransformerDecoder.Attend(R(0, positioned), R(1, positioned), R(2, target), heads, null);
+            target = R(4, _engine.TensorAdd(target, R(3, self)));
+            var cross = Common.Mask2FormerTransformerDecoder.Attend(R(5, _engine.TensorAdd(target, queryPosition)), R(6, memoryKey), R(7, memory), heads, null);
+            target = R(9, _engine.TensorAdd(target, R(8, cross)));
+            target = R(12, _engine.TensorAdd(target, R(11, R(10, target))));
+        }
+        target = Common.KMaXTransformerDecoder.Rows(_classNorm, target);
+
+        var queries = _engine.TensorConcatenate(new[] { target, taskToken }, 1);                   // [B, N, D]
+        return Image.Decode(maskFeatures, levels, queries);
+    }
 }
