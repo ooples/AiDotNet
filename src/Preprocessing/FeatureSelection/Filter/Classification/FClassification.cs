@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -69,6 +75,23 @@ public class FClassification<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         int p = data.Columns;
 
         var engine = Engine;
+
+        if (n > 0 && p > 0 && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitFastDouble(data, target, n, p);
+                IsFitted = true;
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitFastFloat(data, target, n, p);
+                IsFitted = true;
+                return;
+            }
+        }
+
         var X = Tensor<T>.FromMatrix(data);
 
         // Group samples by class (rounded target values)
@@ -108,6 +131,176 @@ public class FClassification<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
 
         IsFitted = true;
     }
+
+    private void FitFastDouble(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
+        int k = classes.Length;
+        ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+        int[] counts = ArrayPool<int>.Shared.Rent(k);
+        Array.Clear(counts, 0, k);
+        for (int i = 0; i < n; i++) counts[classIndex[i]]++;
+
+        double[] groupSums = ArrayPool<double>.Shared.Rent(k);
+        double[] groupMeans = ArrayPool<double>.Shared.Rent(k);
+        double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
+        var fVec = new Vector<T>(p);
+        ref double dstF = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fVec.AsWritableSpan()));
+        T tolT = PreprocessingTensorOps.Tolerance<T>(1e-10);
+        double tol = Unsafe.As<T, double>(ref tolT);
+
+        int dfBetween = k - 1;
+        int dfWithin = n - k;
+        try
+        {
+            for (int j = 0; j < p; j++)
+            {
+                Array.Clear(groupSums, 0, k);
+                double totalSum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref srcX, i * p + j);
+                    totalSum += v;
+                    groupSums[classIndex[i]] += v;
+                }
+                double overallMean = totalSum / n;
+                double ssBetween = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    int cnt = counts[c];
+                    double gm = cnt > 0 ? groupSums[c] / cnt : 0.0;
+                    groupMeans[c] = gm;
+                    double dm = gm - overallMean;
+                    ssBetween += cnt * dm * dm;
+                }
+                double ssWithin = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double diff = Unsafe.Add(ref srcX, i * p + j) - groupMeans[classIndex[i]];
+                    ssWithin += diff * diff;
+                }
+                double msBetween = dfBetween > 0 ? ssBetween / dfBetween : 0.0;
+                double msWithin = dfWithin > 0 ? ssWithin / dfWithin : 0.0;
+                double fScore = msWithin > tol ? msBetween / msWithin : 0.0;
+                Unsafe.Add(ref dstF, j) = fScore;
+                scoreArr[j] = fScore;
+            }
+
+            _fScores = fVec;
+            _pValues = (dfBetween > 0 && dfWithin > 0
+                ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(fVec), dfBetween, dfWithin)
+                : PreprocessingTensorOps.Filled(new[] { p }, NumOps.One)).ToVector();
+            _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(counts);
+            ArrayPool<double>.Shared.Return(groupSums);
+            ArrayPool<double>.Shared.Return(groupMeans);
+            ArrayPool<double>.Shared.Return(scoreArr);
+        }
+    }
+
+    private void FitFastFloat(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
+        int k = classes.Length;
+        ref float srcX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+        int[] counts = ArrayPool<int>.Shared.Rent(k);
+        Array.Clear(counts, 0, k);
+        for (int i = 0; i < n; i++) counts[classIndex[i]]++;
+
+        double[] groupSums = ArrayPool<double>.Shared.Rent(k);
+        double[] groupMeans = ArrayPool<double>.Shared.Rent(k);
+        double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
+        var fVec = new Vector<T>(p);
+        ref float dstF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fVec.AsWritableSpan()));
+        T tolT = PreprocessingTensorOps.Tolerance<T>(1e-10);
+        double tol = Unsafe.As<T, float>(ref tolT);
+
+        int dfBetween = k - 1;
+        int dfWithin = n - k;
+        try
+        {
+            for (int j = 0; j < p; j++)
+            {
+                Array.Clear(groupSums, 0, k);
+                double totalSum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref srcX, i * p + j);
+                    totalSum += v;
+                    groupSums[classIndex[i]] += v;
+                }
+                double overallMean = totalSum / n;
+                double ssBetween = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    int cnt = counts[c];
+                    double gm = cnt > 0 ? groupSums[c] / cnt : 0.0;
+                    groupMeans[c] = gm;
+                    double dm = gm - overallMean;
+                    ssBetween += cnt * dm * dm;
+                }
+                double ssWithin = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double diff = Unsafe.Add(ref srcX, i * p + j) - groupMeans[classIndex[i]];
+                    ssWithin += diff * diff;
+                }
+                double msBetween = dfBetween > 0 ? ssBetween / dfBetween : 0.0;
+                double msWithin = dfWithin > 0 ? ssWithin / dfWithin : 0.0;
+                double fScore = msWithin > tol ? msBetween / msWithin : 0.0;
+                Unsafe.Add(ref dstF, j) = (float)fScore;
+                scoreArr[j] = fScore;
+            }
+
+            _fScores = fVec;
+            _pValues = (dfBetween > 0 && dfWithin > 0
+                ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(fVec), dfBetween, dfWithin)
+                : PreprocessingTensorOps.Filled(new[] { p }, NumOps.One)).ToVector();
+            _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(counts);
+            ArrayPool<double>.Shared.Return(groupSums);
+            ArrayPool<double>.Shared.Return(groupMeans);
+            ArrayPool<double>.Shared.Return(scoreArr);
+        }
+    }
+
+    private static int[] SelectTopKIndices(double[] scores, int p, int k)
+    {
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, 0, p, new DescScoreComparer(scores));
+            var sel = new int[k];
+            Array.Copy(order, 0, sel, 0, k);
+            Array.Sort(sel);
+            return sel;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private sealed class DescScoreComparer : IComparer<int>
+    {
+        private readonly double[] _scores;
+        public DescScoreComparer(double[] scores) => _scores = scores;
+        public int Compare(int a, int b)
+        {
+            int cmp = _scores[b].CompareTo(_scores[a]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -120,6 +313,26 @@ public class FClassification<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FClassification has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int numRows = data.Rows;
+            int numCols = _selectedIndices.Length;
+            var outMat = new Matrix<T>(numRows, numCols);
+            if (numRows == 0 || numCols == 0) return outMat;
+            int srcCols = data.Columns;
+            var srcSpan = data.AsSpan();
+            var dstSpan = outMat.AsWritableSpan();
+            var sel = _selectedIndices;
+            for (int i = 0; i < numRows; i++)
+            {
+                int sRow = i * srcCols;
+                int dRow = i * numCols;
+                for (int j = 0; j < numCols; j++)
+                    dstSpan[dRow + j] = srcSpan[sRow + sel[j]];
+            }
+            return outMat;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
