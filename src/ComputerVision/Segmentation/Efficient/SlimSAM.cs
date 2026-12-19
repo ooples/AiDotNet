@@ -71,7 +71,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
     /// <summary>The promptable inference over the network.</summary>
-    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide, this);
 
     Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
 
@@ -89,9 +89,10 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         return encoder.PruningGroups(pruning, prunings, options, () =>
         {
             var (embedding, attention, mlp) = encoder.Widths;
-            // The options describe one width for the embedding and the attention; between the two prunings of the
-            // alternate schedule they differ, and the options keep the embedding width until the attention catches up.
-            if (embedding == attention) _options.EncoderDim = embedding;
+            // The embedding and attention widths differ between the two prunings of the alternate schedule, and for
+            // good when the embedding is not rounded to the head count: the options record both.
+            _options.EncoderDim = embedding;
+            _options.AttentionDim = attention == embedding ? null : attention;
             _options.MlpDim = mlp;
             _predictor = null;
         });
@@ -162,13 +163,23 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
             ImageSize = imageSize,
             Channels = _channels,
             Encoder = SamEncoderKind.ViT,
-            EncoderDim = o.EncoderDim,
+            EncoderDim = BuildWidth(),
             EncoderDepth = o.EncoderDepth,
             EncoderHeads = o.EncoderHeads,
             EncoderMlpDim = o.MlpDim,
             WindowSize = o.WindowSize,
             GlobalAttention = (int[])o.GlobalAttentionBlocks.Clone(),
         };
+    }
+
+    /// <summary>The width the ViT is built at before it is narrowed to its embedding and attention widths: the shared
+    /// width when they are equal, otherwise the narrowest multiple of the head count covering both.</summary>
+    private int BuildWidth()
+    {
+        var o = _options;
+        int attention = o.AttentionDim ?? o.EncoderDim, heads = o.EncoderHeads;
+        if (attention == o.EncoderDim) return o.EncoderDim;
+        return heads * Math.Max((o.EncoderDim + heads - 1) / heads, attention / heads);
     }
 
     /// <inheritdoc/>
@@ -182,6 +193,8 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         _network = new SamNetwork<T>(Engine, layers, Configuration());
         int seed = _options.Seed ?? 42;
         _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        if (_options.AttentionDim is int attention && attention != _options.EncoderDim)
+            ((SamViTImageEncoder<T>)_network.ImageEncoder).NarrowTo(_options.EncoderDim, attention);
         _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
@@ -197,12 +210,19 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     // ------------------------------------------------------------------ image setting and prompts
 
     /// <summary>The embedding of an image (pixel values in 0..255) brought to the encoder square.</summary>
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predictor.Encode(image);
+    /// <remarks>From an ONNX file, the session's output for the image.</remarks>
+    protected override Tensor<T> EncodeImage(Tensor<T> image) => _useNativeMode ? Predictor.Encode(image) : Predict(image);
 
     /// <inheritdoc />
+    /// <remarks>From an ONNX file, the session's feature map is the embedding the prompts gate.</remarks>
     public override void SetImage(Tensor<T> image)
     {
-        _imageEmbedding = Predictor.SetImage(image);
+        if (!_useNativeMode)
+        {
+            base.SetImage(image);
+            return;
+        }
+        _imageEmbedding = Predictor.SetImage(image, EncodeImage);
         _imageSet = true;
     }
 
@@ -211,6 +231,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromPoints(RequireImageEmbedding(), points, labels);
         return Predictor.SegmentFromPoints(points, labels);
     }
 
@@ -218,6 +239,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromBox(RequireImageEmbedding(), box);
         return Predictor.SegmentFromBox(box);
     }
 
@@ -225,6 +247,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromMask(RequireImageEmbedding(), mask);
         return Predictor.SegmentFromMask(mask);
     }
 
@@ -233,6 +256,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public override List<PromptedSegmentationResult<T>> SegmentEverything()
     {
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.Everything(RequireImageEmbedding());
         return Predictor.SegmentEverything();
     }
 
@@ -251,16 +275,17 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <summary>
-    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
-    /// (<c>H·W</c> values).
+    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> and its ground-truth mask (<c>H·W</c> values),
+    /// or on a batch <c>[B,C,H,W]</c> and one mask per image: each image's objective, averaged into one optimizer step.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var image = SamPredictor<T>.Batched(Engine, input);
+        var images = SamPredictor<T>.Batch(Engine, input);
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        var objective = training.Objective(image, expectedOutput, _trainingRandom);
-        TrainWithCustomObjective(image, expectedOutput, (_, _) => objective(), Optimizer);
+        // One optimizer step over every image of the batch, each with its own interactive prompts.
+        var objective = training.BatchObjective(images, expectedOutput, _trainingRandom);
+        TrainWithCustomObjective(images, expectedOutput, (_, _) => objective(), Optimizer);
         return true;
     }
 

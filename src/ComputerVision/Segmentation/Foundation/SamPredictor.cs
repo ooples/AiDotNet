@@ -30,13 +30,21 @@ internal sealed class SamPredictor<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly SamImageTransform _transform;
+    private readonly AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? _owner;
     private int _originalHeight, _originalWidth, _inputHeight, _inputWidth;
 
-    public SamPredictor(IEngine engine, SamNetwork<T> network, SamImageTransform transform)
+    /// <param name="engine">The engine.</param>
+    /// <param name="network">The network.</param>
+    /// <param name="transform">How images reach the encoder.</param>
+    /// <param name="owner">The model that owns <paramref name="network"/>: <see cref="SetImage"/> encodes in its
+    /// evaluation mode.</param>
+    public SamPredictor(IEngine engine, SamNetwork<T> network, SamImageTransform transform,
+        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? owner = null)
     {
         _engine = engine;
         Network = network;
         _transform = transform;
+        _owner = owner;
     }
 
     public SamNetwork<T> Network { get; }
@@ -54,6 +62,14 @@ internal sealed class SamPredictor<T>
         if (image.Rank == 3) return engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] });
         if (image.Rank != 4 || image.Shape[0] != 1) throw new ArgumentException("The model takes one image [C,H,W] or [1,C,H,W].", nameof(image));
         return image;
+    }
+
+    /// <summary>Images as a batch: <c>[C, H, W]</c> as a batch of one, or <c>[B, C, H, W]</c>.</summary>
+    public static Tensor<T> Batch(IEngine engine, Tensor<T> images)
+    {
+        if (images.Rank == 3) return engine.Reshape(images, new[] { 1, images.Shape[0], images.Shape[1], images.Shape[2] });
+        if (images.Rank != 4 || images.Shape[0] < 1) throw new ArgumentException("The model trains on images [C,H,W] or [B,C,H,W].", nameof(images));
+        return images;
     }
 
     /// <summary>The size the encoder sees an image of the given size at, before padding (the official
@@ -97,16 +113,37 @@ internal sealed class SamPredictor<T>
     /// <summary>The embedding of an image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</summary>
     public Tensor<T> Encode(Tensor<T> image) => Network.EncodeImage(Prepare(Batched(_engine, image)));
 
-    /// <summary>Encodes an image once for the prompts that follow (SamPredictor.set_image).</summary>
-    public Tensor<T> SetImage(Tensor<T> image)
+    /// <summary>
+    /// Encodes an image once for the prompts that follow (SamPredictor.set_image), without gradients and in the owning
+    /// model's evaluation mode (its mode is restored afterwards). <paramref name="encode"/>, when given, maps the image
+    /// <c>[1, C, H, W]</c> to its embedding in place of <see cref="Encode"/> (a model's own image encoding). The image's
+    /// size and its embedding replace the previous image's together, once the encoding succeeds: a failed call leaves
+    /// the previous image set.
+    /// </summary>
+    public Tensor<T> SetImage(Tensor<T> image, Func<Tensor<T>, Tensor<T>>? encode = null)
     {
         var x = Batched(_engine, image);
-        _originalHeight = x.Shape[2];
-        _originalWidth = x.Shape[3];
-        (_inputHeight, _inputWidth) = ResizedSize(_originalHeight, _originalWidth);
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            Embedding = Network.EncodeImage(Prepare(x));
-        return Embedding;
+        int originalHeight = x.Shape[2], originalWidth = x.Shape[3];
+        var (inputHeight, inputWidth) = ResizedSize(originalHeight, originalWidth);
+        Tensor<T> embedding;
+        var owner = _owner;
+        bool wasTraining = owner is not null && owner.IsTrainingMode;
+        if (wasTraining) owner!.SetTrainingMode(false);
+        try
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                embedding = encode is null ? Network.EncodeImage(Prepare(x)) : encode(x);
+        }
+        finally
+        {
+            if (wasTraining) owner!.SetTrainingMode(true);
+        }
+        _originalHeight = originalHeight;
+        _originalWidth = originalWidth;
+        _inputHeight = inputHeight;
+        _inputWidth = inputWidth;
+        Embedding = embedding;
+        return embedding;
     }
 
     private Tensor<T> EnsureEmbedding() => Embedding ?? throw new InvalidOperationException("Call SetImage before prompting.");
@@ -208,7 +245,9 @@ internal sealed class SamPredictor<T>
     /// The mask for a mask prompt of logits: either low-resolution logits <c>[4·g, 4·g]</c> (a previous result's
     /// <see cref="PromptedSegmentationResult{T}.LowResLogits"/> plane, SamPredictor's <c>mask_input</c>), or a map of the
     /// image's size <c>[H, W]</c>, which is brought to the prompt resolution the way the image reaches the encoder
-    /// (resized, padded to a square) and then downscaled 4×.
+    /// (resized, padded to a square) and then downscaled 4×. The two are told apart by the plane's last two dimensions
+    /// (any leading ones are 1), not its value count; a plane that is both (an image of 4·g × 4·g pixels) is taken as
+    /// low-resolution logits.
     /// </summary>
     public PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
@@ -216,12 +255,15 @@ internal sealed class SamPredictor<T>
         if (!Network.AcceptsMaskPrompts)
             throw new NotSupportedException("This model's prompt encoder takes points and boxes only; it has no mask prompt.");
         int side = 4 * Network.Configuration.Grid, size = Network.Configuration.ImageSize;
+        int planeHeight = mask.Rank >= 2 ? mask.Shape[mask.Rank - 2] : -1;
+        int planeWidth = mask.Rank >= 2 ? mask.Shape[mask.Rank - 1] : -1;
+        bool onePlane = mask.Rank >= 2 && mask.Length == planeHeight * planeWidth;
         Tensor<T> m;
-        if (mask.Length == side * side)
+        if (onePlane && planeHeight == side && planeWidth == side)
         {
             m = _engine.Reshape(mask, new[] { 1, 1, side, side });
         }
-        else if (mask.Length == _originalHeight * _originalWidth)
+        else if (onePlane && planeHeight == _originalHeight && planeWidth == _originalWidth)
         {
             m = _engine.Reshape(mask, new[] { 1, 1, _originalHeight, _originalWidth });
             if (_inputHeight != _originalHeight || _inputWidth != _originalWidth)
@@ -368,5 +410,52 @@ internal sealed class SamPredictor<T>
             outputs[i] = PostprocessTraining(probabilities ? _engine.TensorSigmoid(low) : low, h, w);
         }
         return b == 1 ? outputs[0] : _engine.TensorConcatenate(outputs, 0);
+    }
+}
+
+/// <summary>
+/// Prompting for a SAM-family model built from an ONNX file, whose session maps an image to a feature map
+/// <c>[C, h, w]</c> (the embedding <see cref="Common.PromptableSegmentationBase{T}.SetImage"/> keeps): the prompt gates
+/// the per-pixel channel mean of the features and the gated scores are thresholded into masks. The native network's
+/// prompt encoder and mask decoder are not in the session, so this is the generic promptable path.
+/// </summary>
+internal static class SamFeatureMapPrompts
+{
+    /// <summary>The masks for points <c>[k, 2]</c> with labels <c>[k]</c>: a Gaussian attention around each point.</summary>
+    public static PromptedSegmentationResult<T> FromPoints<T>(Tensor<T> embedding, Tensor<T> points, Tensor<T> labels)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        var attention = Common.SegmentationPostProcessing.PointAttention(points, labels, h, w, sigma: Math.Max(h, w) / 10.0);
+        var scores = Common.SegmentationPostProcessing.GatedChannelMean(features, Common.SegmentationTensorOps.Sigmoid(attention));
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(scores, h, w);
+    }
+
+    /// <summary>The masks for a box <c>[4]</c> (x0, y0, x1, y1 on the feature grid).</summary>
+    public static PromptedSegmentationResult<T> FromBox<T>(Tensor<T> embedding, Tensor<T> box)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        var gate = Common.SegmentationTensorOps.BoxMask<T>(h, w,
+            (int)numOps.ToDouble(box[0]), (int)numOps.ToDouble(box[1]), (int)numOps.ToDouble(box[2]), (int)numOps.ToDouble(box[3]));
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(
+            Common.SegmentationPostProcessing.GatedChannelMean(features, gate), h, w);
+    }
+
+    /// <summary>The masks for a mask prompt <c>[H, W]</c>: its positive pixels gate the features.</summary>
+    public static PromptedSegmentationResult<T> FromMask<T>(Tensor<T> embedding, Tensor<T> mask)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(Common.SegmentationPostProcessing.GatedChannelMean(
+            features, Common.SegmentationPostProcessing.PositiveMaskGate(mask, h, w)), h, w);
+    }
+
+    /// <summary>One mask per class of the feature map.</summary>
+    public static List<PromptedSegmentationResult<T>> Everything<T>(Tensor<T> embedding)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        return Common.SegmentationPostProcessing.SegmentEveryClass(features, Common.SegmentationTensorOps.SoftmaxAlongClassDim(features));
     }
 }

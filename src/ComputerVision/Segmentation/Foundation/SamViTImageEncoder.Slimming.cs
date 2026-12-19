@@ -87,6 +87,27 @@ internal sealed partial class SamViTImageEncoder<T>
         return groups;
     }
 
+    /// <summary>
+    /// Narrows a newly built encoder to an <paramref name="embedding"/> width and an <paramref name="attention"/> width
+    /// (heads × each head's dimensions), keeping the leading channels: a pruned SlimSAM whose two widths differ is
+    /// rebuilt at a shared width covering both and narrowed to each.
+    /// </summary>
+    public void NarrowTo(int embedding, int attention)
+    {
+        int heads = Configuration.EncoderHeads;
+        if (attention <= 0 || attention % heads != 0)
+            throw new ArgumentException($"The attention width {attention} must be a positive multiple of the {heads} heads.", nameof(attention));
+        int headDim = attention / heads, width = PatchProjection.OutputDepth;
+        if (embedding <= 0 || embedding > width || headDim > Prunable(Blocks[0].Qkv).PrunableChannels / 3 / heads)
+            throw new ArgumentException("The encoder is narrowed, not widened.");
+        if (headDim < Prunable(Blocks[0].Qkv).PrunableChannels / 3 / heads)
+        {
+            var keepHead = Enumerable.Range(0, headDim).ToArray();
+            foreach (var block in Blocks) SlimHeads(block, keepHead);
+        }
+        if (embedding < width) SlimEmbedding(Enumerable.Range(0, embedding).ToArray());
+    }
+
     /// <summary>Every weight that reads or writes the embedding width, with the axis that runs over it.</summary>
     private IReadOnlyList<ChannelWeight<T>> EmbeddingWeights()
     {

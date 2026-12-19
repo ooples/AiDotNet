@@ -87,7 +87,7 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
     internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
     /// <summary>The promptable inference over the network (SamPredictor).</summary>
-    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide, this);
 
     SamNetwork<T> ISamFamilyModel<T>.SamNetwork => Network;
 
@@ -181,7 +181,8 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
     /// <inheritdoc />
     public override void SetImage(Tensor<T> image)
     {
-        _imageEmbedding = Predictor.SetImage(image);
+        // EncodeImage is virtual: a subclass's image encoding supplies the embedding the prompts use.
+        _imageEmbedding = Predictor.SetImage(image, EncodeImage);
         _imageSet = true;
     }
 
@@ -239,17 +240,19 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <summary>
-    /// One step of SAM's training (Kirillov et al. 2023, Appendix A) on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>,
-    /// at most the encoder size) and its ground-truth mask (<c>H·W</c> values): see <see cref="SamTraining{T}"/>.
+    /// One step of SAM's training (Kirillov et al. 2023, Appendix A) on an image <c>[C,H,W]</c> (at most the encoder
+    /// size) and its ground-truth mask (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and one mask per image, each
+    /// image's objective averaged into one optimizer step: see <see cref="SamTraining{T}"/>.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var image = SamPredictor<T>.Batched(Engine, input);
+        var images = SamPredictor<T>.Batch(Engine, input);
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        var objective = training.Objective(image, expectedOutput, _trainingRandom);
+        // One optimizer step over every image of the batch, each with its own interactive prompts.
+        var objective = training.BatchObjective(images, expectedOutput, _trainingRandom);
         // The objective runs the whole network itself; TrainWithCustomLoss would also run (and discard) a forward pass.
-        TrainWithCustomObjective(image, expectedOutput, (_, _) => objective(), Optimizer);
+        TrainWithCustomObjective(images, expectedOutput, (_, _) => objective(), Optimizer);
         return true;
     }
 

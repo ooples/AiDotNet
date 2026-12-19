@@ -32,6 +32,7 @@ public class SlimSAMOptions : SegmentationModelOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         EncoderDim = other.EncoderDim;
+        AttentionDim = other.AttentionDim;
         MlpDim = other.MlpDim;
         EncoderDepth = other.EncoderDepth;
         EncoderHeads = other.EncoderHeads;
@@ -47,6 +48,12 @@ public class SlimSAMOptions : SegmentationModelOptions
 
     /// <summary>Gets or sets the pruned ViT's width. Default: 168 (SlimSAM-77; SlimSAM-50 is 384).</summary>
     public int EncoderDim { get; set; } = 168;
+
+    /// <summary>
+    /// The pruned ViT's attention width (heads × each head's dimensions) where pruning left it different from
+    /// <see cref="EncoderDim"/>, the embedding width; null when the two are one width. Pruning records it.
+    /// </summary>
+    internal int? AttentionDim { get; set; }
 
     /// <summary>Gets or sets the pruned ViT's MLP width. Default: 696 (SlimSAM-77; SlimSAM-50 is 1536).</summary>
     public int MlpDim { get; set; } = 696;
@@ -88,22 +95,35 @@ public class SlimSAMOptions : SegmentationModelOptions
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">Thrown when NumClasses is not 1 (SlimSAM predicts class-agnostic masks for a
-    /// prompt), or an encoder or loss setting is out of range.</exception>
+    /// prompt), DropRate is not 0 (SlimSAM's ViT has no dropout), or an encoder, optimizer or loss setting is out of range
+    /// or not finite.</exception>
     public void Validate()
     {
         if (NumClasses != 1)
             throw new ArgumentException("SlimSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("SlimSAM's ViT encoder has no dropout: DropRate must be 0.", nameof(DropRate));
         if (EncoderDim <= 0 || MlpDim <= 0 || EncoderDepth <= 0 || EncoderHeads <= 0 || WindowSize <= 0)
             throw new ArgumentException("The encoder width, MLP width, depth, heads and window must be positive.");
-        if (EncoderDim % EncoderHeads != 0)
-            throw new ArgumentException($"EncoderDim {EncoderDim} must divide by EncoderHeads {EncoderHeads}.", nameof(EncoderDim));
+        // The heads split the attention width; the embedding width is the attention width unless pruning set them apart.
+        int attention = AttentionDim ?? EncoderDim;
+        if (attention <= 0 || attention % EncoderHeads != 0)
+            throw new ArgumentException($"The attention width {attention} must divide by EncoderHeads {EncoderHeads}.", nameof(EncoderDim));
         if (GlobalAttentionBlocks is null || GlobalAttentionBlocks.Any(b => b < 0 || b >= EncoderDepth))
             throw new ArgumentException("Every global attention block must be one of the encoder's blocks.", nameof(GlobalAttentionBlocks));
+        if (!IsFinite(LearningRate) || !IsFinite(WeightDecay))
+            throw new ArgumentException("LearningRate and WeightDecay must be finite.");
         if (LearningRate <= 0 || WeightDecay < 0) throw new ArgumentException("LearningRate must be positive and WeightDecay non-negative.");
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight))
+            throw new ArgumentException("The mask loss weights must be finite.");
+        if (!IsFinite(FocalGamma)) throw new ArgumentException("FocalGamma must be finite.", nameof(FocalGamma));
+        if (!IsFinite(FocalAlpha)) throw new ArgumentException("FocalAlpha must be finite.", nameof(FocalAlpha));
         if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
             throw new ArgumentException("The mask loss weights must be non-negative and not both zero.");
         if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
         if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }
