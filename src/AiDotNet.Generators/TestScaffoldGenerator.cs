@@ -10467,8 +10467,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "optimizer: null, lossFunction: null, " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions { " +
                     "NumClasses = 4, ModelSize = AiDotNet.Enums.SEEMModelSize.Tiny, DropRate = 0.0, " +
-                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16, LearningRate = 1e-5, WeightDecay = 0.01 })";
+                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2, " +
+                    "DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, " +
+                    "FeedForwardDimension = 64, LearningRate = 1e-5, WeightDecay = 0.01 })";
+            }
+            else if (model.ClassName == "BiomedParse" && model.TypeParameterCount == 1)
+            {
+                // BiomedParse builds the reference's Focal-L + pixel decoder + SEEM decoder (277.8M parameters)
+                // by default. The generated fixture keeps that network's structure at public-option CI scale.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "optimizer: null, lossFunction: null, " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions { " +
+                    "NumClasses = 4, DropRate = 0.0, " +
+                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2, " +
+                    "DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, " +
+                    "FeedForwardDimension = 64 })";
             }
             else if (model.ClassName == "OneFormer" && model.TypeParameterCount == 1)
             {
@@ -12638,7 +12654,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 16), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAMOptions { " +
-                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
+                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "NeckEmbeddingDimension = 32, DecoderDimension = 16, LearningRate = 1e-3, " +
                     "WeightDecay = 0.0 })";
             }
@@ -15488,10 +15504,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "OpenVocabSAM")
         {
-            // Four stride-2/4 encoder stages reduce 128x128 to 4x4; the generated
-            // factory uses one mask channel, so train targets must match [1,4,4].
+            // OVSAM scores its one class at the input size: train targets are [1,128,128].
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 128, 128 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4, 4 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 128, 128 };");
         }
         else if (model.ClassName == "DocBank")
         {

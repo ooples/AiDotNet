@@ -41,7 +41,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OpenVocabSAM_Construction_Succeeds()
     {
-        using var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new OpenVocabSAMOptions { ChannelDimensions = [16, 32, 64, 128], StageDepths = [1, 1, 1, 1], NeckEmbeddingDimension = 32, DecoderDimension = 16 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -49,7 +49,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OpenVocabSAM_Predict_ReturnsOutput()
     {
-        using var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new OpenVocabSAMOptions { ChannelDimensions = [16, 32, 64, 128], StageDepths = [1, 1, 1, 1], NeckEmbeddingDimension = 32, DecoderDimension = 16 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -58,7 +58,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OpenVocabSAM_Dispose_DoesNotThrow()
     {
-        var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new OpenVocabSAM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new OpenVocabSAMOptions { ChannelDimensions = [16, 32, 64, 128], StageDepths = [1, 1, 1, 1], NeckEmbeddingDimension = 32, DecoderDimension = 16 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -209,7 +209,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SEEM_Construction_Succeeds()
     {
-        using var model = new SEEM<double>(Arch(), options: new SEEMOptions { ModelSize = SEEMModelSize.Tiny });
+        using var model = new SEEM<double>(Arch(), options: new SEEMOptions { ModelSize = SEEMModelSize.Tiny, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -217,7 +217,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SEEM_Predict_ReturnsOutput()
     {
-        using var model = new SEEM<double>(Arch(), options: new SEEMOptions { ModelSize = SEEMModelSize.Tiny });
+        using var model = new SEEM<double>(Arch(), options: new SEEMOptions { ModelSize = SEEMModelSize.Tiny, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(model);
         Assert.True(output.Length > 0);
@@ -226,7 +226,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SEEM_Dispose_DoesNotThrow()
     {
-        var model = new SEEM<double>(Arch());
+        var model = new SEEM<double>(Arch(), options: new SEEMOptions { ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
