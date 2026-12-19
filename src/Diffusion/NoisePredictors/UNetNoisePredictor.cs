@@ -436,9 +436,18 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// applies its own SiLU before its time projection. Both projections used to end in ReLU, which zeroed every
     /// negative time channel.
     /// </summary>
+    /// <remarks>
+    /// The first projection reads the base-channel-wide sinusoid (<see cref="TimestepProjectionDim"/>) and widens it
+    /// to 4 x base, as LDM's <c>linear(model_channels, time_embed_dim)</c> and diffusers' <c>linear_1</c>
+    /// (320 -> 1280 for SD 1.5: 410,880 parameters). It used to read a 4 x base sinusoid.
+    /// </remarks>
     private DenseLayer<T> CreateTimeEmbeddingProjection(bool first) =>
-        LazyDense(_timeEmbeddingDim, _timeEmbeddingDim,
-            first ? new SiLUActivation<T>() : new IdentityActivation<T>());
+        first
+            ? LazyDense(TimestepProjectionDim, _timeEmbeddingDim, new SiLUActivation<T>())
+            : LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new IdentityActivation<T>());
+
+    /// <inheritdoc />
+    protected override int TimestepProjectionDim => _baseChannels;
 
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.

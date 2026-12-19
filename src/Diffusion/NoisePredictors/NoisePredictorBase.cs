@@ -2322,6 +2322,14 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _timestepEmbeddingCache = new();
 
+    /// <summary>
+    /// Width of the sinusoidal timestep features <see cref="GetTimestepEmbedding(int)"/> emits, before the time MLP.
+    /// Defaults to <see cref="TimeEmbeddingDim"/>; an LDM U-Net uses its base channel count (LDM's
+    /// <c>timestep_embedding(t, model_channels)</c>, diffusers' <c>Timesteps(block_out_channels[0])</c>) and projects
+    /// it up to <see cref="TimeEmbeddingDim"/>.
+    /// </summary>
+    protected virtual int TimestepProjectionDim => TimeEmbeddingDim;
+
     /// <inheritdoc />
     public virtual Tensor<T> GetTimestepEmbedding(int timestep)
     {
@@ -2329,11 +2337,11 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         if (_timestepEmbeddingCache.TryGetValue(timestep, out var cached))
             return cached;
 
-        // Sinusoidal timestep embedding emitted as rank-2 [1, TimeEmbeddingDim].
+        // Sinusoidal timestep embedding emitted as rank-2 [1, TimestepProjectionDim].
         // DiffusionResBlock requires rank >= 2 to validate the timeEmbed contract
         // before its lazy time-MLP bakes the input feature dim from the last axis.
-        var halfDim = TimeEmbeddingDim / 2;
-        var embedding = new Tensor<T>(new[] { 1, TimeEmbeddingDim });
+        var halfDim = TimestepProjectionDim / 2;
+        var embedding = new Tensor<T>(new[] { 1, TimestepProjectionDim });
         var embSpan = embedding.AsWritableSpan();
 
         var logScale = Math.Log(10000.0) / (halfDim - 1);
@@ -2367,7 +2375,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         ThrowIfDisposed();
         int batch = timesteps.Length;
-        int halfDim = TimeEmbeddingDim / 2;
+        int halfDim = TimestepProjectionDim / 2;
         var angles = Engine.TensorMultiply(
             Engine.Reshape(timesteps, new[] { batch, 1 }), TimestepFrequencies(halfDim));      // [B, half]
         return Engine.TensorConcatenate(new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }, 1);

@@ -28888,3 +28888,5 @@ static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOut
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.NeuralProcessBase<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.TimestepProjectionDim.get -> int
+override AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.TimestepProjectionDim.get -> int
