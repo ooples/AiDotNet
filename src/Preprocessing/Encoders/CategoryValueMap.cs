@@ -1,3 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.Encoders;
@@ -87,6 +94,23 @@ public sealed class CategoryValueMap<T>
     {
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return EncodeColumnsDouble(data, columnsToEncode, maps, unknownValue, throwOnUnknown);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return EncodeColumnsFloat(data, columnsToEncode, maps, unknownValue, throwOnUnknown);
+            }
+        }
+
         var columns = new List<Tensor<T>>(numColumns);
 
         for (int j = 0; j < numColumns; j++)
@@ -122,6 +146,174 @@ public sealed class CategoryValueMap<T>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private static Matrix<T> EncodeColumnsDouble(
+        Matrix<T> data,
+        ICollection<int> columnsToEncode,
+        IReadOnlyDictionary<int, CategoryValueMap<T>> maps,
+        Func<int, T> unknownValue,
+        bool throwOnUnknown)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int c = 0; c < cols; c++)
+        {
+            if (!columnsToEncode.Contains(c))
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                }
+                continue;
+            }
+
+            T unkVal = unknownValue(c);
+            double fallback = Unsafe.As<T, double>(ref unkVal);
+            if (!maps.TryGetValue(c, out var map) || map.Count == 0)
+            {
+                if (throwOnUnknown && rows > 0)
+                {
+                    throw new ArgumentException($"Unknown category value: {Unsafe.Add(ref src, c)} in column {c}");
+                }
+                for (int r = 0; r < rows; r++)
+                {
+                    Unsafe.Add(ref dst, r * cols + c) = fallback;
+                }
+                continue;
+            }
+
+            int nCat = map.Count;
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(map.SortedCategories.AsSpan()));
+            ref double vals = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(map.ValueTensor.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int idx = r * cols + c;
+                double v = Unsafe.Add(ref src, idx);
+                int pos = BinarySearchDouble(ref cats, nCat, v);
+                if (pos < 0)
+                {
+                    if (throwOnUnknown)
+                    {
+                        throw new ArgumentException($"Unknown category value: {v} in column {c}");
+                    }
+                    Unsafe.Add(ref dst, idx) = fallback;
+                }
+                else
+                {
+                    Unsafe.Add(ref dst, idx) = Unsafe.Add(ref vals, pos);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> EncodeColumnsFloat(
+        Matrix<T> data,
+        ICollection<int> columnsToEncode,
+        IReadOnlyDictionary<int, CategoryValueMap<T>> maps,
+        Func<int, T> unknownValue,
+        bool throwOnUnknown)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int c = 0; c < cols; c++)
+        {
+            if (!columnsToEncode.Contains(c))
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                }
+                continue;
+            }
+
+            T unkVal = unknownValue(c);
+            float fallback = Unsafe.As<T, float>(ref unkVal);
+            if (!maps.TryGetValue(c, out var map) || map.Count == 0)
+            {
+                if (throwOnUnknown && rows > 0)
+                {
+                    throw new ArgumentException($"Unknown category value: {Unsafe.Add(ref src, c)} in column {c}");
+                }
+                for (int r = 0; r < rows; r++)
+                {
+                    Unsafe.Add(ref dst, r * cols + c) = fallback;
+                }
+                continue;
+            }
+
+            int nCat = map.Count;
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(map.SortedCategories.AsSpan()));
+            ref float vals = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(map.ValueTensor.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int idx = r * cols + c;
+                float v = Unsafe.Add(ref src, idx);
+                int pos = BinarySearchFloat(ref cats, nCat, v);
+                if (pos < 0)
+                {
+                    if (throwOnUnknown)
+                    {
+                        throw new ArgumentException($"Unknown category value: {v} in column {c}");
+                    }
+                    Unsafe.Add(ref dst, idx) = fallback;
+                }
+                else
+                {
+                    Unsafe.Add(ref dst, idx) = Unsafe.Add(ref vals, pos);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BinarySearchDouble(ref double sorted, int len, double target)
+    {
+        if (double.IsNaN(target)) return -1;
+        int lo = 0;
+        int hi = len - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            double mv = Unsafe.Add(ref sorted, mid);
+            if (mv < target) lo = mid + 1;
+            else if (mv > target) hi = mid - 1;
+            else return mid;
+        }
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BinarySearchFloat(ref float sorted, int len, float target)
+    {
+        if (float.IsNaN(target)) return -1;
+        int lo = 0;
+        int hi = len - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            float mv = Unsafe.Add(ref sorted, mid);
+            if (mv < target) lo = mid + 1;
+            else if (mv > target) hi = mid - 1;
+            else return mid;
+        }
+        return -1;
     }
 
     /// <summary>
