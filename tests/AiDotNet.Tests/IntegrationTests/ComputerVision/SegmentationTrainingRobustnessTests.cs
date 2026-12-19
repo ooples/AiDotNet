@@ -383,7 +383,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedSAM_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 5, ModelSize = MedSAMModelSize.ViTBase });
+        using var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 1, ModelSize = MedSAMModelSize.ViTBase });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
