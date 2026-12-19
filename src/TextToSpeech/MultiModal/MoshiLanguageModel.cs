@@ -108,7 +108,10 @@ internal sealed class MoshiLanguageModel<T>
     private void FillTable(BiasFreeLinearLayer<T> table, Func<double> sample)
     {
         var w = table.Weights;
-        for (int i = 0; i < w.Length; i++) w[i] = NumOps.FromDouble(sample());
+        if (!w.IsContiguous) throw new InvalidOperationException("The table is a contiguous tensor.");
+        var draws = new double[w.Length];
+        for (int i = 0; i < draws.Length; i++) draws[i] = sample();
+        ConversionsHelper.FromDoubles<T>(draws, w.AsWritableSpan());
         _engine.InvalidatePersistentTensor(w);
     }
 
@@ -135,16 +138,19 @@ internal sealed class MoshiLanguageModel<T>
     // Rows of a table [rows, dim] for ids (−1 → zeros).
     private Tensor<T> Embed(BiasFreeLinearLayer<T> table, IReadOnlyList<int> ids, int rows, int dim)
     {
-        var index = new Tensor<int>(new[] { ids.Count });
-        var keep = new Tensor<T>(new[] { ids.Count, 1 });
+        var indices = new int[ids.Count];
+        var keepValues = new T[ids.Count];
+        T zero = NumOps.Zero, one = NumOps.One;
         bool any = false;
         for (int i = 0; i < ids.Count; i++)
         {
             if (ids[i] < -1 || ids[i] >= rows) throw new ArgumentOutOfRangeException(nameof(ids), $"Ids lie in [-1, {rows}).");
-            index[i] = Math.Max(0, ids[i]);
-            keep[i, 0] = ids[i] < 0 ? NumOps.Zero : NumOps.One;
+            indices[i] = Math.Max(0, ids[i]);
+            keepValues[i] = ids[i] < 0 ? zero : one;
             any |= ids[i] < 0;
         }
+        var index = new Tensor<int>(indices, new[] { ids.Count });
+        var keep = new Tensor<T>(keepValues, new[] { ids.Count, 1 });
         var e = _engine.TensorIndexSelect(_engine.Reshape(MoshiTransformer<T>.Value(table), new[] { rows, dim }), index, 0);
         return any ? _engine.TensorMultiply(e, _engine.TensorBroadcastTo(keep, new[] { ids.Count, dim })) : e;
     }

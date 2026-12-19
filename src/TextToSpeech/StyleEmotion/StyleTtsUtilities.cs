@@ -28,13 +28,11 @@ internal sealed class StyleTtsTextAligner<T>
         TokenEmbedding = tokenEmbedding;
         int mfcc = mels / 2;
         // torchaudio.functional.create_dct(n_mfcc, n_mels, "ortho"), [n_mels, n_mfcc].
-        _dct = new Tensor<T>(new[] { mels, mfcc });
+        var dct = new double[mels * mfcc];
         for (int k = 0; k < mfcc; k++)
             for (int n = 0; n < mels; n++)
-            {
-                double v = Math.Cos(Math.PI / mels * (n + 0.5) * k) * Math.Sqrt(2.0 / mels) * (k == 0 ? 1 / Math.Sqrt(2.0) : 1.0);
-                _dct[n, k] = NumOps.FromDouble(v);
-            }
+                dct[n * mfcc + k] = Math.Cos(Math.PI / mels * (n + 0.5) * k) * Math.Sqrt(2.0 / mels) * (k == 0 ? 1 / Math.Sqrt(2.0) : 1.0);
+        _dct = new Tensor<T>(ConversionsHelper.FromDoubles<T>(dct), new[] { mels, mfcc });
         InitialConv = StyleTtsOps.Own(layers, Plain(mfcc, hidden, 7, stride: 2, padding: 3));
         for (int l = 0; l < convLayers; l++)
         {
@@ -144,8 +142,7 @@ internal sealed class StyleTtsTextAligner<T>
         var inputs = new int[text.Count + 1];
         inputs[0] = StartToken;
         for (int i = 0; i < text.Count; i++) inputs[i + 1] = random.NextDouble() < maskRate ? UnknownToken : text[i];
-        var ids = new Tensor<T>(new[] { inputs.Length });
-        for (int i = 0; i < inputs.Length; i++) ids[i] = NumOps.FromDouble(inputs[i]);
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(inputs.Select(id => (double)id).ToArray()), new[] { inputs.Length });
         var embedded = Embedding.Forward(ids);                                                             // [L + 1, e]
 
         var state = new Tensor<T>(new[] { 1, 2 * d });

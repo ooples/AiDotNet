@@ -662,23 +662,19 @@ public class CurriculumSchedulerDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SelfPaced_Logarithmic_HandCalculated()
     {
-        // Logarithmic: v = max(0, log(lambda+eps) - log(loss+eps)) / log(lambda+eps)
-        // lambda=2.0, epsilon=1e-10
-        // loss=0.5: logLambda ≈ log(2), logLoss ≈ log(0.5)
-        //   diff = log(2) - log(0.5) = log(2/0.5) = log(4) ≈ 1.386
-        //   weight = 1.386 / log(2) ≈ 1.386 / 0.693 ≈ 2.0
-        // But weights are not clamped to [0,1] in the formula, they can exceed 1
+        // Logarithmic regularizer (Jiang et al. 2014): f(v; lambda) = zeta*v - zeta^v / log(zeta), zeta = 1 - lambda,
+        // defined for 0 < lambda < 1. Setting d/dv [v*loss + f] = loss + zeta - zeta^v = 0 gives the closed form
+        //   v* = log(loss + zeta) / log(zeta)  for loss < lambda, else 0,  which lies in [0, 1].
+        // lambda = 2.0 is past the domain (zeta = -1, log undefined), so zeta is held at its boundary floor 1e-6:
+        //   loss = 0.5: v = log(0.5 + 1e-6) / log(1e-6) = (-0.693145) / (-13.815511) ≈ 0.050172
         var scheduler = new SelfPacedScheduler<double>(10,
             initialLambda: 2.0, regularizer: SelfPaceRegularizer.Logarithmic);
 
         var losses = new Vector<double>(new double[] { 0.5 });
         var weights = scheduler.ComputeSampleWeights(losses);
 
-        double eps = 1e-10;
-        double logLambda = Math.Log(2.0 + eps);
-        double logLoss = Math.Log(0.5 + eps);
-        double diff = logLambda - logLoss;
-        double expected = diff / logLambda;
+        double zeta = 1e-6;
+        double expected = Math.Log(0.5 + zeta) / Math.Log(zeta);
 
         Assert.Equal(expected, weights[0], 1e-4);
     }

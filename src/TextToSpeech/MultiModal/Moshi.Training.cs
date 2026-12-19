@@ -63,9 +63,7 @@ public partial class Moshi<T>
 
     private static double[] Samples(Tensor<T> audio)
     {
-        var samples = new double[audio.Length];
-        for (int i = 0; i < samples.Length; i++) samples[i] = Ops.ToDouble(audio.GetFlat(i));
-        return samples;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>
@@ -136,9 +134,10 @@ public partial class Moshi<T>
         {
             var words = new List<MoshiTokenSpan>();
             int start = 0;
-            for (int i = 0; i < sample.Tokens.Length; i++)
+            var tokenValues = ConversionsHelper.ToDoubles<T>(sample.Tokens.ToArray());
+            for (int i = 0; i < tokenValues.Length; i++)
             {
-                int id = (int)Math.Round(Ops.ToDouble(sample.Tokens.GetFlat(i)));
+                int id = (int)Math.Round(tokenValues[i]);
                 words.Add(new MoshiTokenSpan(new[] { id }, start / core.FrameRate, (start + sample.Durations[i]) / core.FrameRate));
                 start += sample.Durations[i];
             }
@@ -275,8 +274,10 @@ public partial class Moshi<T>
                 _mimiAverage[p] = new Tensor<T>(p.Shape.ToArray(), p.ToVector());
                 continue;
             }
-            for (int i = 0; i < p.Length; i++)
-                average.SetFlat(i, Ops.FromDouble(d * Ops.ToDouble(average.GetFlat(i)) + (1 - d) * Ops.ToDouble(p.GetFlat(i))));
+            var averaged = ConversionsHelper.ToDoubles<T>(average.ToArray());
+            var current = ConversionsHelper.ToDoubles<T>(p.ToArray());
+            for (int i = 0; i < averaged.Length; i++) averaged[i] = d * averaged[i] + (1 - d) * current[i];
+            ConversionsHelper.FromDoubles<T>(averaged, average.AsWritableSpan());
         }
     }
 

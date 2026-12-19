@@ -75,18 +75,19 @@ public partial class DiTToTTS<T>
     {
         var (text, clean) = FrozenTargets(sample);
         int frames = clean.Shape[0];
-        var mask = new Tensor<T>(new[] { frames, 1 });
+        var maskValues = new T[frames];
         if (random.NextDouble() < _options.FullMaskProbability)
         {
-            for (int i = 0; i < frames; i++) mask[i, 0] = Ops.One;
+            maskValues.AsSpan().Fill(Ops.One);
         }
         else
         {
             double ratio = _options.MinimumMaskRatio + random.NextDouble() * (_options.MaximumMaskRatio - _options.MinimumMaskRatio);
             int count = MathPolyfill.Clamp((int)Math.Ceiling(frames * ratio), 1, frames);
             int start = random.Next(frames - count + 1);
-            for (int i = start; i < start + count; i++) mask[i, 0] = Ops.One;
+            maskValues.AsSpan(start, count).Fill(Ops.One);
         }
+        var mask = new Tensor<T>(maskValues, new[] { frames, 1 });
         double time = (random.Next(_options.TrainingDiffusionSteps) + 0.5) / _options.TrainingDiffusionSteps;
         return new DiffusionExample(text, clean, Gaussian(frames, _options.LatentDim, random), mask, time,
             random.NextDouble() < _options.ClassifierFreeDropProbability);
@@ -105,7 +106,7 @@ public partial class DiTToTTS<T>
             Engine.TensorMultiplyScalar(example.Clean, Ops.FromDouble(noiseLevel)));
         var prediction = DiffusionTransformer!.Forward(noisy, example.Mask, example.Text, example.Time, example.DropText);
         var error = Engine.TensorMultiply(mask, Engine.TensorSubtract(prediction, target));
-        int maskedFrames = Math.Max(1, Enumerable.Range(0, example.Mask.Shape[0]).Count(i => Ops.ToDouble(example.Mask[i, 0]) > 0.5));
+        int maskedFrames = Math.Max(1, ConversionsHelper.ToDoubles<T>(example.Mask.ToArray()).Count(v => v > 0.5));
         return Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorMultiply(error, error), new[] { 0, 1 }, keepDims: true),
             Ops.FromDouble(1.0 / (maskedFrames * (double)_options.LatentDim)));
     }

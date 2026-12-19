@@ -202,4 +202,103 @@ public class CheckpointScheduleOptionsTests
         AssertClose(new[] { 1.0, 0.8401791784985801, 0.6368263200945196, 0.36935135988216106, 0.0017486884836372721, 0.0 },
             FlowSigmas(scheduler, 5), 1e-12);
     }
+
+    // The SD3 and FLUX references below come from diffusers' FlowMatchEulerDiscreteScheduler.set_timesteps and the
+    // pipelines' grids, evaluated in float64 (diffusers rounds the grid to float32):
+    //   SD3 (StableDiffusion3Pipeline passes no sigmas): sigma_min = 3 * 0.001 / (1 + 2 * 0.001),
+    //     sigmas = linspace(1, sigma_min, N), then shift 3: sigmas = 3 s / (1 + 2 s).
+    //   FLUX.1 (FluxPipeline): sigmas = linspace(1, 1 / N, N), mu = calculate_shift(n, 256, 4096, 0.5, 1.15)
+    //     = 0.5 + (n - 256) * 0.65 / 3840, time_shift(mu, 1, s) = e^mu / (e^mu + 1 / s - 1).
+    //   FLUX.2 (Flux2Pipeline): the same grid with mu = compute_empirical_mu(n, N).
+    // Each timestep is the training timestep nearest its noise level, round(sigma * 999) (diffusers feeds sigma * 1000).
+
+    [Fact]
+    public void StableDiffusion3_Shift3OnTheSchedulerGrid_MatchesDiffusers()
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(), shift: 3.0)
+        {
+            SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+        };
+        AssertClose(new[] { 1.0, 0.8576923076923076, 0.6021505376344086, 0.008928571428571334, 0.0 },
+            FlowSigmas(scheduler, 4), 1e-12);
+        Assert.Equal(new[] { 999, 857, 602, 9 }, scheduler.Timesteps);
+    }
+
+    [Fact]
+    public void StableDiffusion3And35Models_UseTheSchedulerGridWithShift3()
+    {
+        foreach (var scheduler in new[]
+        {
+            new AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<float>().Scheduler,
+            new AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<float>().Scheduler,
+        })
+        {
+            var flow = Assert.IsType<FlowMatchingScheduler<float>>(scheduler);
+            Assert.Equal(FlowMatchingSigmaGrid.SchedulerDefault, flow.SigmaGrid);
+            Assert.Equal(3.0, flow.GetState()["shift"]);
+            flow.SetTimesteps(4);
+            Assert.Equal(new[] { 999, 857, 602, 9 }, flow.Timesteps);
+        }
+    }
+
+    [Theory]
+    [InlineData(1024, new[] { 1.0, 0.8492348306829303, 0.6524894621927445, 0.38494474881746926, 0.0 }, new[] { 999, 848, 652, 385 })]
+    [InlineData(4096, new[] { 1.0, 0.9045307667386396, 0.7595109169491111, 0.5128441015091338, 0.0 }, new[] { 999, 904, 759, 512 })]
+    public void Flux1_DynamicShift_MatchesDiffusers(int tokens, double[] expectedSigmas, int[] expectedTimesteps)
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(),
+            useDynamicShifting: true, baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256,
+            maxImageSequenceLength: 4096);
+        Assert.Throws<InvalidOperationException>(() => scheduler.SetTimesteps(4));
+        ((IImageSequenceLengthAware)scheduler).SetImageSequenceLength(tokens);
+        AssertClose(expectedSigmas, FlowSigmas(scheduler, 4), 1e-12);
+        Assert.Equal(expectedTimesteps, scheduler.Timesteps);
+    }
+
+    [Theory]
+    [InlineData(1024, new[] { 1.0, 0.958085371628187, 0.8839818317017591, 0.7174965587003479, 0.0 }, new[] { 999, 957, 883, 717 })]
+    [InlineData(6400, new[] { 1.0, 0.9333053041601133, 0.8234639489406904, 0.6085883728230915, 0.0 }, new[] { 999, 932, 823, 608 })]
+    public void Flux2_EmpiricalMu_MatchesDiffusers(int tokens, double[] expectedSigmas, int[] expectedTimesteps)
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(),
+            useDynamicShifting: true, dynamicShiftRule: FlowMatchingDynamicShiftRule.Flux2Empirical);
+        ((IImageSequenceLengthAware)scheduler).SetImageSequenceLength(tokens);
+        AssertClose(expectedSigmas, FlowSigmas(scheduler, 4), 1e-12);
+        Assert.Equal(expectedTimesteps, scheduler.Timesteps);
+    }
+
+    [Fact]
+    public void FluxModels_ShiftByTheTokenCountOfTheirPackedLatent()
+    {
+        // A 64x64 latent in 2x2 patches is 1024 tokens; 128x128 is 4096.
+        var setTimesteps = typeof(AiDotNet.Diffusion.DiffusionModelBase<float>).GetMethod("SetSchedulerTimesteps",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(setTimesteps);
+        var flux1 = new AiDotNet.Diffusion.TextToImage.Flux1Model<float>();
+        setTimesteps!.Invoke(flux1, new object[] { 4, new[] { 1, 16, 64, 64 } });
+        Assert.Equal(new[] { 999, 848, 652, 385 }, flux1.Scheduler.Timesteps);
+        setTimesteps.Invoke(flux1, new object[] { 4, new[] { 1, 16, 128, 128 } });
+        Assert.Equal(new[] { 999, 904, 759, 512 }, flux1.Scheduler.Timesteps);
+        var flux2 = new AiDotNet.Diffusion.TextToImage.Flux2Model<float>();
+        setTimesteps.Invoke(flux2, new object[] { 4, new[] { 1, 32, 64, 64 } });
+        Assert.Equal(new[] { 999, 957, 883, 717 }, flux2.Scheduler.Timesteps);
+    }
+
+    [Theory]
+    [InlineData(28, 3.0)]
+    [InlineData(50, 3.0)]
+    [InlineData(100, 7.0)]
+    public void ShiftedTimesteps_StayWithinHalfATrainingStepOfTheirNoiseLevels(int steps, double shift)
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(), shift: shift);
+        var sigmas = FlowSigmas(scheduler, steps);
+        for (int i = 0; i < steps; i++)
+        {
+            double t = 1.0 - ((double)i / steps);
+            double level = shift * t / (1.0 + ((shift - 1.0) * t));
+            Assert.Equal(level, sigmas[i], 12);
+            Assert.True(Math.Abs(scheduler.Timesteps[i] - (level * 999.0)) <= 0.5 + 1e-9,
+                $"Entry {i}: timestep {scheduler.Timesteps[i]} is not the training timestep nearest level {level:R}.");
+        }
+    }
 }

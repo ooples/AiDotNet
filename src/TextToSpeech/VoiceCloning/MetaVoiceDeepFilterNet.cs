@@ -128,10 +128,12 @@ internal sealed partial class MetaVoiceDeepFilterNet<T> : LayerBase<T>, IShapeCo
     {
         if (!_loaded || _erb != 32 || _frequencies != 481)
             throw new InvalidOperationException("Load the released 32-band/481-bin DeepFilterNet3 before waveform enhancement.");
-        var bank = B("mask.erb_inv_fb"); var widths = new int[_erb]; int frequency = 0;
+        var bankTensor = B("mask.erb_inv_fb"); var widths = new int[_erb]; int frequency = 0;
+        var bank = ConversionsHelper.ToDoubles<T>(bankTensor.ToArray());
+        int columns = bankTensor.Shape[1];
         for (int band = 0; band < _erb; band++)
         {
-            while (frequency < _frequencies && NumOps.ToDouble(bank[band, frequency]) == 1)
+            while (frequency < _frequencies && bank[band * columns + frequency] == 1)
             { widths[band]++; frequency++; }
             if (widths[band] == 0) throw new InvalidDataException("DeepFilterNet ERB inverse bank is not the released contiguous partition.");
         }

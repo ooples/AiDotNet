@@ -26,8 +26,7 @@ internal sealed class MetaVoiceBandProcessor<T>
     public void LoadTorch(Func<string, int[], double[]> read)
     {
         _count = read("counts", new[] { 1 })[0];
-        Tensor<T> Read(string name) => new(new[] { _bands }, new Vector<T>(read(name, new[] { _bands })
-            .Select(x => MathHelper.GetNumericOperations<T>().FromDouble(x)).ToArray()));
+        Tensor<T> Read(string name) => new(ConversionsHelper.FromDoubles<T>(read(name, new[] { _bands })), new[] { _bands });
         _sum = Read("sum_x"); _squares = Read("sum_x2"); _targetSquares = Read("sum_target_x2");
         _split.LoadFilters(read("split_bands.lowpass.filters", _split.TorchFilterShape));
         if (_count <= 0 || double.IsNaN(_count) || double.IsInfinity(_count)) throw new ArgumentException("Fitted band processor requires a positive count.");

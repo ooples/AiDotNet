@@ -197,18 +197,20 @@ internal sealed class StyleTtsZsProsodyEncoder<T>
         int frames = phonemeOfFrame.Length;
         if (pitch.Length != frames || energy.Length != frames)
             throw new ArgumentException("Pitch, energy and the upsampled durations must have one value per frame.");
-        var index = new Tensor<T>(new[] { frames });
+        var indexValues = new double[frames];
         for (int f = 0; f < frames; f++)
         {
             int i = phonemeOfFrame[f];
             if (i >= MaxPhonemes) throw new ArgumentException($"At most {MaxPhonemes} phonemes.", nameof(phonemeOfFrame));
-            index[f] = NumOps.FromDouble(i < 0 ? MaxPhonemes : i);
+            indexValues[f] = i < 0 ? MaxPhonemes : i;
         }
+        var index = new Tensor<T>(ConversionsHelper.FromDoubles<T>(indexValues), new[] { frames });
         var stacked = _engine.TensorConcatenate(new[] { Positions.Forward(index), _engine.Reshape(pitch, new[] { frames, 1 }),
             _engine.Reshape(energy, new[] { frames, 1 }) }, 1);                                                    // [T, d + 2]
         var variable = Conformer.Forward(Input.Forward(stacked), training, random);
-        var positions = new Tensor<T>(new[] { StyleLength });
-        for (int k = 0; k < StyleLength; k++) positions[k] = NumOps.FromDouble(k);
+        var positionValues = new double[StyleLength];
+        for (int k = 0; k < StyleLength; k++) positionValues[k] = k;
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { StyleLength });
         return Attention.Forward(Queries.Forward(positions), variable);
     }
 }
@@ -281,15 +283,15 @@ internal sealed class StyleTtsZsDenoiser<T>
     public Tensor<T> Embed(double value)
     {
         int half = Dim / 2;
-        var e = new Tensor<T>(new[] { 1, Dim });
+        var e = new double[Dim];
         double scale = Math.Log(10000) / (half - 1);
         for (int k = 0; k < half; k++)
         {
             double a = value * Math.Exp(-k * scale);
-            e[0, k] = NumOps.FromDouble(Math.Sin(a));
-            e[0, half + k] = NumOps.FromDouble(Math.Cos(a));
+            e[k] = Math.Sin(a);
+            e[half + k] = Math.Cos(a);
         }
-        return e;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(e), new[] { 1, Dim });
     }
 
     /// <summary>The output <c>[K, d]</c> for the style input <c>[K, d]</c>, level <paramref name="level"/>, text rows
