@@ -244,6 +244,59 @@ public class OpenVocabularyArchitectureTests
         AssertTrainStepLearns(model, () => ParametersOf(clip.AllLayers()));
     }
 
+    // Ignored pixels carry no class target (SAN: in no ground-truth segment; SED: an all-zero one-hot row, as the official
+    // code's num_classes column that is dropped). So which value marks them cannot change the loss or the gradients,
+    // while giving the same pixels a real class does.
+    private static Tensor<float> WithRegion(Tensor<float> labels, float value)
+    {
+        var copy = new Tensor<float>(labels.Shape.ToArray(), new Vector<float>(labels.ToArray()));
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < Size; x++) copy[0, y, x] = value;
+        return copy;
+    }
+
+    private static void AssertIgnoredPixelsCarryNoTarget(
+        Func<int, OpenVocabSegmentationBase<float>> build, Func<OpenVocabSegmentationBase<float>, Tensor<float>, Tensor<float>, Tensor<float>> loss)
+    {
+        var image = Image(8, 1, 3, Size, Size);
+        var labels = Labels(0, Classes, Size);
+        using var a = build(255);
+        using var b = build(200);
+        float lossA = loss(a, image, WithRegion(labels, 255))[0];
+        float lossB = loss(b, image, WithRegion(labels, 200))[0];
+        Assert.Equal(lossA, lossB);
+        Assert.NotEqual(lossA, loss(a, image, WithRegion(labels, 1))[0]);
+
+        // One training step from the same weights moves them identically: the gradients are the same.
+        a.Train(image, WithRegion(labels, 255));
+        b.Train(image, WithRegion(labels, 200));
+        Assert.Equal(a.GetParameters().ToArray(), b.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task SAN_IgnoredPixels_CarryNoTarget()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        AssertIgnoredPixelsCarryNoTarget(ignore =>
+        {
+            var options = OpenVocabularyTinyOptions.San(Classes);
+            options.IgnoreIndex = ignore;
+            return new SAN<float>(Arch(), Encoder(), options: options);
+        }, (m, x, y) => ((SAN<float>)m).SetPredictionLoss(x, y));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task SED_IgnoredPixels_CarryNoTarget()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        AssertIgnoredPixelsCarryNoTarget(ignore =>
+        {
+            var options = OpenVocabularyTinyOptions.Sed(Classes);
+            options.IgnoreIndex = ignore;
+            return new SED<float>(Arch(), Encoder(), options: options);
+        }, (m, x, y) => ((SED<float>)m).PaperLoss(x, y));
+    }
+
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task IgnoreIndex_IsAcceptedAndLeavesIgnoredPixelsOut()
     {
