@@ -29413,3 +29413,4 @@ AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void
 override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Deserialize(System.IO.BinaryReader! reader) -> void
 override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Serialize(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
