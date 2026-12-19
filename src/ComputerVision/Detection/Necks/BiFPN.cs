@@ -61,9 +61,12 @@ public partial class BiFPN<T> : NeckBase<T>
             () => _bottomUpPointwiseBiases,
             // The learnable fast-normalized-fusion weights, flattened from their per-node lists.
             () => _topDownFusionWeights.SelectMany(level => level).ToList(),
-            () => _bottomUpFusionWeights.SelectMany(level => level).ToList()));
-        RegisterParameterComponent(new ComponentCollectionParameterSource<T>(
-            () => _topDownNorms.Concat(_bottomUpNorms).Cast<IParameterSource<T>>()));
+            () => _bottomUpFusionWeights.SelectMany(level => level).ToList(),
+            // Each node batch norm's scale and shift only. Registering the layers themselves exposed their whole
+            // flat surface, which also carries the running mean and variance, so the vector disagreed with
+            // GetParameterCount and handed the statistics to the optimizer. WriteParameters persists them.
+            () => _topDownNorms.Concat(_bottomUpNorms)
+                .SelectMany(norm => new[] { norm.GetGamma(), norm.GetBeta() }).ToList()));
     }
 
     private readonly int _outputChannels;

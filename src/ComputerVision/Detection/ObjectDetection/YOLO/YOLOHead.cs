@@ -850,10 +850,33 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The batch norms' scale and shift of every Conv block. Their running statistics are not parameters
+    /// (<c>Detect.parameters()</c> leaves them out, as <see cref="GetParameterCount"/> does): exposing each block
+    /// whole put them in this head's vector and handed them to the optimizer. <see cref="WriteParameters"/> persists them.
+    /// </remarks>
+    protected override IEnumerable<Tensor<T>> OwnParameterTensors()
+    {
+        foreach (var block in _clsConvs.SelectMany(level => level).Concat(_regConvs.SelectMany(level => level)))
+        {
+            foreach (var norm in block.Children().OfType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>>())
+            {
+                yield return norm.GetGamma();
+                yield return norm.GetBeta();
+            }
+        }
+    }
+
+    /// <inheritdoc />
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
     {
-        foreach (var child in _clsConvs.SelectMany(level => level)) yield return child;
-        foreach (var child in _regConvs.SelectMany(level => level)) yield return child;
+        foreach (var block in _clsConvs.SelectMany(level => level).Concat(_regConvs.SelectMany(level => level)))
+        {
+            foreach (var child in block.Children())
+            {
+                if (child is not AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>) yield return child;
+            }
+        }
         foreach (var child in _clsHeads) yield return child;
         foreach (var child in _regHeads) yield return child;
     }
