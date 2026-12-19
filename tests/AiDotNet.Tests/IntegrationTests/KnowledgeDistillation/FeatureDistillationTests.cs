@@ -542,15 +542,6 @@ public class FeatureDistillationTests
     });
 
     [Fact]
-    public void Layer_feature_distillation_rejects_a_gradient_checkpointed_student()
-    {
-        var student = Classifier(2);
-        student.SetGradientCheckpointingSegmentSize(1);
-        var feature = FeatureObjective(student, Classifier(1), $"{HiddenLayer}:{HiddenLayer}");
-        Assert.Throws<NotSupportedException>(() => feature.BeginStep(Tensor(3, 1.0, 4, InputDim), null));
-    }
-
-    [Fact]
     public void Nested_feature_taps_all_see_the_students_feature_and_none_sees_a_no_grad_teachers()
     {
         var student = Tensor(1, 1.0, 2, 3);

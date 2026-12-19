@@ -210,9 +210,7 @@ def randomize(sam, g):
     import torch
     with torch.no_grad():
         for name, p in list(sam.named_parameters()) + list(sam.named_buffers()):
-            # The pixel mean and std are the model's constants, not weights: kept at their float64 values, as SAM's own
-            # fixture (sam_reference.py) keeps them and as the C# network holds them.
-            if not p.is_floating_point() or name in ("pixel_mean", "pixel_std"):
+            if not p.is_floating_point():
                 continue
             if "rel_pos" in name or name.endswith("pos_embed") or "attention_biases" in name:
                 p.copy_(0.1 * torch.randn(p.shape, generator=g))

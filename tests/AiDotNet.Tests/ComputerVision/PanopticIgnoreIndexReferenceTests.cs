@@ -132,7 +132,8 @@ public class PanopticIgnoreIndexReferenceTests
         var labels = new Tensor<float>(new[] { 32, 32 });
         for (int i = 0; i < labels.Length; i++) labels[i] = i % 7 == 0 ? 255f : i % options.NumClasses;
         await System.Threading.Tasks.Task.Run(() => model.Train(image, labels));
-        Assert.True(float.IsFinite(model.GetLastLoss()), "training produced a nonfinite loss");
+        float lastLoss = model.GetLastLoss();
+        Assert.True(!float.IsNaN(lastLoss) && !float.IsInfinity(lastLoss), "training produced a nonfinite loss");
     }
 
     [Fact]
