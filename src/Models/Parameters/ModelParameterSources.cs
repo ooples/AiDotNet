@@ -513,7 +513,7 @@ public sealed class TensorListParameterSource<T> : IParameterSource<T>, IParamet
         var source = parameters.AsSpan();
         foreach (var t in Tensors())
         {
-            source.Slice(idx, t.Length).CopyTo(t.AsWritableSpan());
+            ParameterChunkBuffer.WriteLogical<T>(source.Slice(idx, t.Length), t);
             idx += t.Length;
         }
     }

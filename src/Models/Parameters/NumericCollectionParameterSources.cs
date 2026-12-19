@@ -186,7 +186,7 @@ public sealed class TensorCollectionParameterSource<T> : IParameterSource<T>, IP
         _inner = new NumericCollectionParameterSource<T, Tensor<T>>(
             () => Enumerate(get), tensor => tensor.Length,
             (tensor, destination, offset) => tensor.ToArray().AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
-            (tensor, source, offset) => source.AsSpan().Slice(offset, tensor.Length).CopyTo(tensor.AsWritableSpan()));
+            (tensor, source, offset) => ParameterChunkBuffer.WriteLogical<T>(source.AsSpan().Slice(offset, tensor.Length), tensor));
     }
 
     private static IEnumerable<KeyValuePair<string, Tensor<T>>> Enumerate(Func<IEnumerable<Tensor<T>?>?> get)
@@ -296,7 +296,7 @@ public sealed class KeyedTensorCollectionParameterSource<T, TKey> : IParameterSo
         _inner = new NumericCollectionParameterSource<T, Tensor<T>>(
             () => Enumerate(get), tensor => tensor.Length,
             (tensor, destination, offset) => tensor.ToArray().AsSpan().CopyTo(destination.AsWritableSpan().Slice(offset)),
-            (tensor, source, offset) => source.AsSpan().Slice(offset, tensor.Length).CopyTo(tensor.AsWritableSpan()));
+            (tensor, source, offset) => ParameterChunkBuffer.WriteLogical<T>(source.AsSpan().Slice(offset, tensor.Length), tensor));
     }
 
     private static IEnumerable<KeyValuePair<string, Tensor<T>>> Enumerate(

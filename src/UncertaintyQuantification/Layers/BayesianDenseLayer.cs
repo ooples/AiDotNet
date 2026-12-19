@@ -302,14 +302,11 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillSampleEpsilon()
     {
         _sampledWeightEpsilon ??= new Tensor<T>([_outputSize, _inputSize]);
-        var weightDraws = new double[_outputSize * _inputSize];
-        for (int i = 0; i < weightDraws.Length; i++) weightDraws[i] = NextGaussian();
-        ConversionsHelper.FromDoubles<T>(weightDraws, _sampledWeightEpsilon.AsWritableSpan());
+        // Bounded staging: the draws go into the tensors in order, at most one conversion chunk at a time.
+        ConversionsHelper.FillFromSamples(_sampledWeightEpsilon.AsWritableSpan().Slice(0, _outputSize * _inputSize), () => NextGaussian());
 
         _sampledBiasEpsilon ??= new Tensor<T>([_outputSize]);
-        var biasDraws = new double[_outputSize];
-        for (int i = 0; i < biasDraws.Length; i++) biasDraws[i] = NextGaussian();
-        ConversionsHelper.FromDoubles<T>(biasDraws, _sampledBiasEpsilon.AsWritableSpan());
+        ConversionsHelper.FillFromSamples(_sampledBiasEpsilon.AsWritableSpan().Slice(0, _outputSize), () => NextGaussian());
 
         // A compiled tape retains these epsilon tensors by reference. Notify
         // persistent-device backends after in-place refresh so replay observes
@@ -595,9 +592,7 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillWeightMeans()
     {
         var scale = Math.Sqrt(2.0 / (_inputSize + _outputSize));
-        var draws = new double[_outputSize * _inputSize];
-        for (int i = 0; i < draws.Length; i++) draws[i] = NextGaussian(0, scale);
-        ConversionsHelper.FromDoubles<T>(draws, _weightMean.AsWritableSpan());
+        ConversionsHelper.FillFromSamples(_weightMean.AsWritableSpan().Slice(0, _outputSize * _inputSize), () => NextGaussian(0, scale));
         // The deferred re-seed path refills an existing parameter in place: tell persistent-device backends.
         Engine.InvalidatePersistentTensor(_weightMean);
     }

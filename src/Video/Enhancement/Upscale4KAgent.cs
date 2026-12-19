@@ -237,10 +237,12 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
         int frames = clip.Shape[0], h = clip.Shape[2], w = clip.Shape[3], size = 3 * h * w;
         double sum = 0;
         int counted = 0;
-        var values = ConversionsHelper.ToDoubles<T>(clip.ToArray());
+        // One frame is staged as doubles at a time, so a high-resolution clip never holds a full-clip double copy.
+        var values = ContiguousValues(clip);
         for (int f = 0; f < frames; f++)
         {
-            var rgb = values.AsSpan(f * size, size).ToArray();
+            var rgb = new double[size];
+            ConversionsHelper.ToDoubles<T>(values.Slice(f * size, size), rgb);
             double niqe = Niqe.Score(rgb, h, w);
             if (double.IsNaN(niqe)) continue;
             sum += 1 - niqe / 10;
@@ -295,18 +297,23 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
     {
         int f = frames.Shape[0], c = frames.Shape[1], h = frames.Shape[2], w = frames.Shape[3];
         int oh = (h + 1) / 2, ow = (w + 1) / 2;
-        var values = ConversionsHelper.ToDoubles<T>(frames.ToArray());
-        var result = new double[f * c * oh * ow];
+        // Planes are converted one at a time and written straight into the result's storage.
+        var values = ContiguousValues(frames);
+        var result = new T[f * c * oh * ow];
+        var input = new double[h * w];
+        var output = new double[oh * ow];
         for (int p = 0; p < f * c; p++)
         {
+            ConversionsHelper.ToDoubles<T>(values.Slice(p * h * w, h * w), input);
             var plane = new double[h, w];
             for (int r = 0; r < h; r++)
-                for (int x = 0; x < w; x++) plane[r, x] = values[(p * h + r) * w + x];
+                for (int x = 0; x < w; x++) plane[r, x] = input[r * w + x];
             var half = Niqe.Halve(plane);
             for (int r = 0; r < oh; r++)
-                for (int x = 0; x < ow; x++) result[(p * oh + r) * ow + x] = half[r, x];
+                for (int x = 0; x < ow; x++) output[r * ow + x] = half[r, x];
+            ConversionsHelper.FromDoubles<T>(output, result.AsSpan(p * oh * ow, oh * ow));
         }
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), new[] { f, c, oh, ow });
+        return new Tensor<T>(result, new[] { f, c, oh, ow });
     }
 
     /// <summary>adain_color_fix: each frame and channel of <paramref name="target"/> takes the mean and standard deviation
@@ -328,21 +335,32 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
             }
             return (mean, Math.Sqrt(variance / Math.Max(1, count - 1) + ColorFixEpsilon));
         }
-        var targetValues = ConversionsHelper.ToDoubles<T>(target.ToArray());
-        var sourceValues = ConversionsHelper.ToDoubles<T>(source.ToArray());
-        var result = new double[targetValues.Length];
+        // Each frame-channel plane is staged as doubles on its own and written straight into the result's storage.
+        var targetValues = ContiguousValues(target);
+        var sourceValues = ContiguousValues(source);
+        var result = new T[f * c * targetPlane];
+        var targetBuffer = new double[targetPlane];
+        var sourceBuffer = new double[sourcePlane];
+        var output = new double[targetPlane];
         for (int p = 0; p < f * c; p++)
         {
-            var (tm, ts) = Stats(targetValues, p * targetPlane, targetPlane);
-            var (sm, ss) = Stats(sourceValues, p * sourcePlane, sourcePlane);
+            ConversionsHelper.ToDoubles<T>(targetValues.Slice(p * targetPlane, targetPlane), targetBuffer);
+            ConversionsHelper.ToDoubles<T>(sourceValues.Slice(p * sourcePlane, sourcePlane), sourceBuffer);
+            var (tm, ts) = Stats(targetBuffer, 0, targetPlane);
+            var (sm, ss) = Stats(sourceBuffer, 0, sourcePlane);
             for (int i = 0; i < targetPlane; i++)
             {
-                double v = (targetValues[p * targetPlane + i] - tm) / ts * ss + sm;
-                result[p * targetPlane + i] = Math.Min(Math.Max(v, 0.0), 1.0);
+                double v = (targetBuffer[i] - tm) / ts * ss + sm;
+                output[i] = Math.Min(Math.Max(v, 0.0), 1.0);
             }
+            ConversionsHelper.FromDoubles<T>(output, result.AsSpan(p * targetPlane, targetPlane));
         }
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), target._shape);
+        return new Tensor<T>(result, target._shape);
     }
+
+    // The tensor's elements in logical order without a copy when it is already dense; a strided view is materialized once.
+    private static ReadOnlySpan<T> ContiguousValues(Tensor<T> tensor)
+        => tensor.IsContiguous ? tensor.AsSpan() : tensor.Contiguous().AsSpan();
 
     // [F, 3, h, w] or [B, F, 3, h, w] in [0, 1] to the same layout at the planned size.
     private Tensor<T> RunVideo(Tensor<T> frames)
