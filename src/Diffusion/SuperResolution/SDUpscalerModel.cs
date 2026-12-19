@@ -27,7 +27,8 @@ namespace AiDotNet.Diffusion.SuperResolution;
 /// Architecture components:
 /// <list type="bullet">
 /// <item><description>U-Net with 7 input channels (4 latent + 3 low-res RGB conditioning)</description></item>
-/// <item><description>320 base channels with [1, 2, 4, 4] multipliers (SD 2.x backbone)</description></item>
+/// <item><description>256 base channels with [1, 2, 2, 4] multipliers, attention at the three inner levels, and a 1000-row
+/// noise-level class embedding (stabilityai/stable-diffusion-x4-upscaler unet config)</description></item>
 /// <item><description>OpenCLIP ViT-H/14 text encoder (1024-dim cross-attention)</description></item>
 /// <item><description>Standard VAE (4-channel latent space, 0.18215 scale factor)</description></item>
 /// <item><description>DDIM scheduler for faster inference</description></item>
@@ -65,10 +66,12 @@ namespace AiDotNet.Diffusion.SuperResolution;
 /// - Architecture: U-Net with low-res RGB conditioning
 /// - Input channels: 7 (4 latent noise + 3 low-res RGB)
 /// - Output channels: 4 (latent space)
-/// - Base channels: 320, multipliers [1, 2, 4, 4]
+/// - Base channels: 256, multipliers [1, 2, 2, 4] (block_out_channels [256, 512, 512, 1024])
 /// - Cross-attention dimension: 1024 (OpenCLIP ViT-H/14)
 /// - 2 residual blocks per level
-/// - Attention at 4x, 2x, and 1x downsampling
+/// - Attention at 2x, 4x and 8x downsampling (no attention at full resolution); the outer three levels'
+///   transformers attend to the text in both attentions (only_cross_attention [true, true, true, false])
+/// - Noise-level class embedding: 1000 rows (num_class_embeds), noise level 20 by default as in the pipeline
 /// - Noise schedule: Linear beta [0.0001, 0.02], 1000 timesteps
 /// - Default inference steps: 75
 /// - Default guidance scale: 7.5
@@ -163,9 +166,15 @@ public partial class SDUpscalerModel<T> : LatentDiffusionModelBase<T>
     private const int UPSCALE_FACTOR = 4;
 
     /// <summary>
-    /// Base channel count for the U-Net backbone (320).
+    /// Base channel count for the U-Net backbone (256; block_out_channels [256, 512, 512, 1024]).
     /// </summary>
-    private const int BASE_CHANNELS = 320;
+    private const int BASE_CHANNELS = 256;
+
+    /// <summary>The noise levels the U-Net's class embedding covers (num_class_embeds).</summary>
+    private const int NOISE_LEVELS = 1000;
+
+    /// <summary>The noise level added to the low-resolution input, the pipeline's default (noise_level=20).</summary>
+    private const int DEFAULT_NOISE_LEVEL = 20;
 
     #endregion
 
@@ -284,12 +293,15 @@ public partial class SDUpscalerModel<T> : LatentDiffusionModelBase<T>
             inputChannels: INPUT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
-            channelMultipliers: [1, 2, 4, 4],
+            channelMultipliers: [1, 2, 2, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: [4, 2, 1],
+            attentionResolutions: [2, 4, 8],
             contextDim: CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            numClassEmbeds: NOISE_LEVELS,
+            classLabel: DEFAULT_NOISE_LEVEL,
+            onlyCrossAttention: [true, true, true, false]);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
@@ -406,6 +418,7 @@ public partial class SDUpscalerModel<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("latent_channels", LATENT_CHANNELS);
         metadata.SetProperty("cross_attention_dim", CROSS_ATTENTION_DIM);
         metadata.SetProperty("base_channels", BASE_CHANNELS);
+        metadata.SetProperty("noise_level", DEFAULT_NOISE_LEVEL);
         metadata.SetProperty("noise_schedule", "linear");
         metadata.SetProperty("default_resolution", DefaultWidth);
         metadata.SetProperty("scheduler", "DDIM");
