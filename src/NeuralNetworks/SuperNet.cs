@@ -74,8 +74,10 @@ namespace AiDotNet.NeuralNetworks
         private readonly List<Matrix<T>> _architectureParams;
 
         // Which edges a materialized architecture keeps: entry EdgeIndex(node, from) is 1 for a kept edge and 0 for a
-        // removed one; null keeps every edge (the dense supernet).
-        [FittedParameter]
+        // removed one; null keeps every edge (the dense supernet). Structural architecture state, not a parameter: it
+        // carries no attribute, so the generated model state persists and clones it by name (as KMedoids does with its
+        // medoid indices) without registering a flat-vector slot. [FittedParameter] made it a fit-deferred slot that
+        // stays unresolved while the mask is null, so GetParameters() threw on every unmasked SuperNet.
         private int[]? _edgeMask;
 
         // Network weights - parameters for each operation
