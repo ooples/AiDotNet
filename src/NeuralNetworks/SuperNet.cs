@@ -74,9 +74,12 @@ namespace AiDotNet.NeuralNetworks
         private readonly List<Matrix<T>> _architectureParams;
 
         // Which edges a materialized architecture keeps: entry EdgeIndex(node, from) is 1 for a kept edge and 0 for a
-        // removed one; null keeps every edge (the dense supernet).
-        [FittedParameter]
-        private int[]? _edgeMask;
+        // removed one. It is a buffer (saved and restored with the parameters, never trained), sized and all ones (the
+        // dense supernet) from construction: a null fitted mask left the layout fit-deferred, so ParameterCount,
+        // GetParameters and restoring into a fresh instance all refused to run, and an int[] fitted slot carried its
+        // serialized bytes in the parameter vector, so an ordinary parameter vector could not be written back.
+        [Buffer]
+        private Vector<T> _edgeMask;
 
         // Network weights - parameters for each operation
         [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Fit)]
@@ -156,6 +159,7 @@ namespace AiDotNet.NeuralNetworks
                 throw new ArgumentOutOfRangeException(nameof(numNodes), numNodes, "A SuperNet cell needs at least one node.");
 
             _numNodes = numNodes;
+            _edgeMask = DenseEdgeMask();
             _operationNames = (searchSpace.Operations is { Count: > 0 } names ? names : (IList<string>)DefaultOperationNames).ToArray();
             _operations = _operationNames.Select(ParseOperation).ToArray();
             _numOperations = _operations.Length;
@@ -336,27 +340,53 @@ namespace AiDotNet.NeuralNetworks
             var named = edges.Where(e => e.Node >= 0 && e.Node < _numNodes && e.From >= 0 && e.From <= e.Node).ToList();
             if (named.Count == 0)
             {
-                _edgeMask = null;
+                _edgeMask = DenseEdgeMask();
                 return;
             }
 
-            var mask = Enumerable.Repeat(1, EdgeIndex(_numNodes, 0)).ToArray();
+            var kept = new float[EdgeIndex(_numNodes, 0)];
+            kept.AsSpan().Fill(1f);
             foreach (int node in named.Select(e => e.Node).Distinct())
-                for (int from = 0; from <= node; from++)
-                    mask[EdgeIndex(node, from)] = 0;
+                Array.Clear(kept, EdgeIndex(node, 0), node + 1);
             foreach (var (node, from) in named)
-                mask[EdgeIndex(node, from)] = 1;
-            _edgeMask = mask;
+                kept[EdgeIndex(node, from)] = 1f;
+            _edgeMask = ToEdgeMask(kept);
+        }
+
+        /// <summary>An edge mask that keeps every edge of the cell.</summary>
+        private Vector<T> DenseEdgeMask()
+        {
+            var kept = new float[EdgeIndex(_numNodes, 0)];
+            kept.AsSpan().Fill(1f);
+            return ToEdgeMask(kept);
+        }
+
+        private Vector<T> ToEdgeMask(float[] kept)
+        {
+            var mask = new Vector<T>(kept.Length);
+            NumOps.FromFloatSpan(kept, mask.AsWritableSpan());
+            return mask;
+        }
+
+        /// <summary>The edge mask as host flags, or null when it does not describe this cell.</summary>
+        private float[]? EdgeMaskFlags()
+        {
+            if (_edgeMask.Length != EdgeIndex(_numNodes, 0))
+                return null;
+            var flags = new float[_edgeMask.Length];
+            NumOps.ToFloatSpan(_edgeMask.AsSpan(), flags);
+            return flags;
         }
 
         /// <summary>Whether edge <c>from -> node</c> is part of the cell (always, unless an edge mask removed it).</summary>
         internal bool IsEdgeKept(int node, int from)
-            => _edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0) || _edgeMask[EdgeIndex(node, from)] != 0;
+            => EdgeMaskFlags() is not { } flags || flags[EdgeIndex(node, from)] != 0f;
 
         /// <summary>The (edge, operation) activity of every node under the edge mask, or null when every edge is kept.</summary>
         private IReadOnlyList<bool[,]>? EdgeActivity()
         {
-            if (_edgeMask is null || _edgeMask.Length != EdgeIndex(_numNodes, 0))
+            var flags = EdgeMaskFlags();
+            if (flags is null || Array.TrueForAll(flags, kept => kept != 0f))
                 return null;
 
             var active = new List<bool[,]>(_numNodes);
@@ -365,7 +395,7 @@ namespace AiDotNet.NeuralNetworks
                 var mask = new bool[node + 1, _numOperations];
                 for (int from = 0; from <= node; from++)
                     for (int op = 0; op < _numOperations; op++)
-                        mask[from, op] = IsEdgeKept(node, from);
+                        mask[from, op] = flags[EdgeIndex(node, from)] != 0f;
                 active.Add(mask);
             }
 

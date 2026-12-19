@@ -37,8 +37,13 @@ public class NeuralVaRExpectedShortfallTests
         for (int i = 0; i < x.Length; i++) x[i] = Gaussian(random);
         for (int i = 0; i < y.Length; i++) y[i] = Gaussian(random);
 
-        var model = new NeuralVaR<double>(new NeuralNetworkArchitecture<double>(
-            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: 1));
+        // The features carry no information about the loss, so the held-out best-iterate selection is turned on: it
+        // keeps the network from fitting individual tail rows of this 512-row sample (the default 0 trains on every
+        // row, as the paper does).
+        var model = new NeuralVaR<double>(
+            new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: 1),
+            new AiDotNet.Models.Options.NeuralVaROptions<double> { NumFeatures = Features, ValidationFraction = 0.2 });
         var input = new Tensor<double>(x, new[] { Rows, Features });
         var target = new Tensor<double>(y, new[] { Rows, 1 });
         for (int step = 0; step < 300; step++) model.Train(input, target);

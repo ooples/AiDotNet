@@ -46,7 +46,13 @@ public class NeuralCVaRObjectiveTests
         for (int i = 0; i < Rows; i++) tail += Math.Max(sorted[i] - sampleVaR, 0.0);
         double sampleCVaR = sampleVaR + (tail / (Rows * 0.05));
 
-        var model = new NeuralCVaR<double>();
+        // The default ValidationFraction of 0 trains on every row, as the paper does; this fixture needs the held-out
+        // best-iterate selection (see the remarks above).
+        var model = new NeuralCVaR<double>(
+            new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
+                AiDotNet.Enums.InputType.OneDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+                inputSize: Features, outputSize: 1),
+            new AiDotNet.Models.Options.NeuralCVaROptions<double> { NumFeatures = Features, ValidationFraction = 0.2 });
         var input = new Tensor<double>(x, new[] { Rows, Features });
         var target = new Tensor<double>(y, new[] { Rows, 1 });
         for (int step = 0; step < 300; step++) model.Train(input, target);
