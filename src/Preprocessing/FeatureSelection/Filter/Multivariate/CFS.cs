@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,7 +70,19 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
             throw new ArgumentException("Target length must match rows in data.");
 
         _nInputFeatures = data.Columns;
+        int n = data.Rows;
         int p = data.Columns;
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var x = FilterStatisticTensorOps.AsTensor(data);
         // |r| with the target and between features, on columns scaled to unit largest deviation: the raw centred sums
         // of squares overflow Half once a deviation passes 256 (r came out NaN); 0 for a constant column
@@ -118,7 +136,237 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         if (_selectedIndices is null)
             throw new InvalidOperationException("CFS has not been fitted.");
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] yCentered = ArrayPool<double>.Shared.Rent(n);
+        double[] xInvNorm = ArrayPool<double>.Shared.Rent(p);
+        double[] rTarget = ArrayPool<double>.Shared.Rent(p);
+        double[] rFeat = ArrayPool<double>.Shared.Rent(p * p);
+        double[] withSelected = ArrayPool<double>.Shared.Rent(p);
+        byte[] isSelected = ArrayPool<byte>.Shared.Rent(p);
+
+        try
+        {
+            double invN = 1.0 / n;
+            double meanY = 0.0;
+            var ySpan = target.AsSpan();
+            bool isDouble = typeof(T) == typeof(double);
+
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) meanY += Unsafe.Add(ref yRef, i);
+                meanY *= invN;
+                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref yRef, i) - meanY;
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) meanY += Unsafe.Add(ref yRef, i);
+                meanY *= invN;
+                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref yRef, i) - meanY;
+            }
+
+            double syy = 0.0;
+            for (int i = 0; i < n; i++) syy += yCentered[i] * yCentered[i];
+            double yInvNorm = syy > 1e-20 ? 1.0 / Math.Sqrt(syy) : 0.0;
+
+            var dataSpan = data.AsSpan();
+            for (int f = 0; f < p; f++)
+            {
+                int colOff = f * n;
+                double meanX = 0.0;
+                if (isDouble)
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        xCols[colOff + i] = v;
+                        meanX += v;
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        xCols[colOff + i] = v;
+                        meanX += v;
+                    }
+                }
+
+                meanX *= invN;
+                double sxx = 0.0;
+                double sxy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dx = xCols[colOff + i] - meanX;
+                    xCols[colOff + i] = dx;
+                    sxx += dx * dx;
+                    sxy += dx * yCentered[i];
+                }
+
+                if (sxx > 1e-20)
+                {
+                    double invNx = 1.0 / Math.Sqrt(sxx);
+                    xInvNorm[f] = invNx;
+                    rTarget[f] = yInvNorm > 0.0 ? Math.Abs(sxy * invNx * yInvNorm) : 0.0;
+                    rFeat[f * p + f] = 1.0;
+                }
+                else
+                {
+                    xInvNorm[f] = 0.0;
+                    rTarget[f] = 0.0;
+                    rFeat[f * p + f] = 0.0;
+                }
+            }
+
+            for (int a = 0; a < p; a++)
+            {
+                double invA = xInvNorm[a];
+                if (invA == 0.0)
+                {
+                    for (int b = a + 1; b < p; b++)
+                    {
+                        rFeat[a * p + b] = 0.0;
+                        rFeat[b * p + a] = 0.0;
+                    }
+                    continue;
+                }
+
+                int aOff = a * n;
+                for (int b = a + 1; b < p; b++)
+                {
+                    double invB = xInvNorm[b];
+                    if (invB == 0.0)
+                    {
+                        rFeat[a * p + b] = 0.0;
+                        rFeat[b * p + a] = 0.0;
+                        continue;
+                    }
+
+                    int bOff = b * n;
+                    double dot = 0.0;
+                    for (int i = 0; i < n; i++)
+                        dot += xCols[aOff + i] * xCols[bOff + i];
+                    double r = Math.Abs(dot * invA * invB);
+                    rFeat[a * p + b] = r;
+                    rFeat[b * p + a] = r;
+                }
+            }
+
+            var corrVec = new Vector<T>(p);
+            var corrSpan = corrVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = rTarget[f];
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = (float)rTarget[f];
+            }
+            _featureClassCorrelations = corrVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            Array.Clear(withSelected, 0, p);
+            Array.Clear(isSelected, 0, p);
+            var selected = new int[numToSelect];
+            double selectedClass = 0.0;
+            double selectedPairs = 0.0;
+
+            for (int step = 0; step < numToSelect; step++)
+            {
+                double count = step + 1.0;
+                int bestIdx = -1;
+                double bestMerit = double.NegativeInfinity;
+                for (int f = 0; f < p; f++)
+                {
+                    if (isSelected[f] != 0) continue;
+                    double denom = Math.Sqrt(count + 2.0 * (selectedPairs + withSelected[f]));
+                    double merit = denom > 1e-10 ? (selectedClass + rTarget[f]) / denom : 0.0;
+                    if (merit > bestMerit)
+                    {
+                        bestMerit = merit;
+                        bestIdx = f;
+                    }
+                }
+
+                selected[step] = bestIdx;
+                isSelected[bestIdx] = 1;
+                selectedClass += rTarget[bestIdx];
+                selectedPairs += withSelected[bestIdx];
+                int bestRow = bestIdx * p;
+                for (int f = 0; f < p; f++)
+                    withSelected[f] += rFeat[bestRow + f];
+            }
+
+            Array.Sort(selected);
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(xInvNorm);
+            ArrayPool<double>.Shared.Return(rTarget);
+            ArrayPool<double>.Shared.Return(rFeat);
+            ArrayPool<double>.Shared.Return(withSelected);
+            ArrayPool<byte>.Shared.Return(isSelected);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
