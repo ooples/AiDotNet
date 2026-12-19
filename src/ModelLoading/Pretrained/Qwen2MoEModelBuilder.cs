@@ -79,7 +79,7 @@ public static class Qwen2MoEModelBuilder<T>
         var network = LlamaModelBuilder<T>.CreateImportNetwork(architecture);
 
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++) warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
         foreach (var b in blocks) b.Moe.Materialize();
 

@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Attributes;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
 using AiDotNet.Enums;
@@ -105,8 +106,21 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
     private readonly List<ILayer<T>> _languageModelLayers = [];
     private readonly List<ILayer<T>> _fusionLayers = [];
 
+    /// <summary>
+    /// The vision model's position attention (Fang et al. 2021, section 3.1): <c>[0]</c> holds the
+    /// <c>max_length</c> learned queries (one per character step), <c>[1]</c> projects the feature map into
+    /// keys. The values are the feature map itself.
+    /// </summary>
+    private readonly List<ILayer<T>> _positionAttention = [];
+
     /// <summary>Character head for the vision branch, supervised by L_v.</summary>
     private readonly List<ILayer<T>> _visionHead = [];
+
+    /// <summary>The position attention's last <c>[steps, positions]</c> map, first batch item.</summary>
+    private Tensor<T>? _lastAttention;
+
+    /// <summary>The last recognition's softmax character probabilities, <c>[steps, charset + 1]</c>.</summary>
+    private Tensor<T>? _lastProbabilities;
 
     /// <summary>Character head for the language branch, supervised by L_l.</summary>
     private readonly List<ILayer<T>> _languageHead = [];
@@ -363,6 +377,12 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
             languageDim: _languageDim,
             languageLayers: _languageLayers));
 
+        // Position attention: MaxSequenceLength learned queries read the vision transformer's H/4 x W/4
+        // feature sequence, so the vision model emits one feature per character step. Without it the
+        // output had H/4 * W/4 steps (256 for a 32 x 128 crop) instead of max_length (#3009).
+        _positionAttention.Add(new EmbeddingLayer<T>(Math.Max(1, MaxSequenceLength), _visionDim));
+        _positionAttention.Add(new DenseLayer<T>(_visionDim, (IActivationFunction<T>)new IdentityActivation<T>()));
+
         _fusionLayers.AddRange(LayerHelper<T>.CreateDefaultABINetFusionLayers(
             visionDim: _visionDim,
             charsetSize: charsetSize));
@@ -376,6 +396,7 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         // transfer see every weight. The two branch heads are appended last and are NOT part of
         // the inference chain; Forward walks the three branches explicitly.
         Layers.AddRange(_visionModelLayers);
+        Layers.AddRange(_positionAttention);
         Layers.AddRange(_languageModelLayers);
         Layers.AddRange(_fusionLayers);
         Layers.AddRange(_visionHead);
@@ -385,7 +406,7 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         // RebindBranchLayers can re-point these lists at the restored ones.
         _branchCounts = new[]
         {
-            _visionModelLayers.Count, _languageModelLayers.Count, _fusionLayers.Count,
+            _visionModelLayers.Count, _positionAttention.Count, _languageModelLayers.Count, _fusionLayers.Count,
             _visionHead.Count, _languageHead.Count
         };
 
@@ -437,7 +458,10 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         // Vision trunk -> vision head (character logits) -> language model -> language head.
         // The language model is rooted at the HEAD's output, not the trunk's, because it
         // consumes character probabilities.
-        var visionOut = LayerHelper<T>.ResolveChain(_visionModelLayers, rootShape);
+        var featureShape = LayerHelper<T>.ResolveChain(_visionModelLayers, rootShape);
+        LayerHelper<T>.ResolveChain(new List<ILayer<T>> { _positionAttention[1] }, featureShape);
+        var visionOut = (int[])featureShape.Clone();
+        if (visionOut.Length >= 2) visionOut[visionOut.Length - 2] = Math.Max(1, MaxSequenceLength);
         var visionLogitsShape = LayerHelper<T>.ResolveChain(_visionHead, visionOut);
 
         var languageOut = LayerHelper<T>.ResolveChain(_languageModelLayers, visionLogitsShape);
@@ -473,14 +497,14 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         var preprocessed = PreprocessTextImage(croppedImage);
         var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
 
-        var (text, confidence) = Decode(output);
+        var (text, confidence, characters) = Decode(output);
 
         return new TextRecognitionResult<T>
         {
             Text = text,
             Confidence = NumOps.FromDouble(confidence),
             ConfidenceValue = confidence,
-            Characters = GetCharacterConfidences(output, text),
+            Characters = characters,
             ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
         };
     }
@@ -493,65 +517,117 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The softmax of the last recognition's fused logits, <c>[MaxSequenceLength, charset + 1]</c> (index 0 is
+    /// the end-of-text class). All zeros before the first recognition.
+    /// </remarks>
     public Tensor<T> GetCharacterProbabilities()
     {
-        return Tensor<T>.CreateDefault([MaxSequenceLength, _charset.Length + 1], NumOps.Zero);
+        return _lastProbabilities?.Clone()
+            ?? Tensor<T>.CreateDefault([MaxSequenceLength, _charset.Length + 1], NumOps.Zero);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The vision model's position-attention map from the last forward, <c>[MaxSequenceLength, positions]</c>:
+    /// row t is where character step t looked on the H/4 x W/4 feature grid. Null before the first forward.
+    /// </remarks>
     public Tensor<T>? GetAttentionWeights()
     {
-        return Tensor<T>.CreateDefault([MaxSequenceLength, MaxSequenceLength], NumOps.Zero);
+        return _lastAttention?.Clone();
     }
 
-    private (string text, double confidence) Decode(Tensor<T> output)
+    /// <summary>
+    /// Position attention (Fang et al. 2021, section 3.1):
+    /// <c>F_v = softmax(Q K^T / sqrt(C)) V</c> with Q the <c>max_length</c> learned queries, K the projected
+    /// feature sequence and V the feature sequence, giving one feature vector per character step.
+    /// </summary>
+    private Tensor<T> PositionAttention(Tensor<T> features)
     {
-        var chars = new List<char>();
-        double totalConf = 0;
-        int validSteps = 0;
+        bool unbatched = features.Rank == 2;
+        var sequence = unbatched ? Engine.Reshape(features, new[] { 1, features.Shape[0], features.Shape[1] }) : features;
+        int batch = sequence.Shape[0];
+        int width = sequence.Shape[2];
+        int steps = Math.Max(1, MaxSequenceLength);
 
-        int seqLen = Math.Min(output.Shape[0], MaxSequenceLength);
-        int vocabSize = output.Shape.Length > 1 ? output.Shape[1] : _charset.Length + 1;
+        var queries = _positionAttention[0].Forward(Engine.TensorArange<T>(0, steps, 1));
+        var batchedQueries = Engine.TensorBroadcastTo(Engine.Reshape(queries, new[] { 1, steps, width }), new[] { batch, steps, width });
+        var keys = _positionAttention[1].Forward(sequence);
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.BatchMatMul(batchedQueries, Engine.TensorPermute(keys, new[] { 0, 2, 1 })),
+            NumOps.FromDouble(1.0 / Math.Sqrt(width)));
+        var attention = Engine.Softmax(scores, axis: -1);
 
-        for (int t = 0; t < seqLen; t++)
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            double maxVal = double.MinValue;
-            int maxIdx = 0;
-            for (int c = 0; c < vocabSize; c++)
-            {
-                double val = NumOps.ToDouble(output[t, c]);
-                if (val > maxVal) { maxVal = val; maxIdx = c; }
-            }
-
-            if (maxIdx == 0) break; // EOS
-            if (maxIdx - 1 < _charset.Length)
-            {
-                chars.Add(_charset[maxIdx - 1]);
-                totalConf += maxVal;
-                validSteps++;
-            }
+            _lastAttention = Engine.Reshape(
+                Engine.TensorSlice(attention, new[] { 0, 0, 0 }, new[] { 1, steps, attention.Shape[2] }),
+                new[] { steps, attention.Shape[2] }).Clone();
         }
 
-        string text = new string([.. chars]);
-        double avgConf = validSteps > 0 ? totalConf / validSteps : 0;
-
-        return (text, avgConf);
+        var attended = Engine.BatchMatMul(attention, sequence);
+        return unbatched ? Engine.Reshape(attended, new[] { steps, width }) : attended;
     }
 
-    private List<CharacterRecognition<T>> GetCharacterConfidences(Tensor<T> output, string text)
+    /// <summary>
+    /// Greedy decode of the first batch item, as ABINet's postprocess does: softmax over the classes, argmax per
+    /// step, stop at the end class 0. Each kept character's confidence is its softmax probability and the text's
+    /// confidence is their mean (MMOCR <c>TextRecogPostprocessor</c>).
+    /// </summary>
+    /// <remarks>
+    /// The output is <c>[batch, MaxSequenceLength, charset + 1]</c>. Reading it as <c>[T, C]</c> threw on every
+    /// call; the confidence was the mean raw logit and each character's confidence a hard-coded 0.92 (#3009).
+    /// </remarks>
+    private (string Text, double Confidence, List<CharacterRecognition<T>> Characters) Decode(Tensor<T> output)
     {
-        var result = new List<CharacterRecognition<T>>();
-        for (int i = 0; i < text.Length; i++)
+        int classes = output.Shape[output.Rank - 1];
+        int steps = output.Rank >= 2 ? output.Shape[output.Rank - 2] : 1;
+        var first = Engine.Reshape(
+            Engine.TensorSlice(Engine.Reshape(output, new[] { output.Length / (steps * classes), steps, classes }),
+                new[] { 0, 0, 0 }, new[] { 1, steps, classes }),
+            new[] { steps, classes });
+        var probabilities = Engine.Softmax(first, axis: -1);
+        _lastProbabilities = probabilities.Clone();
+
+        var source = probabilities.IsContiguous ? probabilities : probabilities.Contiguous();
+        var values = new float[steps * classes];
+        NumOps.ToFloatSpan(source.AsSpan().Slice(0, steps * classes), values);
+
+        // The class is the argmax of the logits in T: narrowing the softmax to float can round distinct winners to
+        // equal probabilities (double logits [0, 1e-8] both give 0.5f). The probabilities only give the confidence.
+        int[] winners = DocumentTensorOps.RowArgMax(Engine, first);
+
+        var chars = new List<char>();
+        var keptProbabilities = new List<float>();
+        double total = 0;
+        for (int t = 0; t < Math.Min(steps, MaxSequenceLength); t++)
         {
-            result.Add(new CharacterRecognition<T>
+            int row = t * classes;
+            int best = winners[t];
+
+            if (best == 0) break;   // end of text
+            if (best - 1 >= _charset.Length) continue;
+
+            chars.Add(_charset[best - 1]);
+            keptProbabilities.Add(values[row + best]);
+            total += values[row + best];
+        }
+
+        var asT = new T[keptProbabilities.Count];
+        NumOps.FromFloatSpan(keptProbabilities.ToArray(), asT);
+        var characters = new List<CharacterRecognition<T>>(chars.Count);
+        for (int i = 0; i < chars.Count; i++)
+        {
+            characters.Add(new CharacterRecognition<T>
             {
-                Character = text[i],
-                Confidence = NumOps.FromDouble(0.92),
-                ConfidenceValue = 0.92,
+                Character = chars[i],
+                Confidence = asT[i],
+                ConfidenceValue = keptProbabilities[i],
                 Position = i
             });
         }
-        return result;
+
+        return (new string([.. chars]), chars.Count > 0 ? total / chars.Count : 0.0, characters);
     }
 
     private Tensor<T> PreprocessTextImage(Tensor<T> image)
@@ -677,7 +753,7 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
     /// </remarks>
     private void RebindBranchLayers()
     {
-        if (_branchCounts is not { Length: 5 }) return;
+        if (_branchCounts is not { Length: 6 }) return;
 
         int total = 0;
         foreach (var count in _branchCounts) total += count;
@@ -685,7 +761,7 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
 
         var targets = new[]
         {
-            _visionModelLayers, _languageModelLayers, _fusionLayers, _visionHead, _languageHead
+            _visionModelLayers, _positionAttention, _languageModelLayers, _fusionLayers, _visionHead, _languageHead
         };
 
         int offset = Layers.Count - total;
@@ -732,9 +808,10 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
     /// </remarks>
     private (Tensor<T> Vision, Tensor<T> Language, Tensor<T> Fusion) ForwardBranches(Tensor<T> input)
     {
-        var visionFeatures = input;
+        var featureMap = input;
         foreach (var layer in _visionModelLayers)
-            visionFeatures = layer.Forward(visionFeatures);
+            featureMap = layer.Forward(featureMap);
+        var visionFeatures = PositionAttention(featureMap);
 
         // F_v -> character logits. These ARE the language model's input: the paper's LM is a
         // spelling corrector over probability vectors, so the branch begins with the gradient

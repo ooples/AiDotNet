@@ -195,6 +195,9 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             var relu = new ReLUActivation<T>() as IActivationFunction<T>;
             int d = _embDim;
 
+            // The FFN pairs read the d-wide attention output, not the architecture's input. Built with their input
+            // widths (GPT-2's nn.Linear(in, out)), so the base's sequential shape walk -- which starts from the
+            // architecture input -- cannot size them to the raw column count instead.
             for (int l = 0; l < _options.NumLayers; l++)
             {
                 Layers.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
@@ -678,8 +681,11 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var positionEmbedding = _positionEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
 
         // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
+        // The ids are flattened by copying the host data, not by a Reshape: under a traced training step a Reshape is
+        // a lazy node, and the lookup then read it back on the host, so the compiled-step guard refused to replay the
+        // objective after the first fused steps had run.
         var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
-            tokenEmbedding.GetMaterializedEmbeddingTable(), ids);
+            tokenEmbedding.GetMaterializedEmbeddingTable(), new Tensor<int>(ids.ToArray(), new[] { n * length }));
         var positionRows = Engine.TensorEmbeddingLookup<T, int>(
             positionEmbedding.GetMaterializedEmbeddingTable(),
             new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));
@@ -689,17 +695,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Additive causal mask: position i never attends to a later position j.
         int heads = NumHeads;
-        var future = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
-            0).Cast<T>();
-        // Selected, not multiplied: in Half the blocked value is -infinity and 0 * -infinity would be NaN.
-        var additive = Engine.TensorWhere(
-            future, Engine.TensorFullLike(future, NumOps.FromDouble(-1e9)), Engine.TensorZerosLike(future));
-        var mask = Engine.TensorBroadcastTo(
-            Engine.Reshape(additive, new[] { 1, length, length }),
-            new[] { n * heads, length, length }).Contiguous();
+        var mask = SyntheticTensorOps<T>.CausalAttentionMask(n * heads, length);
 
         for (int l = 0; l < _options.NumLayers; l++)
         {

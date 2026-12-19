@@ -49,4 +49,20 @@ public class LiLTOptions : DocumentNeuralNetworkOptions
     {
         ValidateCore();
     }
+
+    /// <summary>
+    /// Gets or sets whether token input whose last axis is 5 is packed layout rows
+    /// <c>(tokenId, x0, y0, x1, y1)</c>: <c>[seq, 5]</c> or <c>[batch, seq, 5]</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The shape cannot tell these apart from a batch of five-token sequences (<c>[batch, 5]</c>) or from a page
+    /// image five pixels wide (<c>[channels, height, 5]</c>), so the representation is stated here. When
+    /// <c>true</c> (the default, the layout family's packed-row convention), such input is split into token IDs
+    /// and boxes. When <c>false</c>, rank-1/2 input is always token IDs and rank-3 input is always a page image.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this on if you pass each word as one row of its token ID and its four box
+    /// coordinates. Turn it off if you pass plain token IDs and a sequence may be exactly five tokens long.</para>
+    /// </remarks>
+    public bool PackedLayoutRows { get; set; } = true;
 }

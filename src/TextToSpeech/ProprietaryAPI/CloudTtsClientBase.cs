@@ -224,9 +224,9 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
     protected static Tensor<T> FromPcm16(byte[] pcm)
     {
         int n = pcm.Length / 2;
-        var wave = new Tensor<T>(new[] { n });
-        for (int i = 0; i < n; i++) wave[i] = NumOps.FromDouble((short)(pcm[2 * i] | (pcm[2 * i + 1] << 8)) / 32768.0);
-        return wave;
+        var samples = new double[n];
+        for (int i = 0; i < n; i++) samples[i] = (short)(pcm[2 * i] | (pcm[2 * i + 1] << 8)) / 32768.0;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { n });
     }
 
     /// <summary>The waveform of a WAV file, mixed to mono; throws when its sample rate is not the one requested.</summary>
@@ -242,14 +242,15 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
     protected static Tensor<T> Mono(Tensor<T> audio)
     {
         int channels = audio.Shape[1], n = audio.Shape[2];
-        var wave = new Tensor<T>(new[] { n });
+        var values = ConversionsHelper.ToDoubles<T>(audio.ToArray());
+        var mono = new double[n];
         for (int i = 0; i < n; i++)
         {
             double sum = 0;
-            for (int c = 0; c < channels; c++) sum += NumOps.ToDouble(audio[0, c, i]);
-            wave[i] = NumOps.FromDouble(sum / channels);
+            for (int c = 0; c < channels; c++) sum += values[c * n + i];
+            mono[i] = sum / channels;
         }
-        return wave;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(mono), new[] { n });
     }
 
     /// <summary>Releases the HTTP client when the client created it.</summary>

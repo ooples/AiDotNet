@@ -113,33 +113,33 @@ internal sealed class WenetEncoder<T>
     internal Tensor<T> PositionTable(int length)
     {
         int d = Configuration.OutputSize;
-        var table = new Tensor<T>(new[] { 2 * length - 1, d });
+        var table = new double[(2 * length - 1) * d];
         for (int r = 0; r < 2 * length - 1; r++)
         {
             double position = length - 1 - r;
             for (int k = 0; k < d; k += 2)
             {
                 double frequency = Math.Exp(k * -(Math.Log(10000.0) / d));
-                table[r, k] = NumOps.FromDouble(Math.Sin(position * frequency));
-                if (k + 1 < d) table[r, k + 1] = NumOps.FromDouble(Math.Cos(position * frequency));
+                table[r * d + k] = Math.Sin(position * frequency);
+                if (k + 1 < d) table[r * d + k + 1] = Math.Cos(position * frequency);
             }
         }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { 2 * length - 1, d });
     }
 
     /// <summary>The attention mask bias <c>[L, L]</c> for chunks of <paramref name="chunk"/> (0: none): 0 where query i
     /// may attend key j, −∞ elsewhere.</summary>
     private Tensor<T> MaskBias(int length, int chunk)
     {
-        var bias = new Tensor<T>(new[] { length, length });
-        if (chunk <= 0) return bias;
+        if (chunk <= 0) return new Tensor<T>(new[] { length, length });
+        var bias = new T[length * length];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         for (int i = 0; i < length; i++)
         {
             int end = Math.Min(length, (i / chunk + 1) * chunk);                      // subsequent_chunk_mask, all left chunks
-            for (int j = end; j < length; j++) bias[i, j] = blocked;
+            bias.AsSpan(i * length + end, length - end).Fill(blocked);
         }
-        return bias;
+        return new Tensor<T>(bias, new[] { length, length });
     }
 
     /// <summary>The encoded states <c>[L, OutputSize]</c> of inputs <c>[L, InputSize]</c>.</summary>
@@ -171,9 +171,10 @@ internal sealed class WenetEncoder<T>
         int length = x.Shape[0], d = c.OutputSize, heads = c.Heads, dk = d / heads;
         var mask = MaskBias(length, chunk);
         // rel_shift: query i, key j reads column (L − 1) − i + j of the [L, 2L − 1] position scores.
-        var shift = new Tensor<int>(new[] { length * length });
+        var shiftIndices = new int[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) shift[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+            for (int j = 0; j < length; j++) shiftIndices[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+        var shift = new Tensor<int>(shiftIndices, new[] { length * length });
 
         Tensor<T> Heads(Tensor<T> t, int rows) => _engine.TensorPermute(_engine.Reshape(t, new[] { rows, heads, dk }), new[] { 1, 0, 2 });
         foreach (var block in Blocks)

@@ -166,6 +166,14 @@ internal sealed class Mars5Diffusion
         return output;
     }
 
+    // e^v for every log-probability v.
+    private static double[] Exponentials(double[] logValues)
+    {
+        var values = new double[logValues.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = Math.Exp(logValues[i]);
+        return values;
+    }
+
     /// <summary><c>q_pred_one_timestep</c> for flattened rows.</summary>
     public double[] QPredOneRows(double[] logXt, int t)
     {
@@ -244,10 +252,10 @@ internal sealed class Mars5Diffusion
             ev = engine.TensorAddScalar(engine.Softplus(engine.TensorAddScalar(logX0Predicted, ops.FromDouble(a - b))), ops.FromDouble(b));
         }
         var step = QPredOneRows(logXt, t);
-        var stepTensor = new Tensor<T>(new[] { n, Classes }, new Vector<T>(step.Select(v => ops.FromDouble(v)).ToArray()));
+        var stepTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(step), new[] { n, Classes });
         var model = engine.TensorLogSoftmax(engine.TensorAdd(ev, stepTensor), axis: 1);
         // KL(true ‖ model) = Σ e^true (true − model)
-        var weights = new Tensor<T>(new[] { n, Classes }, new Vector<T>(truth.Select(v => ops.FromDouble(Math.Exp(v))).ToArray()));
+        var weights = new Tensor<T>(ConversionsHelper.FromDoubles<T>(Exponentials(truth)), new[] { n, Classes });
         double constant = 0;
         for (int i = 0; i < truth.Length; i++) constant += Math.Exp(truth[i]) * truth[i];
         var kl = engine.TensorAddScalar(engine.TensorNegate(engine.ReduceSum(engine.TensorMultiply(weights, model), null)), ops.FromDouble(constant));
@@ -255,7 +263,7 @@ internal sealed class Mars5Diffusion
         {
             if (t != 0) return kl;
             // L₀: −Σ x₀ log p(x₀ | x₁)
-            var target = new Tensor<T>(new[] { n, Classes }, new Vector<T>(logX0.Select(v => ops.FromDouble(Math.Exp(v))).ToArray()));
+            var target = new Tensor<T>(ConversionsHelper.FromDoubles<T>(Exponentials(logX0)), new[] { n, Classes });
             return engine.TensorNegate(engine.ReduceSum(engine.TensorMultiply(target, model), null));
         }
         return engine.TensorAddScalar(kl, ops.FromDouble(KlPrior(logX0)));

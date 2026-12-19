@@ -33,7 +33,6 @@ internal static class OuteTTSAudio
     /// multiple of the hop and encoded, the codes concatenated: <c>[codebooks, frames]</c>.</summary>
     public static int[,] Encode<T>(Func<Tensor<T>, int[,]> encode, int hop, double[] audio, int sampleRate, double windowSeconds = 5.0)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var x = ProcessAudio(audio, sampleRate);
         int window = (int)(Math.Ceiling((int)(windowSeconds * sampleRate) / (double)hop) * hop);
         var pieces = new List<int[,]>();
@@ -41,9 +40,9 @@ internal static class OuteTTSAudio
         {
             int length = Math.Min(window, x.Length - start);
             int padded = (int)Math.Ceiling(length / (double)hop) * hop;
-            var chunk = new Tensor<T>(new[] { 1, 1, padded });
-            for (int i = 0; i < length; i++) chunk[0, 0, i] = ops.FromDouble(x[start + i]);
-            pieces.Add(encode(chunk));
+            var values = new T[padded];
+            ConversionsHelper.FromDoubles<T>(x.AsSpan(start, length), values.AsSpan(0, length));
+            pieces.Add(encode(new Tensor<T>(values, new[] { 1, 1, padded })));
         }
         int codebooks = pieces[0].GetLength(0), frames = pieces.Sum(p => p.GetLength(1));
         var codes = new int[codebooks, frames];
@@ -61,7 +60,6 @@ internal static class OuteTTSAudio
     /// whole loudness-normalized.</summary>
     public static double[] Decode<T>(Func<int[,], Tensor<T>> decode, int[,] codes, int sampleRate, int chunkFrames = 2048)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int codebooks = codes.GetLength(0), frames = codes.GetLength(1);
         var audio = new List<double>();
         for (int start = 0; start < frames; start += chunkFrames)
@@ -71,7 +69,7 @@ internal static class OuteTTSAudio
             for (int q = 0; q < codebooks; q++)
                 for (int t = 0; t < length; t++) chunk[q, t] = codes[q, start + t];
             var decoded = decode(chunk);
-            var samples = decoded.ToArray().Select(v => ops.ToDouble(v)).ToArray();
+            var samples = ConversionsHelper.ToDoubles<T>(decoded.ToArray());
             ApplyFade(samples, sampleRate);
             audio.AddRange(samples);
         }
@@ -107,7 +105,7 @@ internal static class OuteTTSAudio
     {
         if (audio.Length == 0 || audio.Any(v => double.IsNaN(v) || double.IsInfinity(v))) return new OuteTTSFeatures();
         double energy = Math.Sqrt(audio.Sum(v => v * v) / audio.Length);
-        var spectrum = new AiDotNet.LinearAlgebra.FastFourierTransform<double>().Forward(new Vector<double>(audio));
+        var spectrum = new AiDotNet.LinearAlgebra.FastFourierTransform<double>().Forward(new Vector<double>(audio)).ToArray();
         int bins = audio.Length / 2 + 1;
         var frequencies = Linspace(0, sampleRate / 2.0, bins);
         double total = 0, weighted = 0;

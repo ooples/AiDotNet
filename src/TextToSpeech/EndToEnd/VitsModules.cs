@@ -74,8 +74,9 @@ internal static class VitsOps
     public static Tensor<T> Flip<T>(IEngine engine, Tensor<T> x)
     {
         int c = x.Shape[1], t = x.Shape[2];
-        var index = new Tensor<int>(new[] { c });
-        for (int i = 0; i < c; i++) index[i] = c - 1 - i;
+        var reversed = new int[c];
+        for (int i = 0; i < c; i++) reversed[i] = c - 1 - i;
+        var index = new Tensor<int>(reversed, new[] { c });
         return engine.Reshape(engine.TensorIndexSelect(engine.Reshape(x, new[] { c, t }), index, 0), new[] { 1, c, t });
     }
 

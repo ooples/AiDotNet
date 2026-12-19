@@ -181,7 +181,7 @@ shard:
   - name: Unit - 08d NN-Adapters/Other
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.NeuralNetworks&(FullyQualifiedName~LoRAAdapterTests|FullyQualifiedName~LoRALayerTests|FullyQualifiedName~VBLoRAAdapterTests|FullyQualifiedName~AdvancedAlgebraNetworkTests|FullyQualifiedName~MixtureOfExpertsNeuralNetworkTests|FullyQualifiedName~RBFLayerInitializationTests|FullyQualifiedName~Elementwise02bNumericalRegressionTests|FullyQualifiedName~MixtureOfExpertsNoisyGatingTests|FullyQualifiedName~ObliviousDecisionTreeChoiceFunctionTests|FullyQualifiedName~SparseLinearLayerManualGradientTests|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DenseFeatureImportanceTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkPaperReferenceIssue3025Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularBackboneReferenceIssue3046Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelReferenceIssue3020Tests.)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.NeuralNetworks&(FullyQualifiedName~LoRAAdapterTests|FullyQualifiedName~LoRALayerTests|FullyQualifiedName~VBLoRAAdapterTests|FullyQualifiedName~AdvancedAlgebraNetworkTests|FullyQualifiedName~MixtureOfExpertsNeuralNetworkTests|FullyQualifiedName~RBFLayerInitializationTests|FullyQualifiedName~Elementwise02bNumericalRegressionTests|FullyQualifiedName~MixtureOfExpertsNoisyGatingTests|FullyQualifiedName~ObliviousDecisionTreeChoiceFunctionTests|FullyQualifiedName~SparseLinearLayerManualGradientTests|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DenseFeatureImportanceTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkPaperReferenceIssue3025Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularBackboneReferenceIssue3046Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelReferenceIssue3020Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LeakyReLUEvaluationSlopeIssue3096Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DCGANPaperReferenceIssue3088Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphTrainingIssue3091Tests.)'
   # 'Unit - 08e NN-Remaining (catch-all)' removed: it was a duplicate
   # of the ModelFamily NeuralNetworks shards (`A-F` + `G-L` + `M-N` +
   # `O-R` + `S` + `T` + `U-Z`, same ModelFamilyTests.NeuralNetworks scope,
@@ -1626,6 +1626,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RestrictedBackwardSourcesParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VariationalAutoencoderPosteriorTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanFusedTrainingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.StyleGANSynthesisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Blip2OnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BlipOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CompiledModelHostTests.|
@@ -1861,6 +1862,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.SelfSupervisedLearning.SelfSupervisedTrainingContractTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.Causal3DVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AudioVAEReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.Diffusion.VaeIssue3011Tests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AutoencoderKLReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.TemporalInterpolationVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.DiffusionContractTests.|
@@ -1876,6 +1878,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.VaeTapeTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionAttentionSingleWeightSetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionBlockInitializationTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ImageGenerationReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.UNetRound4ContractTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.S4LayerReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.APNet2NetworkGradientTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ArenaLazyWeightPinningTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ChainedForwardForTrainingTapeTests.|

@@ -97,13 +97,14 @@ internal sealed class GptSoVitsCfmSynthesizer<T>
     internal static Tensor<T> NearestUpsample(IEngine engine, Tensor<T> x, double scale)
     {
         int t = x.Shape[2], size = (int)Math.Floor(t * scale);
-        var index = new Tensor<int>(new[] { size });
+        var sources = new int[size];
         float inverse = (float)(1.0 / scale);
         for (int i = 0; i < size; i++)
         {
             int source = size == t ? i : size == 2 * t ? i >> 1 : (int)Math.Floor((float)(i * inverse));
-            index[i] = Math.Min(source, t - 1);
+            sources[i] = Math.Min(source, t - 1);
         }
+        var index = new Tensor<int>(sources, new[] { size });
         return GptSoVitsTextEncoder<T>.TimeSelect(engine, x, index);
     }
 

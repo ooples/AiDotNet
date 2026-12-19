@@ -206,6 +206,7 @@ public partial class GroupRelativePolicyOptimization<T, TInput, TOutput> : FineT
     /// Computes the GRPO loss for a batch and updates model parameters.
     /// </summary>
     /// <returns>A tuple of (loss, average reward, average KL divergence).</returns>
+    [AiDotNet.Attributes.ScalarKernel("Per-sample orchestration: each iteration runs model predictions and gradient steps; the numeric work is one scalar per sample.")]
     private async Task<(double Loss, double AvgReward, double AvgKL)> ComputeGRPOLossAndUpdateAsync(
         IFullModel<T, TInput, TOutput> policyModel,
         FineTuningData<T, TInput, TOutput> batch,

@@ -365,44 +365,43 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop with multi-view attention
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Text conditioning per view; the camera enters through the time embedding
-            var combinedConditions = new Tensor<T>[numViews];
-            for (int v = 0; v < numViews; v++)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                combinedConditions[v] = promptEmbedding;
-            }
-
-            Tensor<T> noisePrediction;
-
-            if (negativeEmbedding != null && guidanceScale > 1.0)
-            {
-                // CFG with multi-view
-                var condPred = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-
-                var negConditions = new Tensor<T>[numViews];
+                // Text conditioning per view; the camera enters through the time embedding
+                var combinedConditions = new Tensor<T>[numViews];
                 for (int v = 0; v < numViews; v++)
                 {
-                    negConditions[v] = negativeEmbedding;
+                    combinedConditions[v] = promptEmbedding;
                 }
-                var uncondPred = _multiViewUNet.PredictNoiseMultiView(latents, timestep, negConditions, cameraEmbeddings);
 
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-            }
+                Tensor<T> noisePrediction;
 
-            // Scheduler step
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (negativeEmbedding != null && guidanceScale > 1.0)
+                {
+                    // CFG with multi-view
+                    var condPred = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+
+                    var negConditions = new Tensor<T>[numViews];
+                    for (int v = 0; v < numViews; v++)
+                    {
+                        negConditions[v] = negativeEmbedding;
+                    }
+                    var uncondPred = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, negConditions, cameraEmbeddings);
+
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode each view (unscale latent before VAE decoding)
@@ -496,31 +495,32 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        // Set input view latent (first view is the input)
-        SetView(latents, 0, _imageVAE.ScaleLatent(imageLatent));
+        // Set up scheduler; only the Gaussian views are scaled to the initial noise level
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
-        // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        // Set input view latent (first view is the clean input, inserted after the noise scaling so the first
+        // prediction sees the same reference as every later step)
+        var inputViewLatent = _imageVAE.ScaleLatent(imageLatent);
+        SetView(latents, 0, inputViewLatent);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var combinedConditions = new Tensor<T>[numViews];
-            for (int v = 0; v < numViews; v++)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                combinedConditions[v] = imageCondition;
-            }
+                var combinedConditions = new Tensor<T>[numViews];
+                for (int v = 0; v < numViews; v++)
+                {
+                    combinedConditions[v] = imageCondition;
+                }
 
-            var noisePrediction = _multiViewUNet.PredictNoiseMultiView(latents, timestep, combinedConditions, cameraEmbeddings);
-
-            // Scheduler step (skip first view which is fixed)
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                var noisePrediction = _multiViewUNet.PredictNoiseMultiView(modelInput, timestep, combinedConditions, cameraEmbeddings);
+                return noisePrediction;
+            });
 
             // Restore input view
-            SetView(latents, 0, _imageVAE.ScaleLatent(imageLatent));
+            SetView(latents, 0, inputViewLatent);
         }
 
         // Decode views
@@ -1131,7 +1131,12 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
     /// <param name="contextDim">Cross-attention (text embedding) width.</param>
     /// <param name="seed">Optional weight-initialization seed.</param>
     /// <param name="numResBlocks">Residual blocks per U-Net level (2, Stable Diffusion's, which MVDream fine-tunes).</param>
-    /// <param name="numHeads">Attention heads in the U-Net's transformer blocks (8, Stable Diffusion's).</param>
+    /// <param name="numHeads">
+    /// Attention heads in the U-Net's attention sites. Null (the default) uses Stable Diffusion's 8 heads, reduced to
+    /// the largest head count that divides <paramref name="baseChannels"/> when the U-Net is narrower than paper scale
+    /// (the same fallback the U-Net's GroupNorm applies to its 32 groups). Every level's width is a multiple of
+    /// <paramref name="baseChannels"/>, so that count divides every attention site. An explicit value is used as given.
+    /// </param>
     public MultiViewUNet(
         int inputChannels,
         int outputChannels,
@@ -1140,7 +1145,7 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
         int contextDim,
         int? seed = null,
         int numResBlocks = 2,
-        int numHeads = 8)
+        int? numHeads = null)
         : this(
             inputChannels,
             outputChannels,
@@ -1156,13 +1161,21 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
                 attentionResolutions: new[] { 4, 2, 1 },
                 contextDim: contextDim,
                 seed: seed,
-                numHeads: numHeads),
+                numHeads: numHeads ?? DefaultHeads(baseChannels)),
             new MultiViewAttention<T>(
                 channels: outputChannels, // Applied to the per-view predictions
                 numViews: numViews,
                 seed: seed))
     {
     }
+
+    /// <summary>
+    /// Stable Diffusion's 8 heads, or the largest smaller count that divides <paramref name="baseChannels"/>. Since
+    /// LDM's attention_resolutions [4, 2, 1] includes the first level (factor 1), its width, baseChannels, must split
+    /// evenly into heads.
+    /// </summary>
+    private static int DefaultHeads(int baseChannels) =>
+        baseChannels > 0 ? DiffusionResBlock<T>.ComputeNumGroups(baseChannels, 8) : 8;
 
     // Sole field-initialization path: the public constructor delegates here after
     // building its base U-Net and multi-view attention, and Clone() calls it directly

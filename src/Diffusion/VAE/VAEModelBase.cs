@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Engines;
 using AiDotNet.Extensions;
 using AiDotNet.Interfaces;
@@ -108,6 +109,51 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// <remarks>1e-4 is the rate the previous training path hard-coded.</remarks>
     public double TrainingLearningRate { get; set; } = 1e-4;
 
+    private double _klWeight = 1e-6;
+
+    /// <summary>
+    /// Gets or sets the weight of the KL term <c>KL(q(z|x) || N(0, I))</c> in the <see cref="Train"/> objective.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="Train"/> minimizes the reconstruction loss of a decoded posterior SAMPLE plus this weight times the
+    /// KL divergence of the posterior from the standard normal prior, summed over the latent and averaged over the
+    /// batch: latent diffusion's autoencoder objective (Rombach et al. 2022, <c>LPIPSWithDiscriminator</c>, whose Stable
+    /// Diffusion configs use <c>kl_weight</c> 1e-6, the default here).
+    /// </para>
+    /// <para>
+    /// A deterministic autoencoder (<see cref="HasLearnedPosteriorVariance"/> false) has no posterior to sample or
+    /// regularize, so it trains on the reconstruction of its encoding alone.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative, NaN or infinite.</exception>
+    public double KLWeight
+    {
+        get => _klWeight;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The KL weight must be a finite non-negative number.");
+            _klWeight = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="EncodeWithDistribution"/> returns a learned posterior log-variance. True for variational
+    /// autoencoders (the default); a deterministic autoencoder that returns a constant zero log-variance overrides it to
+    /// false, and <see cref="Train"/> then neither samples its latent nor adds a KL term.
+    /// </summary>
+    protected virtual bool HasLearnedPosteriorVariance => true;
+
+    // The posterior of the last training forward, read by the training loss for its KL term.
+    [Scratch]
+    [KeepsActivation("Read by the training loss's KL term after ForwardForTraining returns, not by a manual backward; it is written only on the training path.")]
+    private Tensor<T>? _trainingPosteriorMean;
+
+    [Scratch]
+    [KeepsActivation("Read by the training loss's KL term after ForwardForTraining returns, not by a manual backward; it is written only on the training path.")]
+    private Tensor<T>? _trainingPosteriorLogVariance;
+
     /// <summary>The optimizer <see cref="Train"/> steps, built on first use; its moments are keyed by weight tensor.</summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
 
@@ -145,10 +191,42 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// calls replay the compiled plan. Subclasses' <see cref="Encode"/>
     /// implementations should wrap their forward body with this helper.
     /// </summary>
-    protected Tensor<T> EncodeCompiled(Tensor<T> image, Func<Tensor<T>> eagerEncode) =>
-        IsRecordingGradients
-            ? eagerEncode()
-            : DetachPlanOutput(_encoderCompileHost.Predict(image, _vaeStructureVersion, eagerEncode));
+    /// <param name="image">The caller's image. It is never written to.</param>
+    /// <param name="eagerEncode">The eager encoder body. It must read its input ONLY from its argument, never from
+    /// <paramref name="image"/>: while tracing, the argument is a host-owned copy, and the compiled plan's input leaf is
+    /// the tensor the trace read.</param>
+    /// <remarks>
+    /// The plan records the tensor the trace reads as its input buffer, and every later replay copies the new input
+    /// into that buffer (<c>SetInputs</c>). Tracing against the caller's own tensor therefore made each later encode at
+    /// the same shape overwrite the first caller's image (issue #3011), so the trace and every replay run on a private
+    /// copy.
+    /// </remarks>
+    protected Tensor<T> EncodeCompiled(Tensor<T> image, Func<Tensor<T>, Tensor<T>> eagerEncode)
+        => RunCompiled(_encoderCompileHost, image, eagerEncode);
+
+    // Runs the eager body on the tape, or through the compile host, whose trace reads a host-owned copy of the input.
+    private Tensor<T> RunCompiled(AiDotNet.NeuralNetworks.CompiledModelHost<T> host, Tensor<T> input, Func<Tensor<T>, Tensor<T>> eager)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eager is null) throw new ArgumentNullException(nameof(eager));
+        if (IsRecordingGradients) return eager(input);
+        return DetachPlanOutput(host.Predict(input, _vaeStructureVersion, eager));
+    }
+
+    private async System.Threading.Tasks.ValueTask<Tensor<T>> RunCompiledAsync(
+        AiDotNet.NeuralNetworks.CompiledModelHost<T> host,
+        Tensor<T> input,
+        Func<Tensor<T>, Tensor<T>> eager,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (eager is null) throw new ArgumentNullException(nameof(eager));
+        // The host checks the token before running the callback; the tape branch bypasses the host, so check here.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsRecordingGradients) return eager(input);
+        var output = await host.PredictAsync(input, _vaeStructureVersion, eager, cancellationToken).ConfigureAwait(false);
+        return DetachPlanOutput(output);
+    }
 
     /// <summary>
     /// Whether a gradient tape is recording, in which case the eager forward must run on it.
@@ -164,12 +242,12 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     private static bool IsRecordingGradients => AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
 
     /// <summary>
-    /// Routes <paramref name="eagerDecode"/> through the decoder compile host.
+    /// Routes <paramref name="eagerDecode"/> through the decoder compile host. As with
+    /// <see cref="EncodeCompiled"/>, the body must read its input only from its argument (a host-owned copy), so
+    /// <paramref name="latent"/> is never written to.
     /// </summary>
-    protected Tensor<T> DecodeCompiled(Tensor<T> latent, Func<Tensor<T>> eagerDecode) =>
-        IsRecordingGradients
-            ? eagerDecode()
-            : DetachPlanOutput(_decoderCompileHost.Predict(latent, _vaeStructureVersion, eagerDecode));
+    protected Tensor<T> DecodeCompiled(Tensor<T> latent, Func<Tensor<T>, Tensor<T>> eagerDecode)
+        => RunCompiled(_decoderCompileHost, latent, eagerDecode);
 
     /// <summary>
     /// Returns a tensor the caller can safely RETAIN, copying when the compiled plan handed back its
@@ -199,22 +277,22 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     private static Tensor<T> DetachPlanOutput(Tensor<T> planOutput) => planOutput.Clone();
 
     /// <summary>
-    /// Async overload of <see cref="EncodeCompiled"/>.
+    /// Async overload of <see cref="EncodeCompiled"/>: the same host-owned input copy and detached output.
     /// </summary>
     protected System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
         Tensor<T> image,
-        Func<Tensor<T>> eagerEncode,
+        Func<Tensor<T>, Tensor<T>> eagerEncode,
         System.Threading.CancellationToken cancellationToken = default) =>
-        _encoderCompileHost.PredictAsync(image, _vaeStructureVersion, eagerEncode, cancellationToken);
+        RunCompiledAsync(_encoderCompileHost, image, eagerEncode, cancellationToken);
 
     /// <summary>
-    /// Async overload of <see cref="DecodeCompiled"/>.
+    /// Async overload of <see cref="DecodeCompiled"/>: the same host-owned input copy and detached output.
     /// </summary>
     protected System.Threading.Tasks.ValueTask<Tensor<T>> DecodeCompiledAsync(
         Tensor<T> latent,
-        Func<Tensor<T>> eagerDecode,
+        Func<Tensor<T>, Tensor<T>> eagerDecode,
         System.Threading.CancellationToken cancellationToken = default) =>
-        _decoderCompileHost.PredictAsync(latent, _vaeStructureVersion, eagerDecode, cancellationToken);
+        RunCompiledAsync(_decoderCompileHost, latent, eagerDecode, cancellationToken);
 
     /// <summary>
     /// Bump when the layer graph changes (tiling/slicing toggle, weight
@@ -417,6 +495,36 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         return Engine.TensorAdd(mean, Engine.TensorMultiply(std, epsilon));
     }
 
+    /// <summary>
+    /// Splits an encoder's posterior moments <c>[batch, 2 * latentChannels, ...]</c> into the mean (channels
+    /// <c>[0, L)</c>) and log-variance (channels <c>[L, 2L)</c>) of every item, as diffusers'
+    /// <c>DiagonalGaussianDistribution</c> does with <c>torch.chunk(parameters, 2, dim=1)</c>.
+    /// </summary>
+    /// <param name="moments">The moments: <c>[batch, 2L, ...]</c> (rank 4 or more), or an unbatched <c>[2L, H, W]</c>.</param>
+    /// <returns>The mean and the log-variance, each with <c>L</c> channels.</returns>
+    /// <remarks>
+    /// The split is per item along the channel axis. Splitting the flat buffer in half instead is the channel split
+    /// only for a batch of one: for two items, "mean" was item 0's mean and log-variance and "log-variance" was item 1.
+    /// </remarks>
+    protected (Tensor<T> Mean, Tensor<T> LogVariance) SplitPosteriorMoments(Tensor<T> moments)
+    {
+        if (moments is null) throw new ArgumentNullException(nameof(moments));
+        var shape = moments.Shape.ToArray();
+        if (shape.Length < 3)
+            throw new ArgumentException($"Posterior moments need a channel axis and spatial axes; got rank {shape.Length}.", nameof(moments));
+        int axis = shape.Length >= 4 ? 1 : 0;
+        if (shape[axis] % 2 != 0)
+            throw new ArgumentException($"Posterior moments need an even channel count (mean and log-variance); got {shape[axis]}.", nameof(moments));
+        int half = shape[axis] / 2;
+        var start = new int[shape.Length];
+        var length = (int[])shape.Clone();
+        length[axis] = half;
+        var mean = Engine.TensorSlice(moments, start, length);
+        start[axis] = half;
+        var logVariance = Engine.TensorSlice(moments, start, length);
+        return (mean, logVariance);
+    }
+
     /// <inheritdoc />
     public virtual Tensor<T> ScaleLatent(Tensor<T> latent)
     {
@@ -518,7 +626,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
             Input = input,
             Target = expectedOutput,
             Forward = ForwardForTraining,
-            ComputeLoss = lossFunction.ComputeTapeLoss,
+            ComputeLoss = TrainingLoss,
             Optimizer = _trainingOptimizer,
             ExtraParameters = parameters,
         });
@@ -556,7 +664,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         ILossFunction<T> lossFunction)
     {
         using var tape = new GradientTape<T>();
-        var loss = lossFunction.ComputeTapeLoss(ForwardForTraining(input), target);
+        var loss = TrainingLoss(ForwardForTraining(input), target, lossFunction);
 
         EnsureComponentsRegistered();
         var parameters = _parameterRegistry.GetParameterStateChunks()
@@ -1033,10 +1141,55 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     /// </summary>
     /// <param name="input">The input tensor.</param>
     /// <returns>The reconstructed output.</returns>
+    /// <remarks>
+    /// A variational autoencoder decodes a reparameterized posterior sample <c>z = mu + exp(logVar / 2) * eps</c>
+    /// (Kingma and Welling 2014; diffusers <c>AutoencoderKL.forward(sample_posterior=True)</c>), with <c>eps</c> drawn from
+    /// the model's generator through <see cref="AiDotNet.Training.CompiledStepRandom{T}"/>, so a compiled training plan
+    /// redraws it on every step. The posterior is kept for the KL term of the training loss. Decoding the posterior mean
+    /// instead, as this did before, left the log-variance out of the objective entirely.
+    /// </remarks>
     protected virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var latent = Encode(input, sampleMode: false);
-        return Decode(latent);
+        if (!HasLearnedPosteriorVariance)
+        {
+            _trainingPosteriorMean = null;
+            _trainingPosteriorLogVariance = null;
+            return Decode(Encode(input, sampleMode: false));
+        }
+
+        var (mean, logVariance) = EncodeWithDistribution(input);
+        _trainingPosteriorMean = mean;
+        _trainingPosteriorLogVariance = logVariance;
+        var epsilon = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(mean.Shape.ToArray(), RandomGenerator);
+        var std = Engine.TensorExp(Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
+        return Decode(Engine.TensorAdd(mean, Engine.TensorMultiply(std, epsilon)));
+    }
+
+    // The training objective: reconstruction loss plus KLWeight times the posterior's KL divergence from N(0, I),
+    // summed over each item's latent and averaged over the batch (LDM's kl_loss = sum(kl) / batch).
+    private Tensor<T> TrainingLoss(Tensor<T> predicted, Tensor<T> target) => TrainingLoss(predicted, target, LossFunction);
+
+    private Tensor<T> TrainingLoss(Tensor<T> predicted, Tensor<T> target, ILossFunction<T> lossFunction)
+    {
+        var reconstruction = lossFunction.ComputeTapeLoss(predicted, target);
+        var mean = _trainingPosteriorMean;
+        var logVariance = _trainingPosteriorLogVariance;
+        if (mean is null || logVariance is null) return reconstruction;
+
+        // KL(N(mu, sigma^2) || N(0, 1)) = 0.5 * sum(mu^2 + exp(logVar) - 1 - logVar).
+        var term = Engine.TensorSubtract(
+            Engine.TensorAdd(Engine.TensorMultiply(mean, mean), Engine.TensorExp(logVariance)),
+            Engine.TensorAddScalar(logVariance, NumOps.One));
+        var allAxes = Enumerable.Range(0, term.Shape.Length).ToArray();
+        int batch = mean.Shape.Length > 0 ? Math.Max(1, mean.Shape[0]) : 1;
+        // The weight enters as a per-step tensor whose fill reads KLWeight, not as a traced constant: a fused plan
+        // refills it before every replay, so a KLWeight change (including to or from 0) reaches the next fused step
+        // without rebuilding the plan or dropping the optimizer's moments.
+        var klScale = AiDotNet.Training.CompiledStepRandom<T>.Draw(
+            new[] { 1 }, t => t.AsWritableSpan()[0] = NumOps.FromDouble(0.5 * _klWeight / batch));
+        var klSum = Engine.Reshape(Engine.ReduceSum(term, allAxes, keepDims: false), new[] { 1 });
+        var kl = Engine.TensorMultiply(klSum, klScale);
+        return Engine.TensorAdd(reconstruction, Engine.Reshape(kl, reconstruction.Shape.ToArray()));
     }
 
     /// <summary>

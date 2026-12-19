@@ -61,6 +61,13 @@ public partial class SVTRMixingBlockLayer<T> : LayerBase<T>
     public double DropPathRate => _dropPathRate;
     /// <inheritdoc />
     public override bool SupportsTraining => true;
+
+    /// <summary>
+    /// The mixer's softmax attention map from the last inference forward, first batch item:
+    /// <c>[heads, tokens, tokens]</c>. Null before one has run. Not serialized.
+    /// </summary>
+    internal Tensor<T>? LastAttentionWeights { get; private set; }
+
     public SVTRMixingBlockLayer(
         int hiddenSize, int numHeads, int height, int width,
         int windowHeight = 7, int windowWidth = 11, bool local = true,
@@ -116,7 +123,17 @@ public partial class SVTRMixingBlockLayer<T> : LayerBase<T>
         var v = ProjectHeads(_value.Forward(flat), batch, sequence, headDim);
         Tensor<bool>? mask = _local ? GetLocalMask(batch) : null;
         var attended = Engine.ScaledDotProductAttention(
-            q, k, v, mask, 1.0 / Math.Sqrt(headDim), out _);
+            q, k, v, mask, 1.0 / Math.Sqrt(headDim), out var attentionWeights);
+        if (!IsTrainingMode && attentionWeights is not null && attentionWeights.Length == batch * _numHeads * sequence * sequence)
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                LastAttentionWeights = Engine.Reshape(
+                    Engine.TensorSlice(Engine.Reshape(attentionWeights, [batch, _numHeads, sequence, sequence]),
+                        [0, 0, 0, 0], [1, _numHeads, sequence, sequence]),
+                    [_numHeads, sequence, sequence]).Clone();
+            }
+        }
         attended = Engine.TensorPermute(attended, [0, 2, 1, 3]).Contiguous();
         attended = Engine.Reshape(attended, [batch * sequence, _hiddenSize]);
         attended = _output.Forward(attended);

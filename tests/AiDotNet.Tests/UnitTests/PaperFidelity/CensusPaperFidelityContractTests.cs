@@ -371,7 +371,7 @@ public sealed class CensusPaperFidelityContractTests
     [Fact]
     public void UpscaleAVideo_CloneOwnsOptionsSchedulerAndParameterState()
     {
-        var callerOptions = new DiffusionModelOptions<double>
+        var callerOptions = new UpscaleAVideoOptions<double>
         {
             LearningRate = 0.002,
             TrainTimesteps = 1000,
@@ -418,7 +418,7 @@ public sealed class CensusPaperFidelityContractTests
     [Fact]
     public void UpscaleAVideo_ParameterEnumerationDoesNotReplayInvalidUnconditionedProbe()
     {
-        using var model = SmallUpscaleAVideo(new DiffusionModelOptions<double>());
+        using var model = SmallUpscaleAVideo(new UpscaleAVideoOptions<double>());
         var predictor = Assert.IsType<VideoUNetPredictor<double>>(model.NoisePredictor);
         var noisyLatent = Filled([1, 4, 2, 2, 2], 0.01, 0.0001);
         var lowResolutionCondition = Filled([1, 3, 2, 2, 2], -0.02, 0.0002);
@@ -440,7 +440,7 @@ public sealed class CensusPaperFidelityContractTests
     [Fact]
     public void UpscaleAVideo_FlowPropagationWarpUsesEngineNearestSampling()
     {
-        using var model = SmallUpscaleAVideo(new DiffusionModelOptions<double>());
+        using var model = SmallUpscaleAVideo(new UpscaleAVideoOptions<double>());
         var input = new Tensor<double>([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [1, 1, 2, 3]);
         var flow = new Tensor<double>(new double[12], [1, 2, 2, 3]);
         var output = model.WarpNearest(input, flow);
@@ -481,7 +481,7 @@ public sealed class CensusPaperFidelityContractTests
             outputSize: 3);
 
     private static UpscaleAVideoModel<double> SmallUpscaleAVideo(
-        DiffusionModelOptions<double> options)
+        UpscaleAVideoOptions<double> options)
     {
         var predictor = new VideoUNetPredictor<double>(
             inputChannels: 4,

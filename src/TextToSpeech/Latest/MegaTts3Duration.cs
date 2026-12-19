@@ -209,7 +209,7 @@ internal sealed class MegaTts3Duration<T>
         {
             var input = _engine.TensorAdd(Code(new[] { decoded[step] }), _engine.TensorSlice(linguistic, new[] { step, 0 }, new[] { 1, h }));
             var prediction = Decode(input, new[] { positions[step] }, cache);
-            steps[step] = NumOps.ToDouble(prediction[0]);
+            steps[step] = ConversionsHelper.ToDoubles<T>(prediction.ToArray().AsSpan(0, 1))[0];
             if (context is not null && step < context.Count) decoded[step + 1] = context[step];
             else
             {

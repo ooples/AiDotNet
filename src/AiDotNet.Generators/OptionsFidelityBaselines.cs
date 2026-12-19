@@ -326,7 +326,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.GLMMOptions<T>.ComputeConfidenceIntervals",
             "AiDotNet.Models.Options.GLMMOptions<T>.ConfidenceLevel",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.BatchSize",
-            "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.L1Regularization",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.LearningRate",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.MaxEpochs",
             "AiDotNet.Models.Options.GraphWaveNetOptions<T>.DropoutRate",

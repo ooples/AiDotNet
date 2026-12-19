@@ -373,11 +373,11 @@ public partial class Wav2Vec2LanguageIdentifier<T> : AudioNeuralNetworkBase<T>, 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        // Wav2Vec2 works on raw waveform - just normalize: (x - mean) / max(std, 1e-7) with the
-        // population std, as a fresh tensor. The sample count never enters T, so a narrow T (Half)
-        // normalizes clips longer than its largest finite value.
+        // Wav2Vec2 works on the raw waveform, normalized like Wav2Vec2FeatureExtractor(do_normalize=True): each
+        // utterance (row of [batch, samples]) to (x - mean) / sqrt(var + 1e-7) with its own statistics. Normalizing the
+        // flattened batch made a clip's features depend on the other clips in the batch.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return AudioEngineOps.Standardize(Engine, rawAudio, 1e-7);
+        return AudioEngineOps.ZeroMeanUnitVarianceRows(Engine, rawAudio);
     }
 
     /// <inheritdoc/>

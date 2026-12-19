@@ -38,6 +38,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers keeps this scheduler's linspace timesteps fractional and interpolates sigma.</remarks>
+    private protected override bool InterpolatesFractionalTimesteps => true;
+
     /// <summary>
     /// Sigma values (noise levels) for each inference timestep.
     /// </summary>
@@ -77,9 +81,7 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     }
 
     /// <inheritdoc />
-    public T InitialNoiseSigma => _sigmas is { Length: > 1 } sigmas
-        ? sigmas[0]
-        : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas, Config.TimestepSpacing);
 
     /// <inheritdoc />
     public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)

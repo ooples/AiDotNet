@@ -165,10 +165,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             return;
         }
 
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.FromDouble(rng.NextDouble() * 2 * limit - limit);
-        }
+        ConversionsHelper.FillFromSamples(span, () => rng.NextDouble() * 2 * limit - limit);
     }
 
     /// <summary>
@@ -214,13 +211,13 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             return;
         }
 
-        for (int i = 0; i < span.Length; i++)
+        ConversionsHelper.FillFromSamples(span, () =>
         {
             double value;
             do { value = SampleGaussian(0, stddev); }
             while (Math.Abs(value) > clipBound);
-            span[i] = NumOps.FromDouble(value);
-        }
+            return value;
+        });
     }
 
     /// <summary>
@@ -263,8 +260,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
         // Single-threaded but still through the (locked) shared Random.
         var span = weights.AsWritableSpan();
         var rng = Random;
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble(rng.NextDouble() * 2 * limit - limit);
+        ConversionsHelper.FillFromSamples(span, () => rng.NextDouble() * 2 * limit - limit);
     }
 
     /// <summary>
@@ -312,8 +308,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
 
         // Generic-T fallback — single-threaded sequential Box-Muller.
         var span = weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble(SampleGaussian(0, stddev));
+        ConversionsHelper.FillFromSamples(span, () => SampleGaussian(0, stddev));
     }
 
     /// <summary>
