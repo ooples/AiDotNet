@@ -105,7 +105,9 @@ public class MANNEndToEndTrainingTests
     [Fact]
     public void Gradients_ReachTheWriteGateTheOutputLayerAndTheController_ThroughTheMemory()
     {
-        var learner = CreateLearner();
+        // Memory kept across episodes (not the paper's per-episode wipe, the default): the episode then starts from
+        // earlier writes, so the gradient is also checked through a non-empty starting memory.
+        var learner = CreateLearner(o => o.ClearMemoryBetweenTasks = false);
         var task = CreateTask(11, shots: 2, queries: 2);
 
         // One step first, so the memory carries earlier writes and the last read weights are non-zero.

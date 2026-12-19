@@ -29554,6 +29554,24 @@ override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.AddNoise(AiD
 override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
 override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Audio.MusicGen.MusicGenModel<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Finance.Risk.TabNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetBiases() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.GetWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.ZeroGrad() -> void
+override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.IsDeclaredParameterFree.get -> bool
+override AiDotNet.NeuralNetworks.SpiralNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.SpiralNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
@@ -29573,7 +29591,6 @@ AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetwo
 override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-override AiDotNet.Audio.MusicGen.MusicGenModel<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 override AiDotNet.Finance.Portfolio.GraphAttentionPortfolio<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
 AiDotNet.Models.Options.NeuralCVaROptions<T>.Validate() -> void
@@ -29581,6 +29598,9 @@ AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.set -> void
 AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void
+override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Deserialize(System.IO.BinaryReader! reader) -> void
+override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Serialize(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int[]? transformerLayersPerBlock = null, int addEmbeddingInputDim = 0, int encoderHidDim = 0, int[]? attentionContextDims = null, int classEmbeddingInputDim = 0, bool concatenateClassEmbedding = false) -> void
 *REMOVED*const AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.AUDIOLDM2_BASE_CHANNELS = 384 -> int
 const AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.AUDIOLDM2_BASE_CHANNELS = 128 -> int

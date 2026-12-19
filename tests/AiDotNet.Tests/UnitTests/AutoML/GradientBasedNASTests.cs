@@ -352,5 +352,172 @@ namespace AiDotNet.Tests.UnitTests.AutoML
             // Assert
             Assert.NotEqual(originalParams[0], ((IParameterizable<double, Tensor<double>, Tensor<double>>)clone).GetParameters()[0]);
         }
+
+        [Fact(Timeout = 300000)]
+        public async Task SuperNet_SaveModel_LoadModel_Preserves_Pruned_Edge_Mask()
+        {
+            var searchSpace = new SearchSpaceBase<double>();
+            var supernet = new SuperNet<double>(searchSpace, numNodes: 3);
+            var data = new Tensor<double>(new[] { 2, 5 });
+            for (int i = 0; i < 2; i++)
+                for (int j = 0; j < 5; j++)
+                    data[i, j] = 0.1 * (i + 1) + 0.05 * j;
+
+            supernet.Predict(data);
+            // Node 1 keeps only 0 -> 1 and node 2 keeps only 1 -> 2; every other incoming edge is pruned.
+            supernet.KeepOnlyEdges(new[] { (1, 0), (2, 1) });
+            var expected = supernet.Predict(data);
+
+            // SaveModel only writes inside the current directory, so the temp file lives there.
+            string path = System.IO.Path.Combine(Environment.CurrentDirectory, $"supernet-mask-{Guid.NewGuid():N}.bin");
+            try
+            {
+                supernet.SaveModel(path);
+                var restored = new SuperNet<double>(new SearchSpaceBase<double>(), numNodes: 3);
+                restored.LoadModel(path);
+
+                for (int node = 0; node < 3; node++)
+                    for (int from = 0; from <= node; from++)
+                        Assert.Equal(supernet.IsEdgeKept(node, from), restored.IsEdgeKept(node, from));
+                Assert.False(restored.IsEdgeKept(1, 1));
+                Assert.False(restored.IsEdgeKept(2, 0));
+
+                var actual = restored.Predict(data);
+                Assert.Equal(expected.Length, actual.Length);
+                for (int i = 0; i < expected.Length; i++)
+                    Assert.Equal(expected.GetFlat(i), actual.GetFlat(i));
+            }
+            finally
+            {
+                if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void NasSampling_SoftmaxRowsWithTemperature_SubnormalTemperature_KeepsZeroRowUniform()
+        {
+            // 1 / 1e-310 overflows to infinity; scaling a zero logit by it gave 0 * inf = NaN instead of 0 / 1e-310 = 0.
+            var logits = new Matrix<double>(new double[,] { { 0.0, 0.0, 0.0, 0.0 } });
+            var result = AiDotNet.AutoML.NAS.NasSamplingHelper.SoftmaxRowsWithTemperature(
+                logits, 1e-310, new AiDotNet.Tensors.NumericOperations.DoubleOperations());
+            for (int c = 0; c < 4; c++)
+            {
+                Assert.Equal(0.25, result[0, c], 12);
+            }
+        }
+
+        [Fact]
+        public void NasSampling_GumbelSoftmax_HardFloat_TieAfterFloatPerturbation_SelectsFirstIndex()
+        {
+            // u = e^-1 gives Gumbel noise 0; u = exp(-exp(-0.5)) gives noise 0.5. 16777216f + 0.5f rounds back to
+            // 16777216f, so both perturbed float logits (and probabilities) tie and the fallback picks index 0.
+            // Comparing the perturbations in double picked index 1.
+            var logits = new Vector<float>(new[] { 16777216f, 16777216f });
+            var random = new FixedUniformRandom(ToStreamDraw(Math.Exp(-1.0)), ToStreamDraw(Math.Exp(-Math.Exp(-0.5))));
+            var oneHot = AiDotNet.AutoML.NAS.NasSamplingHelper.GumbelSoftmax(
+                logits, 1f, new AiDotNet.Tensors.NumericOperations.FloatOperations(), random, hard: true);
+
+            Assert.Equal(1f, oneHot[0]);
+            Assert.Equal(0f, oneHot[1]);
+        }
+
+        // Inverts u = NextDouble() * (1 - 2e-10) + 1e-10 so the helper sees exactly the requested u.
+        private static double ToStreamDraw(double u) => (u - 1e-10) / (1.0 - 2e-10);
+
+        private sealed class FixedUniformRandom : Random
+        {
+            private readonly double[] _draws;
+            private int _next;
+
+            public FixedUniformRandom(params double[] draws) => _draws = draws;
+
+            public override double NextDouble() => _draws[_next++];
+
+            protected override double Sample() => NextDouble();
+        }
+
+        private static Tensor<double> SuperNetRandom(int rows, int cols, int seed)
+        {
+            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+            var tensor = new Tensor<double>(new[] { rows, cols });
+            for (int i = 0; i < tensor.Length; i++)
+                tensor.SetFlat(i, random.NextDouble() * 2 - 1);
+            return tensor;
+        }
+
+        [Fact]
+        public void SuperNet_LoadModel_RejectsAFileWrittenByTheLegacyHandWrittenSaveModel()
+        {
+            // Serialized formats are internal until v1: LoadModel reads only the current Serialize() payload. A file
+            // from the earlier hand-written SaveModel (numNodes, numOperations, sizes, matrices and weights as doubles)
+            // must be rejected with a clear message and leave the instance untouched.
+            var source = new SuperNet<double>(new MobileNetSearchSpace<double>(), numNodes: 2);
+            var alphas = source.GetArchitectureParameters();
+            int numOperations = alphas[0].Columns;
+
+            string path = System.IO.Path.Combine(Environment.CurrentDirectory, $"supernet_legacy_{Guid.NewGuid():N}.bin");
+            try
+            {
+                using (var writer = new System.IO.BinaryWriter(System.IO.File.Create(path)))
+                {
+                    writer.Write(alphas.Count);
+                    writer.Write(numOperations);
+                    writer.Write(6);
+                    writer.Write(6);
+                    writer.Write(alphas.Count);
+                    foreach (var alpha in alphas)
+                    {
+                        writer.Write(alpha.Rows);
+                        writer.Write(alpha.Columns);
+                        for (int i = 0; i < alpha.Rows; i++)
+                            for (int j = 0; j < alpha.Columns; j++)
+                                writer.Write(1.0);
+                    }
+
+                    writer.Write(0);
+                }
+
+                var loaded = new SuperNet<double>(new MobileNetSearchSpace<double>(), numNodes: 2);
+                var current = loaded.GetArchitectureParameters();
+                var before = new System.Collections.Generic.List<double[,]>();
+                foreach (var m in current)
+                {
+                    var copy = new double[m.Rows, m.Columns];
+                    for (int i = 0; i < m.Rows; i++)
+                        for (int j = 0; j < m.Columns; j++)
+                            copy[i, j] = m[i, j];
+                    before.Add(copy);
+                }
+
+                var ex = Assert.Throws<System.IO.InvalidDataException>(() => loaded.LoadModel(path));
+                Assert.Contains("retrain", ex.Message);
+
+                var after = loaded.GetArchitectureParameters();
+                Assert.Equal(before.Count, after.Count);
+                for (int m = 0; m < before.Count; m++)
+                    for (int i = 0; i < before[m].GetLength(0); i++)
+                        for (int j = 0; j < before[m].GetLength(1); j++)
+                            Assert.Equal(before[m][i, j], after[m][i, j]);
+            }
+            finally
+            {
+                if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void SuperNet_Deserialize_RejectsStateOfACellWithFewerNodes()
+        {
+            // With only the weight-free identity operation the two cells have the same parameter layout, so only the
+            // architecture matrices tell them apart; loading one node into two used to succeed and the next
+            // prediction indexed a missing matrix.
+            SearchSpaceBase<double> Space() => new() { Operations = new System.Collections.Generic.List<string> { "identity" } };
+            var oneNode = new SuperNet<double>(Space(), numNodes: 1);
+            var twoNodes = new SuperNet<double>(Space(), numNodes: 2);
+            byte[] payload = oneNode.Serialize();
+
+            Assert.ThrowsAny<System.IO.InvalidDataException>(() => twoNodes.Deserialize(payload));
+            Assert.Equal(2, twoNodes.GetArchitectureParameters().Count);
+        }
     }
 }

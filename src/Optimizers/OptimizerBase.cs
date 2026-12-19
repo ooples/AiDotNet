@@ -862,8 +862,67 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
+        if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
+    }
+
+    /// <summary>
+    /// The fitness of a model whose training objective is not supervised prediction (a self-supervised, denoising or
+    /// multi-task objective): its own objective on the dataset the fitness calculator scores (its
+    /// <see cref="IPreferredDataSetFitnessCalculator{T, TInput, TOutput}.PreferredDataSetType"/>, validation by default,
+    /// falling back to training data when that split is empty, as <see cref="EvaluateModelDirectly"/> does), oriented
+    /// for <see cref="FitnessCalculator"/>.
+    /// </summary>
+    /// <remarks>
+    /// Such a model ignores the supplied targets (GloVe regresses on co-occurrence counts it builds from the input), so
+    /// scoring its predictions against them ranks epochs by how close the outputs are to placeholder targets, not by how
+    /// well the model fits; the best-epoch choice, early stopping and convergence then follow the wrong signal.
+    /// </remarks>
+    private bool TryTrainingObjectiveFitness(ModelEvaluationInput<T, TInput, TOutput> input, out T fitness)
+    {
+        fitness = NumOps.Zero;
+        if (input.Model is not ITrainingObjectiveProvider<T> provider
+            || provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised)
+            return false;
+
+        // Score the same split the fitness calculator would: held-out model selection must not silently follow the
+        // training objective.
+        var data = input.InputData;
+        var preferred = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> pds
+            ? pds.PreferredDataSetType
+            : Enums.DataSetType.Validation;
+        TInput xSelected = data.XTrain;
+        TOutput ySelected = data.YTrain;
+        if (preferred == Enums.DataSetType.Validation
+            && data.XValidation != null && InputHelper<T, TInput>.GetInputSize(data.XValidation) > 0)
+        {
+            xSelected = data.XValidation;
+            ySelected = data.YValidation;
+        }
+        else if (preferred == Enums.DataSetType.Testing
+            && data.XTest != null && InputHelper<T, TInput>.GetInputSize(data.XTest) > 0)
+        {
+            xSelected = data.XTest;
+            ySelected = data.YTest;
+        }
+
+        if (xSelected is not Tensor<T> x || ySelected is not Tensor<T> y)
+            return false;
+
+        var nn = input.Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        bool wasTraining = nn?.IsTrainingMode ?? false;
+        nn?.SetTrainingMode(false);
+        try
+        {
+            T objective = provider.EvaluateTrainingObjective(x, provider.ResolveTrainingTarget(x, y));
+            fitness = FitnessCalculator.IsHigherScoreBetter ? NumOps.Negate(objective) : objective;
+            return true;
+        }
+        finally
+        {
+            nn?.SetTrainingMode(wasTraining);
+        }
     }
 
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
