@@ -63,6 +63,8 @@ public class KMaXDeepLabOptions : SegmentationModelOptions
         SemanticDecoderDimension = other.SemanticDecoderDimension;
         SemanticLowLevelProjections = (int[])other.SemanticLowLevelProjections.Clone();
         SemanticHeadDimension = other.SemanticHeadDimension;
+        PixelDecoderLayers = (int[])other.PixelDecoderLayers.Clone();
+        PixelDecoderChannels = (int[])other.PixelDecoderChannels.Clone();
     }
 
     /// <summary>
@@ -118,6 +120,28 @@ public class KMaXDeepLabOptions : SegmentationModelOptions
     /// changes the capacity of that head, not the size of its output.</para>
     /// </remarks>
     public int PixelHeadDimension { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets the pixel decoder's blocks per stage, from stride 32 to stride 4. Default: [1, 5, 1, 1]
+    /// (kMaX-DeepLab's <c>PIXEL_DEC.DEC_LAYERS</c>; the stride-32 and stride-16 stages are axial-attention blocks, the
+    /// stride-8 and stride-4 stages bottleneck blocks).
+    /// </summary>
+    /// <value>Four positive block counts.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many refinement blocks the pixel decoder runs at each resolution.</para>
+    /// </remarks>
+    public int[] PixelDecoderLayers { get; set; } = [1, 5, 1, 1];
+
+    /// <summary>
+    /// Gets or sets the pixel decoder's base widths per stage, from stride 32 to stride 4. Default: [512, 256, 128, 64]
+    /// (<c>PIXEL_DEC.DEC_CHANNELS</c>). A stage outputs four times its base width; the axial stages' widths must be
+    /// multiples of 8 (the attention heads).
+    /// </summary>
+    /// <value>Four positive widths.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How wide the pixel decoder's features are at each resolution.</para>
+    /// </remarks>
+    public int[] PixelDecoderChannels { get; set; } = [512, 256, 128, 64];
 
     /// <summary>
     /// Gets or sets the void-class prior of the class head: a fixed bias <c>log((C - 1) * p / (1 - p))</c> on the void
