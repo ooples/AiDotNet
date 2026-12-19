@@ -247,6 +247,11 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
                 (IActivationFunction<T>?)new IdentityActivation<T>(),
                 new NormalInitializationStrategy<T>(mean: 0.0, standardDeviation: 0.02)),
             new ReshapeLayer<T>([initialChannels, initialSpatialSize, initialSpatialSize]),
+            // The projected 4x4 stack is a generator layer like the others: batch norm and ReLU (Radford et al. 2016,
+            // Sec. 3; pytorch/examples dcgan: ConvTranspose2d(nz, ngf * 8, 4, 1, 0), BatchNorm2d, ReLU). Without them
+            // the linear projection and the first transposed convolution collapse into one linear map of z.
+            new BatchNormalizationLayer<T>(),
+            new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()),
         };
 
         int currentChannels = initialChannels;

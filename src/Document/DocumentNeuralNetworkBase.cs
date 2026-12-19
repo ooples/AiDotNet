@@ -268,8 +268,12 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
         // rank < 3) does not apply to token inputs, so pass them through unchanged. Genuine page-image
         // models (Donut, DocBank) are only ever fed rank-3/4 tensors, so this never bypasses their
         // normalization.
-        if (rawImage.Rank < 3)
-            return rawImage;
+        //
+        // A packed layout tensor ([seq, 5] or [batch, seq, 5] rows of (tokenId, x0, y0, x1, y1)) on a
+        // model that consumes such rows is token input too: normalizing it as a [C, H, W] image turned
+        // the token IDs into non-integers before the layout embedding saw them (#2985).
+        if (IsTokenSequenceInput(rawImage))
+            return TokenInputFeedsLayers ? AsTokenGrid(rawImage) : rawImage;
 
         // Priority 1: Instance-level transformer (set explicitly on this model)
         var transformer = PreprocessingTransformer;
@@ -297,6 +301,42 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     /// </para>
     /// </remarks>
     protected abstract Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage);
+
+    /// <summary>
+    /// True when this model reads a trailing axis of <see cref="LayoutEmbeddingLayer{T}.PackedRowWidth"/> as packed
+    /// layout rows <c>(tokenId, x0, y0, x1, y1)</c>: <c>[seq, 5]</c> or <c>[batch, seq, 5]</c>. A layout model
+    /// returns its options' <c>PackedLayoutRows</c> flag; the shape alone cannot tell a packed batch from a page five
+    /// pixels wide or from a batch of five-token sequences, so the caller states it.
+    /// </summary>
+    private protected virtual bool AcceptsPackedLayoutRows => false;
+
+    /// <summary>
+    /// True when <paramref name="input"/> is token input rather than a page image: a rank-1/2 token
+    /// (or packed <c>[seq, 5]</c>) sequence, or, when <see cref="AcceptsPackedLayoutRows"/> is set, a batched
+    /// packed <c>[batch, seq, 5]</c> tensor.
+    /// </summary>
+    private protected bool IsTokenSequenceInput(Tensor<T> input) =>
+        input.Rank < 3
+        || (AcceptsPackedLayoutRows && input.Rank == 3
+            && input.Shape[2] == LayoutEmbeddingLayer<T>.PackedRowWidth);
+
+    /// <summary>
+    /// The token input for a <see cref="LayoutEmbeddingLayer{T}"/>. That layer reads any trailing axis of
+    /// <see cref="LayoutEmbeddingLayer{T}.PackedRowWidth"/> as packed rows, so when packed rows are off a
+    /// <c>[batch, 5]</c> token grid gets an explicit trailing singleton (<c>[batch, 5, 1]</c>), which the layer reads
+    /// as one token ID per position.
+    /// </summary>
+    /// <summary>
+    /// True when this model's token input runs straight down <see cref="NeuralNetworkBase{T}.Layers"/> from a
+    /// <see cref="LayoutEmbeddingLayer{T}"/>, so <see cref="PreprocessDocument"/> hands it the
+    /// <see cref="AsTokenGrid"/> form. Models that route tokens themselves apply <see cref="AsTokenGrid"/> where they do.
+    /// </summary>
+    private protected virtual bool TokenInputFeedsLayers => false;
+
+    private protected Tensor<T> AsTokenGrid(Tensor<T> tokens) =>
+        !AcceptsPackedLayoutRows && tokens.Rank == 2 && tokens.Shape[1] == LayoutEmbeddingLayer<T>.PackedRowWidth
+            ? Engine.Reshape(tokens, new[] { tokens.Shape[0], tokens.Shape[1], 1 })
+            : tokens;
 
     /// <summary>
     /// Trains on the same prepared page that inference sees.
@@ -413,43 +453,34 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     {
         Tensor<T> output = input;
         Tensor<T>? encoderOutput = null;
+        var keyMask = KeyPaddingMask(input);
         bool hasReshapedToSequence = false;
         bool hasPassedConvLayer = false;
         foreach (var layer in Layers)
         {
-            // Track whether we've passed through any convolutional/pooling layer. The set mirrors
-            // IsSpatialLayer below: residual conv blocks (BasicBlock/BottleneckBlock) and the
-            // element-wise layers interleaved in a CNN backbone (activation, dropout) all keep the
-            // [B,C,H,W] spatial layout, so passing one still counts as "inside the CNN stem".
-            if (IsSpatialLayer(layer))
+            // Only a layer that is itself a CNN stage (convolution, pooling, batch norm, residual conv
+            // block) marks the CNN stem. Element-wise layers (activation, dropout) keep whatever layout
+            // they receive, so they neither start a stem nor end one: counting a Dropout after
+            // LayoutLM's token embedding as "conv" made the reshape below read a [B, S, D] sequence
+            // as a [C, H, W] map (#2985).
+            if (IsCnnStemLayer(layer))
             {
                 hasPassedConvLayer = true;
             }
 
-            // PatchEmbeddingLayer performs the spatial→sequence flatten itself, and does it
-            // tape-compatibly — so the training path (which replays the Layers through the
-            // autodiff tape and never calls this inference Forward) gets the SAME flatten.
-            // Mark the transition done so the inference-only auto-reshape below never fires
-            // before OR after it; otherwise it would double-flatten the [C,H,W] map (handing
-            // PatchEmbeddingLayer a rank-2 tensor it rejects, then re-mangling its output).
+            // PatchEmbeddingLayer performs the spatial->sequence flatten itself, and does it
+            // tape-compatibly, so the training path (which replays the Layers through the autodiff
+            // tape and never calls this inference Forward) gets the SAME flatten. Mark the transition
+            // done so the auto-reshape below never fires before OR after it.
             if (layer is PatchEmbeddingLayer<T>)
                 hasReshapedToSequence = true;
 
-            // Auto-reshape once when transitioning from spatial (CNN) to non-spatial layers
-            // Only reshape if we actually went through conv layers (not raw image input)
-            // CNN outputs [B, C, H, W] or [C, H, W]; non-spatial layers expect [SeqLen, EmbDim].
-            // A residual CNN backbone (PSENet's ResNet: BasicBlock/BottleneckBlock, with the usual
-            // activation/dropout between stages) stays spatial the whole way; without treating those
-            // as spatial the reshape fired at the FIRST residual block, handing the next MaxPool /
-            // block a rank-2 [patches, channels] tensor ("MaxPooling requires rank-3/4; got rank 2").
-            bool isNonSpatialLayer = !IsSpatialLayer(layer);
-            if (!hasReshapedToSequence && hasPassedConvLayer && output.Shape.Length >= 3 && isNonSpatialLayer)
+            // Auto-reshape once when a CNN stem hands off to the first non-spatial layer (transformer,
+            // attention, dense, layer norm). A residual CNN backbone (PSENet's ResNet) stays spatial the
+            // whole way, including the activation/dropout between its stages.
+            if (!hasReshapedToSequence && hasPassedConvLayer && output.Shape.Length >= 3 && !IsSpatialLayer(layer))
             {
-                int channels = output.Shape.Length == 4 ? output.Shape[1] : output.Shape[0];
-                int spatialH = output.Shape.Length == 4 ? output.Shape[2] : output.Shape[1];
-                int spatialW = output.Shape.Length == 4 ? output.Shape[3] : output.Shape[2];
-                int numPatches = spatialH * spatialW;
-                output = new Tensor<T>(output.Data.ToArray(), [numPatches, channels]);
+                output = SpatialToSequence(output);
                 hasReshapedToSequence = true;
             }
 
@@ -461,27 +492,90 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
             }
             else
             {
-                output = layer.Forward(output);
+                output = ForwardLayer(layer, output, keyMask);
             }
         }
         return output;
     }
 
     /// <summary>
-    /// True when <paramref name="layer"/> preserves the CNN spatial layout ([B,C,H,W] / [C,H,W]),
-    /// so the inference Forward's spatial→sequence auto-reshape must NOT fire on it. Covers the
-    /// convolution / normalization / pooling primitives AND the residual conv blocks
-    /// (<see cref="BasicBlock{T}"/>, <see cref="BottleneckBlock{T}"/>) and the element-wise layers
-    /// (activation, dropout) that a residual CNN backbone interleaves between stages — a genuine
-    /// paper-faithful ResNet backbone (e.g. PSENet) is entirely spatial. The reshape still fires at
-    /// the first ACTUAL non-spatial layer (a transformer / attention / dense block), so transformer
-    /// document models are unaffected.
+    /// The key-padding mask of a token input, <c>[batch, seq]</c> (or <c>[seq]</c>), 1 for a real token and 0 for
+    /// padding, or null when the input has no padding (or the model has no token input). Token models override it from
+    /// their pad id, so padding a sequence leaves its real tokens' outputs unchanged (HF's <c>attention_mask</c>).
     /// </summary>
-    private static bool IsSpatialLayer(ILayer<T> layer) =>
+    private protected virtual Tensor<T>? KeyPaddingMask(Tensor<T> input) => null;
+
+    /// <summary>Runs one layer, handing the key-padding mask to the self-attention encoder layers.</summary>
+    private static Tensor<T> ForwardLayer(ILayer<T> layer, Tensor<T> input, Tensor<T>? keyMask)
+    {
+        if (keyMask is not null && layer is TransformerEncoderLayer<T> or TransformerEncoderBlock<T>
+            && layer is LayerBase<T> encoder)
+            return encoder.Forward(input, keyMask);
+        return layer.Forward(input);
+    }
+
+    /// <summary>
+    /// The training forward. When the input carries padding (<see cref="KeyPaddingMask"/>), the layers run in order
+    /// with the mask handed to the encoder layers, as in inference; otherwise the base training forward runs.
+    /// </summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var keyMask = KeyPaddingMask(input);
+        if (keyMask is null) return base.ForwardForTraining(input);
+        EnsureLayerRandomSeedsWired();
+        var output = input;
+        foreach (var layer in Layers) output = ForwardLayer(layer, output, keyMask);
+        return output;
+    }
+
+    /// <summary>
+    /// Turns a CNN feature map into one token per spatial position: <c>[B, C, H, W]</c> becomes
+    /// <c>[B, H*W, C]</c> and <c>[C, H, W]</c> becomes <c>[H*W, C]</c> (ViT / DETR
+    /// <c>flatten(2).transpose(1, 2)</c>).
+    /// </summary>
+    /// <remarks>
+    /// The feature map is channel-major, so the channel axis has to be moved last BEFORE the
+    /// flatten. Reinterpreting the buffer as <c>[H*W, C]</c> without the transpose made each "token"
+    /// a run of one channel's values across positions, and dropping B made any batch above 1 throw
+    /// (#3009).
+    /// </remarks>
+    private Tensor<T> SpatialToSequence(Tensor<T> featureMap)
+    {
+        var shape = featureMap.Shape;
+        if (shape.Length == 4)
+        {
+            int batch = shape[0], channels = shape[1], positions = shape[2] * shape[3];
+            var flat = Engine.Reshape(featureMap, new[] { batch, channels, positions });
+            return Engine.TensorPermute(flat, new[] { 0, 2, 1 });
+        }
+
+        if (shape.Length == 3)
+        {
+            int channels = shape[0], positions = shape[1] * shape[2];
+            var flat = Engine.Reshape(featureMap, new[] { channels, positions });
+            return Engine.TensorPermute(flat, new[] { 1, 0 });
+        }
+
+        return featureMap;
+    }
+
+    /// <summary>
+    /// True when <paramref name="layer"/> is a CNN stage: convolution, pooling, batch norm or a
+    /// residual conv block. Passing one starts the spatial section the auto-reshape closes.
+    /// </summary>
+    private static bool IsCnnStemLayer(ILayer<T> layer) =>
         layer is ConvolutionalLayer<T> or BatchNormalizationLayer<T>
               or PoolingLayer<T> or MaxPoolingLayer<T> or AveragePoolingLayer<T>
-              or ActivationLayer<T> or DropoutLayer<T>
               or BasicBlock<T> or BottleneckBlock<T>;
+
+    /// <summary>
+    /// True when <paramref name="layer"/> preserves the CNN spatial layout ([B,C,H,W] / [C,H,W]),
+    /// so the inference Forward's spatial-to-sequence auto-reshape must NOT fire on it: the CNN
+    /// stages themselves plus the element-wise layers (activation, dropout) a residual backbone
+    /// interleaves between them.
+    /// </summary>
+    private static bool IsSpatialLayer(ILayer<T> layer) =>
+        IsCnnStemLayer(layer) || layer is ActivationLayer<T> or DropoutLayer<T>;
 
     /// <summary>
     /// Validates that an input image tensor has the correct shape.

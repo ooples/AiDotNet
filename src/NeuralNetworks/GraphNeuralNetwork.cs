@@ -403,7 +403,9 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
                 // be lazy because the constructor calls this BEFORE InitializeLayers.
                 Regularization = new FirstLayerWeightsL2Regularization(
                     options.L2Regularization,
-                    () => ResolveFirstGraphConvWeightRange(model))
+                    () => ResolveFirstGraphConvWeightRange(model),
+                    () => ResolveFirstGraphConvWeights(model),
+                    () => model.ParameterCount)
             });
     }
 
@@ -434,15 +436,36 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
         return (0, 0);
     }
 
+    /// <summary>The first graph convolution's weight tensor, or null when the network has none.</summary>
+    private static Tensor<T>? ResolveFirstGraphConvWeights(GraphNeuralNetwork<T> model)
+    {
+        foreach (var layer in model.Layers)
+        {
+            if (layer is GraphConvolutionalLayer<T> graphConv)
+            {
+                var parameters = graphConv.GetTrainableParameters();
+                return parameters.Count > 0 ? parameters[0] : null;
+            }
+        }
+
+        return null;
+    }
+
     private sealed class FirstLayerWeightsL2Regularization
         : AiDotNet.Regularization.RegularizationBase<T, Tensor<T>, Tensor<T>>
     {
         private readonly Func<(int Start, int Count)> _resolveRange;
+        private readonly Func<Tensor<T>?> _resolveWeights;
+        private readonly Func<long> _flatParameterCount;
         private bool _rangeResolved;
         private int _start;
         private int _weightCount;
 
-        public FirstLayerWeightsL2Regularization(double strength, Func<(int Start, int Count)> resolveRange)
+        public FirstLayerWeightsL2Regularization(
+            double strength,
+            Func<(int Start, int Count)> resolveRange,
+            Func<Tensor<T>?> resolveWeights,
+            Func<long> flatParameterCount)
             : base(new RegularizationOptions
             {
                 Type = RegularizationType.L2,
@@ -450,6 +473,8 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
             })
         {
             _resolveRange = resolveRange ?? throw new ArgumentNullException(nameof(resolveRange));
+            _resolveWeights = resolveWeights ?? throw new ArgumentNullException(nameof(resolveWeights));
+            _flatParameterCount = flatParameterCount ?? throw new ArgumentNullException(nameof(flatParameterCount));
 
             // STRENGTH IS A SHRINKAGE FACTOR, so it has to land in [0, 1]. Regularize computes
             // 1 - strength: above 1 the shrinkage goes negative and every first-layer weight FLIPS
@@ -519,10 +544,32 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
             return (clampedStart, Math.Min(clampedStart + count, length));
         }
 
+        /// <remarks>
+        /// The tape steppers call this once PER PARAMETER TENSOR, so the flat range cannot be applied here: clamped to
+        /// each tensor it added the term to the first elements of every tensor (W2, biases), not only to W1 (#3091).
+        /// A tensor gets the full term exactly when it is the first graph convolution's weight tensor; a rank-1 tensor
+        /// holding the whole flat parameter vector keeps the flat-range reading; any other tensor is unregularized.
+        /// </remarks>
         public override Tensor<T> Regularize(Tensor<T> gradient, Tensor<T> coefficients)
         {
-            var result = Regularize(gradient.ToVector(), coefficients.ToVector());
-            return Tensor<T>.FromVector(result).Reshape(gradient.Shape.ToArray());
+            if (gradient.Length != coefficients.Length)
+                throw new ArgumentException("Gradient and coefficient tensors must have the same length.");
+
+            var weights = _resolveWeights();
+            if (weights is not null && (ReferenceEquals(coefficients, weights) || coefficients.SharesStorageWith(weights)))
+            {
+                var engine = AiDotNetEngine.Current;
+                var theta = coefficients._shape.SequenceEqual(gradient._shape) ? coefficients : engine.Reshape(coefficients, gradient._shape);
+                return engine.TensorAdd(gradient, engine.TensorMultiplyScalar(theta, NumOps.FromDouble(Options.Strength)));
+            }
+
+            if (coefficients.Rank == 1 && coefficients.Length == _flatParameterCount())
+            {
+                var result = Regularize(gradient.ToVector(), coefficients.ToVector());
+                return Tensor<T>.FromVector(result).Reshape(gradient.Shape.ToArray());
+            }
+
+            return gradient;
         }
 
         public override Vector<T> Regularize(Vector<T> data)

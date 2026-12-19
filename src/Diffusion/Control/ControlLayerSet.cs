@@ -11,7 +11,7 @@ namespace AiDotNet.Diffusion.Control;
 /// registers it saves, loads, counts and clones its weights with the model's own.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
-internal abstract class ControlLayerSet<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameterLayoutSource
+internal abstract class ControlLayerSet<T> : IStreamingParameterSource<T>, AiDotNet.Models.Parameters.IParameterLayoutSource
 {
     /// <summary>Every layer of the module, in parameter order.</summary>
     protected abstract IEnumerable<ILayer<T>> Layers();
@@ -48,6 +48,46 @@ internal abstract class ControlLayerSet<T> : IParameterSource<T>, AiDotNet.Model
             parts.Add(layer.GetParameters());
         }
         return Vector<T>.Concatenate(parts.ToArray());
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// One chunk per layer: a module copying a foundation-scale transformer's blocks (FLUX's ControlNet) holds more
+    /// than <see cref="int.MaxValue"/> parameters, which no flat <see cref="Vector{T}"/> can carry.
+    /// </remarks>
+    public IEnumerable<Tensor<T>> GetParameterChunks()
+    {
+        EnsureReady();
+        foreach (var layer in Layers())
+        {
+            if (layer is LayerBase<T> lazy) lazy.MaterializeParameters();
+            var values = layer.GetParameters();
+            if (values.Length > 0) yield return new Tensor<T>(new[] { values.Length }, values);
+        }
+    }
+
+    /// <inheritdoc />
+    public void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
+    {
+        if (chunks is null) throw new ArgumentNullException(nameof(chunks));
+        using var e = chunks.GetEnumerator();
+        foreach (var layer in Layers())
+        {
+            long count = layer.ParameterCount;
+            if (count == 0) continue;
+            if (!e.MoveNext() || e.Current is null)
+                throw new ArgumentException("Too few control parameter chunks for the module's layers.", nameof(chunks));
+            if (e.Current.Length != count)
+                throw new ArgumentException(
+                    $"A control parameter chunk holds {e.Current.Length} values; its layer has {count}.", nameof(chunks));
+            if (layer is LayerBase<T> lazy) lazy.MaterializeParameters();
+            layer.SetParameters(e.Current.ToVector());
+        }
+
+        if (e.MoveNext())
+            throw new ArgumentException("More control parameter chunks than the module's layers take.", nameof(chunks));
+
+        OnParametersSet();
     }
 
     /// <inheritdoc />
@@ -111,6 +151,25 @@ internal static class ControlResiduals
     {
         (16, 1), (16, 1), (32, 2), (32, 1), (96, 2), (96, 1), (256, 2),
     };
+
+    /// <summary>
+    /// The control image as the hint encoder reads it: [batch, hintChannels, height, width]. A single-channel map (an
+    /// edge, depth or scribble map) given to a 3-channel encoder is repeated over the three channels, as diffusers'
+    /// image processor converts a grayscale control image to RGB.
+    /// </summary>
+    internal static Tensor<T> AsHintImage<T>(Tensor<T> controlImage, int hintChannels)
+    {
+        if (controlImage is null) throw new ArgumentNullException(nameof(controlImage));
+        if (controlImage.Shape.Length == 4 && controlImage.Shape[1] == hintChannels) return controlImage;
+        if (controlImage.Shape.Length == 4 && controlImage.Shape[1] == 1 && hintChannels > 1)
+        {
+            var s = controlImage.Shape;
+            return AiDotNetEngine.Current.TensorBroadcastTo(controlImage, new[] { s[0], hintChannels, s[2], s[3] });
+        }
+        throw new ArgumentException(
+            $"The control image must be [batch, {hintChannels}, height, width] (or single-channel); got [{string.Join(", ", controlImage.Shape)}].",
+            nameof(controlImage));
+    }
 
     /// <summary>Builds the hint stages for a control image of <paramref name="hintChannels"/> channels.</summary>
     /// <returns>The convolutions and the width of the last one.</returns>

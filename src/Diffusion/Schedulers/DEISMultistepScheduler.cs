@@ -39,6 +39,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DEISMultistepScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers spaces this scheduler's linspace / leading grids over N + 1 points and drops the last.</remarks>
+    private protected override bool SpacesOverExtraStep => true;
+
     /// <summary>
     /// The k-diffusion sigmas sqrt((1 - alpha_cumprod) / alpha_cumprod) at the inference timesteps, followed by the
     /// sigma of training timestep 0 (diffusers' <c>sigma_last</c>), from which the variance-preserving

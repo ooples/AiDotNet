@@ -60,6 +60,15 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     private int? _samplingSeed;
 
     /// <summary>
+    /// Each Predict frees its intermediates as it ends when no layer keeps a result between calls, as
+    /// <see cref="NeuralNetwork{T}"/> does. The Monte Carlo passes then reuse one pass's buffers instead of allocating
+    /// every pass's activations and masks afresh (#1622); the running mean is detached from them. Only this exact
+    /// type opts in: a derived model may keep a result itself.
+    /// </summary>
+    protected override bool ReleasesInferenceIntermediates =>
+        GetType() == typeof(MCDropoutNeuralNetwork<T>) && LayersKeepNoResultsBetweenCalls();
+
+    /// <summary>
     /// Initializes a new instance of the MCDropoutNeuralNetwork class.
     /// </summary>
     /// <param name="architecture">The network architecture. Without custom layers the network is the default

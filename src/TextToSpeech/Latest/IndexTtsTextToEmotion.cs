@@ -78,12 +78,12 @@ internal sealed class IndexTtsTextToEmotion<T>
 
     private static int ArgMax(Tensor<T> logits)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         int best = 0;
         double max = double.NegativeInfinity;
-        for (int i = 0; i < logits.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            double v = ops.ToDouble(logits.GetFlat(i));
+            double v = values[i];
             if (v > max)
             {
                 max = v;

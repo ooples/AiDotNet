@@ -38,10 +38,15 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers keeps this scheduler's linspace timesteps fractional and interpolates sigma.</remarks>
+    private protected override bool InterpolatesFractionalTimesteps => true;
+
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
     [AiDotNet.Attributes.Scratch]
-    private Vector<T>? _previousDerivative;
+    private Vector<T>? _previousDenoised;
+    private double _previousH = double.NaN;
     private readonly Random _random;
 
     /// <summary>
@@ -59,12 +64,13 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
     {
         base.SetTimesteps(inferenceSteps);
         ComputeSigmas();
-        _previousDerivative = null;
+        _previousDenoised = null;
+        _previousH = double.NaN;
     }
 
     /// <inheritdoc />
     /// <remarks>The sample lives in k-diffusion sigma space, so unit Gaussian noise is scaled to sigma_max.</remarks>
-    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas);
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas, Config.TimestepSpacing);
 
     /// <inheritdoc />
     /// <remarks>Returns sample / sqrt(sigma_t^2 + 1), the variance-preserving input the denoiser was trained on.</remarks>
@@ -77,8 +83,25 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
     }
 
     /// <summary>
-    /// Performs one DPM++ 2M SDE denoising step with stochastic noise injection.
+    /// Performs one DPM++ 2M SDE denoising step (k-diffusion <c>sample_dpmpp_2m_sde</c>, midpoint solver).
     /// </summary>
+    /// <param name="modelOutput">The denoiser's output for <see cref="ScaleModelInput"/> of the sample.</param>
+    /// <param name="timestep">The current timestep.</param>
+    /// <param name="sample">The current sigma-space sample.</param>
+    /// <param name="eta">
+    /// The SDE strength: 0 is the deterministic DPM-Solver++(2M) ODE step, 1 the DPM++ 2M SDE of diffusers'
+    /// <c>sde-dpmsolver++</c>.
+    /// </param>
+    /// <param name="noise">Optional standard Gaussian noise for the stochastic term; drawn from the scheduler's seed otherwise.</param>
+    /// <returns>The sample at the next sigma.</returns>
+    /// <remarks>
+    /// With h = log(sigma_t / sigma_next) and data predictions D_n, D_{n-1} (h_{n-1} the previous step's h,
+    /// r = h_{n-1} / h):
+    /// x_next = (sigma_next / sigma_t) e^{-eta h} x + (1 - e^{-(1 + eta) h}) D_n
+    ///          + 0.5 (1 - e^{-(1 + eta) h}) (D_n - D_{n-1}) / r + sigma_next sqrt(1 - e^{-2 eta h}) z.
+    /// The deterministic part steps exactly to the reduced noise level, so the injected noise restores the variance
+    /// of sigma_next instead of adding to it. The final step to sigma = 0 returns the data prediction.
+    /// </remarks>
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
         ValidateStepParameters(modelOutput, sample, timestep);
@@ -90,49 +113,48 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
         T sigma = _sigmas[stepIndex];
         T sigmaNext = _sigmas[stepIndex + 1];
 
-        // Convert model output to predicted original sample
-        Vector<T> predOriginal = ConvertToPredOriginal(modelOutput, sample, sigma, timestep);
-        predOriginal = ClipSampleIfNeeded(predOriginal);
+        // Data prediction D_n in sigma space.
+        Vector<T> denoised = ConvertToPredOriginal(modelOutput, sample, sigma);
+        denoised = ClipSampleIfNeeded(denoised);
 
-        // Compute derivative d = (x_t - pred_x_0) / sigma_t
-        var derivative = Engine.Subtract(sample, predOriginal);
-        derivative = Engine.Divide(derivative, sigma);
+        var previousDenoised = _previousDenoised;
+        double previousH = _previousH;
+        _previousDenoised = denoised;
 
-        // DPM++ 2M: use average of current and previous derivative if available
-        Vector<T> effectiveDerivative;
-        if (_previousDerivative != null)
+        double sigmaD = NumOps.ToDouble(sigma);
+        double sigmaNextD = NumOps.ToDouble(sigmaNext);
+        if (sigmaNextD <= 0.0)
         {
-            var half = NumOps.FromDouble(0.5);
-            effectiveDerivative = Engine.Add(
-                Engine.Multiply(derivative, NumOps.FromDouble(1.5)),
-                Engine.Multiply(_previousDerivative, NumOps.FromDouble(-0.5)));
-        }
-        else
-        {
-            effectiveDerivative = derivative;
+            // Last step: sigma_next = 0, the sample is the data prediction (diffusers' final first-order step).
+            _previousH = double.NaN;
+            return denoised;
         }
 
-        _previousDerivative = derivative;
+        double etaValue = Math.Max(0.0, NumOps.ToDouble(eta));
+        double h = Math.Log(sigmaD / sigmaNextD);
+        double etaH = etaValue * h;
+        _previousH = h;
 
-        // Deterministic step
-        T dt = NumOps.Subtract(sigmaNext, sigma);
-        var prevSample = Engine.Add(sample, Engine.Multiply(effectiveDerivative, dt));
+        // (sigma_next / sigma) e^{-eta h} x + (1 - e^{-(1 + eta) h}) D_n
+        double sampleCoefficient = sigmaNextD / sigmaD * Math.Exp(-etaH);
+        double dataCoefficient = -ExpM1(-h - etaH);
+        var prevSample = Engine.Add(
+            Engine.Multiply(sample, NumOps.FromDouble(sampleCoefficient)),
+            Engine.Multiply(denoised, NumOps.FromDouble(dataCoefficient)));
 
-        // SDE: Add stochastic noise proportional to eta and step size
-        double etaValue = NumOps.ToDouble(eta);
-        if (etaValue > 0.0 && NumOps.GreaterThan(sigmaNext, NumOps.Zero))
+        if (previousDenoised != null && !double.IsNaN(previousH) && previousH > 0.0)
         {
-            double sigmaD = NumOps.ToDouble(sigma);
-            double sigmaNd = NumOps.ToDouble(sigmaNext);
+            // Second-order midpoint correction 0.5 (1 - e^{-(1 + eta) h}) (D_n - D_{n-1}) / r, r = h_{n-1} / h.
+            double r = previousH / h;
+            var difference = Engine.Subtract(denoised, previousDenoised);
+            prevSample = Engine.Add(prevSample, Engine.Multiply(difference, NumOps.FromDouble(0.5 * dataCoefficient / r)));
+        }
 
-            // Noise strength: sigma_noise = eta * sqrt(sigma_next^2 - sigma_down^2)
-            // where sigma_down = sigma_next * sqrt(1 - eta^2)
-            double sigmaDown = sigmaNd * Math.Sqrt(Math.Max(0.0, 1.0 - etaValue * etaValue));
-            double noiseStrength = Math.Sqrt(Math.Max(0.0, sigmaNd * sigmaNd - sigmaDown * sigmaDown));
-
-            if (noiseStrength > 1e-10)
+        if (etaValue > 0.0)
+        {
+            double noiseStrength = sigmaNextD * Math.Sqrt(Math.Max(0.0, -ExpM1(-2.0 * etaH)));
+            if (noiseStrength > 0.0)
             {
-                // Generate or use provided noise
                 var sdeNoise = noise ?? GenerateNoise(sample.Length);
                 prevSample = Engine.Add(prevSample, Engine.Multiply(sdeNoise, NumOps.FromDouble(noiseStrength)));
             }
@@ -140,6 +162,10 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
 
         return prevSample;
     }
+
+    /// <summary>e^x - 1, accurate for small |x| (torch.expm1).</summary>
+    private static double ExpM1(double x)
+        => Math.Abs(x) < 1e-5 ? x + 0.5 * x * x + x * x * x / 6.0 : Math.Exp(x) - 1.0;
 
     /// <summary>
     /// Generates Gaussian noise with the scheduler's random state.
@@ -151,7 +177,7 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
         return result;
     }
 
-    private Vector<T> ConvertToPredOriginal(Vector<T> modelOutput, Vector<T> sample, T sigma, int timestep)
+    private Vector<T> ConvertToPredOriginal(Vector<T> modelOutput, Vector<T> sample, T sigma)
     {
         switch (Config.PredictionType)
         {
@@ -159,12 +185,8 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
                 return modelOutput;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = AlphasCumulativeProduct[timestep];
-                T sqrtAlpha = NumOps.Sqrt(alphaCumprod);
-                T sqrtOneMinusAlpha = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-                var vX0 = Engine.Multiply(sample, sqrtAlpha);
-                var vEps = Engine.Multiply(modelOutput, sqrtOneMinusAlpha);
-                return Engine.Subtract(vX0, vEps);
+                // The sample is in sigma space: x0 = sample / (sigma^2 + 1) - v sigma / sqrt(sigma^2 + 1).
+                return SchedulerTensorOps.SigmaSpaceVPredictionToSample(modelOutput, sample, sigma);
 
             default: // Epsilon
                 var scaledNoise = Engine.Multiply(modelOutput, sigma);

@@ -37,18 +37,18 @@ internal sealed class Mars5SinePositions<T>
 
     private Tensor<T> Table(int length)
     {
-        var pe = new Tensor<T>(new[] { length, _dim });
+        var pe = new double[length * _dim];
         for (int i = 0; i < _dim / 2; i++)
         {
             float div = MathF.Exp(2.0f * i * -(float)(Math.Log(10000.0) / _dim));
             for (int p = 0; p < length; p++)
             {
                 float a = p * div;
-                pe[p, 2 * i] = NumOps.FromDouble(MathF.Sin(a));
-                pe[p, 2 * i + 1] = NumOps.FromDouble(MathF.Cos(a));
+                pe[p * _dim + 2 * i] = MathF.Sin(a);
+                pe[p * _dim + 2 * i + 1] = MathF.Cos(a);
             }
         }
-        return pe;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(pe), new[] { length, _dim });
     }
 
     /// <summary>The rows <c>[L, dim]</c> with their positions added.</summary>
@@ -193,9 +193,10 @@ internal static class Mars5Ops
     {
         if (!masked.Any(m => m)) return null;
         var ops = MathHelper.GetNumericOperations<T>();
-        var bias = new Tensor<T>(new[] { 1, masked.Length });
-        for (int i = 0; i < masked.Length; i++) bias[0, i] = masked[i] ? ops.FromDouble(-1e30) : ops.Zero;
-        return bias;
+        var bias = new T[masked.Length];
+        T blocked = ops.FromDouble(-1e30), open = ops.Zero;
+        for (int i = 0; i < masked.Length; i++) bias[i] = masked[i] ? blocked : open;
+        return new Tensor<T>(bias, new[] { 1, masked.Length });
     }
 
     /// <summary>The speaker encoders' implicit embedding <c>[1, dim]</c>: a learned identity token before the chunked
@@ -433,17 +434,16 @@ internal sealed class Mars5ResidualTransformer<T>
     private Tensor<T> TimestepEmbedding(int t)
     {
         int dim = Configuration.TimeDim, half = dim / 2;
-        var e = new Tensor<T>(new[] { 1, dim });
+        var e = new double[dim];                                                   // an odd last entry stays zero
         float scale = (float)-Math.Log(10000);
         for (int i = 0; i < half; i++)
         {
             float f = MathF.Exp(scale * i / half);
             float a = t * f;
-            e[0, i] = NumOps.FromDouble(MathF.Cos(a));
-            e[0, half + i] = NumOps.FromDouble(MathF.Sin(a));
+            e[i] = MathF.Cos(a);
+            e[half + i] = MathF.Sin(a);
         }
-        if (dim % 2 == 1) e[0, dim - 1] = NumOps.Zero;
-        return e;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(e), new[] { 1, dim });
     }
 
     /// <summary>

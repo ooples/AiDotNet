@@ -143,15 +143,57 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
             throw new InvalidOperationException("Ensemble has no members.");
         }
 
-        var predictions = Members.Select(m => m.Predict(input)).ToList();
+        return CombinePredictions(Members.Select(m => m.Predict(input)).ToList());
+    }
+
+    /// <summary>
+    /// Combines per-member predictions (in member order) with the ensemble's weights and prediction type.
+    /// </summary>
+    internal Vector<T> CombinePredictions(IReadOnlyList<Vector<T>> predictions)
+    {
+        if (predictions.Count != Members.Count)
+        {
+            throw new ArgumentException("One prediction vector per member is required.", nameof(predictions));
+        }
+
         if (predictions.Count == 1)
         {
             return predictions[0];
         }
 
-        return PredictionType == PredictionType.MultiClass
-            ? Vote(predictions)
-            : WeightedAverage(predictions);
+        return PredictionType switch
+        {
+            PredictionType.MultiClass => Vote(predictions),
+            PredictionType.BinaryClassification => predictions.All(IsHardLabels)
+                ? ThresholdBinary(WeightedAverage(predictions))
+                : WeightedAverage(predictions),
+            _ => WeightedAverage(predictions)
+        };
+    }
+
+    /// <summary>
+    /// True when every value is a 0/1 class label. Members that emit labels vote; members that emit positive-class
+    /// probabilities (logistic regression's Predict) are averaged and the average stays a probability, so the
+    /// ensemble keeps the score ranking ROC/PR AUC evaluates, as a single probabilistic member does.
+    /// </summary>
+    private bool IsHardLabels(Vector<T> prediction)
+    {
+        // x (x - 1) is zero exactly at 0 and 1.
+        var engine = AiDotNetEngine.Current;
+        var values = prediction.AsTensor();
+        var offLabel = engine.TensorAbs(engine.TensorMultiply(values, engine.TensorSubtractScalar(values, NumOps.One)));
+        return NumOps.Equals(engine.TensorSum(offLabel), NumOps.Zero);
+    }
+
+    /// <summary>
+    /// Turns the weighted average of the members' 0/1 labels into a
+    /// class label: 1 where the weighted positive vote exceeds 0.5, else 0 (a tie goes to class 0,
+    /// like the multi-class vote's smallest-label tie-break).
+    /// </summary>
+    private Vector<T> ThresholdBinary(Vector<T> averaged)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorGreaterThan(averaged.AsTensor(), NumOps.FromDouble(0.5)).ToVector();
     }
 
     /// <inheritdoc />

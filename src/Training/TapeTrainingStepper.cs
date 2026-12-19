@@ -356,7 +356,7 @@ internal sealed class TapeTrainingStepper<T>
     /// <param name="objective">Builds the scalar loss (a one-element tensor) from the live parameters; it runs once,
     /// under the tape.</param>
     /// <returns>The objective's value and one gradient per parameter, in order: zeros of the parameter's shape for a
-    /// parameter the objective does not reach.</returns>
+    /// parameter the objective does not reach. Each gradient is an owned copy, so it outlives the tape.</returns>
     internal static (T Loss, Tensor<T>[] Gradients) ObjectiveGradients(
         IReadOnlyList<Tensor<T>> parameters,
         Func<Tensor<T>> objective)
@@ -371,8 +371,10 @@ internal sealed class TapeTrainingStepper<T>
         var gradients = tape.ComputeGradients(lossTensor, parameters.ToArray());
         for (int i = 0; i < parameters.Count; i++)
         {
+            // The tape's gradients live in its arena, which rewinds when the tape is disposed at return; each is
+            // copied into its own storage while the tape is still open.
             result[i] = gradients.TryGetValue(parameters[i], out var gradient) && gradient is not null
-                ? gradient
+                ? new Tensor<T>(gradient.ToArray(), gradient.Shape.ToArray())
                 : new Tensor<T>(parameters[i]._shape);
         }
 

@@ -112,15 +112,16 @@ internal sealed class CosyVoiceHiFTDiscriminators<T>
             int offset = (fft - window) / 2;
             for (int n = 0; n < window; n++) w[offset + n] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / window);
             int bins = fft / 2 + 1;
-            _basis = new Tensor<T>(new[] { 2 * bins, 1, 1, fft });
+            var basis = new double[2 * bins * fft];
             for (int k = 0; k < bins; k++)
                 for (int n = 0; n < fft; n++)
                 {
                     double a = 2 * Math.PI * k * n / fft;
-                    _basis[k, 0, 0, n] = NumOps.FromDouble(w[n] * Math.Cos(a));
+                    basis[k * fft + n] = w[n] * Math.Cos(a);
                     bool realOnly = k == 0 || 2 * k == fft;
-                    _basis[bins + k, 0, 0, n] = NumOps.FromDouble(realOnly ? 0.0 : -w[n] * Math.Sin(a));
+                    basis[(bins + k) * fft + n] = realOnly ? 0.0 : -w[n] * Math.Sin(a);
                 }
+            _basis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(basis), new[] { 2 * bins, 1, 1, fft });
         }
 
         public List<NormedConv2DLayer<T>> Convs { get; } = new();

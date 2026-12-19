@@ -43,17 +43,18 @@ public class UNetNoisePredictorIssue3047Tests
     {
         await Task.Yield();
         var unet = Tiny(new[] { 1, 2 }, new[] { 2 });
+        const int b = 8;  // sinusoid width = baseChannels (diffusers' Timesteps(block_out_channels[0]))
         const int d = 32; // time embedding = 4 · baseChannels
         var mlp1 = (ILayer<double>)Field(unet, "_timeEmbedMlp1");
         var mlp2 = (ILayer<double>)Field(unet, "_timeEmbedMlp2");
-        mlp1.SetParameters(new Vector<double>(Series(d * d, 0, 0.3).Concat(Series(d, 2000, 0.3)).ToArray()));
+        mlp1.SetParameters(new Vector<double>(Series(b * d, 0, 0.3).Concat(Series(d, 2000, 0.3)).ToArray()));
         mlp2.SetParameters(new Vector<double>(Series(d * d, 3000, 0.3).Concat(Series(d, 5000, 0.3)).ToArray()));
 
-        var embedded = Call(unet, "ProjectTimeEmbedding", new Tensor<double>(new[] { 1, d }, new Vector<double>(Series(d, 7000, 1.0))));
+        var embedded = Call(unet, "ProjectTimeEmbedding", new Tensor<double>(new[] { 1, b }, new Vector<double>(Series(b, 7000, 1.0))));
 
-        // diffusers TimestepEmbedding(32, 32, act_fn="silu"): linear_2(silu(linear_1(e))). Half its outputs are
+        // diffusers TimestepEmbedding(8, 32, act_fn="silu"): linear_2(silu(linear_1(e))). Half its outputs are
         // negative; a ReLU after the second projection would have zeroed them.
-        double[] expected = { -0.31684191076849, -0.167999697132782, 0.072114947077926, 0.273050315296404, 0.325640380685511, 0.20131352571217 };
+        double[] expected = { -0.5267631534908925, -0.3047806391935923, 0.08278592201672162, 0.4253757811924447, 0.5368635484011107, 0.35667911746888825 };
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], embedded[0, i], 10);
         Assert.Equal(16, embedded.ToArray().Count(v => v < 0));
     }

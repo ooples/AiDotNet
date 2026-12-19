@@ -258,7 +258,22 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     /// transformation goes through a registered sublayer's Forward, so the gradient tape records
     /// the residual additions and sublayer outputs (no custom Backward is needed).
     /// </summary>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null);
+
+    /// <summary>
+    /// <c>Forward(input)</c>, or <c>Forward(input, keyPaddingMask)</c> with a <c>[batch, seq]</c> (or <c>[seq]</c>)
+    /// mask that is 1 for a real token and 0 for padding: no token attends to a padding token (torch's
+    /// <c>src_key_padding_mask</c>). The attention sublayer must be a <see cref="MultiHeadAttentionLayer{T}"/> to take
+    /// a mask.
+    /// </summary>
+    protected override Tensor<T> ForwardTracedMany(params Tensor<T>[] inputs)
+    {
+        if (inputs is null || inputs.Length == 0 || inputs.Length > 2)
+            throw new ArgumentException("TransformerEncoderBlock takes the input and an optional key-padding mask.", nameof(inputs));
+        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null);
+    }
+
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask)
     {
         // Sublayer 1: self-attention with a PRE-norm residual — afterAttn = x + Attn(Norm(x)).
         // Pre-LN (Xiong et al. 2020) keeps the residual path un-normalized so gradients flow
@@ -267,7 +282,15 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         // which is why every modern transformer uses Pre-LN.
         // Post-LN instead normalizes each residual SUM: afterAttn = Norm(x + Attn(x)), out = Norm(afterAttn + FFN(afterAttn)).
         bool postNorm = _normPlacement == TransformerNormPlacement.PostNorm;
-        var attnOut = _attention.Forward(postNorm ? input : _norm1.Forward(input));
+        var attnIn = postNorm ? input : _norm1.Forward(input);
+        Tensor<T> attnOut;
+        if (keyPaddingMask is null)
+            attnOut = _attention.Forward(attnIn);
+        else if (_attention is MultiHeadAttentionLayer<T> mha)
+            attnOut = mha.Forward(attnIn, attnIn, attnIn, keyPaddingMask);
+        else
+            throw new NotSupportedException(
+                $"A key-padding mask needs a MultiHeadAttentionLayer; this block's attention is {_attention.GetType().Name}.");
         if (_attnDropout is not null) attnOut = _attnDropout.Forward(attnOut);
         var afterAttn = Engine.TensorAdd(input, attnOut);
         if (postNorm) afterAttn = _norm1.Forward(afterAttn);

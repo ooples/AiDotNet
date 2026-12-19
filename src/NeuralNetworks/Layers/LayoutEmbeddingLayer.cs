@@ -214,12 +214,21 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// No word table is allocated in this mode, so it is not a dead parameter either.
     /// </para>
     /// </param>
+    /// <param name="coordinateSize">
+    /// 0 (the default) for LayoutLM v1's layout term, the SUM of full-width tables
+    /// <c>x(x0) + y(y0) + x(x1) + y(y1) + w + h</c>. A positive value selects LayoutLMv2/v3's CONCATENATION
+    /// <c>[x(x0) | y(y0) | x(x1) | y(y1) | h | w]</c> (transformers <c>_calc_spatial_position_embeddings</c>): the four
+    /// coordinate slices are <paramref name="coordinateSize"/> wide and the two shape slices
+    /// <c>(hiddenDim - 4 * coordinateSize) / 2</c> wide (both 128 at hiddenDim 768), so the left and right edges land
+    /// in separate features instead of only their sum reaching the model.
+    /// </param>
     public LayoutEmbeddingLayer(
         [LayerState] int vocabSize = 30522,
         [LayerState] int hiddenDim = 768,
         [LayerState] int maxSequenceLength = 512,
         [LayerState] int maxPosition2D = 1024,
-        [LayerState] bool includeTokens = true)
+        [LayerState] bool includeTokens = true,
+        [LayerState] int coordinateSize = 0)
         // Declared shapes mirror EmbeddingLayer's [1] -> [embeddingDim]: what this layer fixes is the
         // WIDTH of each token's vector, not how many tokens arrive. Declaring the sequence axis as
         // maxSequenceLength instead claimed a [32, 16] output for an 8-token input and the
@@ -230,6 +239,12 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         if (hiddenDim <= 0) throw new ArgumentOutOfRangeException(nameof(hiddenDim));
         if (maxSequenceLength <= 0) throw new ArgumentOutOfRangeException(nameof(maxSequenceLength));
         if (maxPosition2D <= 0) throw new ArgumentOutOfRangeException(nameof(maxPosition2D));
+        if (coordinateSize < 0 || (coordinateSize > 0 && (hiddenDim - 4 * coordinateSize <= 0 || (hiddenDim - 4 * coordinateSize) % 2 != 0)))
+            throw new ArgumentOutOfRangeException(nameof(coordinateSize),
+                "The concatenated layout needs 4 * coordinateSize + 2 * shapeSize = hiddenDim with a positive shapeSize.");
+        CoordinateSize = coordinateSize;
+        int coordinateWidth = coordinateSize > 0 ? coordinateSize : hiddenDim;
+        int shapeWidth = coordinateSize > 0 ? (hiddenDim - 4 * coordinateSize) / 2 : hiddenDim;
 
         _vocabSize = vocabSize;
         _hiddenDim = hiddenDim;
@@ -239,10 +254,10 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
 
         _wordEmbeddings = includeTokens ? new EmbeddingLayer<T>(vocabSize, hiddenDim) : null;
         _positionEmbeddings = new EmbeddingLayer<T>(maxSequenceLength, hiddenDim);
-        _xEmbeddings = new EmbeddingLayer<T>(maxPosition2D, hiddenDim);
-        _yEmbeddings = new EmbeddingLayer<T>(maxPosition2D, hiddenDim);
-        _widthEmbeddings = new EmbeddingLayer<T>(maxPosition2D, hiddenDim);
-        _heightEmbeddings = new EmbeddingLayer<T>(maxPosition2D, hiddenDim);
+        _xEmbeddings = new EmbeddingLayer<T>(maxPosition2D, coordinateWidth);
+        _yEmbeddings = new EmbeddingLayer<T>(maxPosition2D, coordinateWidth);
+        _widthEmbeddings = new EmbeddingLayer<T>(maxPosition2D, shapeWidth);
+        _heightEmbeddings = new EmbeddingLayer<T>(maxPosition2D, shapeWidth);
 
         // Register the children so TapeTrainingStep.CollectParameters walks into them: an
         // unregistered sub-layer is invisible to the optimizer and trains silently never.
@@ -259,6 +274,13 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// Null in boxes-only mode, where no word table exists.
     /// </summary>
     public EmbeddingLayer<T>? WordEmbeddings => _wordEmbeddings;
+
+    /// <summary>Width of each coordinate slice of LayoutLMv2/v3's concatenated layout; 0 for LayoutLM v1's sum.</summary>
+    public int CoordinateSize { get; }
+
+    /// <summary>The 1-D position, x, y, height and width tables, for loading pretrained weights.</summary>
+    internal (EmbeddingLayer<T> Position, EmbeddingLayer<T> X, EmbeddingLayer<T> Y, EmbeddingLayer<T> Height,
+        EmbeddingLayer<T> Width) LayoutTables => (_positionEmbeddings, _xEmbeddings, _yEmbeddings, _heightEmbeddings, _widthEmbeddings);
 
     /// <summary>
     /// Embeds a token sequence, adding the 2D layout terms when bounding boxes are supplied.
@@ -382,6 +404,18 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
             // are already in [0, maxPosition2D - 1], so their distance is too.
             widths = extentsGiven ? ClampCoordinate(RowColumn(boxBase + 4)) : Engine.TensorAbs(Engine.TensorSubtract(x1, x0));
             heights = extentsGiven ? ClampCoordinate(RowColumn(boxBase + 5)) : Engine.TensorAbs(Engine.TensorSubtract(y1, y0));
+        }
+
+        if (CoordinateSize > 0)
+        {
+            // LayoutLMv2/v3: [left | upper | right | lower | height | width], each from its own slice.
+            var spatial = Engine.TensorConcatenate(
+                [
+                    _xEmbeddings.Forward(x0), _yEmbeddings.Forward(y0), _xEmbeddings.Forward(x1),
+                    _yEmbeddings.Forward(y1), _heightEmbeddings.Forward(heights), _widthEmbeddings.Forward(widths)
+                ],
+                axis: embedded.Rank - 1);
+            return Engine.TensorAdd(embedded, spatial);
         }
 
         // Both corners go through the SAME axis table, per the paper.

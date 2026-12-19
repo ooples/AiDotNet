@@ -125,7 +125,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <summary>
     /// Detection threshold (0-1).
     /// </summary>
-    private readonly double _threshold;
+    private double _threshold;
 
     /// <summary>
     /// Frame size in samples.
@@ -135,12 +135,12 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <summary>
     /// Minimum speech duration in milliseconds.
     /// </summary>
-    private readonly int _minSpeechDurationMs;
+    private int _minSpeechDurationMs;
 
     /// <summary>
     /// Minimum silence duration in milliseconds.
     /// </summary>
-    private readonly int _minSilenceDurationMs;
+    private int _minSilenceDurationMs;
 
     /// <summary>
     /// Number of convolutional filters.
@@ -189,24 +189,48 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int FrameSize => _frameSize;
 
     /// <inheritdoc/>
+    /// <remarks>Silero applies the threshold per call (<c>get_speech_timestamps(threshold=...)</c>), so it is not fixed by
+    /// the model: <see cref="DetectSpeech"/>, <see cref="DetectSpeechSegments"/> and <see cref="ProcessChunk"/> use the
+    /// current value.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not in [0, 1].</exception>
     public double Threshold
     {
         get => _threshold;
-        set { }  // Threshold is readonly for Silero VAD
+        set
+        {
+            if (double.IsNaN(value) || value < 0.0 || value > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Threshold must be a probability in [0, 1].");
+            _threshold = value;
+            _options.Threshold = value;
+        }
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSpeechDurationMs
     {
         get => _minSpeechDurationMs;
-        set { }  // Read-only
+        set
+        {
+            if (value < 0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum speech duration cannot be negative.");
+            _minSpeechDurationMs = value;
+            _options.MinSpeechDurationMs = value;
+        }
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSilenceDurationMs
     {
         get => _minSilenceDurationMs;
-        set { }  // Read-only
+        set
+        {
+            if (value < 0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum silence duration cannot be negative.");
+            _minSilenceDurationMs = value;
+            _options.MinSilenceDurationMs = value;
+        }
     }
 
     #endregion
@@ -413,8 +437,9 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         var samples = audio.ToVector().ToArray();
         var segments = new List<(int, int)>();
 
-        int minSpeechFrames = (_minSpeechDurationMs * SampleRate) / (1000 * _frameSize);
-        int minSilenceFrames = (_minSilenceDurationMs * SampleRate) / (1000 * _frameSize);
+        // long arithmetic: a duration of minutes times the sample rate overflows int.
+        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
         int? segmentStart = null;
         int speechCount = 0;
@@ -525,14 +550,17 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
             _speechFrameCount = 0;
         }
 
-        int minSpeechFrames = (_minSpeechDurationMs * SampleRate) / (1000 * _frameSize);
-        int minSilenceFrames = (_minSilenceDurationMs * SampleRate) / (1000 * _frameSize);
+        // long arithmetic: a duration of minutes times the sample rate overflows int.
+        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
-        if (!_inSpeech && _speechFrameCount >= minSpeechFrames)
+        // Each transition requires the current frame to agree with it, as DetectSpeechSegments does: with a zero
+        // (or sub-frame) minimum duration the opposite run counter is 0, which must not flip the state by itself.
+        if (!_inSpeech && isSpeech && _speechFrameCount >= minSpeechFrames)
         {
             _inSpeech = true;
         }
-        else if (_inSpeech && _silenceFrameCount >= minSilenceFrames)
+        else if (_inSpeech && !isSpeech && _silenceFrameCount >= minSilenceFrames)
         {
             _inSpeech = false;
         }

@@ -758,7 +758,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> MetaLearnersFrozenByDesign =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-        { "CAMLAlgorithm", "NTMAlgorithm", "SImPaAlgorithm" };
+        { "CAMLAlgorithm", "SImPaAlgorithm" };
 
     /// <summary>Overridable surface of <c>DeepfakeDetectorTestBase</c>.</summary>
     private static readonly System.Collections.Generic.HashSet<string> DeepfakeDetectorTestBaseMembers =
@@ -985,9 +985,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // gives it the same budget. These twenty-two classes were removed from this set and run in
         // the default lane again, with unchanged fixtures, iteration counts and timeouts; the per-entry
         // notes below record why each was tagged at paper scale (CascadeRCNN, graduated later, has its own).
-        // The entries that remain were not graduated because a test with a fixed budget reached 113-143 s
-        // in the same runs (KMaXDeepLab's TrainingStep_ShouldDependOnTheTarget) or because those runs did
-        // not report them (METER, MedSAM2, LISA).
+        // KMaXDeepLab, whose TrainingStep_ShouldDependOnTheTarget reached 113-143 s of its 120 s in those runs,
+        // graduated after its kMaX loss, Predict and clone fixes (its entry below has the re-timing). The three
+        // entries that remain (METER, MedSAM2, LISA) were not reported by those runs, so nothing measures them yet.
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
@@ -7539,7 +7539,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions { " +
-                    "NumClasses = 1, ChannelDims = new[] { 8, 16, 24, 32 }, Depths = new[] { 1, 1, 1, 1 }, DecoderDim = 8 })";
+                    "ModelSize = AiDotNet.Enums.FastSAMModelSize.S })";
             }
             else if (model.ClassName == "EfficientSAM" && model.TypeParameterCount == 1)
             {
@@ -7663,6 +7663,28 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAMOptions { " +
                     "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
+            }
+            else if (model.ClassName == "ViMUNet" && model.TypeParameterCount == 1)
+            {
+                // ViM-UNet keeps its paper configuration (Vim-Tiny: 24 bidirectional Mamba layers of width 192, the
+                // torch_em UNETR decoder); the fixture bounds only the image, 32x32 (a 2x2 patch grid), and the classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNetOptions { NumClasses = 4 })";
+            }
+            else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba" && model.TypeParameterCount == 1
+                && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+            {
+                // nnU-Net (3D full resolution), MedNeXt and U-Mamba default to the papers' volumetric networks, so the
+                // fixture keeps every option at its default and only bounds the input: a single-channel 16^3 volume
+                // (inputHeight 16 plans a 16x16x16 patch; inputDepth is the channel count) and four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 16, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
+                    $"options: new AiDotNet.ComputerVision.Segmentation.Medical.{model.ClassName}Options {{ NumClasses = 4 }})";
             }
             else if (model.ClassName == "TransUNet" && model.TypeParameterCount == 1)
             {
@@ -8741,6 +8763,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, " +
                     "inputSize: 16, outputSize: 16), " +
                     "new AiDotNet.Models.Options.REaLTabFormerOptions<double> { " +
+                    "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
+                    "NumHeads = 2, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "TabLLMGenGenerator" && model.TypeParameterCount == 1
+                     && typeName.StartsWith(
+                         "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
+            {
+                // Same as REaLTabFormer: Predict feeds the input into the transformer's FFN layers, which read
+                // EmbeddingDimension-wide states (128 at the paper defaults). The generic one-dimensional scaffold
+                // feeds 16 features, so this fixture sets the embedding width to 16 through the public
+                // architecture/options surface and keeps the production defaults intact.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 16, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TabLLMGenOptions<double> { " +
                     "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
                     "NumHeads = 2, DropoutRate = 0.0 })";
             }
@@ -14952,8 +14990,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "FastSAM")
         {
+            // FastSAM-s (yolov8s-seg, one class) predicts per grid cell: 4 box values, 1 score and 32 mask
+            // coefficients for each of the 4x4 + 2x2 + 1x1 cells of a 32x32 image.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 37, 21 };");
             sb.AppendLine("    protected override int TrainingIterations => 1;");
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
@@ -15781,6 +15821,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 36, 2048 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName == "ViMUNet")
+        {
+            // Keep in lockstep with the constructor above: a 32x32 RGB image and four sigmoid output channels at the
+            // image's resolution. A step runs 24 bidirectional Mamba layers and a 512-channel decoder in FP64, so the
+            // multi-iteration training invariants run at smoke counts.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
         else if (model.ClassName == "TransUNet"
             && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
         {
@@ -15789,6 +15843,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // invariants run at smoke counts.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
+        else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba"
+            && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+        {
+            // These default to the papers' 3D networks: keep in lockstep with the constructor above, which plans a
+            // single-channel 16^3 volume with four classes. The generic vision branch's [3, H, W] image is rank 3,
+            // which the volumetric networks reject. A 3D U-Net step over a volume costs seconds in FP64, so the
+            // multi-iteration training invariants run at the same smoke counts SegMamba uses.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16, 16, 16 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 16, 16, 16 };");
             sb.AppendLine("    protected override int TrainingIterations => 1;");
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
@@ -23051,7 +23121,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // architecture, so the family default of 512 below was stated for models built for 96, 12 or 168 steps
             // without anyone noticing. FinancialModelBase now refuses an architecture that disagrees, so each states
             // its own options' default sequence length here.
-            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" => 96,
+            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
@@ -23152,6 +23222,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below so the generated fixture exercises the real training contract.
             "NonStationaryTransformer" => "1, 24, 7",
 
+            // TSMixer forecasts every channel: [batch, PredictionHorizon = 24, NumFeatures = 7] (Chen et al. 2023).
+            "TSMixer" => "1, 24, 7",
+
             // STGNN (Yu et al. 2018): per-node output [numNodes, forecastHorizon*
             // numFeatures] = [207, 12] (METR-LA defaults numNodes=207,
             // forecastHorizon=12, numFeatures=1). Pairs with input "207, 12, 1".
@@ -23207,6 +23280,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // The model's documented contract is [batch, sequence=96, features=7]. The former
             // family fallback emitted a rank-1 [512] vector and failed in the first attention.
             "NonStationaryTransformer" => "1, 96, 7",
+
+            // TSMixer reads [batch, SequenceLength = 96, NumFeatures = 7] (Chen et al. 2023): its time-mixing MLPs act on
+            // the 96-step axis and RevIN normalizes each channel over it. The rank-1 [512] family fallback put 512
+            // channels on one step, which the per-channel RevIN rejects.
+            "TSMixer" => "1, 96, 7",
 
             // Kronos (financial OHLCV decoder): paper-faithful multi-feature
             // candlestick input. KronosOptions.NumCandlestickFeatures = 5
