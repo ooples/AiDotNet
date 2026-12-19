@@ -66,7 +66,8 @@ internal sealed class MegaTtsVectorQuantizer<T>
     public int Dimension { get; }
     public TiedEmbeddingLayer<T> Codebook { get; }
 
-    private Tensor<T> Table => _engine.Reshape(Codebook.Forward(new Tensor<T>(new[] { Codes }, new Vector<T>(Enumerable.Range(0, Codes).Select(i => NumOps.FromDouble(i)).ToArray()))),
+    private Tensor<T> Table => _engine.Reshape(Codebook.Forward(
+        new Tensor<T>(ConversionsHelper.FromDoubles<T>(Enumerable.Range(0, Codes).Select(i => (double)i).ToArray()), new[] { Codes })),
         new[] { Codes, Dimension });
 
     /// <summary>The nearest codes <c>[B, L]</c> of vectors <c>[B, L, d]</c>.</summary>
@@ -75,6 +76,8 @@ internal sealed class MegaTtsVectorQuantizer<T>
         int b = x.Shape[0], l = x.Shape[1];
         Tensor<T> table;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>()) table = Table;
+        var rows = ConversionsHelper.ToDoubles<T>(x.ToArray());                                   // [b, l, Dimension]
+        var codewords = ConversionsHelper.ToDoubles<T>(table.ToArray());                          // [Codes, Dimension]
         var codes = new int[b, l];
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
@@ -85,7 +88,7 @@ internal sealed class MegaTtsVectorQuantizer<T>
                     double distance = 0;
                     for (int d = 0; d < Dimension; d++)
                     {
-                        double diff = NumOps.ToDouble(x[i, j, d]) - NumOps.ToDouble(table[c, d]);
+                        double diff = rows[(i * l + j) * Dimension + d] - codewords[c * Dimension + d];
                         distance += diff * diff;
                     }
                     if (distance < best) { best = distance; codes[i, j] = c; }
@@ -269,16 +272,19 @@ internal sealed class MegaTtsNetwork<T>
         var low = _engine.Reshape(_engine.TensorSlice(mel, new[] { 0, 0 }, new[] { frames, c.ProsodyBins }), new[] { 1, frames, c.ProsodyBins });
         var h = ProsodyFrames.Forward(MegaTts3Ops.Rows(_engine, ProsodyPrenet, low), Ones(frames));
         // Phoneme-level pooling: the mean of each phone's frames.
-        var pool = new Tensor<T>(new[] { 1, phones, frames });
+        var poolValues = new double[phones * frames];
         var counts = new int[phones];
         foreach (int p in mel2ph)
             if (p > 0) counts[p - 1]++;
         for (int f = 0; f < frames; f++)
-            if (mel2ph[f] > 0) pool[0, mel2ph[f] - 1, f] = NumOps.FromDouble(1.0 / counts[mel2ph[f] - 1]);
+            if (mel2ph[f] > 0) poolValues[(mel2ph[f] - 1) * frames + f] = 1.0 / counts[mel2ph[f] - 1];
+        var pool = new Tensor<T>(ConversionsHelper.FromDoubles<T>(poolValues), new[] { 1, phones, frames });
         var pooled = _engine.BatchMatMul(pool, h);
-        var mask = new Tensor<T>(new[] { 1, phones, 1 });
+        var maskValues = new T[phones];
+        T one = NumOps.One;
         for (int i = 0; i < phones; i++)
-            if (counts[i] > 0) mask[0, i, 0] = NumOps.One;
+            if (counts[i] > 0) maskValues[i] = one;
+        var mask = new Tensor<T>(maskValues, new[] { 1, phones, 1 });
         return ProsodyPhones.Forward(pooled, mask);
     }
 
@@ -297,9 +303,9 @@ internal sealed class MegaTtsNetwork<T>
 
     private Tensor<T> Ones(int frames)
     {
-        var ones = new Tensor<T>(new[] { 1, frames, 1 });
-        for (int f = 0; f < frames; f++) ones[0, f, 0] = NumOps.One;
-        return ones;
+        var ones = new T[frames];
+        ones.AsSpan().Fill(NumOps.One);
+        return new Tensor<T>(ones, new[] { 1, frames, 1 });
     }
 
     /// <summary>The mel <c>[frames, mels]</c> the decoder makes from the phone-level content and prosody, expanded by
@@ -309,9 +315,11 @@ internal sealed class MegaTtsNetwork<T>
         var c = Configuration;
         int l = content.Shape[1], frames = mel2ph.Length;
         var phoneLevel = _engine.TensorAdd(content, prosody);
-        var expand = new Tensor<T>(new[] { 1, frames, l });
+        var expandValues = new T[frames * l];
+        T one = NumOps.One;
         for (int f = 0; f < frames; f++)
-            if (mel2ph[f] > 0) expand[0, f, mel2ph[f] - 1] = NumOps.One;
+            if (mel2ph[f] > 0) expandValues[f * l + mel2ph[f] - 1] = one;
+        var expand = new Tensor<T>(expandValues, new[] { 1, frames, l });
         var x = _engine.BatchMatMul(expand, phoneLevel);
         x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(_engine.Reshape(timbre, new[] { 1, 1, c.Hidden }), new[] { 1, frames, c.Hidden }));
         return _engine.Reshape(Decoder.Forward(x, Ones(frames)), new[] { frames, c.Mels });
@@ -366,7 +374,7 @@ internal sealed class MegaTtsNetwork<T>
     {
         var c = Configuration;
         int l = previous.Length;
-        var ids = new Tensor<T>(new[] { l }, new Vector<T>(previous.Select(p => NumOps.FromDouble(p)).ToArray()));
+        var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(previous.Select(p => (double)p).ToArray()), new[] { l });
         var x = _engine.Reshape(CodeEmbedding.Forward(ids), new[] { 1, l, c.LmHidden });
         x = _engine.TensorAdd(x, MegaTts3Ops.Rows(_engine, LmContent, content));
         x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(_engine.Reshape(MegaTts3Ops.Rows(_engine, LmTimbre, timbre), new[] { 1, 1, c.LmHidden }), new[] { 1, l, c.LmHidden }));

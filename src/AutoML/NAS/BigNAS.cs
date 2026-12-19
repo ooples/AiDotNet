@@ -75,7 +75,7 @@ namespace AiDotNet.AutoML.NAS
             List<int>? elasticExpansionRatios = null,
             List<int>? elasticResolutions = null,
             bool useSandwichSampling = true,
-            double distillationWeight = 0.5)
+            double distillationWeight = 1.0)
         {
             _ops = MathHelper.GetNumericOperations<T>();
             _nasSearchSpace = searchSpace;
@@ -104,25 +104,25 @@ namespace AiDotNet.AutoML.NAS
 
             if (_useSandwichSampling)
             {
-                // 1. Largest sub-network (teacher)
+                // 1. Largest sub-network (teacher): by value, since the option lists need not be sorted
                 samples.Add(new BigNASConfig
                 {
-                    Depth = _elasticDepths[_elasticDepths.Count - 1],
-                    WidthMultiplier = _elasticWidthMultipliers[_elasticWidthMultipliers.Count - 1],
-                    KernelSize = _elasticKernelSizes[_elasticKernelSizes.Count - 1],
-                    ExpansionRatio = _elasticExpansionRatios[_elasticExpansionRatios.Count - 1],
-                    Resolution = _elasticResolutions[_elasticResolutions.Count - 1],
+                    Depth = _elasticDepths.Max(),
+                    WidthMultiplier = _elasticWidthMultipliers.Max(),
+                    KernelSize = _elasticKernelSizes.Max(),
+                    ExpansionRatio = _elasticExpansionRatios.Max(),
+                    Resolution = _elasticResolutions.Max(),
                     IsTeacher = true
                 });
 
                 // 2. Smallest sub-network
                 samples.Add(new BigNASConfig
                 {
-                    Depth = _elasticDepths[0],
-                    WidthMultiplier = _elasticWidthMultipliers[0],
-                    KernelSize = _elasticKernelSizes[0],
-                    ExpansionRatio = _elasticExpansionRatios[0],
-                    Resolution = _elasticResolutions[0],
+                    Depth = _elasticDepths.Min(),
+                    WidthMultiplier = _elasticWidthMultipliers.Min(),
+                    KernelSize = _elasticKernelSizes.Min(),
+                    ExpansionRatio = _elasticExpansionRatios.Min(),
+                    Resolution = _elasticResolutions.Min(),
                     IsTeacher = false
                 });
 
@@ -349,7 +349,65 @@ namespace AiDotNet.AutoML.NAS
             return mutated;
         }
 
+        /// <summary>The number of supernet training epochs (bounded by the search's time limit).</summary>
+        internal int SupernetEpochs { get; set; } = 50;
+
+        /// <summary>The supernet training mini-batch size.</summary>
+        internal int SupernetBatchSize { get; set; } = 64;
+
+        /// <summary>
+        /// The number of fine-grained variations sampled around the best coarse sub-network (BigNAS Sec. 3.2).
+        /// </summary>
+        internal int FineGrainedSamples { get; set; } = 24;
+
+        /// <summary>Dropout rate on the biggest child only (BigNAS Sec. 4: 0.2, on the full network only).</summary>
+        internal double TeacherDropout { get; set; } = 0.2;
+
+        /// <summary>The sub-network the last search's coarse phase selected (its global depth, width and kernel).</summary>
+        internal BigNASConfig? SelectedConfig { get; private set; }
+
+        /// <summary>
+        /// The sub-network the last search returned: the best of the coarse grid and of the layer-wise variations
+        /// sampled around it.
+        /// </summary>
+        internal ElasticSubnet? SelectedSubnet { get; private set; }
+
+        /// <summary>The validation loss of every fine-grained variation of the last search, in sampling order.</summary>
+        internal IReadOnlyList<(ElasticSubnet Subnet, double ValidationLoss)> FineRanking { get; private set; }
+            = Array.Empty<(ElasticSubnet, double)>();
+
+        /// <summary>
+        /// The per-epoch learning rates of BigNAS (Sec. 3.1, "exponentially decaying with constant ending", with the
+        /// EfficientNet decay of 0.97 every 2.4 epochs used in Sec. 4): <c>lr0 * 0.97^(epoch / 2.4)</c>, held constant
+        /// once it reaches 5% of <c>lr0</c>.
+        /// </summary>
+        internal static double[] ConstantEndingLearningRates(int epochs, double initialLearningRate)
+        {
+            var rates = new double[Math.Max(1, epochs)];
+            for (int epoch = 0; epoch < rates.Length; epoch++)
+                rates[epoch] = initialLearningRate * Math.Max(Math.Pow(0.97, epoch / 2.4), 0.05);
+            return rates;
+        }
+
+        /// <summary>The validation loss of every ranked sub-network in the last search, in ranking order.</summary>
+        internal IReadOnlyList<(BigNASConfig Config, double ValidationLoss)> Ranking { get; private set; }
+            = Array.Empty<(BigNASConfig, double)>();
+
         /// <inheritdoc />
+        /// <remarks>
+        /// BigNAS (Yu et al. 2020, Sec. 3): a single-stage weight-sharing supernet with elastic depth, width
+        /// (width multiplier times expansion ratio hidden units) and kernel size is trained with the sandwich rule:
+        /// each step accumulates the gradients of the largest sub-network on the targets, the smallest and two random
+        /// sub-networks with in-place distillation from the largest one's predictions (only the distillation loss at
+        /// the default <c>distillationWeight</c> of 1, as in the paper), and applies them in one step. The training
+        /// follows Sec. 3.1: every residual block's output starts at zero (a zero-initialized learnable scale, the
+        /// last batch norm's gamma), weight decay and dropout (0.2) regularize only the biggest child, and the
+        /// learning rate decays exponentially with a constant ending at 5%. Architecture selection is coarse to fine
+        /// (Sec. 3.2): every distinct sub-network of the global depth / width / kernel grid is ranked by its
+        /// validation loss with the inherited weights, then layer-wise variations of the best one are sampled and the
+        /// lowest-loss sub-network of both phases is returned. Resolution has no counterpart on feature rows and is
+        /// not searched; there are no batch norm statistics to recalibrate.
+        /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
             Tensor<T> targets,
@@ -358,24 +416,148 @@ namespace AiDotNet.AutoML.NAS
             TimeSpan timeLimit,
             CancellationToken cancellationToken)
         {
-            var constraints = new HardwareConstraints<T>();
+            var trainRows = ElasticSupernet<T>.ToRows(inputs);
+            var trainTargets = ElasticSupernet<T>.ToRows(targets);
+            var validationRows = ElasticSupernet<T>.ToRows(validationInputs);
+            var validationTargetRows = ElasticSupernet<T>.ToRows(validationTargets);
+            int features = trainRows.Shape[1];
 
-            int inputChannels = inputs.Shape.Length > 1 ? inputs.Shape[1] : 3;
-            int spatialSize = inputs.Shape.Length > 2 ? inputs.Shape[2] : 224;
+            int Hidden(BigNASConfig config) => Math.Max(1, (int)Math.Round(features * config.WidthMultiplier * config.ExpansionRatio));
+            ElasticSubnet ToSubnet(BigNASConfig config) => new ElasticSubnet(config.Depth, Hidden(config), config.KernelSize);
 
-            var deadlineUtc = timeLimit <= TimeSpan.Zero
-                ? DateTime.UtcNow
-                : DateTime.UtcNow.Add(timeLimit);
+            int maxHidden = _elasticWidthMultipliers.SelectMany(w => _elasticExpansionRatios
+                .Select(e => Math.Max(1, (int)Math.Round(features * w * e)))).Max();
+            // Sec. 3.1 initialization: every residual block's output starts at zero (zero-initialized scale).
+            var supernet = new ElasticSupernet<T>(features, trainTargets.Shape[1], _elasticDepths.Max(), maxHidden,
+                _elasticKernelSizes, kernelTransforms: false, _random, zeroInitResidualScale: true);
 
-            var config = EvolutionarySearch(
-                constraints,
-                inputChannels,
-                spatialSize,
-                populationSize: 50,
-                generations: 20,
-                deadlineUtc: deadlineUtc,
-                cancellationToken: cancellationToken);
-            return ConfigToArchitecture(config);
+            // Sec. 3.1: regularize only the biggest child (weight decay and dropout), and decay the learning rate
+            // exponentially with a constant ending at 5% of its initial value.
+            var recipe = new ElasticTrainingRecipe
+            {
+                RegularizeTeacherOnly = true,
+                TeacherDropout = TeacherDropout,
+                LearningRates = ConstantEndingLearningRates(SupernetEpochs, 0.05),
+            };
+
+            double distillation = _ops.ToDouble(_distillationWeight);
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
+                (step, batchRows, batchTargets) =>
+                {
+                    var sample = SandwichSample();
+                    int teacher = sample.FindIndex(config => config.IsTeacher);
+                    return (sample.Select(ToSubnet).ToList(), teacher);
+                },
+                distillation, stopwatch, timeLimit, cancellationToken, recipe);
+
+            var candidates = new List<BigNASConfig>();
+            var seen = new HashSet<ElasticSubnet>();
+            foreach (int depth in _elasticDepths)
+                foreach (double width in _elasticWidthMultipliers)
+                    foreach (int expansion in _elasticExpansionRatios)
+                        foreach (int kernel in _elasticKernelSizes)
+                        {
+                            var config = new BigNASConfig
+                            {
+                                Depth = depth,
+                                WidthMultiplier = width,
+                                ExpansionRatio = expansion,
+                                KernelSize = kernel,
+                                Resolution = _elasticResolutions[_elasticResolutions.Count - 1]
+                            };
+                            if (seen.Add(ToSubnet(config)))
+                                candidates.Add(config);
+                        }
+
+            var ranking = new List<(BigNASConfig Config, double ValidationLoss)>(candidates.Count);
+            foreach (var config in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // One deadline covers training and ranking: training may have used it up, so once one candidate is
+                // scored (the reserved evaluation) no further evaluation starts after the time limit.
+                if (ranking.Count > 0 && timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
+                    break;
+                ranking.Add((config, supernet.Loss(validationRows, validationTargetRows, ToSubnet(config))));
+            }
+
+            ranking = ranking.Where(r => !double.IsNaN(r.ValidationLoss)).OrderBy(r => r.ValidationLoss).ToList();
+            Ranking = ranking;
+            SelectedConfig = ranking.Count > 0 ? ranking[0].Config : candidates[0];
+
+            // Sec. 3.2 fine-grained phase: mutate the best coarse skeleton's depth and its blocks' widths and kernel
+            // sizes, score each variation with the inherited weights, and keep the best of everything seen.
+            var hiddenChoices = _elasticWidthMultipliers.SelectMany(w => _elasticExpansionRatios
+                .Select(e => Math.Max(1, (int)Math.Round(features * w * e)))).Distinct().OrderBy(h => h).ToArray();
+            var skeleton = ToSubnet(SelectedConfig);
+            var best = skeleton;
+            double bestLoss = ranking.Count > 0 ? ranking[0].ValidationLoss : double.PositiveInfinity;
+            var fine = new List<(ElasticSubnet Subnet, double ValidationLoss)>();
+            var visited = new HashSet<ElasticSubnet>(candidates.Select(ToSubnet));
+            for (int i = 0; i < FineGrainedSamples; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
+                    break;
+                var variation = MutateLayerwise(skeleton, hiddenChoices);
+                if (!visited.Add(variation))
+                    continue;
+                double loss = supernet.Loss(validationRows, validationTargetRows, variation);
+                fine.Add((variation, loss));
+                if (!double.IsNaN(loss) && loss < bestLoss)
+                {
+                    bestLoss = loss;
+                    best = variation;
+                }
+            }
+
+            FineRanking = fine;
+            SelectedSubnet = best;
+            return SubnetToArchitecture(best);
+        }
+
+        /// <summary>
+        /// A layer-wise variation of <paramref name="skeleton"/>: its depth moves to a neighbouring elastic depth and
+        /// every block's hidden width and kernel size are each redrawn with probability 1/4 (BigNAS Sec. 3.2 mutates
+        /// stage-wise depth, channels and kernel sizes around the best skeleton).
+        /// </summary>
+        private ElasticSubnet MutateLayerwise(ElasticSubnet skeleton, int[] hiddenChoices)
+        {
+            var depths = _elasticDepths.Distinct().OrderBy(d => d).ToList();
+            int depth = skeleton.Depth;
+            if (_random.NextDouble() < 0.25 && depths.Count > 1)
+            {
+                int index = Math.Max(0, depths.IndexOf(depth));
+                index = Math.Max(0, Math.Min(depths.Count - 1, index + (_random.NextDouble() < 0.5 ? -1 : 1)));
+                depth = depths[index];
+            }
+
+            var hidden = new int[depth];
+            var kernels = new int[depth];
+            for (int layer = 0; layer < depth; layer++)
+            {
+                hidden[layer] = layer < skeleton.Depth ? skeleton.HiddenAt(layer) : skeleton.HiddenAt(skeleton.Depth - 1);
+                kernels[layer] = layer < skeleton.Depth ? skeleton.KernelAt(layer) : skeleton.KernelAt(skeleton.Depth - 1);
+                if (_random.NextDouble() < 0.25)
+                    hidden[layer] = hiddenChoices[_random.Next(hiddenChoices.Length)];
+                if (_random.NextDouble() < 0.25)
+                    kernels[layer] = _elasticKernelSizes[_random.Next(_elasticKernelSizes.Count)];
+            }
+
+            return new ElasticSubnet(hidden, kernels);
+        }
+
+        private static Architecture<T> SubnetToArchitecture(ElasticSubnet subnet)
+        {
+            var architecture = new Architecture<T>();
+            for (int i = 0; i < subnet.Depth; i++)
+            {
+                int kernel = subnet.KernelAt(i);
+                string operation = kernel == 3 ? "conv3x3" : kernel == 5 ? "conv5x5" : "conv7x7";
+                architecture.AddOperation(i + 1, i, operation);
+            }
+
+            return architecture;
         }
     }
 

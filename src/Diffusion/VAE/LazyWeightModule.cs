@@ -19,7 +19,7 @@ internal sealed class LazyWeight<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly Action<Tensor<T>, Random> _initialize;
-    private readonly int _seed;
+    private int _seed;
     private Tensor<T>? _value;
 
     public LazyWeight(int[] shape, Action<Tensor<T>, Random> initialize)
@@ -58,6 +58,35 @@ internal sealed class LazyWeight<T>
             }
             return _value;
         }
+    }
+
+    /// <summary>
+    /// Makes this weight hold <paramref name="source"/>'s state, for a copy-on-write clone: a materialized source is
+    /// shared copy-on-write (a write on either side detaches it), and an unallocated one leaves this weight unallocated
+    /// with the source's initialization seed, so both allocate the same values on first use.
+    /// </summary>
+    /// <param name="source">The corresponding weight of the model being cloned; it must have the same shape.</param>
+    internal void AdoptFrom(LazyWeight<T> source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (ReferenceEquals(source, this)) throw new ArgumentException("A weight cannot adopt its own state.", nameof(source));
+        if (!Shape.SequenceEqual(source.Shape))
+            throw new ArgumentException(
+                $"Cannot adopt a [{string.Join(", ", source.Shape)}] weight into a [{string.Join(", ", Shape)}] one.",
+                nameof(source));
+
+        _seed = source._seed;
+        if (source._value is null)
+        {
+            _value = null;
+            return;
+        }
+
+        // A live peer from an earlier composite step already shares the source's storage; sharing again would make
+        // Tensors fall back to a deep copy.
+        if (_value is not null && AiDotNet.Helpers.CopyOnWriteCloneHelper.AreLiveCowPeers(source._value, _value))
+            return;
+        _value = AiDotNet.Helpers.CopyOnWriteCloneHelper.ShareTensor(source._value);
     }
 
     /// <summary>Uniform in +-1/sqrt(fan_in): torch.nn.Conv*d and Linear's default initialization.</summary>

@@ -32,6 +32,7 @@ public class CATSegOptions : TextQueriedSegmentationOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         MaxGradientNorm = other.MaxGradientNorm;

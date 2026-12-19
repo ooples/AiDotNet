@@ -154,8 +154,9 @@ internal sealed class NaturalSpeechCore<T>
         if (VitsEncoder is not null)
             return VitsEncoder.Forward(_engine.Reshape(_engine.TensorTranspose(x), new[] { 1, h, n }), null, training, random);
         if (n > c.MaxPositions) throw new ArgumentException($"The FFT encoder has positions for {c.MaxPositions} phonemes.", nameof(phonemes));
+        var table = _positions ?? throw new InvalidOperationException("The FFT encoder's position table is not built.");
         var pos = new Tensor<T>(new[] { n, h });
-        for (int i = 0; i < n * h; i++) pos.SetFlat(i, NumOps.FromDouble(_positions![i]));
+        ConversionsHelper.FromDoubles<T>(table.AsSpan(0, n * h), pos.AsWritableSpan());
         var rows = _engine.Reshape(_engine.TensorAdd(x, pos), new[] { 1, n, h });
         foreach (var block in FftBlocks)
         {

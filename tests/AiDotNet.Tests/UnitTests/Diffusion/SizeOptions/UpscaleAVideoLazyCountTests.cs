@@ -29,7 +29,7 @@ public class UpscaleAVideoLazyCountTests
     [Fact]
     public void Count_MatchesTheWeightsTheRegistryStreams()
     {
-        var options = new DiffusionModelOptions<float>
+        var options = new UpscaleAVideoOptions<float>
         {
             NoisePredictor = new DiffusionNoisePredictorOptions { BaseChannels = 32, NumResBlocks = 1, NumHeads = 2 },
             Vae = new DiffusionVaeOptions { BaseChannels = 32, NumResBlocksPerLevel = 1, NumTemporalLayers = 1 },

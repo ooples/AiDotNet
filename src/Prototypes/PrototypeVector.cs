@@ -61,11 +61,7 @@ public class PrototypeVector<T>
     public PrototypeVector(T[] data)
     {
         if (data == null) throw new ArgumentNullException(nameof(data));
-        _data = new Vector<T>(data.Length);
-        for (int i = 0; i < data.Length; i++)
-        {
-            _data[i] = data[i];
-        }
+        _data = new Vector<T>((T[])data.Clone());
     }
 
     /// <summary>
@@ -78,12 +74,7 @@ public class PrototypeVector<T>
     /// </summary>
     public T[] ToArray()
     {
-        var result = new T[Length];
-        for (int i = 0; i < Length; i++)
-        {
-            result[i] = _data[i];
-        }
-        return result;
+        return _data.AsSpan().ToArray();
     }
 
     #region Vectorized Operations (Engine-Delegated)

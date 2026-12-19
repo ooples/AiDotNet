@@ -118,12 +118,10 @@ internal sealed class SonarTextEncoder<T>
         for (int i = 0; i < length; i++)
             if (ids[i] < 0 || ids[i] >= c.VocabSize) throw new ArgumentOutOfRangeException(nameof(ids), $"Token ids lie in [0, {c.VocabSize}).");
         var idTensor = TtsIdTensors.From<T>(ids);
-        var positions = new Tensor<T>(new[] { length, d });
+        var positionValues = new double[length * d];
         for (int t = 0; t < length; t++)
-        {
-            var row = Position(c.PaddingId + 1 + t);
-            for (int j = 0; j < d; j++) positions[t, j] = NumOps.FromDouble(row[j]);
-        }
+            Array.Copy(Position(c.PaddingId + 1 + t), 0, positionValues, t * d, d);
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { length, d });
         var x = _engine.TensorAdd(_engine.TensorMultiplyScalar(Embedding.Forward(idTensor), NumOps.FromDouble(Math.Sqrt(d))), positions);
         foreach (var l in Layers)
         {

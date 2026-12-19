@@ -175,14 +175,16 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
+            options ?? CreateDefaultOptions(),
+            // CogView4-6B samples a rectified flow with velocity prediction (FlowMatchEulerDiscreteScheduler).
+            // THUDM/CogView4-6B: use_dynamic_shifting with the pipeline's calculate_shift (mu = sqrt(n / 256) * 0.75 + 0.25)
+            // and time_shift_type "linear", on the grid linspace(1000, 1, N) / 1000.
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(),
+                useDynamicShifting: true, baseShift: 0.25, maxShift: 0.75, baseImageSequenceLength: 256,
+                maxImageSequenceLength: 4096, dynamicShiftRule: FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift)
             {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
+                SigmaGrid = FlowMatchingSigmaGrid.OneToOneOverTrainSteps,
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
         _conditioner = conditioner;
@@ -311,4 +313,20 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <inheritdoc />
+    /// <remarks>CogView4's transformer reads 2 x 2 latent patches as one token (image_seq_len = h * w / 4).</remarks>
+    private protected override int LatentPatchSize => 2;
+
+    /// <summary>
+    /// CogView4's noise process (THUDM/CogView4-6B): a rectified flow over 1000 steps with velocity prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

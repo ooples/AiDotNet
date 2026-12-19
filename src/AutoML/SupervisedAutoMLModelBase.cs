@@ -1,4 +1,4 @@
-using AiDotNet.AutoML.Policies;
+﻿using AiDotNet.AutoML.Policies;
 using AiDotNet.Configuration;
 using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
@@ -106,6 +106,30 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         TOutput validationTargets,
         CancellationToken cancellationToken)
     {
+        var (score, _) = await ExecuteTrialCoreAsync(
+            modelType,
+            trialParameters,
+            trainInputs,
+            trainTargets,
+            validationInputs,
+            validationTargets,
+            cancellationToken).ConfigureAwait(false);
+        return score;
+    }
+
+    /// <summary>
+    /// Runs a single trial and returns its score together with the model the trial trained
+    /// (<c>null</c> when the trial failed), so callers can keep the exact model that produced a score.
+    /// </summary>
+    private protected async Task<(double Score, IFullModel<T, TInput, TOutput>? Model)> ExecuteTrialCoreAsync(
+        Type modelType,
+        Dictionary<string, object> trialParameters,
+        TInput trainInputs,
+        TOutput trainTargets,
+        TInput validationInputs,
+        TOutput validationTargets,
+        CancellationToken cancellationToken)
+    {
         var trialStart = DateTime.UtcNow;
 
         try
@@ -153,7 +177,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 BestModel = model;
             }
 
-            return score;
+            return (score, model);
         }
         catch (OperationCanceledException)
         {
@@ -164,31 +188,31 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         {
             var duration = DateTime.UtcNow - trialStart;
             await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
         catch (ArgumentException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
             await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
         catch (InvalidOperationException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
             await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
         catch (NotSupportedException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
             await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
         catch (ArithmeticException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
             await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
     }
 
@@ -434,7 +458,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 .ToList();
 
             var members = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
-            var memberScores = new List<double>();
+            var memberPredictions = new List<Vector<T>>();
 
             foreach (var trial in topTrials)
             {
@@ -462,10 +486,15 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 // Chunked AutoML ensembling Train (#1296): see comment at line ~134.
                 NeuralBatchHelper.TrainMaybeBatched(model, trainInputs, trainTargets);
 
-                double score;
+                Vector<T> validationPrediction;
                 try
                 {
-                    score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
+                    if (NeuralBatchHelper.PredictMaybeBatched(model, validationInputs) is not Vector<T> prediction)
+                    {
+                        continue;
+                    }
+
+                    validationPrediction = prediction;
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
@@ -473,7 +502,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
 
                 members.Add((IFullModel<T, Matrix<T>, Vector<T>>)(object)model);
-                memberScores.Add(score);
+                memberPredictions.Add(validationPrediction);
             }
 
             if (members.Count < 2)
@@ -487,7 +516,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             }
 
             var predictionType = PredictionTypeInference.Infer(targetVector);
-            var weights = ComputeEnsembleWeights(memberScores, _maximize);
+            var weights = SelectEnsembleWeights(members, memberPredictions, predictionType, validationInputs, validationTargets, deadlineUtc, cancellationToken);
             var ensemble = new AutoMLEnsembleModel<T>(members, predictionType, weights);
 
             double ensembleScore;
@@ -529,35 +558,91 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     private static bool IsSkippableEnsemblingException(Exception ex)
         => ex is InvalidOperationException or ArgumentException or NotSupportedException or ArithmeticException;
 
-    private static double[] ComputeEnsembleWeights(IReadOnlyList<double> scores, bool maximize)
+    /// <summary>
+    /// Number of slots in the ensemble bag, as auto-sklearn's default <c>ensemble_size = 50</c>.
+    /// </summary>
+    private const int EnsembleSelectionBagSize = 50;
+
+    /// <summary>
+    /// Ensemble selection (Caruana et al., 2004, "Ensemble Selection from Libraries of Models"), as used by
+    /// auto-sklearn: greedy forward selection with replacement on the validation predictions. The bag is
+    /// initialized with every selected member once (the paper's sorted-ensemble initialization, so every
+    /// member keeps a positive weight); each further step adds, with replacement, the member whose addition
+    /// gives the best validation metric. A member's weight is its share of the bag.
+    /// </summary>
+    private double[] SelectEnsembleWeights(
+        List<IFullModel<T, Matrix<T>, Vector<T>>> members,
+        List<Vector<T>> validationPredictions,
+        PredictionType predictionType,
+        TInput validationInputs,
+        TOutput validationTargets,
+        DateTime deadlineUtc,
+        CancellationToken cancellationToken)
     {
-        if (scores.Count == 0)
+        int memberCount = members.Count;
+        var counts = new double[memberCount];
+        for (int i = 0; i < memberCount; i++)
         {
-            return Array.Empty<double>();
+            counts[i] = 1.0;
         }
 
-        var rewards = scores.Select(s => maximize ? s : -s).ToArray();
-        double min = rewards.Min();
-
-        // Shift into a positive domain to avoid negative/zero weights.
-        for (int i = 0; i < rewards.Length; i++)
+        int bagSize = Math.Max(EnsembleSelectionBagSize, memberCount);
+        for (int added = memberCount; added < bagSize; added++)
         {
-            rewards[i] = Math.Max(0.0, rewards[i] - min + 1e-9);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (DateTime.UtcNow >= deadlineUtc)
+            {
+                break;
+            }
+
+            int bestIndex = -1;
+            double bestReward = double.NegativeInfinity;
+            for (int candidate = 0; candidate < memberCount; candidate++)
+            {
+                counts[candidate] += 1.0;
+                double score = ScoreWeightedEnsemble(members, validationPredictions, predictionType, counts, validationInputs, validationTargets);
+                counts[candidate] -= 1.0;
+
+                double reward = _maximize ? score : -score;
+                if (!double.IsNaN(reward) && reward > bestReward)
+                {
+                    bestReward = reward;
+                    bestIndex = candidate;
+                }
+            }
+
+            if (bestIndex < 0)
+            {
+                break;
+            }
+
+            counts[bestIndex] += 1.0;
         }
 
-        double sum = rewards.Sum();
-        if (sum <= 0 || double.IsNaN(sum) || double.IsInfinity(sum))
+        double total = counts.Sum();
+        for (int i = 0; i < memberCount; i++)
         {
-            double uniform = 1.0 / rewards.Length;
-            return Enumerable.Repeat(uniform, rewards.Length).ToArray();
+            counts[i] /= total;
         }
 
-        for (int i = 0; i < rewards.Length; i++)
-        {
-            rewards[i] /= sum;
-        }
+        return counts;
+    }
 
-        return rewards;
+    private double ScoreWeightedEnsemble(
+        List<IFullModel<T, Matrix<T>, Vector<T>>> members,
+        List<Vector<T>> validationPredictions,
+        PredictionType predictionType,
+        double[] counts,
+        TInput validationInputs,
+        TOutput validationTargets)
+    {
+        var candidate = new AutoMLEnsembleModel<T>(members, predictionType, counts);
+        var combined = candidate.CombinePredictions(validationPredictions);
+        return EvaluatePredictions(
+            (IFullModel<T, TInput, TOutput>)(object)candidate,
+            validationInputs,
+            validationTargets,
+            (TOutput)(object)combined);
     }
 
     /// <summary>

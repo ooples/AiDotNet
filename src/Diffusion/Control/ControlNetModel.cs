@@ -297,19 +297,10 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// </summary>
     internal static int GetControlChannels(ControlType type)
     {
-        return type switch
-        {
-            ControlType.Canny => 1,      // Single channel edge map
-            ControlType.Depth => 1,      // Single channel depth
-            ControlType.Normal => 3,     // RGB normal map
-            ControlType.Pose => 3,       // RGB pose visualization
-            ControlType.Segmentation => 3, // RGB segmentation
-            ControlType.Scribble => 1,   // Single channel scribble
-            ControlType.LineArt => 1,    // Single channel line art
-            ControlType.Hed => 1,        // Single channel HED edges
-            ControlType.Mlsd => 1,       // Single channel MLSD lines
-            _ => 3                       // Default to RGB
-        };
+        // Every released SD ControlNet (lllyasviel/sd-controlnet-*, control_v11*) reads an RGB control image
+        // (diffusers ControlNetModel conditioning_channels 3); a single-channel map is repeated over the channels.
+        _ = type;
+        return 3;
     }
 
     /// <summary>
@@ -456,28 +447,28 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = PredictWithControl(latents, timestep, promptEmbedding, controls);
-                var uncondPred = PredictWithControl(latents, timestep, negativeEmbedding, controls);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = PredictWithControl(latents, timestep, promptEmbedding, controls);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = PredictWithControl(modelInput, timestep, promptEmbedding, controls);
+                    var uncondPred = PredictWithControl(modelInput, timestep, negativeEmbedding, controls);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = PredictWithControl(modelInput, timestep, promptEmbedding, controls);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);

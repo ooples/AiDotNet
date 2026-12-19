@@ -112,247 +112,392 @@ internal static class DiffusionModelCatalog
     }
 
     /// <summary>
-    /// Parameter counts of every model built with default options, recorded from origin/master before the size
-    /// settings existed (57f2abe861). Unset size settings must reproduce these exactly.
+    /// Parameter counts of every model built with default options. Unset size settings must reproduce these exactly.
     /// </summary>
     /// <remarks>
-    /// A REGRESSION SNAPSHOT, NOT PAPER TOTALS. The U-Net's attention is a simplified self- plus cross-attention pair
-    /// (no SpatialTransformer projections or GEGLU feed-forward, depth 1, two decoder blocks per level where LDM has
-    /// three), so no U-Net model here reaches its paper's count yet; the LDM SpatialTransformer work replaces these
-    /// rows with the diffusers config totals. Rows change only for a cited architecture fix:
-    /// <list type="bullet">
-    /// <item>#3050 read <c>attentionResolutions</c> as LDM downsampling factors and added LDM's output GroupNorm. Every
-    /// U-Net now attends where its declared config says (SD 1.5 family [4, 2, 1] from LDM v1-inference.yaml: +4,429,440
-    /// = 4 attention pairs at 320 channels + GroupNorm(320); SD 1.5 itself -42,776,960, its 1280-channel level-3
-    /// attention moving to level 0; SDXL family [4, 2] from sgm sd_xl_base.yaml: +20,327,040 = 4 pairs at 640 channels,
-    /// context 2048, + GroupNorm(320); DDPM +256 = GroupNorm(128), diffusers google/ddpm-cifar10-32 conv_norm_out).</item>
-    /// <item>SDXL, DALL-E 2 (unCLIP decoder), Kandinsky 2.1, Imagen, AudioLDM and AudioLDM 2 declared another model's layout and
-    /// now declare their diffusers configs (stable-diffusion-xl-base-1.0, karlo-v1-alpha, kandinsky-2-1,
-    /// audioldm-l-full, audioldm2; Imagen from its App. F via imagen-pytorch BaseUnet64/SRUnet256).</item>
-    /// </list>
+    /// An entry with a diffusers source comment is the parameter count of that reference architecture, counted with
+    /// diffusers' <c>from_config</c> (no weights). An entry marked unverified, or with no comment, is the default
+    /// build's count and has not yet been checked against a reference configuration.
     /// </remarks>
     internal static readonly IReadOnlyDictionary<string, long> PaperParameterCounts = new Dictionary<string, long>(StringComparer.Ordinal)
     {
-        ["AiDotNet.AutoML.DiffusionAutoMLModel"] = 112594787L,
-        ["AiDotNet.Diffusion.Audio.AudioLDM2Model"] = 176525937L,
-        ["AiDotNet.Diffusion.Audio.AudioLDMModel"] = 505028849L,
-        ["AiDotNet.Diffusion.Audio.JEN1Model"] = 443538817L,
-        ["AiDotNet.Diffusion.Audio.RiffusionModel"] = 648221859L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.AutoML.DiffusionAutoMLModel"] = 163181611L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Audio.AudioLDM2Model"] = 244575473L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Audio.AudioLDMModel"] = 770397681L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Audio.JEN1Model"] = 616036481L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Audio.RiffusionModel"] = 943174827L,
         ["AiDotNet.Diffusion.Audio.StableAudioModel"] = 1206167041L,
         ["AiDotNet.Diffusion.Audio.UdioModel"] = 2771604481L,
-        // master -181,328: the unused ControlNetEncoder is replaced by ControlAR's control encoder (hint encoder, one conv per U-Net encoder block at half width, zero 1x1 projections into the skips and middle block).
-        ["AiDotNet.Diffusion.Control.ControlARModel"] = 745223987L,
-        // master -6,225,344: the unused ControlNetEncoder is replaced by ControlNeXt's light conv module (Peng et al. 2024), added cross-normalized after the input conv.
-        ["AiDotNet.Diffusion.Control.ControlNeXtModel"] = 649937379L,
-        // master +3,288,275,008: the unused ControlNetEncoder is replaced by a FLUX ControlNet: copy of the embeddings and 5 double + 10 single blocks, zero control embedding and projections.
-        ["AiDotNet.Diffusion.Control.ControlNetFluxModel"] = 15290245107L,
-        // master +246,014,832: the unused ControlNetEncoder is replaced by a ControlNet branch (copy of the 9-channel inpainting U-Net's encoder and middle, hint encoder, zero convs), Zhang et al. 2023.
-        ["AiDotNet.Diffusion.Control.ControlNetInpaintingModel"] = 925256211L,
-        // master +5,564,032: the unused ControlNetEncoder is replaced by a reduced ControlNet (hint encoder, latent input conv, one conv per encoder block at quarter width, zero convs).
-        ["AiDotNet.Diffusion.Control.ControlNetLiteModel"] = 656890371L,
-        // U-Net + VAE + the ControlNet branch (encoder copy, hint encoder, zero convolutions), Zhang et al. 2023.
-        ["AiDotNet.Diffusion.Control.ControlNetModel"] = 925227411L,
-        // master +3,288,275,008: the unused ControlNetEncoder is replaced by a FLUX ControlNet: copy of the embeddings and 5 double + 10 single blocks, zero control embedding and projections.
-        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel"] = 15290245107L,
-        // master +246,000,432: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 1-channel hint encoder, zero convs), Zhang et al. 2023.
-        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 925227411L,
-        // master +246,006,192: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 1-channel hint encoder, zero convs), Zhang et al. 2023.
-        ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 925227411L,
-        // master +1,864,071,232: the unused ControlNetEncoder is replaced by an SD3 ControlNet: copy of the embeddings and 12 of 24 joint blocks, zero control embedding and projections.
-        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 5612673011L,
-        // master +246,000,720: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 3-channel hint encoder, zero convs), Zhang et al. 2023.
-        ["AiDotNet.Diffusion.Control.ControlNetTileModel"] = 925227699L,
-        ["AiDotNet.Diffusion.Control.ControlNetUnionModel"] = 874451623L,
-        // master +274,804,240: the control types' unregistered, unused ControlNetEncoders are replaced by one ControlNet branch plus the control-type embedding (9 types -> 1280).
-        ["AiDotNet.Diffusion.Control.ControlNetUnionProModel"] = 925240499L,
-        ["AiDotNet.Diffusion.Control.ControlNetXSModel"] = 651183303L,
-        ["AiDotNet.Diffusion.Control.IPAdapterFaceIDModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Control.IPAdapterFaceIDPlusModel"] = 649403043L,
-        // master + 28,359,168: the image encoder's blocks gained the self-attention and layer norms it lacked (review of #2852);
-        // + 768: its learned class token, CLIP's pooled image embedding (Radford et al. 2021).
-        ["AiDotNet.Diffusion.Control.IPAdapterModel"] = 736794531L,
-        ["AiDotNet.Diffusion.Control.IPAdapterPlusModel"] = 649009059L,
-        ["AiDotNet.Diffusion.Control.InstantIDModel"] = 465161379L,
-        ["AiDotNet.Diffusion.Control.PhotoMakerModel"] = 465161379L,
-        ["AiDotNet.Diffusion.Control.ReferenceOnlyModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Control.StyleAlignedModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Control.T2IAdapterModel"] = 664312231L,
-        ["AiDotNet.Diffusion.Control.UniControlNetModel"] = 648221859L,
-        ["AiDotNet.Diffusion.DDPMModel"] = 30735107L,
-        ["AiDotNet.Diffusion.FastGeneration.ARDiffusionModel"] = 846344827L,
-        ["AiDotNet.Diffusion.FastGeneration.AuraFlowModel"] = 1451085999L,
-        ["AiDotNet.Diffusion.FastGeneration.AutoRegressiveMaskedDiffusion"] = 846529395L,
-        ["AiDotNet.Diffusion.FastGeneration.ConsistencyModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.DMD2Model"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.EasyConsistencyModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.FlashDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.FlowMapModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel"] = 11973179379L,
-        ["AiDotNet.Diffusion.FastGeneration.FluxSchnellModel"] = 11973179379L,
-        ["AiDotNet.Diffusion.FastGeneration.HyperSDModel"] = 465161379L,
-        ["AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel"] = 368041379L,
-        ["AiDotNet.Diffusion.FastGeneration.InstaFlowModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.MARModel"] = 592538611L,
-        ["AiDotNet.Diffusion.FastGeneration.MultiStepConsistencyModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.MultistepLCModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.OSDSModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.PCMModel"] = 465161379L,
-        ["AiDotNet.Diffusion.FastGeneration.PeRFlowModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.PixArtDeltaLCMModel"] = 846252591L,
-        ["AiDotNet.Diffusion.FastGeneration.SANASprintModel"] = 1848666979L,
-        ["AiDotNet.Diffusion.FastGeneration.SCottModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.SD3FlashModel"] = 3719811059L,
-        ["AiDotNet.Diffusion.FastGeneration.SD3TurboModel"] = 3719811059L,
-        ["AiDotNet.Diffusion.FastGeneration.SDTurboModel"] = 653464739L,
-        ["AiDotNet.Diffusion.FastGeneration.SDXLLightningModel"] = 465161379L,
-        ["AiDotNet.Diffusion.FastGeneration.SDXLTurboModel"] = 465161379L,
-        ["AiDotNet.Diffusion.FastGeneration.SenseFlowModel"] = 11973179379L,
-        ["AiDotNet.Diffusion.FastGeneration.SiDDiTModel"] = 846252591L,
-        ["AiDotNet.Diffusion.FastGeneration.SiDModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.SwiftBrushModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.TCDModel"] = 648221859L,
-        ["AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.AnyEditModel"] = 648233379L,
-        ["AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.BrushEditModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.BrushNetModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.BrushNetXModel"] = 465175779L,
-        ["AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel"] = 465172899L,
-        ["AiDotNet.Diffusion.ImageEditing.DiffEditModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.FlowEditModel"] = 11973179379L,
-        ["AiDotNet.Diffusion.ImageEditing.FluxInpaintingModel"] = 11973179379L,
-        ["AiDotNet.Diffusion.ImageEditing.FreeInpaintModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.HDPainterModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.ICEditModel"] = 846529395L,
-        ["AiDotNet.Diffusion.ImageEditing.ImagicModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel"] = 648233379L,
-        ["AiDotNet.Diffusion.ImageEditing.LEDITSPPModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.MagicBrushModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.NullTextInversionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.OmniGen2Model"] = 846529395L,
-        ["AiDotNet.Diffusion.ImageEditing.PaintByExampleModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.Pix2PixZeroModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 653479139L,
-        ["AiDotNet.Diffusion.ImageEditing.PromptToPromptModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 648236259L,
-        ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 3719811059L,
-        ["AiDotNet.Diffusion.ImageEditing.SDEditModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ImageEditing.SDXLInpaintingModel"] = 465175779L,
-        ["AiDotNet.Diffusion.ImageEditing.SeedEdit3Model"] = 846529395L,
-        ["AiDotNet.Diffusion.ImageEditing.Step1XEditModel"] = 846529395L,
-        ["AiDotNet.Diffusion.ImageEditing.TurboEditModel"] = 465172899L,
-        ["AiDotNet.Diffusion.ImageEditing.TurboFillModel"] = 465175779L,
-        ["AiDotNet.Diffusion.ImageEditing.UltraEditModel"] = 648233379L,
-        ["AiDotNet.Diffusion.MotionGeneration.MoMaskModel"] = 846252591L,
-        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffuseModel"] = 846252591L,
-        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffusionModel"] = 852890217L,
-        ["AiDotNet.Diffusion.Panorama.CubeDiffModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Panorama.DiffPanoModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Panorama.MultiDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Panorama.SpotDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Panorama.StitchDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.Panorama.SyncDiffusionModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.ConsisLoRAModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.InstantStyleModel"] = 465161379L,
-        ["AiDotNet.Diffusion.StyleTransfer.KLoRAStyleModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.RBModulationModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.SASTDModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.StyDiffModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.StyleAlignedEditModel"] = 465161379L,
-        ["AiDotNet.Diffusion.StyleTransfer.StyleStudioModel"] = 648221859L,
-        ["AiDotNet.Diffusion.StyleTransfer.TLoRAModel"] = 653468067L,
-        ["AiDotNet.Diffusion.StyleTransfer.UniVSTModel"] = 442223779L,
-        ["AiDotNet.Diffusion.SuperResolution.CCSRModel"] = 653476259L,
-        ["AiDotNet.Diffusion.SuperResolution.DiffBIRModel"] = 648221859L,
-        ["AiDotNet.Diffusion.SuperResolution.PASDModel"] = 653476259L,
-        ["AiDotNet.Diffusion.SuperResolution.SDUpscalerModel"] = 653473379L,
-        ["AiDotNet.Diffusion.SuperResolution.SUPIRModel"] = 465161379L,
-        ["AiDotNet.Diffusion.SuperResolution.SeeSRModel"] = 653476259L,
-        ["AiDotNet.Diffusion.SuperResolution.StableSRModel"] = 648221859L,
-        ["AiDotNet.Diffusion.SuperResolution.TSDSRModel"] = 653476259L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlARModel"] = 1056216627L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNeXtModel"] = 944890923L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetFluxModel"] = 15318028819L,
+        // Unverified: the default build's count. SD1.5 U-Net and VAE with a 9-channel inpainting U-Net and a 3-channel-hint ControlNet branch (lllyasviel/control_v11p_sd15_inpaint pairs the 4-channel SD1.5 U-Net with a 361,279,120 ControlNet); no reference config matches this variant.
+        ["AiDotNet.Diffusion.Control.ControlNetInpaintingModel"] = 1304482747L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetLiteModel"] = 952409387L,
+        // diffusers 0.43 from_config: UNet2DConditionModel and AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 configs (859,520,964 + 83,653,863) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
+        ["AiDotNet.Diffusion.Control.ControlNetModel"] = 1304453947L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel"] = 15318028819L,
+        // diffusers 0.43 from_config: UNet2DConditionModel and AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 configs (859,520,964 + 83,653,863) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
+        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 1304453947L,
+        // diffusers 0.43 from_config: UNet2DConditionModel and AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 configs (859,520,964 + 83,653,863) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
+        ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 1304453947L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 5640456723L,
+        // diffusers 0.43 from_config: SD1.5 UNet2DConditionModel and AutoencoderKL (as above, 943,174,827) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
+        ["AiDotNet.Diffusion.Control.ControlNetTileModel"] = 1304453947L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetUnionModel"] = 1354408431L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetUnionProModel"] = 1304466747L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.ControlNetXSModel"] = 947754191L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.IPAdapterFaceIDModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.IPAdapterFaceIDPlusModel"] = 944356011L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.IPAdapterModel"] = 1031747499L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.IPAdapterPlusModel"] = 943962027L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.InstantIDModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.PhotoMakerModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.ReferenceOnlyModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.StyleAlignedModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Control.T2IAdapterModel"] = 967821103L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Control.UniControlNetModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.DDPMModel"] = 35741699L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.ARDiffusionModel"] = 874127755L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.AuraFlowModel"] = 1478868727L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.AutoRegressiveMaskedDiffusion"] = 874313107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.ConsistencyModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.DMD2Model"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.EasyConsistencyModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.FlashDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.FlowMapModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel"] = 12000963091L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.FluxSchnellModel"] = 12000963091L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.HyperSDModel"] = 2651117547L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel"] = 517024491L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.InstaFlowModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.MARModel"] = 620322323L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.MultiStepConsistencyModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.MultistepLCModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.OSDSModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.PCMModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.PeRFlowModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.PixArtDeltaLCMModel"] = 874035319L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.SANASprintModel"] = 1876453795L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SCottModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.SD3FlashModel"] = 3747594771L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.SD3TurboModel"] = 3747594771L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SDTurboModel"] = 949564587L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SDXLLightningModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SDXLTurboModel"] = 2651117547L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.SenseFlowModel"] = 12000963091L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.FastGeneration.SiDDiTModel"] = 874035319L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SiDModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.SwiftBrushModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.TCDModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.AnyEditModel"] = 943186347L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushEditModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushNetModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushNetXModel"] = 2651131947L,
+        // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) reading 8 input channels, + the SDXL VAE; no reference config has been checked.
+        ["AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel"] = 2651129067L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.DiffEditModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.FlowEditModel"] = 12000963091L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.FluxInpaintingModel"] = 12000963091L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.FreeInpaintModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.HDPainterModel"] = 943189227L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.ICEditModel"] = 874313107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.ImagicModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel"] = 943186347L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.LEDITSPPModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.MagicBrushModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.NullTextInversionModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.OmniGen2Model"] = 874313107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.PaintByExampleModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.Pix2PixZeroModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 9 (865,925,124) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 949578987L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.PromptToPromptModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 943189227L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 3747594771L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.SDEditModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.SDXLInpaintingModel"] = 2651131947L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.SeedEdit3Model"] = 874313107L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ImageEditing.Step1XEditModel"] = 874313107L,
+        // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) reading 8 input channels, + the SDXL VAE; no reference config has been checked.
+        ["AiDotNet.Diffusion.ImageEditing.TurboEditModel"] = 2651129067L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.TurboFillModel"] = 2651131947L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.UltraEditModel"] = 943186347L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.MotionGeneration.MoMaskModel"] = 874035319L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffuseModel"] = 874035319L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffusionModel"] = 880950075L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.CubeDiffModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.DiffPanoModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.MultiDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.SpotDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.StitchDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Panorama.SyncDiffusionModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.ConsisLoRAModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.InstantStyleModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.KLoRAStyleModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.RBModulationModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.SASTDModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.StyDiffModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.StyleAlignedEditModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.StyleTransfer.StyleStudioModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.StyleTransfer.TLoRAModel"] = 946371755L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.StyleTransfer.UniVSTModel"] = 691178347L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.CCSRModel"] = 949576107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.DiffBIRModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.PASDModel"] = 949576107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 7 (865,919,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.SDUpscalerModel"] = 949573227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.SUPIRModel"] = 2651117547L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.SeeSRModel"] = 949576107L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.StableSRModel"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.SuperResolution.TSDSRModel"] = 949576107L,
         ["AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel"] = 733249679L,
-        ["AiDotNet.Diffusion.TextToImage.CogView4Model"] = 846529395L,
-        ["AiDotNet.Diffusion.TextToImage.DallE2Model"] = 958316824L,
-        ["AiDotNet.Diffusion.TextToImage.DallE3Model"] = 648221859L,
-        ["AiDotNet.Diffusion.TextToImage.DeepFloydIFModel"] = 627292379L,
-        ["AiDotNet.Diffusion.TextToImage.EDiffIModel"] = 674436259L,
-        ["AiDotNet.Diffusion.TextToImage.Flux1Model"] = 11973179379L,
-        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 11973179379L,
-        ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 9081767923L,
-        ["AiDotNet.Diffusion.TextToImage.HunyuanDiTModel"] = 1808401711L,
-        ["AiDotNet.Diffusion.TextToImage.Ideogram3Model"] = 846529395L,
-        ["AiDotNet.Diffusion.TextToImage.Imagen2Model"] = 966046819L,
-        ["AiDotNet.Diffusion.TextToImage.Imagen3Model"] = 846529395L,
-        ["AiDotNet.Diffusion.TextToImage.ImagenModel"] = 2311777755L,
-        ["AiDotNet.Diffusion.TextToImage.KandinskyModel"] = 1629624611L,
-        ["AiDotNet.Diffusion.TextToImage.KolorsModel"] = 501861539L,
-        ["AiDotNet.Diffusion.TextToImage.LuminaImage2Model"] = 9000943603L,
-        ["AiDotNet.Diffusion.TextToImage.LuminaT2XModel"] = 61140399L,
-        ["AiDotNet.Diffusion.TextToImage.MeissonicModel"] = 517754867L,
-        ["AiDotNet.Diffusion.TextToImage.MidJourneyV7Model"] = 9081767923L,
-        ["AiDotNet.Diffusion.TextToImage.OmniGenModel"] = 2905325231L,
-        ["AiDotNet.Diffusion.TextToImage.PixArtDeltaModel"] = 1036175919L,
-        ["AiDotNet.Diffusion.TextToImage.PixArtModel"] = 1036175919L,
-        ["AiDotNet.Diffusion.TextToImage.PixArtSigmaModel"] = 1036175919L,
-        ["AiDotNet.Diffusion.TextToImage.PlaygroundV25Model"] = 465161379L,
-        ["AiDotNet.Diffusion.TextToImage.PlaygroundV3Model"] = 9081767923L,
-        ["AiDotNet.Diffusion.TextToImage.RAPHAELModel"] = 653464739L,
-        ["AiDotNet.Diffusion.TextToImage.RecraftV3Model"] = 3719811059L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.CogView4Model"] = 874313107L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.DallE2Model"] = 1429201794L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.DallE3Model"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.DeepFloydIFModel"] = 845683589L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.EDiffIModel"] = 975123627L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.Flux1Model"] = 12000963091L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 12000963091L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 9109551635L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.HunyuanDiTModel"] = 1836184439L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.Ideogram3Model"] = 874313107L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.Imagen2Model"] = 1336196587L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.Imagen3Model"] = 874313107L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.ImagenModel"] = 3491894533L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.KandinskyModel"] = 2382646635L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.KolorsModel"] = 763595627L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.LuminaImage2Model"] = 9028727315L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.LuminaT2XModel"] = 88923127L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.MeissonicModel"] = 545538579L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.MidJourneyV7Model"] = 9109551635L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.OmniGenModel"] = 2933107959L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.PixArtDeltaModel"] = 1063958647L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.PixArtModel"] = 1063958647L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.PixArtSigmaModel"] = 1063958647L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.PlaygroundV25Model"] = 2651117547L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.PlaygroundV3Model"] = 9109551635L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.RAPHAELModel"] = 949564587L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.RecraftV3Model"] = 3747594771L,
         ["AiDotNet.Diffusion.TextToImage.SANAModel"] = 482477091L,
-        ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 471389859L,
-        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 1841004859L,
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 648221859L,
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion2Model"] = 653464739L,
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion35Model"] = 3719811059L,
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion3Model"] = 2118885363L,
-        ["AiDotNet.Diffusion.ThreeD.DreamGaussianModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ThreeD.Instant3DModel"] = 446811299L,
-        ["AiDotNet.Diffusion.ThreeD.LGMModel"] = 122026285L,
-        ["AiDotNet.Diffusion.ThreeD.MVDreamModel"] = 1252719847L,
-        ["AiDotNet.Diffusion.ThreeD.Magic3DModel"] = 1076970406L,
-        ["AiDotNet.Diffusion.ThreeD.MeshyModel"] = 446811299L,
-        ["AiDotNet.Diffusion.ThreeD.One2345Model"] = 648233379L,
-        ["AiDotNet.Diffusion.ThreeD.PointEModel"] = 88324453L,
-        ["AiDotNet.Diffusion.ThreeD.ShapEModel"] = 224443487L,
-        ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 648221859L,
-        ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 407519907L,
-        ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 648221859L,
-        // Recorded after #2847 fixed its construction (it overflowed the stack before).
-        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = 40257095L,
-        // Includes the camera projection, (768 + 4) x 768 + 768 = 593,664 (Liu et al. 2023, section 3.2), and the
-        // image encoder's self-attention and layer norms, +28,359,168 (review of #2852), and its learned class token, + 768:
-        // the conditioning is the single pooled CLIP image embedding (Liu et al. 2023, section 3.2).
-        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 734446755L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 2651117547L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2611707075L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 943174827L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion2Model"] = 949564587L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion35Model"] = 3747594771L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion3Model"] = 2146669075L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ThreeD.DreamGaussianModel"] = 943174827L,
+        // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) with 1024-wide cross-attention, + the SDXL VAE; no reference config has been checked.
+        ["AiDotNet.Diffusion.ThreeD.Instant3DModel"] = 2480723947L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.LGMModel"] = 186205813L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.MVDreamModel"] = 1817136815L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.Magic3DModel"] = 1524262830L,
+        // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) with 1024-wide cross-attention, + the SDXL VAE; no reference config has been checked.
+        ["AiDotNet.Diffusion.ThreeD.MeshyModel"] = 2480723947L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ThreeD.One2345Model"] = 943186347L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.PointEModel"] = 95277229L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.ShapEModel"] = 231396263L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 435302635L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 943174827L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = 58487887L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 1029399723L,
         ["AiDotNet.Diffusion.Video.AllegroModel"] = 2857885083L,
-        ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 648221859L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 943174827L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideo2Model"] = 4829918179L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideoModel"] = 2858247651L,
-        // CogVideo: the paper default of 2 temporal layers per block is now built; was 1,738,801,331 (+344,942,208).
-        ["AiDotNet.Diffusion.Video.CogVideoModel"] = 2083743539L,
+        // CogVideo: the paper default of 2 temporal layers per block is now built; was 1,738,801,331 (+345,108,864).
+        ["AiDotNet.Diffusion.Video.CogVideoModel"] = 2083910195L,
         ["AiDotNet.Diffusion.Video.CogVideoX15Model"] = 5444841187L,
         ["AiDotNet.Diffusion.Video.HunyuanVideo15Model"] = 7997947107L,
         ["AiDotNet.Diffusion.Video.HunyuanVideoModel"] = 8374288867L,
         ["AiDotNet.Diffusion.Video.Kling26Model"] = 7556129251L,
         ["AiDotNet.Diffusion.Video.KlingModel"] = 3630360035L,
         ["AiDotNet.Diffusion.Video.LTXVideoModel"] = 1720360451L,
-        ["AiDotNet.Diffusion.Video.LatteModel"] = 1036175919L,
-        ["AiDotNet.Diffusion.Video.LongVideo.FreeNoiseVideoModel"] = 1092427407L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Video.LatteModel"] = 1063958647L,
+        ["AiDotNet.Diffusion.Video.LongVideo.FreeNoiseVideoModel"] = 1092531727L,
         ["AiDotNet.Diffusion.Video.LongVideo.LoongModel"] = 2472191459L,
-        ["AiDotNet.Diffusion.Video.LongVideo.Show1Model"] = 1092427407L,
+        ["AiDotNet.Diffusion.Video.LongVideo.Show1Model"] = 1092531727L,
         ["AiDotNet.Diffusion.Video.LongVideo.SnapVideoModel"] = 2858247651L,
-        ["AiDotNet.Diffusion.Video.LongVideo.StreamingT2VModel"] = 1092427407L,
+        ["AiDotNet.Diffusion.Video.LongVideo.StreamingT2VModel"] = 1092531727L,
         ["AiDotNet.Diffusion.Video.LumaRay2Model"] = 4829918179L,
         ["AiDotNet.Diffusion.Video.LumaRay3Model"] = 8374288867L,
-        ["AiDotNet.Diffusion.Video.LumiereModel"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.LuminaT2XModel"] = 1607002287L,
+        ["AiDotNet.Diffusion.Video.LumiereModel"] = 1092531727L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Video.LuminaT2XModel"] = 1634785015L,
         ["AiDotNet.Diffusion.Video.MAGI1Model"] = 8374288867L,
-        ["AiDotNet.Diffusion.Video.MakeAVideoModel"] = 930477219L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Video.MakeAVideoModel"] = 958325867L,
         ["AiDotNet.Diffusion.Video.MinimaxVideoModel"] = 4829918179L,
         ["AiDotNet.Diffusion.Video.Mochi1Model"] = 9977716427L,
         ["AiDotNet.Diffusion.Video.Mochi1PreviewModel"] = 10010454475L,
-        ["AiDotNet.Diffusion.Video.ModelScopeT2VModel"] = 936046179L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.Diffusion.Video.ModelScopeT2VModel"] = 963894827L,
         ["AiDotNet.Diffusion.Video.MovieGenModel"] = 17159970275L,
         ["AiDotNet.Diffusion.Video.OpenSora13Model"] = 1106356507L,
         ["AiDotNet.Diffusion.Video.OpenSora2Model"] = 3277041891L,
@@ -360,23 +505,23 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Video.Pika21Model"] = 2472191459L,
         ["AiDotNet.Diffusion.Video.PyramidFlowModel"] = 1521580003L,
         ["AiDotNet.Diffusion.Video.RunwayGen4Model"] = 8374288867L,
-        ["AiDotNet.Diffusion.Video.RunwayGenModel"] = 940752271L,
+        ["AiDotNet.Diffusion.Video.RunwayGenModel"] = 940818191L,
         ["AiDotNet.Diffusion.Video.Seedance1Model"] = 8374288867L,
         ["AiDotNet.Diffusion.Video.SkyReelsV1Model"] = 7997947107L,
         ["AiDotNet.Diffusion.Video.Sora2Model"] = 17159970275L,
         ["AiDotNet.Diffusion.Video.SoraModel"] = 10010608099L,
-        ["AiDotNet.Diffusion.Video.StableVideoDiffusion"] = 940752271L,
+        ["AiDotNet.Diffusion.Video.StableVideoDiffusion"] = 940818191L,
         ["AiDotNet.Diffusion.Video.StepVideoModel"] = 8374288867L,
         ["AiDotNet.Diffusion.Video.Veo3Model"] = 17159970275L,
         ["AiDotNet.Diffusion.Video.VeoModel"] = 5994288099L,
-        ["AiDotNet.Diffusion.Video.VideoCrafter2Model"] = 1092427407L,
-        // VideoCrafter: the paper default of 2 temporal layers per block is now built; was 973,490,319 (+206,795,200).
-        ["AiDotNet.Diffusion.Video.VideoCrafterModel"] = 1180285519L,
-        ["AiDotNet.Diffusion.Video.VideoEditing.FateZeroModel"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.VideoEditing.FlowVidModel"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.VideoEditing.InstructVid2VidModel"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.VideoEditing.TokenFlowModel"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.VideoEditing.VideoP2PModel"] = 1092427407L,
+        ["AiDotNet.Diffusion.Video.VideoCrafter2Model"] = 1092531727L,
+        // VideoCrafter: the paper default of 2 temporal layers per block is now built; was 973,490,319 (+206,882,880).
+        ["AiDotNet.Diffusion.Video.VideoCrafterModel"] = 1180373199L,
+        ["AiDotNet.Diffusion.Video.VideoEditing.FateZeroModel"] = 1092531727L,
+        ["AiDotNet.Diffusion.Video.VideoEditing.FlowVidModel"] = 1092531727L,
+        ["AiDotNet.Diffusion.Video.VideoEditing.InstructVid2VidModel"] = 1092531727L,
+        ["AiDotNet.Diffusion.Video.VideoEditing.TokenFlowModel"] = 1092531727L,
+        ["AiDotNet.Diffusion.Video.VideoEditing.VideoP2PModel"] = 1092531727L,
         ["AiDotNet.Diffusion.Video.VideoPoetModel"] = 17159970275L,
         ["AiDotNet.Diffusion.Video.Wan21Model"] = 8374288867L,
         ["AiDotNet.Diffusion.Video.Wan22Model"] = 8374288867L,
@@ -387,13 +532,21 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Video.WorldModels.Genie2Model"] = 2858247651L,
         ["AiDotNet.Diffusion.Video.WorldModels.OasisModel"] = 1521580003L,
         ["AiDotNet.Diffusion.Video.WorldModels.UniSimModel"] = 2858247651L,
-        ["AiDotNet.Diffusion.VirtualTryOn.CATDMModel"] = 648236259L,
-        ["AiDotNet.Diffusion.VirtualTryOn.CatVTONModel"] = 648244899L,
-        ["AiDotNet.Diffusion.VirtualTryOn.FashionVDMModel"] = 648236259L,
-        ["AiDotNet.Diffusion.VirtualTryOn.IDMVTONModel"] = 648236259L,
-        ["AiDotNet.Diffusion.VirtualTryOn.StableVITONModel"] = 648233379L,
-        ["AiDotNet.VisionLanguage.Editing.EmuEdit"] = 676845507L,
-        ["AiDotNet.VisionLanguage.Editing.MGIE"] = 7719808423L,
-        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 676575651L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.VirtualTryOn.CATDMModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config with in_channels 12 (859,544,004) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.VirtualTryOn.CatVTONModel"] = 943197867L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.VirtualTryOn.FashionVDMModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.VirtualTryOn.IDMVTONModel"] = 943189227L,
+        // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.VirtualTryOn.StableVITONModel"] = 943186347L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.VisionLanguage.Editing.EmuEdit"] = 996793267L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.VisionLanguage.Editing.MGIE"] = 8014761391L,
+        // Unverified: the default build's count; no reference config has been checked for this model.
+        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 996497835L,
     };
 }

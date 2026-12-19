@@ -117,10 +117,12 @@ public class GraphAttentionPortfolioOptions<T> : NeuralNetworkOptions
         if (LearningRate <= 0.0 || double.IsNaN(LearningRate))
             throw new ArgumentOutOfRangeException(nameof(LearningRate), LearningRate,
                 "LearningRate must be positive.");
-        if (CorrelationWindow < VolatilityLookback)
+        // The window yields CorrelationWindow - VolatilityLookback + 1 volatility observations, and a distance
+        // correlation needs at least two of them.
+        if (CorrelationWindow <= VolatilityLookback)
             throw new ArgumentOutOfRangeException(nameof(CorrelationWindow), CorrelationWindow,
-                $"CorrelationWindow must be at least VolatilityLookback ({VolatilityLookback}); " +
-                "otherwise there is no volatility series to correlate.");
+                $"CorrelationWindow must exceed VolatilityLookback ({VolatilityLookback}); " +
+                "otherwise the volatility series has fewer than two observations to correlate.");
     }
 
     private static void RequirePositive(int value, string name)

@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Extensions;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -8,6 +13,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </summary>
 internal static class SchedulerTensorOps
 {
+    private static bool CanUseCpuFastPath<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null;
     /// <summary>
     /// Vector of <paramref name="length"/> elements all equal to <paramref name="value"/>.
     /// </summary>
@@ -25,6 +32,25 @@ internal static class SchedulerTensorOps
     {
         if (indices.Length == 0)
             return new Vector<T>(0);
+
+        if (CanUseCpuFastPath<T>())
+        {
+            int len = indices.Length;
+            int tableLen = table.Length;
+            var result = new Vector<T>(len);
+            ref T srcRef = ref MemoryMarshal.GetReference(table.AsSpan());
+            ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int i = 0; i < len; i++)
+            {
+                int idx = indices[i];
+                if ((uint)idx >= (uint)tableLen)
+                    throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} is out of range for length {tableLen}.");
+                Unsafe.Add(ref dstRef, i) = Unsafe.Add(ref srcRef, idx);
+            }
+
+            return result;
+        }
+
         var index = new Tensor<int>(new[] { indices.Length }, new Vector<int>(indices));
         return AiDotNetEngine.Current.TensorIndexSelect(table.AsTensor(), index, 0).ToVector();
     }
@@ -36,6 +62,44 @@ internal static class SchedulerTensorOps
     /// </summary>
     internal static Vector<T> KarrasSigmas<T>(Vector<T> alphasCumprod, int[] timesteps)
     {
+        if (CanUseCpuFastPath<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int len = timesteps.Length;
+            int tableLen = alphasCumprod.Length;
+            var result = new Vector<T>(len + 1);
+            if (len > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(alphasCumprod.AsSpan()));
+                    ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < len; i++)
+                    {
+                        int idx = timesteps[i];
+                        if ((uint)idx >= (uint)tableLen)
+                            throw new ArgumentOutOfRangeException(nameof(timesteps), $"Index {idx} is out of range for length {tableLen}.");
+                        double a = Unsafe.Add(ref srcRef, idx);
+                        Unsafe.Add(ref dstRef, i) = Math.Sqrt((1.0 - a) / a);
+                    }
+                }
+                else
+                {
+                    ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(alphasCumprod.AsSpan()));
+                    ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < len; i++)
+                    {
+                        int idx = timesteps[i];
+                        if ((uint)idx >= (uint)tableLen)
+                            throw new ArgumentOutOfRangeException(nameof(timesteps), $"Index {idx} is out of range for length {tableLen}.");
+                        float a = Unsafe.Add(ref srcRef, idx);
+                        Unsafe.Add(ref dstRef, i) = (float)Math.Sqrt((1.0f - a) / a);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         var alphaCumprod = Gather(alphasCumprod, timesteps);
@@ -72,6 +136,42 @@ internal static class SchedulerTensorOps
             outputScale = ops.Divide(sigma, ops.Sqrt(sigmaSquaredPlusOne));
         }
 
+        if (CanUseCpuFastPath<T>() && sample.Length == modelOutput.Length
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = sample.Length;
+            var result = new Vector<T>(n);
+            if (n > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double ss = Unsafe.As<T, double>(ref sampleScale);
+                    double os = Unsafe.As<T, double>(ref outputScale);
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(modelOutput.AsSpan()));
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) * ss - Unsafe.Add(ref mRef, i) * os;
+                    }
+                }
+                else
+                {
+                    float ss = Unsafe.As<T, float>(ref sampleScale);
+                    float os = Unsafe.As<T, float>(ref outputScale);
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(modelOutput.AsSpan()));
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) * ss - Unsafe.Add(ref mRef, i) * os;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         return engine.Subtract(engine.Multiply(sample, sampleScale), engine.Multiply(modelOutput, outputScale));
     }
 
@@ -81,11 +181,61 @@ internal static class SchedulerTensorOps
     /// </summary>
     internal static Vector<T> LagrangeBasis<T>(Vector<T> nodes, T x)
     {
-        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int m = nodes.Length;
         if (m == 1)
             return Full(1, ops.One);
+
+        if (m > 1 && CanUseCpuFastPath<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(m);
+            if (typeof(T) == typeof(double))
+            {
+                double xVal = Unsafe.As<T, double>(ref x);
+                ref double nRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < m; j++)
+                {
+                    double sj = Unsafe.Add(ref nRef, j);
+                    double prod = 1.0;
+                    for (int k = 0; k < m; k++)
+                    {
+                        if (k != j)
+                        {
+                            double sk = Unsafe.Add(ref nRef, k);
+                            prod *= (xVal - sk) / (sj - sk);
+                        }
+                    }
+
+                    Unsafe.Add(ref dRef, j) = prod;
+                }
+            }
+            else
+            {
+                float xVal = Unsafe.As<T, float>(ref x);
+                ref float nRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < m; j++)
+                {
+                    float sj = Unsafe.Add(ref nRef, j);
+                    float prod = 1.0f;
+                    for (int k = 0; k < m; k++)
+                    {
+                        if (k != j)
+                        {
+                            float sk = Unsafe.Add(ref nRef, k);
+                            prod *= (xVal - sk) / (sj - sk);
+                        }
+                    }
+
+                    Unsafe.Add(ref dRef, j) = prod;
+                }
+            }
+
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
 
         var square = new[] { m, m };
         // rows[j, k] = s_j, cols[j, k] = s_k.
@@ -108,6 +258,75 @@ internal static class SchedulerTensorOps
     /// </summary>
     internal static Vector<T> IntegrateLagrangeBasis<T>(Vector<T> nodes, T from, T to)
     {
+        int m = nodes.Length;
+        if (m >= 1 && CanUseCpuFastPath<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            const double InvSqrt3 = 0.57735026918962576450914878050196;
+            var result = new Vector<T>(m);
+            if (typeof(T) == typeof(double))
+            {
+                double fromD = Unsafe.As<T, double>(ref from);
+                double toD = Unsafe.As<T, double>(ref to);
+                double halfD = (toD - fromD) * 0.5;
+                double midD = fromD + halfD;
+                double offD = halfD * InvSqrt3;
+                double xLow = midD - offD;
+                double xHigh = midD + offD;
+                ref double nRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < m; j++)
+                {
+                    double sj = Unsafe.Add(ref nRef, j);
+                    double pLow = 1.0;
+                    double pHigh = 1.0;
+                    for (int k = 0; k < m; k++)
+                    {
+                        if (k != j)
+                        {
+                            double sk = Unsafe.Add(ref nRef, k);
+                            double invDen = 1.0 / (sj - sk);
+                            pLow *= (xLow - sk) * invDen;
+                            pHigh *= (xHigh - sk) * invDen;
+                        }
+                    }
+
+                    Unsafe.Add(ref dRef, j) = (pLow + pHigh) * halfD;
+                }
+            }
+            else
+            {
+                float fromF = Unsafe.As<T, float>(ref from);
+                float toF = Unsafe.As<T, float>(ref to);
+                float halfF = (toF - fromF) * 0.5f;
+                float midF = fromF + halfF;
+                float offF = halfF * (float)InvSqrt3;
+                float xLow = midF - offF;
+                float xHigh = midF + offF;
+                ref float nRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < m; j++)
+                {
+                    float sj = Unsafe.Add(ref nRef, j);
+                    float pLow = 1.0f;
+                    float pHigh = 1.0f;
+                    for (int k = 0; k < m; k++)
+                    {
+                        if (k != j)
+                        {
+                            float sk = Unsafe.Add(ref nRef, k);
+                            float invDen = 1.0f / (sj - sk);
+                            pLow *= (xLow - sk) * invDen;
+                            pHigh *= (xHigh - sk) * invDen;
+                        }
+                    }
+
+                    Unsafe.Add(ref dRef, j) = (pLow + pHigh) * halfF;
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T half = ops.Divide(ops.Subtract(to, from), ops.FromDouble(2.0));
@@ -147,6 +366,50 @@ internal static class SchedulerTensorOps
         double j1 = (hDecay - j0) / cd;
         double j2 = (-(hd * hDecay) - (2.0 * j1)) / cd;
         double j3 = ((hd * hd * hDecay) - (3.0 * j2)) / cd;
+        if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        {
+            Span<double> momentsSpan = stackalloc double[4];
+            momentsSpan[0] = cd * j0;
+            momentsSpan[1] = cd * j1;
+            momentsSpan[2] = cd * j2;
+            momentsSpan[3] = cd * j3;
+
+            if (m > 1)
+            {
+                Span<double> nodeVals = stackalloc double[4];
+                if (typeof(T) == typeof(double))
+                {
+                    ref double oRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(offsets.AsSpan()));
+                    for (int i = 0; i < m; i++)
+                        nodeVals[i] = Unsafe.Add(ref oRef, i);
+                }
+                else
+                {
+                    ref float oRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(offsets.AsSpan()));
+                    for (int i = 0; i < m; i++)
+                        nodeVals[i] = Unsafe.Add(ref oRef, i);
+                }
+
+                SolveTransposedVandermondeInPlace(nodeVals.Slice(0, m), momentsSpan.Slice(0, m));
+            }
+
+            var result = new Vector<T>(m);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < m; i++)
+                    Unsafe.Add(ref dRef, i) = momentsSpan[i];
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < m; i++)
+                    Unsafe.Add(ref dRef, i) = (float)momentsSpan[i];
+            }
+
+            return result;
+        }
+
         var moments = new Vector<double>(new[] { cd * j0, cd * j1, cd * j2, cd * j3 }).GetSubVector(0, m);
         var weights = m == 1 ? moments : SolveTransposedVandermondeInDouble(ToDoubleVector(offsets), moments);
         return weights.AsTensor().Cast<T>().ToVector();
@@ -162,10 +425,89 @@ internal static class SchedulerTensorOps
     /// </remarks>
     internal static Vector<T> SolveTransposedVandermonde<T>(Vector<T> nodes, Vector<T> rhs)
     {
-        if (nodes.Length == 1)
+        int m = nodes.Length;
+        if (m == 1)
             return rhs;
+
+        if (m > 1 && m <= 64 && rhs.Length == m && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            Span<double> nodeVals = stackalloc double[m];
+            Span<double> work = stackalloc double[m];
+            if (typeof(T) == typeof(double))
+            {
+                ref double nRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                for (int i = 0; i < m; i++)
+                {
+                    nodeVals[i] = Unsafe.Add(ref nRef, i);
+                    work[i] = Unsafe.Add(ref rRef, i);
+                }
+            }
+            else
+            {
+                ref float nRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(nodes.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                for (int i = 0; i < m; i++)
+                {
+                    nodeVals[i] = Unsafe.Add(ref nRef, i);
+                    work[i] = Unsafe.Add(ref rRef, i);
+                }
+            }
+
+            SolveTransposedVandermondeInPlace(nodeVals, work);
+            var result = new Vector<T>(m);
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < m; i++)
+                    Unsafe.Add(ref dRef, i) = work[i];
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < m; i++)
+                    Unsafe.Add(ref dRef, i) = (float)work[i];
+            }
+
+            return result;
+        }
+
         return SolveTransposedVandermondeInDouble(ToDoubleVector(nodes), ToDoubleVector(rhs))
             .AsTensor().Cast<T>().ToVector();
+    }
+
+    private static void SolveTransposedVandermondeInPlace(ReadOnlySpan<double> x, Span<double> w)
+    {
+        // Bjorck-Pereyra algorithm for R * w = b where R[k, i] = x[i]^k, in O(m^2) with zero allocations.
+        int m = x.Length;
+        for (int k = 0; k < m - 1; k++)
+        {
+            double xk = x[k];
+            for (int i = m - 1; i > k; i--)
+            {
+                w[i] -= xk * w[i - 1];
+            }
+        }
+
+        for (int k = m - 2; k >= 0; k--)
+        {
+            for (int i = k + 1; i < m; i++)
+            {
+                double gap = x[i] - x[i - k - 1];
+                if (gap == 0.0)
+                {
+                    // Repeated nodes make the Vandermonde matrix singular; fail like the inverse-based solve.
+                    throw new InvalidOperationException("Matrix is singular and cannot be inverted.");
+                }
+
+                w[i] /= gap;
+            }
+
+            for (int i = k; i < m - 1; i++)
+            {
+                w[i] -= w[i + 1];
+            }
+        }
     }
 
     private static Vector<double> ToDoubleVector<T>(Vector<T> values) => values.AsTensor().Cast<double>().ToVector();
@@ -191,14 +533,88 @@ internal static class SchedulerTensorOps
     /// </summary>
     internal static Vector<T> AddWeightedSum<T>(Vector<T> sample, Vector<T> coefficients, IReadOnlyList<Vector<T>> terms)
     {
-        var engine = AiDotNetEngine.Current;
         int m = coefficients.Length;
+        if (CanUseCpuFastPath<T>() && terms.Count >= m && AllTermsMatch(sample.Length, m, terms)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            // Same order of operations as the stacked product below: the weighted terms are reduced first
+            // (every coefficient, zero included, so 0 * Inf stays NaN) and the sample is added once at the end.
+            int n = sample.Length;
+            var result = new Vector<T>(n);
+            if (n > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    var cSpan = coefficients.AsSpan();
+                    for (int j = 0; j < m; j++)
+                    {
+                        T ct = cSpan[j];
+                        double c = Unsafe.As<T, double>(ref ct);
+                        ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(terms[j].AsSpan()));
+                        for (int i = 0; i < n; i++)
+                        {
+                            Unsafe.Add(ref dRef, i) += c * Unsafe.Add(ref tRef, i);
+                        }
+                    }
+
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) + Unsafe.Add(ref dRef, i);
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    var cSpan = coefficients.AsSpan();
+                    for (int j = 0; j < m; j++)
+                    {
+                        T ct = cSpan[j];
+                        float c = Unsafe.As<T, float>(ref ct);
+                        ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(terms[j].AsSpan()));
+                        for (int i = 0; i < n; i++)
+                        {
+                            Unsafe.Add(ref dRef, i) += c * Unsafe.Add(ref tRef, i);
+                        }
+                    }
+
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sample.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i) + Unsafe.Add(ref dRef, i);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
         var stacked = new Tensor<T>[m];
         for (int j = 0; j < m; j++)
             stacked[j] = terms[j].AsTensor();
         var matrix = engine.TensorStack(stacked, 0);
         var weighted = engine.TensorMatMul(coefficients.AsTensor().Reshape(new[] { 1, m }), matrix);
         return engine.Add(sample, weighted.Reshape(new[] { sample.Length }).ToVector());
+    }
+
+    /// <summary>
+    /// True when each of the first <paramref name="count"/> terms has <paramref name="length"/> entries. A
+    /// mismatch (a history vector from a step with a different sample size) takes the engine path, whose
+    /// stack rejects it, instead of reading past the shorter vector.
+    /// </summary>
+    private static bool AllTermsMatch<T>(int length, int count, IReadOnlyList<Vector<T>> terms)
+    {
+        for (int j = 0; j < count; j++)
+        {
+            if (terms[j].Length != length)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -224,12 +640,18 @@ internal static class SchedulerTensorOps
 
     /// <summary>
     /// The initial-noise scale of a k-diffusion sigma-space schedule: sigma_max, the first entry of the
-    /// (decreasing) sigma table, as diffusers' <c>init_noise_sigma</c> with trailing or linspace spacing.
+    /// (decreasing) sigma table, as diffusers' <c>init_noise_sigma</c> with trailing or linspace spacing, and
+    /// sqrt(sigma_max^2 + 1) with leading spacing (diffusers' Euler-family rule).
     /// </summary>
-    internal static T SigmaSpaceInitialNoiseSigma<T>(Vector<T>? sigmas)
-        => sigmas is { Length: > 1 }
-            ? sigmas[0]
-            : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+    internal static T SigmaSpaceInitialNoiseSigma<T>(Vector<T>? sigmas, AiDotNet.Enums.TimestepSpacing spacing = AiDotNet.Enums.TimestepSpacing.Trailing)
+    {
+        if (sigmas is not { Length: > 1 })
+            throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+        if (spacing != AiDotNet.Enums.TimestepSpacing.Leading) return sigmas[0];
+        var ops = MathHelper.GetNumericOperations<T>();
+        double max = ops.ToDouble(sigmas[0]);
+        return ops.FromDouble(Math.Sqrt((max * max) + 1.0));
+    }
 
     /// <summary>
     /// The denoiser input of a sigma-space sample, sample / sqrt(sigma^2 + 1) = sqrt(alpha_cumprod) x_sigma,

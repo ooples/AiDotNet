@@ -59,6 +59,32 @@ namespace AiDotNet.Interfaces
         Assert.InRange(diagnostic.Location.SourceSpan.Start, disable, restore);
     }
 
+    [Theory]
+    [InlineData("public static class Outer", "public", true)]
+    [InlineData("public class Outer", "internal", true)]
+    [InlineData("public class Outer<TOuter>", "public", false)]
+    [InlineData("internal class Outer", "private", false)]
+    [InlineData("public class Outer", "protected", false)]
+    public void NestedModel_IsAnalyzedOnlyWhenGeneratedCodeCanNameIt(string container, string access, bool analyzed)
+    {
+        // A conflicting category pair makes the generator report AIDN030 exactly when it keeps the model, so the
+        // diagnostic shows whether a nested model reached the compatibility matrix.
+        var source = $@"
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+{container}
+{{
+    [ModelCategory(ModelCategory.NeuralNetwork)]
+    [ModelCategory((ModelCategory)999)]
+    {access} sealed class NestedModel<T> : IFullModel<T> {{ }}
+}}";
+
+        int reported = Run(source).Count(diagnostic => diagnostic.Id == "AIDN030");
+
+        Assert.Equal(analyzed ? 1 : 0, reported);
+    }
+
     private static string CreateSource(bool suppress)
     {
         string pragmaBefore = suppress ? "#pragma warning disable AIDN030" : string.Empty;

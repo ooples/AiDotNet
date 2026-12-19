@@ -84,7 +84,13 @@ internal partial class InterpretableMultiHeadAttention<T> : AiDotNet.Interfaces.
         var v = Engine.TensorBroadcastTo(
             Engine.Reshape(Linear(input, _valueWeight, _valueBias), [batch, 1, seq, hd]), [batch, nh, seq, hd]);
 
-        var heads = Engine.ScaledDotProductAttention<T>(q, k, v, mask: null, scale: 1.0 / Math.Sqrt(hd), out _);
+        // Decoder masking (Lim et al. 2021, Sec. 4.5): position i attends only to positions j <= i. The additive causal
+        // mask gives every later key a weight of exactly zero after the softmax; the attention was unmasked (#3089).
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(q, Engine.TensorPermute(k, [0, 1, 3, 2])), MathHelper.GetNumericOperations<T>().FromDouble(1.0 / Math.Sqrt(hd)));
+        scores = Engine.TensorAdd(scores,
+            Engine.TensorBroadcastTo(AiDotNet.ComputerVision.CvTensorOps<T>.CausalMask(seq, seq), [batch, nh, seq, seq]));
+        var heads = Engine.TensorMatMul(Engine.Softmax(scores, -1), v);
         if (dropout is not null) heads = dropout(heads);
 
         // Average the heads ([B, heads, S, hd] -> [B, S, hd]) and project back to d.

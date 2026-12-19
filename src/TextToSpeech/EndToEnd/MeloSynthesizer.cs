@@ -79,9 +79,11 @@ internal sealed class MeloSynthesizer<T>
 
     private static Tensor<T> Gaussian(int[] shape, Random random, double scale)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++) t[i] = NumOps.FromDouble(scale * Gaussian(random));
-        return t;
+        int count = 1;
+        foreach (int extent in shape) count *= extent;
+        var draws = new double[count];
+        for (int i = 0; i < draws.Length; i++) draws[i] = scale * Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     /// <summary>
@@ -204,14 +206,16 @@ internal sealed class MeloSynthesizer<T>
     // generate_path: token l covers the frames [Σ_{<l} d, Σ_{≤l} d); [L, T].
     private static Tensor<T> Path(IReadOnlyList<int> durations, int frames)
     {
-        var path = new Tensor<T>(new[] { durations.Count, frames });
+        var pathValues = new T[durations.Count * frames];
+        T one = NumOps.One;
         int start = 0;
         for (int l = 0; l < durations.Count; l++)
         {
-            for (int f = start; f < Math.Min(frames, start + durations[l]); f++) path[l, f] = NumOps.One;
+            int end = Math.Min(frames, start + durations[l]);
+            if (end > start) pathValues.AsSpan(l * frames + start, end - start).Fill(one);
             start += durations[l];
         }
-        return path;
+        return new Tensor<T>(pathValues, new[] { durations.Count, frames });
     }
 
     // [1, d, L] stretched by an alignment [L, T] to [1, d, T].
@@ -238,9 +242,11 @@ internal sealed class MeloSynthesizer<T>
         var stochastic = StochasticDuration.Sample(hidden, g, random, durationNoiseScale, durationNoise);
         var deterministic = Duration.Forward(hidden, g, false, random);
         var durations = new int[tokens];
+        var stochasticValues = ConversionsHelper.ToDoubles<T>(stochastic.ToArray().AsSpan(0, tokens));
+        var deterministicValues = ConversionsHelper.ToDoubles<T>(deterministic.ToArray().AsSpan(0, tokens));
         for (int l = 0; l < tokens; l++)
         {
-            double logw = NumOps.ToDouble(stochastic[0, 0, l]) * sdpRatio + NumOps.ToDouble(deterministic[0, 0, l]) * (1 - sdpRatio);
+            double logw = stochasticValues[l] * sdpRatio + deterministicValues[l] * (1 - sdpRatio);
             durations[l] = (int)Math.Ceiling(Math.Exp(logw) * lengthScale);
         }
         int frames = Math.Max(1, durations.Sum());

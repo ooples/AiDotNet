@@ -83,9 +83,9 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
     private Tensor<T> Objective(Tensor<T> tokens, Tensor<T> mel, Draw draw)
     {
         int frames = mel.Shape[0], channels = mel.Shape[1];
-        var span = new Tensor<T>(new[] { frames, channels });
-        for (int f = draw.SpanStart; f < draw.SpanStart + draw.SpanLength; f++)
-            for (int c = 0; c < channels; c++) span[f, c] = NumOps.One;
+        var spanValues = new T[frames * channels];
+        spanValues.AsSpan(draw.SpanStart * channels, draw.SpanLength * channels).Fill(NumOps.One);
+        var span = new Tensor<T>(spanValues, new[] { frames, channels });
         var keep = Engine.TensorAddScalar(Engine.TensorNegate(span), NumOps.One);
         var condition = Engine.TensorMultiply(mel, keep);
         var noisy = Engine.TensorAdd(Engine.TensorMultiplyScalar(draw.Noise, NumOps.FromDouble(1 - draw.Time)),
@@ -188,9 +188,15 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
             : (int)Math.Ceiling(tokens.Length * s.FramesPerCharacter / s.Speed);
         int frames = Math.Max(promptFrames + generated, Math.Max(text.Length, promptFrames) + 1);
 
-        var condition = new Tensor<T>(new[] { frames, s.MelChannels });
-        for (int f = 0; f < promptFrames; f++)
-            for (int c = 0; c < s.MelChannels; c++) condition[f, c] = reference![f, c];
+        var conditionValues = new T[frames * s.MelChannels];
+        if (prompted && reference is not null)
+        {
+            var referenceValues = reference.ToArray();
+            int width = reference.Shape[1];
+            for (int f = 0; f < promptFrames; f++)
+                referenceValues.AsSpan(f * width, s.MelChannels).CopyTo(conditionValues.AsSpan(f * s.MelChannels, s.MelChannels));
+        }
+        var condition = new Tensor<T>(conditionValues, new[] { frames, s.MelChannels });
 
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(s.SamplingSeed);
         var x = Gaussian(new[] { frames, s.MelChannels }, random);
@@ -201,15 +207,19 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
             double u = (double)i / steps;
             times[i] = u + s.SwayCoefficient * (Math.Cos(Math.PI / 2 * u) - 1 + u);
         }
+        var stepSizes = new double[steps];
+        for (int i = 0; i < steps; i++) stepSizes[i] = times[i + 1] - times[i];
+        var stepValues = ConversionsHelper.FromDoubles<T>(stepSizes);
+        T guidance = NumOps.FromDouble(s.CfgStrength);
         for (int i = 0; i < steps; i++)
         {
             var v = PredictFlow(x, condition, text, times[i], false, false);
             if (s.CfgStrength > 1e-5)
             {
                 var unconditional = PredictFlow(x, condition, text, times[i], true, true);
-                v = Engine.TensorAdd(v, Engine.TensorMultiplyScalar(Engine.TensorSubtract(v, unconditional), NumOps.FromDouble(s.CfgStrength)));
+                v = Engine.TensorAdd(v, Engine.TensorMultiplyScalar(Engine.TensorSubtract(v, unconditional), guidance));
             }
-            x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(v, NumOps.FromDouble(times[i + 1] - times[i])));
+            x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(v, stepValues[i]));
         }
         return Engine.TensorSlice(x, new[] { promptFrames, 0 }, new[] { frames - promptFrames, s.MelChannels });
     }

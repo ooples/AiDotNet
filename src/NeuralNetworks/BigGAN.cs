@@ -151,6 +151,11 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         UseTruncation = false;
         UseSpectralNormalization = _options.UseSpectralNormalization;
         UseSelfAttention = _options.UseSelfAttention;
+
+        // The generator takes bare noise [latent] (its architecture's input) or noise and a one-hot class
+        // [latent + classes] (GenerateConditional, Brock et al.'s G(z, y)): the network must accept both.
+        if (Generator is FeedForwardNeuralNetwork<T> generator)
+            generator.AcceptAdditionalInputShape(new[] { latentSize + numClasses });
     }
 
     /// <summary>

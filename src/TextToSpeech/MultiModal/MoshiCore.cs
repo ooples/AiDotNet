@@ -190,9 +190,7 @@ internal sealed class MoshiCore<T>
 
     private static double[] Samples(Tensor<T> audio)
     {
-        var samples = new double[audio.Length];
-        for (int i = 0; i < samples.Length; i++) samples[i] = Ops.ToDouble(audio.GetFlat(i));
-        return samples;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>Mimi's first Q codes of a waveform, <c>[Q, frames]</c>.</summary>
@@ -217,7 +215,7 @@ internal sealed class MoshiCore<T>
         for (int q = 0; q < codes.GetLength(0); q++)
             for (int t = 0; t < frames; t++) transposed[t, q] = codes[q, t];
         var samples = Mimi.Decode(transposed);
-        return new Tensor<T>(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
     }
 
     /// <summary>The joint sequence <c>[1 + 2Q, T]</c>: text, Moshi's Q streams, the user's Q (−1 where absent), cut to the
@@ -523,10 +521,11 @@ internal sealed class MoshiCore<T>
         foreach (var layer in lmLayers)
         {
             double rate = depthLayers.Contains(layer) ? depth / temporal : !textOnly && textLayers.Contains(layer) ? o.TextRateMultiplier : 1.0;
+            var layerRate = Ops.FromDouble(rate);
             foreach (var p in AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(new AiDotNet.Interfaces.ILayer<T>[] { layer }, -1))
             {
                 parameters.Add(p);
-                for (int i = 0; i < p.Length; i++) rates.Add(Ops.FromDouble(rate));
+                rates.AddRange(Enumerable.Repeat(layerRate, p.Length));
             }
         }
         var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
