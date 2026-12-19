@@ -430,6 +430,9 @@ public partial class RealisVSR<T> : VideoSuperResolutionBase<T>, ITrainingObject
     // The loss averaged over the schedule's quantile midpoints with seeded noise: what the drawn loss estimates.
     private Tensor<T> DiffusionObjective(Batch batch)
     {
+        // A standalone objective evaluation on a fresh instance is a native forward too: without resolving first it
+        // scored the branch's own random weights, which the first prediction then overwrote with the main blocks.
+        ResolveLazyLayerShapes();
         var random = RandomHelper.CreateSeededRandom(1729);
         int b = batch.Latents.Shape[0], n = _sigmas.Length;
         Tensor<T>? total = null;
