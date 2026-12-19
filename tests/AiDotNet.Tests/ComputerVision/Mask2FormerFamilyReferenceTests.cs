@@ -1,0 +1,214 @@
+using System;
+using System.Linq;
+using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ComputerVision;
+
+/// <summary>
+/// The models built on the shared Mask2Former network (backbone, MSDeformAttn pixel decoder, masked-attention
+/// transformer decoder): the paper configurations' parameter counts against the published ones, the analytic count
+/// against the built network on reduced configurations, the output shape, and one training step.
+/// </summary>
+public class Mask2FormerFamilyReferenceTests
+{
+    private const int Size = 32;
+    private const int Classes = 3;
+
+    private static NeuralNetworkArchitecture<double> Architecture() => new(
+        inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+        inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes);
+
+    private static Mask2FormerNetworkConfiguration Tiny(MultiScaleBackboneConfiguration backbone) => new()
+    {
+        Backbone = backbone,
+        Dim = 16,
+        EncoderLayers = 2,
+        EncoderFeedForward = 24,
+        FeedForward = 32,
+        DecoderLayers = 3,
+        Queries = 5,
+        Classes = Classes,
+    };
+
+    private static MultiScaleBackboneConfiguration TinySwin()
+        => MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.0);
+
+    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 1, 2, 1, 1 }) with
+    {
+        StemWidth = 8,
+        Widths = new[] { 4, 8, 8, 16 },
+    };
+
+    private static Tensor<double> Image(int seed)
+    {
+        var random = new Random(seed);
+        var x = new Tensor<double>(new[] { 1, 3, Size, Size });
+        for (int i = 0; i < x.Length; i++) x[i] = random.NextDouble() * 2 - 1;
+        return x;
+    }
+
+    /// <summary>A one-hot target: left half class 0, right half class 1, a bottom band class 2.</summary>
+    private static Tensor<double> Target()
+    {
+        var y = new Tensor<double>(new[] { 1, Classes, Size, Size });
+        for (int r = 0; r < Size; r++)
+            for (int c = 0; c < Size; c++)
+                y[0, r >= 3 * Size / 4 ? 2 : c < Size / 2 ? 0 : 1, r, c] = 1;
+        return y;
+    }
+
+    private static void AssertTrainingStepMoves(Func<Tensor<double>, Tensor<double>> predict, Action<Tensor<double>, Tensor<double>> train)
+    {
+        var x = Image(3);
+        var before = predict(x).ToArray();
+        Assert.All(before, v => Assert.True(double.IsFinite(v)));
+        train(x, Target());
+        var after = predict(x).ToArray();
+        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
+    }
+
+    [Theory]
+    [InlineData(Mask2FormerModelSize.R50, 100, 44.0)]
+    [InlineData(Mask2FormerModelSize.R101, 100, 63.0)]
+    [InlineData(Mask2FormerModelSize.SwinTiny, 100, 47.0)]
+    [InlineData(Mask2FormerModelSize.SwinSmall, 100, 69.0)]
+    [InlineData(Mask2FormerModelSize.SwinBase, 100, 107.0)]
+    [InlineData(Mask2FormerModelSize.SwinLarge, 200, 216.0)]
+    public void Mask2Former_PaperConfiguration_MatchesThePublishedParameterCount(Mask2FormerModelSize size, int queries, double millions)
+    {
+        // Cheng et al. 2022, Table 1 (COCO panoptic, 133 classes): #params of every backbone.
+        long count = Mask2Former<double>.PaperConfiguration(size, 133, queries, 512, 512).ParameterCount();
+        Assert.InRange(count / 1e6, millions - 0.5, millions + 0.5);
+    }
+
+    [Fact]
+    public void Mask2Former_SwinTinyPaperConfiguration_HasTheExactReferenceCount()
+    {
+        // facebookresearch/Mask2Former maskformer2_swin_tiny_bs16_50ep (COCO panoptic): D2SwinTransformer 27,520,698,
+        // MSDeformAttnPixelDecoder 5,421,504 and MultiScaleMaskedTransformerDecoder 14,493,062.
+        var c = Mask2Former<double>.PaperConfiguration(Mask2FormerModelSize.SwinTiny, 133, 100, 512, 512);
+        Assert.Equal(27_520_698, c.Backbone.ParameterCount());
+        Assert.Equal(5_421_504, c.PixelDecoderParameterCount());
+        Assert.Equal(14_493_062, c.DecoderSpec.ParameterCount());
+        Assert.Equal(23_508_032, MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }).ParameterCount()); // torchvision R50 without fc
+    }
+
+    [Fact]
+    public void OneFormer_PaperConfiguration_MatchesThePublishedParameterCount()
+    {
+        // Jain et al. 2023, Table 2 (ADE20K): OneFormer Swin-L 219M (250 queries, 150 classes).
+        long count = OneFormerNetwork<double>.ParameterCount(OneFormer<double>.PaperConfiguration(150, 250, 512, 512));
+        Assert.InRange(count / 1e6, 218.5, 219.5);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mask2Former_TinyConfiguration_CountShapeAndTrainingStep(bool resnet)
+    {
+        var configuration = Tiny(resnet ? TinyResNet() : TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        Assert.Equal(configuration.ParameterCount(), model.GetParameterCount());
+
+        var output = model.Predict(Image(1));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    [Fact]
+    public void Mask2Former_SemanticInference_IsTheQueryMixtureOfClassProbabilitiesAndMasks()
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        // Two queries, two classes (+ no-object), a 1 x 2 mask grid read at the same size.
+        var classLogits = new Tensor<double>(new[] { 1, 2, 3 }, new Vector<double>(new[] { 1.0, 0.0, -1.0, 0.0, 2.0, 0.5 }));
+        var maskLogits = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new[] { 0.3, -1.2, 2.0, 0.1 }));
+        var scores = Mask2FormerNetwork<double>.SemanticInference(engine, new Mask2FormerPrediction<double>(maskLogits, classLogits, 1, 2), 1, 2);
+        Assert.Equal(new[] { 1, 2, 1, 2 }, scores.Shape.ToArray());
+        static double[] Softmax(params double[] v) { var e = v.Select(Math.Exp).ToArray(); double s = e.Sum(); return e.Select(x => x / s).ToArray(); }
+        static double Sigmoid(double v) => 1 / (1 + Math.Exp(-v));
+        var p0 = Softmax(1.0, 0.0, -1.0);
+        var p1 = Softmax(0.0, 2.0, 0.5);
+        double[] m0 = { Sigmoid(0.3), Sigmoid(-1.2) }, m1 = { Sigmoid(2.0), Sigmoid(0.1) };
+        for (int k = 0; k < 2; k++)
+            for (int x = 0; x < 2; x++)
+                Assert.Equal(p0[k] * m0[x] + p1[k] * m1[x], scores[0, k, 0, x], 12);
+    }
+
+    [Fact]
+    public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
+    {
+        var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = 4,
+            DropRate = 0.0,
+            ChannelDimensions = new[] { 8, 16, 32, 64 },
+            StageDepths = new[] { 1, 1, 1, 1 },
+            AttentionHeads = new[] { 1, 2, 4, 8 },
+            DecoderDimension = 16,
+            WindowSize = 4,
+            MlpRatio = 2,
+            Seed = 5,
+        });
+        var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
+        Assert.Equal(OneFormerNetwork<double>.ParameterCount(network.Image.Configuration), model.GetParameterCount());
+
+        var output = model.Predict(Image(2));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+
+        // The task token conditions the queries: the instance task gives a different prediction.
+        var x = Image(4);
+        var semantic = model.Predict(x).ToArray();
+        var instance = model.Forward(x, OneFormerTask.Instance).ToArray();
+        Assert.True(semantic.Zip(instance, (a, b) => Math.Abs(a - b)).Max() > 1e-9);
+
+        AssertTrainingStepMoves(model.Predict, (x2, y) => model.Train(x2, y));
+    }
+
+    [Fact]
+    public void OMGSeg_PaperConfiguration_MatchesThePublishedParameterCount()
+    {
+        // timm convnext_large without its classifier (197,767,336 - 1,537,000 - 3,072 head norm): 196,227,264.
+        var c = OMGSeg<double>.PaperConfiguration(OMGSegModelSize.Large, 320, 300);
+        Assert.Equal(196_227_264, c.Backbone.ParameterCount());
+        // Li et al. 2024, Tab. 3/7: OMG-Seg ConvNeXt-L 221M. The count includes the whole CLIP visual tower, i.e. also
+        // open_clip's convnext_large_d_320 head (LayerNorm(1536) + Mlp 1536 -> 1536 -> 768, the last bias-free), which the
+        // segmenter does not use and does not build.
+        long clipVisualHead = 2 * 1536 + (1536L * 1536 + 1536) + 1536L * 768;
+        long count = OMGSegNetwork<double>.ParameterCount(c, 768) + clipVisualHead;
+        Assert.InRange(count / 1e6, 220.5, 221.5);
+    }
+
+    [Fact]
+    public void OMGSeg_TinyConfiguration_CountShapeAndTrainingStep()
+    {
+        var configuration = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
+        {
+            LinearClassHead = false,
+            InputProjectionBias = false,
+        };
+        var model = new OMGSeg<double>(Architecture(), options: new OMGSegOptions
+        {
+            NumClasses = Classes,
+            ArchitectureOverride = configuration,
+            TextDimOverride = 12,
+            Seed = 11,
+        });
+        Assert.Equal(OMGSegNetwork<double>.ParameterCount(configuration, 12), model.GetParameterCount());
+
+        var output = model.Predict(Image(5));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+}

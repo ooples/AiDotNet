@@ -20,8 +20,8 @@ public class OneFormerOptions : PanopticSegmentationOptions
     public OneFormerOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 150;
-        DropRate = 0.1;
+        NumQueries = 250;   // oneformer_swin_large_bs16_160k.yaml (ADE20K, Swin-L)
+        DropRate = 0.3;     // Swin-L drop_path_rate
         ModelSize = OneFormerModelSize.SwinLarge;
     }
 
@@ -71,8 +71,8 @@ public class OneFormerOptions : PanopticSegmentationOptions
     /// <summary>Gets or sets the decoder width. A null value uses the paper default of 256.</summary>
     public int? DecoderDimension { get; set; }
 
-    /// <summary>Gets or sets the Swin attention window size. The paper default is 7.</summary>
-    public int WindowSize { get; set; } = 7;
+    /// <summary>Gets or sets the Swin attention window size. The paper default is 12 (Swin-L, 384 pretraining).</summary>
+    public int WindowSize { get; set; } = 12;
 
     /// <summary>Gets or sets the Swin patch size. The paper default is 4.</summary>
     public int PatchSize { get; set; } = 4;
