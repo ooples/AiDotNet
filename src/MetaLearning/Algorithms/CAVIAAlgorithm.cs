@@ -414,7 +414,7 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     {
         EnsureStochasticLayersSeeded();
         using var capture = CompiledStepRandom<T>.CaptureDraws();
-        _ = TrainingObjectiveLoss(input, expectedOutput);
+        _ = WithBuffersRestored(() => TrainingObjectiveLoss(input, expectedOutput));
         return capture.Detached();
     }
 
@@ -459,6 +459,37 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         finally
         {
             if (network.IsTrainingMode != wasTraining) network.SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>
+    /// Runs a numerical probe of the body (a finite-difference evaluation or a draw-capturing warm-up) and puts the
+    /// body's registered buffers back afterwards. The probe runs the training objective in training mode, so batch
+    /// normalization updates its running statistics on every evaluation; those updates belong to no real training
+    /// step and would otherwise leave the statistics inference reads (of the adapted model and the shared body) moved
+    /// by each perturbation.
+    /// </summary>
+    private TResult WithBuffersRestored<TResult>(Func<TResult> probe)
+    {
+        if (MetaModel is not NeuralNetworkBase<T> network)
+        {
+            return probe();
+        }
+
+        var buffers = network.CollectRegisteredBuffers();
+        if (buffers.Count == 0)
+        {
+            return probe();
+        }
+
+        var saved = TensorCheckpoint<T>.Capture(buffers);
+        try
+        {
+            return probe();
+        }
+        finally
+        {
+            TensorCheckpoint<T>.Restore(buffers, saved);
         }
     }
 
@@ -550,7 +581,7 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     private Vector<T> BodyGradient(TInput input, TOutput expectedOutput, CompiledStepRandom<T>.CaptureScope draw)
     {
         using var replay = CompiledStepRandom<T>.ReplayDraws(draw);
-        return InTrainingMode(() => ComputeGradients(MetaModel, input, expectedOutput));
+        return WithBuffersRestored(() => InTrainingMode(() => ComputeGradients(MetaModel, input, expectedOutput)));
     }
 
     /// <summary>
@@ -618,7 +649,7 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     {
         var contextVector = new Vector<T>(Array.ConvertAll(context, NumOps.FromDouble));
         using var replay = CompiledStepRandom<T>.ReplayDraws(draw);
-        return TrainingObjectiveLoss(AugmentInput(input, contextVector), expectedOutput);
+        return WithBuffersRestored(() => TrainingObjectiveLoss(AugmentInput(input, contextVector), expectedOutput));
     }
 
     /// <summary>

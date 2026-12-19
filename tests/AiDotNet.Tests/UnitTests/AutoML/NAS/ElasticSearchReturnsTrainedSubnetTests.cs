@@ -105,6 +105,106 @@ namespace AiDotNet.Tests.UnitTests.AutoML.NAS
             Assert.True(moved > 0, "Train left the predictions where they were.");
         }
 
+        private static ElasticSubnetModel<double> Subnet(int depth, double phase)
+        {
+            var hidden = Enumerable.Repeat(8, depth).ToArray();
+            var kernels = Enumerable.Repeat(3, depth).ToArray();
+            var layout = ElasticSubnetModel<double>.Layout(6, 1, true, new[] { 1 }, hidden, kernels);
+            int count = 6 * 1 + 1 + depth * (3 + 2 * 6 * 8 + 6);
+            return new ElasticSubnetModel<double>(layout,
+                new Vector<double>(Enumerable.Range(0, count).Select(i => 0.2 * Math.Sin(0.37 * i + phase)).ToArray()));
+        }
+
+        private static void AssertSamePredictions(Tensor<double> expected, Tensor<double> actual, string what)
+        {
+            Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(expected.GetFlat(i) == actual.GetFlat(i), $"{what}: prediction {i} differs.");
+        }
+
+        // A checkpoint whose layout needs more weights than it carries: a one-block model's weights under a two-block
+        // layout.
+        private static byte[] MalformedCheckpoint()
+        {
+            var model = Subnet(1, 0.5);
+            var twoBlocks = ElasticSubnetModel<double>.Layout(6, 1, true, new[] { 1 }, new[] { 8, 8 }, new[] { 3, 3 });
+            foreach (var name in new[] { "_layout" })
+                typeof(ElasticSubnetModel<double>).GetField(name,
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(model, twoBlocks);
+            return model.Serialize();
+        }
+
+        [Fact]
+        [Trait("category", "unit")]
+        public void WithParameters_LeavesTheSourceModelsWeightsAlone()
+        {
+            var source = Subnet(1, 0.11);
+            var (x, y) = Data(new Random(3), 8);
+            var before = source.Predict(x);
+            var parameters = source.GetParameters();
+            var changed = new Vector<double>(parameters.Length);
+            for (int i = 0; i < changed.Length; i++) changed[i] = parameters[i] + 0.25;
+
+            var copy = source.WithParameters(changed);
+            copy.Train(x, y);
+
+            AssertSamePredictions(before, source.Predict(x), "source after WithParameters and training the copy");
+            Assert.Equal(parameters.ToArray(), source.GetParameters().ToArray());
+        }
+
+        [Fact]
+        [Trait("category", "unit")]
+        public void Deserialize_RefusesACheckpointWhoseWeightsDoNotFitItsLayout()
+        {
+            var fresh = new ElasticSubnetModel<double>();
+            Assert.ThrowsAny<Exception>(() => fresh.Deserialize(MalformedCheckpoint()));
+            // The refused restore leaves the model empty rather than half-restored.
+            Assert.Throws<InvalidOperationException>(() => fresh.Predict(Data(new Random(4), 2).X));
+
+            // A fitted model keeps predicting as before.
+            var fitted = Subnet(1, 0.3);
+            var x = Data(new Random(5), 8).X;
+            var expected = fitted.Predict(x);
+            Assert.ThrowsAny<Exception>(() => fitted.Deserialize(MalformedCheckpoint()));
+            AssertSamePredictions(expected, fitted.Predict(x), "fitted model after a refused restore");
+        }
+
+        [Fact]
+        [Trait("category", "unit")]
+        public void Deserialize_RestoresASubnetOfAnotherSize_IntoAFittedModel()
+        {
+            var shallow = Subnet(1, 0.7);
+            var deep = Subnet(3, 1.9);
+            var x = Data(new Random(6), 8).X;
+            Assert.NotEqual(shallow.GetParameters().Length, deep.GetParameters().Length);
+
+            shallow.Deserialize(deep.Serialize());
+
+            AssertSamePredictions(deep.Predict(x), shallow.Predict(x), "fitted model restored from a deeper sub-network");
+            Assert.Equal(deep.GetParameters().ToArray(), shallow.GetParameters().ToArray());
+            // An ordinary SetParameters still has to fit the (restored) layout.
+            Assert.ThrowsAny<ArgumentException>(() => shallow.SetParameters(new Vector<double>(3)));
+        }
+
+        [Theory(Timeout = 300000)]
+        [Trait("category", "unit")]
+        [MemberData(nameof(Searches))]
+        public async Task Search_WhoseTimeLimitExpiresBeforeTheFirstStep_ReportsATimeout(string name,
+            Func<NasAutoMLModelBase<double>> create, Func<NasAutoMLModelBase<double>, IEnumerable<double>> validationLosses)
+        {
+            _ = validationLosses;
+            var rng = new Random(29);
+            var (x, y) = Data(rng, 16);
+            var nas = create();
+
+            // One tick has passed before supernet training reaches its first batch: no update runs, so the search must
+            // not rank the untrained supernet's sub-networks and return one as its trained result.
+            var error = await Assert.ThrowsAsync<TimeoutException>(
+                () => nas.SearchAsync(x, y, x, y, TimeSpan.FromTicks(1), CancellationToken.None));
+            Assert.Contains(name, error.Message);
+            Assert.Null(nas.BestModel);
+        }
+
         [Theory(Timeout = 300000)]
         [Trait("category", "unit")]
         [MemberData(nameof(Searches))]

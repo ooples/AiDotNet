@@ -62,6 +62,37 @@ public class PanopticIgnoreIndexReferenceTests
     }
 
     [Fact]
+    public void SemanticLoss_PromotesOneSamplesLabelMap_BesideABatchedPrediction()
+    {
+        // Training batches a single [C, H, W] image to [1, C, H, W] but leaves its [H, W] label map as it is: the loss
+        // must score it as the same sample's [1, H, W] labels instead of rejecting the rank-2 target.
+        var k = Fixture();
+        var all = Values(k.GetProperty("logits"));
+        var allLabels = Values(k.GetProperty("labels"));
+        var logits = new Tensor<double>(new[] { 1, 5, 3, 4 }, new Vector<double>(all.Take(5 * 12).ToArray()));
+        var labelValues = allLabels.Take(12).ToArray();
+        var loss = IgnoreIndexCrossEntropyLoss<double>.Resolve(null, 255, 5)!;
+        double batched = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 1, 3, 4 }, new Vector<double>(labelValues)))[0];
+        double single = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 3, 4 }, new Vector<double>(labelValues)))[0];
+        Assert.Equal(batched, single);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task XDecoder_TrainsOneImage_WithItsUnbatchedLabelMap()
+    {
+        var arch = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<float>(AiDotNet.Enums.InputType.ThreeDimensional,
+            AiDotNet.Enums.NeuralNetworkTaskType.Regression, AiDotNet.Enums.NetworkComplexity.Deep, 0, 32, 32, 3, 0);
+        var options = new XDecoderOptions { ModelSize = AiDotNet.Enums.XDecoderModelSize.Tiny, IgnoreIndex = 255 };
+        var model = new XDecoder<float>(arch, options: options);
+        var image = new Tensor<float>(new[] { 3, 32, 32 });
+        for (int i = 0; i < image.Length; i++) image[i] = (float)Math.Sin(0.37 * i);
+        var labels = new Tensor<float>(new[] { 32, 32 });
+        for (int i = 0; i < labels.Length; i++) labels[i] = i % 7 == 0 ? 255f : i % options.NumClasses;
+        await System.Threading.Tasks.Task.Run(() => model.Train(image, labels));
+        Assert.True(float.IsFinite(model.GetLastLoss()), "training produced a nonfinite loss");
+    }
+
+    [Fact]
     public void Resolve_KeepsTheDefault_WithoutAnIgnoredLabel_AndWrapsAGivenLoss()
     {
         Assert.Null(IgnoreIndexCrossEntropyLoss<double>.Resolve(null, null, 5));

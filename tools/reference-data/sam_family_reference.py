@@ -41,10 +41,12 @@ tests/AiDotNet.Tests/ComputerVision/ReferenceData/MODEL_reference.json.
 import argparse
 import importlib
 import inspect
-import json
 import os
 import sys
 import types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/{}_reference.json"
 REPOS = {
@@ -390,18 +392,9 @@ def main():
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     result = compute(args.model, args.refs)
-    fixture = FIXTURE.format(args.model)
-    if args.write:
-        os.makedirs(os.path.dirname(fixture), exist_ok=True)
-        with open(fixture, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(result, f)
-        print("wrote", fixture, round(result["loss"], 9), round(result["loss_after_sgd"], 9))
-        return
-    with open(fixture, encoding="utf-8") as f:
-        stored = json.load(f)
-    same = abs(stored["loss"] - result["loss"]) < 1e-12 and abs(stored["loss_after_sgd"] - result["loss_after_sgd"]) < 1e-12
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    # Verification compares every key, shape and value of the fixture (state, inputs, embeddings, losses, MedSAM resizes).
+    _fixture.write_or_verify(_fixture.fixture_path(FIXTURE.format(args.model)), result, args.write,
+                             relative_tolerance=1e-12)
 
 
 if __name__ == "__main__":

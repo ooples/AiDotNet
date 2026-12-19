@@ -189,4 +189,57 @@ public class CAVIAMetaGradientTests
                 $"Parameter {i}: meta-gradient {metaGradient}, finite difference of the meta-objective {reference[i]}.");
         }
     }
+    /// <summary>
+    /// Adapt probes the support objective in training mode many times (finite differences of the context gradient).
+    /// Batch normalization updates its running statistics on every training forward; none of those probes is a
+    /// training step, so the statistics inference reads must come out of Adapt as they went in.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Adapt_leaves_batch_normalization_running_statistics_unchanged()
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new DenseLayer<double>(6, activationFunction: new IdentityActivation<double>()),
+            new BatchNormalizationLayer<double>(),
+            new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+        };
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputSize: 3,
+            outputSize: 1,
+            layers: layers)
+        {
+            RandomSeed = 5,
+        };
+        var options = new CAVIAOptions<double, Tensor<double>, Tensor<double>>(new NeuralNetwork<double>(architecture))
+        {
+            InnerLearningRate = 0.3,
+            AdaptationSteps = 2,
+            UseFirstOrder = false,
+            ContextDimension = 1,
+            NumContextVectors = 1,
+            ContextInitValue = 0.0,
+            LossFunction = new MeanSquaredErrorLoss<double>(),
+            RandomSeed = 3,
+        };
+        var algorithm = new CAVIAAlgorithm<double, Tensor<double>, Tensor<double>>(options);
+        var network = (NeuralNetwork<double>)algorithm.GetMetaModel();
+        var task = TensorTask();
+        var input = CAVIAContextHelper<double>.ConcatenateTensorWithContext(task.QueryInput, new Vector<double>(new[] { 0.0 }));
+        _ = network.Predict(input);
+        var norm = network.Layers.OfType<BatchNormalizationLayer<double>>().Single();
+        var mean = norm.GetRunningMean().ToArray();
+        var variance = norm.GetRunningVariance().ToArray();
+        var before = network.Predict(input).ToArray();
+
+        var adapted = (CAVIAModel<double, Tensor<double>, Tensor<double>>)algorithm.Adapt(task);
+
+        Assert.Equal(mean, norm.GetRunningMean().ToArray());
+        Assert.Equal(variance, norm.GetRunningVariance().ToArray());
+        Assert.Equal(before, network.Predict(input).ToArray());
+        Assert.NotNull(adapted.AdaptedContext);
+    }
 }

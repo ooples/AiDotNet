@@ -418,7 +418,7 @@ namespace AiDotNet.AutoML.NAS
             int totalSteps = Math.Max(1, SupernetEpochs * ((count + batchSize - 1) / batchSize));
             const int phases = 5;
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            supernet.Train(trainRows, trainTargets, SupernetEpochs, batchSize, _random,
+            var run = supernet.Train(trainRows, trainTargets, SupernetEpochs, batchSize, _random,
                 (step, batchRows, batchTargets) =>
                 {
                     int phase = Math.Min(phases - 1, (int)((long)step * phases / totalSteps));
@@ -429,6 +429,7 @@ namespace AiDotNet.AutoML.NAS
                     return (new[] { ToSubnet(largest), ToSubnet(SampleSubNetwork()) }, 0);
                 },
                 distillationWeight: 0.5, stopwatch, timeLimit, cancellationToken);
+            run.EnsureTrainingStarted("OnceForAll");
 
             var candidates = new List<SubNetworkConfig>();
             var seen = new HashSet<ElasticSubnet>();

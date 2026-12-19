@@ -39,6 +39,15 @@ namespace AiDotNet.AutoML.NAS
         [FittedParameter]
         private int[]? _layout;
 
+        // A restore's layout for the weights that follow it: the restore declares it before the parameter vector (the
+        // generated _layout entry is restored after it), so the weights are sized and checked against the layout they
+        // were saved with, and _layout and _weights change together only once they fit.
+        [Scratch]
+        private int[]? _restoringLayout;
+
+        // What the weight source reports while a restore is sizing the weights: none, so they take the restored length.
+        private static readonly Vector<T> NoWeights = new Vector<T>(0);
+
         /// <summary>Per block: kernel taps, W1 [features, h], W2 [h, features], scale [features] if any; then head, bias.</summary>
         [TrainableParameter]
         private Vector<T> _weights = new Vector<T>(0);
@@ -56,22 +65,45 @@ namespace AiDotNet.AutoML.NAS
         internal ElasticSubnetModel(int[] layout, Vector<T> weights)
         {
             _layout = (int[])(layout ?? throw new ArgumentNullException(nameof(layout))).Clone();
-            _weights = weights ?? throw new ArgumentNullException(nameof(weights));
+            // The model owns a copy: a DeepCopy (and so WithParameters) rebuilds through this constructor, and the
+            // copy's parameter writes and training steps must not reach the source model's weights.
+            _weights = Vector<T>.FromSpan((weights ?? throw new ArgumentNullException(nameof(weights))).AsSpan());
             if (_weights.Length != WeightCount(_layout))
                 throw new ArgumentException("The weights do not fit the layout.", nameof(weights));
         }
 
         /// <inheritdoc />
-        /// <remarks>The flat weights; a restore of a different length resizes them to it.</remarks>
+        /// <remarks>The flat weights, which must fit the layout. A restore declares the saved layout ahead of them, so
+        /// the weights take the length it needs, also in a model that already holds a sub-network of another size;
+        /// weights that do not fit (a malformed checkpoint, or an ordinary <c>SetParameters</c> of another length) are
+        /// refused, and the model keeps the sub-network it had.</remarks>
         protected override void RegisterComponents()
         {
             RegisterParameterComponent(new VectorFieldParameterSource<T>(
-                () => _weights,
+                () => _restoringLayout is null ? _weights : NoWeights,
                 value =>
                 {
+                    var restoring = _restoringLayout;
+                    _restoringLayout = null;
+                    var layout = restoring ?? _layout;
+                    if (layout is not null && value.Length != WeightCount(layout))
+                        throw new ArgumentException(
+                            $"The sub-network's layout needs {WeightCount(layout)} weights, not {value.Length}.", nameof(value));
                     if (value.Length != _weights.Length) _weights = new Vector<T>(value.Length);
                     value.AsSpan().CopyTo(_weights.AsWritableSpan());
+                    _layout = layout;
                 }));
+        }
+
+        /// <inheritdoc />
+        /// <remarks>The layout the weights fit, restored before the parameter vector (see <see cref="_restoringLayout"/>).</remarks>
+        protected override void RegisterLayoutState(ModelStateRegistry<T> state)
+        {
+            base.RegisterLayoutState(state);
+            state.Declare(
+                "ElasticSubnetModel.WeightLayout",
+                () => _layout is null ? null : (int[])_layout.Clone(),
+                value => _restoringLayout = value is { Length: > 0 } ? (int[])value.Clone() : null);
         }
 
         /// <summary>The layout array of a sub-network: see <see cref="_layout"/>.</summary>

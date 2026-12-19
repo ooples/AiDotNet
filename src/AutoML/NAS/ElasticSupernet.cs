@@ -116,6 +116,36 @@ namespace AiDotNet.AutoML.NAS
     /// through learned k x k kernel transformation matrices initialized to the identity (OFA, Cai et al. 2020,
     /// Sec. 3.2).
     /// </summary>
+    /// <summary>How an <see cref="ElasticSupernet{T}"/> training run ended.</summary>
+    internal readonly struct ElasticTrainingRun
+    {
+        internal ElasticTrainingRun(bool completed, int steps)
+        {
+            Completed = completed;
+            Steps = steps;
+        }
+
+        /// <summary>Whether every epoch ran; false when the time limit cut training short.</summary>
+        internal bool Completed { get; }
+
+        /// <summary>The number of update steps taken.</summary>
+        internal int Steps { get; }
+
+        /// <summary>
+        /// Throws when the time limit expired before the first update: the supernet still holds its initialization,
+        /// so a search must not rank its sub-networks and return one as a trained result. A run the deadline cut off
+        /// after at least one update keeps its partially trained weights.
+        /// </summary>
+        /// <param name="search">The search's name, for the message.</param>
+        internal void EnsureTrainingStarted(string search)
+        {
+            if (!Completed && Steps == 0)
+                throw new TimeoutException(
+                    $"{search}: the time limit expired before supernet training took its first step, so there is no " +
+                    "trained sub-network to return. Allow more time for the search.");
+        }
+    }
+
     internal sealed class ElasticSupernet<T>
     {
         private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
@@ -404,16 +434,17 @@ namespace AiDotNet.AutoML.NAS
         /// <summary>
         /// Trains the supernet for up to <paramref name="epochs"/> epochs over shuffled mini-batches; each step
         /// trains the sub-networks <paramref name="sampleSubnets"/> returns (with the index of the teacher, or -1).
-        /// Returns false when the time limit or cancellation cut training short.
+        /// Returns whether every epoch ran and how many update steps were taken: the time limit can cut training short,
+        /// possibly before the first step (cancellation throws).
         /// </summary>
-        public bool Train(Tensor<T> inputs, Tensor<T> targets, int epochs, int batchSize, Random random,
+        public ElasticTrainingRun Train(Tensor<T> inputs, Tensor<T> targets, int epochs, int batchSize, Random random,
             Func<int, Tensor<T>, Tensor<T>, (IReadOnlyList<ElasticSubnet> Subnets, int Teacher)> sampleSubnets,
             double distillationWeight, System.Diagnostics.Stopwatch stopwatch, TimeSpan timeLimit,
             CancellationToken cancellationToken, ElasticTrainingRecipe? recipe = null)
         {
             int count = inputs.Shape[0];
             if (count == 0)
-                return true;
+                return new ElasticTrainingRun(true, 0);
 
             batchSize = Math.Max(1, Math.Min(batchSize, count));
             int batches = (count + batchSize - 1) / batchSize;
@@ -439,7 +470,7 @@ namespace AiDotNet.AutoML.NAS
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
-                        return false;
+                        return new ElasticTrainingRun(false, step);
 
                     int start = b * batchSize;
                     int length = Math.Min(batchSize, count - start);
@@ -447,14 +478,15 @@ namespace AiDotNet.AutoML.NAS
                     Array.Copy(order, start, indices, 0, length);
                     var batchRows = Rows(inputs, indices);
                     var batchTargets = Rows(targets, indices);
-                    var (subnets, teacher) = sampleSubnets(step++, batchRows, batchTargets);
+                    var (subnets, teacher) = sampleSubnets(step, batchRows, batchTargets);
                     TrainStep(batchRows, batchTargets, subnets, teacher, distillationWeight,
                         learningRates[Math.Min(epoch, learningRates.Length - 1)], momentum, weightDecay, clipNorm,
                         recipe, random);
+                    step++;
                 }
             }
 
-            return true;
+            return new ElasticTrainingRun(true, step);
         }
 
         /// <summary>Flattens samples to [count, features] rows (the last axis holds the features).</summary>

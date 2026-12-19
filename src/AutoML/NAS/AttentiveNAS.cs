@@ -510,7 +510,7 @@ namespace AiDotNet.AutoML.NAS
             }
 
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
+            var run = supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
                 (step, batchRows, batchTargets) => (new[]
                 {
                     ToSubnet(largest),
@@ -519,6 +519,7 @@ namespace AiDotNet.AutoML.NAS
                     ToSubnet(Attentive(batchRows, batchTargets)),
                 }, 0),
                 DistillationWeight, stopwatch, timeLimit, cancellationToken);
+            run.EnsureTrainingStarted("AttentiveNAS");
 
             var candidates = new List<AttentiveNASConfig<T>>();
             var seen = new HashSet<ElasticSubnet>();

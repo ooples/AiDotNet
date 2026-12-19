@@ -6,9 +6,11 @@ gradient with respect to the logits, in float64.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/ComputerVision/ReferenceData/panoptic_ignore_index_reference.json.
 """
 import argparse
-import json
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/panoptic_ignore_index_reference.json"
 
@@ -31,17 +33,8 @@ def main():
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     result = compute()
-    if args.write:
-        os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
-        with open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(result, f)
-        print("wrote", round(result["loss"], 12))
-        return
-    with open(FIXTURE, encoding="utf-8") as f:
-        stored = json.load(f)
-    same = abs(stored["loss"] - result["loss"]) < 1e-12
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    # Verification compares every recorded field (logits, labels, loss, gradient), not only the loss.
+    _fixture.write_or_verify(_fixture.fixture_path(FIXTURE), result, args.write, relative_tolerance=1e-12)
 
 
 if __name__ == "__main__":
