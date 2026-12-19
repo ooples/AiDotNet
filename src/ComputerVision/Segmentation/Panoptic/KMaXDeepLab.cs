@@ -88,7 +88,6 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private readonly int[] _channelDims;
     private readonly int _decoderDim;
     private readonly int[] _depths;
-    private readonly double _dropRate;
     // Mask-classification head (Yu et al. 2022): N cluster centers compared with a D-wide pixel embedding,
     // refined by NumKMeansIterations k-means cross-attention updates.
     private readonly int _numClusters;
@@ -146,7 +145,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // KMaXDeepLab's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;
         if (architecture.InputWidth <= 0) _width = 640;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
+        _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
@@ -185,7 +184,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // KMaXDeepLab's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;
         if (architecture.InputWidth <= 0) _width = 640;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
+        _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
@@ -622,7 +621,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count; }
         else
         {
-            var encoderLayers = LayerHelper<T>.CreateKMaXDeepLabEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
+            // deeplab2's kMaX-DeepLab R50 backbone: torchvision-style ResNet-50 (stem, bottleneck stages 3-4-6-3), tapped
+            // at strides 4, 8, 16 and 32 (Common.QueryBackbone, shared with Mask DINO, MQ-Former, UNINEXT and UniVS).
+            var encoderLayers = Common.QueryBackbone.CreateLayers<T>(
+                new Common.QueryBackboneShape(Common.QueryBackboneKind.ResNet, _channelDims, _depths), _channels).ToList();
             _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
         }
 

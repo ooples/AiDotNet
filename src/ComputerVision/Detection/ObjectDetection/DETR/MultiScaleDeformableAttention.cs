@@ -165,6 +165,32 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         var logits = engine.Reshape(Linear(query, _attentionWeight, _attentionBias), new[] { batch, numQueries, heads, levels * points });
         var attention = engine.Reshape(engine.Softmax(logits, 3), new[] { batch, numQueries, heads, levels, points });
 
+        var sampledOutput = Sample(projectedValue, offsets, attention, referencePoints, spatialShapes, levelStarts, points);
+        return Linear(sampledOutput, _outputWeight, _outputBias);
+    }
+
+    /// <summary>
+    /// The multi-scale deformable sampling of Zhu et al. 2021 (Eq. 3), shared by this module and the segmentation
+    /// pixel decoders and query decoders built from standard layers: every head's sampling locations (the reference
+    /// point plus its offsets, normalized by the level's size for 2-d references or scaled by half the box for 4-d
+    /// ones) are read from its level by bilinear grid sampling and summed with the softmaxed attention weights.
+    /// </summary>
+    /// <param name="projectedValue">The projected value <c>[N, S, M, Dh]</c>.</param>
+    /// <param name="offsets">The sampling offsets <c>[N, Lq, M, L, P, 2]</c>.</param>
+    /// <param name="attention">The attention weights <c>[N, Lq, M, L, P]</c>, softmaxed over L * P.</param>
+    /// <param name="referencePoints">The reference points <c>[N, Lq, L, 2 or 4]</c>, normalized to [0, 1].</param>
+    /// <param name="spatialShapes">Each level's (H, W).</param>
+    /// <param name="levelStarts">Each level's first token in the flattened value.</param>
+    /// <param name="points">Sampling points per head and level.</param>
+    /// <returns>The sampled values <c>[N, Lq, M * Dh]</c>, before the output projection.</returns>
+    internal static Tensor<T> Sample(Tensor<T> projectedValue, Tensor<T> offsets, Tensor<T> attention, Tensor<T> referencePoints,
+        int[][] spatialShapes, int[] levelStarts, int points)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int batch = offsets.Shape[0], numQueries = offsets.Shape[1], heads = offsets.Shape[2], levels = offsets.Shape[3];
+        int headDim = projectedValue.Shape[3];
+        int refDim = referencePoints.Shape[3];
         var locationShape = new[] { batch, numQueries, heads, levels, points, 2 };
         Tensor<T> locations;
         if (refDim == 2)
@@ -173,8 +199,8 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             var normalizer = new Tensor<T>(new[] { 1, 1, 1, levels, 1, 2 });
             for (int l = 0; l < levels; l++)
             {
-                normalizer[(l * 2) + 0] = _numOps.FromDouble(1.0 / spatialShapes[l][1]);
-                normalizer[(l * 2) + 1] = _numOps.FromDouble(1.0 / spatialShapes[l][0]);
+                normalizer[(l * 2) + 0] = numOps.FromDouble(1.0 / spatialShapes[l][1]);
+                normalizer[(l * 2) + 1] = numOps.FromDouble(1.0 / spatialShapes[l][0]);
             }
 
             var reference = engine.TensorBroadcastTo(
@@ -189,11 +215,11 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             var center = engine.TensorBroadcastTo(engine.Reshape(centers, new[] { batch, numQueries, 1, levels, 1, 2 }), locationShape);
             var size = engine.TensorBroadcastTo(engine.Reshape(sizes, new[] { batch, numQueries, 1, levels, 1, 2 }), locationShape);
             locations = engine.TensorAdd(center,
-                engine.TensorMultiply(offsets, engine.TensorMultiplyScalar(size, _numOps.FromDouble(0.5 / points))));
+                engine.TensorMultiply(offsets, engine.TensorMultiplyScalar(size, numOps.FromDouble(0.5 / points))));
         }
 
         // [0, 1] -> GridSample's [-1, 1] (align_corners = false)
-        var grids = engine.TensorAddScalar(engine.TensorMultiplyScalar(locations, _numOps.FromDouble(2.0)), _numOps.FromDouble(-1.0));
+        var grids = engine.TensorAddScalar(engine.TensorMultiplyScalar(locations, numOps.FromDouble(2.0)), numOps.FromDouble(-1.0));
 
         var sampledLevels = new Tensor<T>[levels];
         for (int l = 0; l < levels; l++)
@@ -221,7 +247,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
 
         // [N, M*Dh, Lq] -> [N, Lq, M*Dh]
         var output = engine.TensorPermute(engine.Reshape(summed, new[] { batch, heads * headDim, numQueries }), new[] { 0, 2, 1 });
-        return Linear(output, _outputWeight, _outputBias);
+        return output;
     }
 
     /// <summary>Writes the configuration and parameters.</summary>
