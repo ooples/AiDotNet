@@ -341,9 +341,29 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
     }
 
     /// <summary>
-    /// The held-out loss an iterate is selected on: the joint quantile and expected-shortfall objective the step descended when the
-    /// network has a shortfall head, otherwise the quantile loss of the VaR prediction.
+    /// The held-out score an iterate is selected on: with a shortfall head, the configured quantile loss of the VaR head
+    /// plus a strictly consistent Fissler-Ziegel score of the shortfall head; otherwise the quantile loss of the VaR
+    /// prediction.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The training objective regresses the shortfall head onto z = v + (L - v)+ / (1 - alpha) with the candidate's own
+    /// VaR v held fixed. That is the right gradient for the two-step estimator, but it is not a score: its squared
+    /// error includes the spread of z, and the spread vanishes once v sits above every loss (z = v there). A VaR
+    /// raised toward the data's top with an ES head beside it could score better than the trained pair, and selection
+    /// adopted it: NeuralVaRExpectedShortfallTests missed the N(0, 1) expected shortfall 2.063 for seeds 1 and 3 (ES
+    /// 1.57 and 1.61) and passed for all five seeds once selection used this score.
+    /// </para>
+    /// <para>
+    /// The shortfall is scored with phi(e) = s exp(-e / s), which is strictly convex and decreasing:
+    /// S = exp(-e / s) (z - e - s). Its expectation over L is exp(-e / s) (RU(v) - e - s), where RU(v) = v + E(L - v)+ /
+    /// (1 - alpha) is minimized at the VaR with minimum value the expected shortfall (Rockafellar and Uryasev 2000). For
+    /// any e it is minimized in v at the VaR, and at the VaR it is minimized in e at the expected shortfall, so the pair
+    /// (VaR, ES) is the unique minimizer: the score is strictly consistent for it (Fissler and Ziegel 2016), and the
+    /// quantile loss adds a second consistent term for the VaR. s is the standard deviation of the held-out losses,
+    /// so the score has the losses' units, and both candidates of a selection are scored on the same rows with the same s.
+    /// </para>
+    /// </remarks>
     private T SelectionLoss(Tensor<T> input, Tensor<T> target, bool joint)
     {
         if (!joint)
@@ -352,7 +372,25 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var heads = InInferenceMode(() => ForwardHeads(input));
-            return JointQuantileShortfallLoss(heads, target, _lossFunction, _shortfallLoss).GetFlat(0);
+            var valueAtRisk = RiskHead(heads, 0);
+            var shortfall = RiskHead(heads, 1);
+            var losses = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
+            double quantileScore = NumOps.ToDouble(_lossFunction.CalculateLoss(valueAtRisk.ToVector(), losses.ToVector()));
+
+            double mean = NumOps.ToDouble(Engine.TensorMean(losses));
+            double variance = NumOps.ToDouble(Engine.TensorMean(Engine.TensorSquare(
+                Engine.TensorAddScalar(losses, NumOps.FromDouble(-mean)))));
+            double scale = Math.Sqrt(variance);
+            if (!(scale > 0.0) || double.IsInfinity(scale)) scale = 1.0;
+
+            var excess = Engine.TensorReLU(Engine.TensorSubtract(losses, valueAtRisk));
+            var regressand = Engine.TensorAdd(valueAtRisk,
+                Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel))));
+            var weight = Engine.TensorExp(Engine.TensorMultiplyScalar(shortfall, NumOps.FromDouble(-1.0 / scale)));
+            var gap = Engine.TensorAddScalar(Engine.TensorSubtract(regressand, shortfall), NumOps.FromDouble(-scale));
+            double shortfallScore = NumOps.ToDouble(Engine.TensorMean(Engine.TensorMultiply(weight, gap)));
+
+            return NumOps.FromDouble(quantileScore + shortfallScore);
         }
     }
 
