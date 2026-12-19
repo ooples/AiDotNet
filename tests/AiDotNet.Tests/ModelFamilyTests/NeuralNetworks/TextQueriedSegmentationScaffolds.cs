@@ -153,9 +153,8 @@ public class OMGLLaVATests : SegmentationTestBase<float>
 }
 
 /// <summary>
-/// Manual scaffold for PixelLM (Ren et al. 2024), at reduced SegFormer encoder width and depth
-/// matching its generated smoke fixture: the paper-default 64.8M-parameter backbone overruns
-/// per-test CPU budgets.
+/// Manual scaffold for PixelLM (Ren et al. 2024): the paper's CLIP tower, LLaMA with LoRA, codebook and multi-scale
+/// pixel decoder at test width (the paper's 7B LLM and ViT-L are far beyond a unit-test budget).
 /// </summary>
 public class PixelLMTests : SegmentationTestBase<float>
 {
@@ -169,10 +168,25 @@ public class PixelLMTests : SegmentationTestBase<float>
             {
                 NumClasses = TextQueriedScaffold.NumClasses,
                 DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
-                StageDepths = new[] { 1, 1, 1, 1 },
-                DecoderDimension = 32,
                 OptimizerBatchSize = 1,
+                ClipImageSize = 28,
+                ClipPatchSize = 7,
+                ClipHidden = 32,
+                ClipLayers = 11,
+                ClipHeads = 4,
+                ClipIntermediate = 64,
+                LlmVocabSize = 300,
+                LlmHidden = 32,
+                LlmLayers = 2,
+                LlmHeads = 4,
+                LlmIntermediate = 64,
+                LoraRank = 4,
+                LoraAlpha = 8,
+                LoraDropout = 0,
+                PromptDimension = 32,
+                MaskDecoderDepth = 1,
+                MaskDecoderMlpDimension = 64,
+                MaskDecoderHeads = 2,
             });
 }
 
