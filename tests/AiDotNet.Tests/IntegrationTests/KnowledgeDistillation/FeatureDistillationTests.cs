@@ -520,7 +520,8 @@ public class FeatureDistillationTests
         var feature = FeatureObjective(student, teacher, $"{OutputLayer}:{OutputLayer}");
         // Listed first, the extra forward would run the student's output layer again before the feature term reads it.
         var extra = new ExtraForwardObjective(student.Layers[1], Tensor(9, 1.0, 4, Hidden));
-        var objective = CompositeDistillationObjective<float>.Combine(extra, feature)!;
+        var objective = CompositeDistillationObjective<float>.Combine(extra, feature)
+            ?? throw new InvalidOperationException("Two objectives combine into one.");
 
         objective.BeginStep(x, null);
         try
@@ -532,7 +533,7 @@ public class FeatureDistillationTests
             var prediction = Forward(student, x);
             var loss = objective.ComputeTapeLoss(prediction);
             Assert.NotNull(loss);
-            Assert.Equal(Mse(prediction, teacherOutput), loss![0], 5);
+            Assert.Equal(Mse(prediction, teacherOutput), loss[0], 5);
         }
         finally
         {
