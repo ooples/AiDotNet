@@ -91,6 +91,10 @@ public class EfficientSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("EfficientSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("EfficientSAM's encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || !IsFinite(FocalGamma) || !IsFinite(FocalAlpha) || !IsFinite(MlpRatio) || !IsFinite(LearningRate) || !IsFinite(WeightDecay))
+            throw new ArgumentException("MaskFocalWeight, MaskDiceWeight, FocalGamma, FocalAlpha, MlpRatio, LearningRate and WeightDecay must be finite numbers.");
         if (EncoderDim <= 0 || EncoderDepth <= 0 || EncoderHeads <= 0 || MlpRatio <= 0)
             throw new ArgumentException("The encoder width, depth, heads and MLP ratio must be positive.");
         if (EncoderDim % EncoderHeads != 0)
@@ -102,4 +106,6 @@ public class EfficientSAMOptions : SegmentationModelOptions
         if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
         if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

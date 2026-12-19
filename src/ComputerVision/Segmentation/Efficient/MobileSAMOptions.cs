@@ -90,11 +90,17 @@ public class MobileSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("MobileSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("MobileSAM's encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || !IsFinite(FocalGamma) || !IsFinite(FocalAlpha) || !IsFinite(MlpRatio) || !IsFinite(MbConvExpandRatio))
+            throw new ArgumentException("MaskFocalWeight, MaskDiceWeight, FocalGamma, FocalAlpha, MlpRatio and MbConvExpandRatio must be finite numbers.");
         if (EmbedDims is not { } embedDims || Depths is not { } depths || NumHeads is not { } numHeads || WindowSizes is not { } windowSizes)
             throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes must be set.");
         int stages = embedDims.Length;
-        if (stages < 2 || depths.Length != stages || numHeads.Length != stages || windowSizes.Length != stages)
-            throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes need one entry per stage, and at least two stages.");
+        // TinyViT's stem is stride 4 and every patch merge but the last (stride 1) halves the grid, so only four
+        // stages reach the stride-16 embedding grid SAM's prompt encoder and mask decoder are built for.
+        if (stages != 4 || depths.Length != stages || numHeads.Length != stages || windowSizes.Length != stages)
+            throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes need one entry per stage, and exactly four stages (SAM's decoder expects the stride-16 grid four TinyViT stages produce).");
         for (int s = 0; s < stages; s++)
         {
             if (embedDims[s] <= 0 || depths[s] <= 0 || windowSizes[s] <= 0 || numHeads[s] <= 0)
@@ -110,4 +116,6 @@ public class MobileSAMOptions : SegmentationModelOptions
         if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
         if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

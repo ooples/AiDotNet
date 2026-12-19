@@ -118,6 +118,8 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSAM_Construction_Succeeds()
     {
+        // Yield first so xUnit's timeout race starts before the synchronous construction and inference.
+        await Task.Yield();
         var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
@@ -126,6 +128,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSAM_Predict_ReturnsOutput()
     {
+        await Task.Yield();
         var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
         var output = model.Predict(Rand(1, 3, 32, 32));
         // The mask logits of the whole-image box, brought back to the image's size.
@@ -136,6 +139,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSAM_SegmentWithBox_ReturnsTheMaskInsideTheBox()
     {
+        await Task.Yield();
         var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
         var image = Rand(3, 32, 32);
         var result = model.SegmentWithBox(image, new Tensor<double>(new[] { 4 }, new Vector<double>(new[] { 4.0, 6.0, 20.0, 28.0 })));
@@ -151,6 +155,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSAM_Train_DoesNotThrow()
     {
+        await Task.Yield();
         var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
         var input = Rand(1, 3, 32, 32);
         var predicted = model.Predict(input);
@@ -161,6 +166,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSAM_Dispose_DoesNotThrow()
     {
+        await Task.Yield();
         var model = new MedSAM<double>(Arch());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }

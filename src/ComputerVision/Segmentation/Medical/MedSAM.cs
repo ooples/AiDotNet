@@ -107,10 +107,9 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.I
         MedSAMOptions? options = null)
         : base(architecture, optimizer, lossFunction ?? new CompositeLossWithLogits<T>(
                 (new DiceLoss<T>(), 1.0), (new BinaryCrossEntropyWithLogitsLoss<T>(), 1.0)),
-            (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
+            (options = ValidatedOptions(options)).NumClasses, MedSAMModalities)
     {
         _options = options; Options = _options;
-        _options.Validate();
         if (architecture.InputHeight <= 0) _height = 1024;
         if (architecture.InputWidth <= 0) _width = 1024;
         InitializeLayers();
@@ -125,12 +124,20 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.I
     public MedSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         MedSAMOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new MedSAMOptions()).NumClasses, MedSAMModalities)
+        : base(architecture, onnxModelPath, (options = ValidatedOptions(options)).NumClasses, MedSAMModalities)
     {
         _options = options; Options = _options;
-        _options.Validate();
         if (architecture.InputHeight <= 0) _height = 1024;
         if (architecture.InputWidth <= 0) _width = 1024;
+    }
+
+    /// <summary>Defaults and validates the options before the base constructor runs, so invalid options throw before
+    /// any layers are built or an ONNX inference session is opened.</summary>
+    private static MedSAMOptions ValidatedOptions(MedSAMOptions? options)
+    {
+        options ??= new MedSAMOptions();
+        options.Validate();
+        return options;
     }
 
     /// <summary>MedSAM's learning rate: 1e-4 (Ma et al. 2024, AdamW).</summary>

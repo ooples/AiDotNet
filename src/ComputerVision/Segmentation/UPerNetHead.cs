@@ -119,12 +119,15 @@ internal static class SpatialResampling
     }
 
     /// <summary>
-    /// The <c>[output, input]</c> weights of <c>skimage.transform.resize(..., order=3, anti_aliasing=True)</c> along one
-    /// axis (mode <c>"reflect"</c>, which scipy calls <c>"mirror"</c>): when downscaling by a factor s, a Gaussian of
-    /// σ = (s − 1)/2 truncated at 4σ (<c>ndi.gaussian_filter</c>); then <c>ndi.zoom(order=3, grid_mode=True)</c>, the cubic
-    /// B-spline through the samples (its coefficients from the mirror-boundary prefilter) read at (o + ½)·in/out − ½.
+    /// One axis of <c>skimage.transform.resize(..., order=3, anti_aliasing=True)</c> (mode <c>"reflect"</c>, which scipy
+    /// calls <c>"mirror"</c>), applied directly to the lines of <paramref name="data"/> viewed as
+    /// <c>[outer, input, inner]</c>: when downscaling by a factor s, a mirror-boundary Gaussian of σ = (s − 1)/2 truncated
+    /// at 4σ (<c>ndi.gaussian_filter</c>); then <c>ndi.zoom(order=3, grid_mode=True)</c>: the cubic B-spline coefficients
+    /// from the mirror-boundary tridiagonal prefilter (Thomas' algorithm), read with four taps at (o + ½)·in/out − ½.
+    /// Linear in the line length rather than a dense <c>[output, input]</c> matrix product.
     /// </summary>
-    public static double[,] SkimageCubic(int input, int output)
+    /// <returns>The resampled values, <c>[outer, output, inner]</c>.</returns>
+    internal static double[] SkimageCubicAxis(double[] data, int outer, int input, int inner, int output)
     {
         if (input < 1 || output < 1) throw new ArgumentOutOfRangeException(nameof(input), "Sizes must be positive.");
         int Mirror(int i)
@@ -136,93 +139,134 @@ internal static class SpatialResampling
         }
         double factor = (double)input / output;
 
-        // The B-spline sampled at the outputs, W [output, input].
-        var w = new double[output, input];
+        // The anti-aliasing Gaussian (downscaling only).
+        double[]? kernel = null;
+        int radius = 0;
+        if (factor > 1)
+        {
+            double sigma = (factor - 1) / 2;
+            radius = (int)(4.0 * sigma + 0.5);
+            kernel = new double[2 * radius + 1];
+            double total = 0;
+            for (int t = -radius; t <= radius; t++) total += kernel[t + radius] = Math.Exp(-0.5 * t * t / (sigma * sigma));
+            for (int t = 0; t < kernel.Length; t++) kernel[t] /= total;
+        }
+
+        // The B-spline's sampling matrix B under mirror boundaries is tridiagonal: factor it once for Thomas' algorithm.
+        var lower = new double[input];
+        var upper = new double[input];
+        var inverse = new double[input]; // 1 / the eliminated diagonal
+        var reduced = new double[input]; // the eliminated upper diagonal
+        if (input > 1)
+        {
+            var diagonal = new double[input];
+            for (int i = 0; i < input; i++)
+                for (int t = -1; t <= 1; t++)
+                {
+                    int j = Mirror(i + t);
+                    double v = t == 0 ? 4.0 / 6.0 : 1.0 / 6.0;
+                    if (j == i) diagonal[i] += v;
+                    else if (j == i - 1) lower[i] += v;
+                    else upper[i] += v;
+                }
+            for (int i = 0; i < input; i++)
+            {
+                double m = diagonal[i] - (i > 0 ? lower[i] * reduced[i - 1] : 0.0);
+                inverse[i] = 1.0 / m;
+                reduced[i] = upper[i] * inverse[i];
+            }
+        }
+
+        // The four B-spline taps of each output.
+        var taps = new int[output * 4];
+        var weights = new double[output * 4];
         for (int o = 0; o < output; o++)
         {
             double x = (o + 0.5) * factor - 0.5;
             int floor = (int)Math.Floor(x);
-            for (int j = floor - 1; j <= floor + 2; j++)
+            for (int k = 0; k < 4; k++)
             {
+                int j = floor - 1 + k;
                 double d = Math.Abs(x - j);
-                double weight = d < 1 ? 2.0 / 3.0 - d * d + d * d * d / 2.0 : d < 2 ? (2 - d) * (2 - d) * (2 - d) / 6.0 : 0.0;
-                w[o, Mirror(j)] += weight;
+                taps[o * 4 + k] = Mirror(j);
+                weights[o * 4 + k] = d < 1 ? 2.0 / 3.0 - d * d + d * d * d / 2.0 : d < 2 ? (2 - d) * (2 - d) * (2 - d) / 6.0 : 0.0;
             }
         }
 
-        // R = W · B⁻¹, where B is the tridiagonal sampling matrix of the B-spline under mirror boundaries: each row r of R
-        // solves Bᵀ rᵀ = wᵀ (Thomas' algorithm).
-        var r = new double[output, input];
-        if (input == 1)
+        var result = new double[outer * output * inner];
+        var line = new double[input * inner];
+        var filtered = new double[input * inner];
+        for (int n = 0; n < outer; n++)
         {
-            for (int o = 0; o < output; o++) r[o, 0] = w[o, 0];
-        }
-        else
-        {
-            var b = new double[input, 3]; // b[i, k] = B[i, i + k − 1]
-            for (int i = 0; i < input; i++)
-                for (int t = -1; t <= 1; t++) b[i, Mirror(i + t) - i + 1] += t == 0 ? 4.0 / 6.0 : 1.0 / 6.0;
-            // Bᵀ[i, i−1] = B[i−1, i], Bᵀ[i, i] = B[i, i], Bᵀ[i, i+1] = B[i+1, i].
-            var lower = new double[input];
-            var diagonal = new double[input];
-            var upper = new double[input];
-            for (int i = 0; i < input; i++)
+            Array.Copy(data, n * input * inner, line, 0, input * inner);
+            if (kernel is not null)
             {
-                diagonal[i] = b[i, 1];
-                if (i > 0) lower[i] = b[i - 1, 2];
-                if (i < input - 1) upper[i] = b[i + 1, 0];
+                Array.Clear(filtered, 0, filtered.Length);
+                for (int i = 0; i < input; i++)
+                    for (int t = -radius; t <= radius; t++)
+                    {
+                        double kt = kernel[t + radius];
+                        int from = Mirror(i + t) * inner, to = i * inner;
+                        for (int k = 0; k < inner; k++) filtered[to + k] += kt * line[from + k];
+                    }
+                (line, filtered) = (filtered, line);
             }
-            var c = new double[input];
-            var d = new double[input];
-            for (int o = 0; o < output; o++)
+            if (input > 1)
             {
-                c[0] = upper[0] / diagonal[0];
-                d[0] = w[o, 0] / diagonal[0];
+                // Forward elimination, then back substitution: line becomes the spline coefficients.
+                for (int k = 0; k < inner; k++) line[k] *= inverse[0];
                 for (int i = 1; i < input; i++)
+                    for (int k = 0; k < inner; k++)
+                        line[i * inner + k] = (line[i * inner + k] - lower[i] * line[(i - 1) * inner + k]) * inverse[i];
+                for (int i = input - 2; i >= 0; i--)
+                    for (int k = 0; k < inner; k++)
+                        line[i * inner + k] -= reduced[i] * line[(i + 1) * inner + k];
+            }
+            int offset = n * output * inner;
+            for (int o = 0; o < output; o++)
+                for (int tap = 0; tap < 4; tap++)
                 {
-                    double m = diagonal[i] - lower[i] * c[i - 1];
-                    c[i] = upper[i] / m;
-                    d[i] = (w[o, i] - lower[i] * d[i - 1]) / m;
+                    double wt = weights[o * 4 + tap];
+                    if (wt == 0) continue;
+                    int from = taps[o * 4 + tap] * inner, to = offset + o * inner;
+                    for (int k = 0; k < inner; k++) result[to + k] += wt * line[from + k];
                 }
-                r[o, input - 1] = d[input - 1];
-                for (int i = input - 2; i >= 0; i--) r[o, i] = d[i] - c[i] * r[o, i + 1];
-            }
         }
-        if (factor <= 1) return r;
-
-        // R · G, where G is the mirror-boundary Gaussian (rows are outputs of the filter, columns its inputs).
-        double sigma = (factor - 1) / 2;
-        int radius = (int)(4.0 * sigma + 0.5);
-        var kernel = new double[2 * radius + 1];
-        double total = 0;
-        for (int t = -radius; t <= radius; t++) total += kernel[t + radius] = Math.Exp(-0.5 * t * t / (sigma * sigma));
-        for (int t = 0; t < kernel.Length; t++) kernel[t] /= total;
-        var result = new double[output, input];
-        for (int o = 0; o < output; o++)
-            for (int i = 0; i < input; i++)
-            {
-                double v = r[o, i];
-                if (v == 0) continue;
-                for (int t = -radius; t <= radius; t++) result[o, Mirror(i + t)] += v * kernel[t + radius];
-            }
         return result;
     }
 
     /// <summary>
     /// <c>skimage.transform.resize(image, size, order=3, preserve_range=True, anti_aliasing=True)</c> of each image of an
-    /// NCHW batch (MedSAM's inference resize): the separable filter and cubic B-spline of <see cref="SkimageCubic"/>, then
-    /// each image clipped to its own value range, as skimage clips the output to the input's minimum and maximum.
+    /// NCHW batch (MedSAM's inference resize): the separable filter and cubic B-spline of <see cref="SkimageCubicAxis"/>
+    /// along the width and then the height, then each image clipped to its own value range, as skimage clips the output
+    /// to the input's minimum and maximum. Image preprocessing, computed directly rather than recorded on a tape.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One conversion of each element to double and one back around the direct separable filter: skimage parity is computed in double for every element type.")]
     public static Tensor<T> ResizeSkimageCubic<T>(IEngine engine, Tensor<T> x, int height, int width)
     {
-        var y = Apply(engine, x, SkimageCubic(x.Shape[2], height), SkimageCubic(x.Shape[3], width));
-        // Clipped per image to [min, max] of its input: max(min(y, high), low) with each image's bounds broadcast.
-        var axes = new[] { 1, 2, 3 };
-        var high = engine.ReduceMax(x, axes, true);
-        var low = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(x), axes, true));
-        var highs = engine.TensorBroadcastTo(high, y.Shape.ToArray());
-        var lows = engine.TensorBroadcastTo(low, y.Shape.ToArray());
-        return engine.TensorMax(engine.TensorMin(y, highs), lows);
+        if (x.Shape.Length != 4) throw new ArgumentException("Expected an NCHW batch.", nameof(x));
+        var ops = MathHelper.GetNumericOperations<T>();
+        int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
+        var source = (x.IsContiguous ? x : x.Contiguous()).AsSpan();
+        var data = new double[source.Length];
+        for (int i = 0; i < data.Length; i++) data[i] = ops.ToDouble(source[i]);
+        var resized = SkimageCubicAxis(SkimageCubicAxis(data, b * c * h, w, 1, width), b * c, h, width, height);
+
+        var result = new Tensor<T>(new[] { b, c, height, width });
+        var target = result.AsWritableSpan();
+        int perInput = c * h * w, perOutput = c * height * width;
+        for (int n = 0; n < b; n++)
+        {
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            for (int i = n * perInput; i < (n + 1) * perInput; i++)
+            {
+                if (data[i] < low) low = data[i];
+                if (data[i] > high) high = data[i];
+            }
+            for (int i = n * perOutput; i < (n + 1) * perOutput; i++)
+                target[i] = ops.FromDouble(Math.Max(Math.Min(resized[i], high), low));
+        }
+        return result;
     }
 
     /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False)</c>.</summary>

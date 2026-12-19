@@ -62,9 +62,15 @@ public class EdgeSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("EdgeSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("EdgeSAM's encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || !IsFinite(FocalGamma) || !IsFinite(FocalAlpha))
+            throw new ArgumentException("MaskFocalWeight, MaskDiceWeight, FocalGamma and FocalAlpha must be finite numbers.");
         if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
             throw new ArgumentException("The mask loss weights must be non-negative and not both zero.");
         if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
         if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

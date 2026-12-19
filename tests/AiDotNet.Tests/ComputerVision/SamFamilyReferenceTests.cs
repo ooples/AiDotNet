@@ -306,4 +306,85 @@ public class SamFamilyReferenceTests
             after = MedSAMTraining.Loss(engine, net, predictor, image, box, mask)[0];
         Assert.True(Math.Abs(k.GetProperty("loss_after_sgd").GetDouble() - after) < 1e-9, $"{k.GetProperty("loss_after_sgd").GetDouble()} vs {after}");
     }
+
+    // The SAM encoders apply no dropout, so a nonzero DropRate is rejected rather than silently ignored; non-finite loss,
+    // ratio and optimizer settings are rejected before the range checks NaN would slip through; MobileSAM's TinyViT must
+    // have the four stages that reach SAM's stride-16 decoder grid.
+    [Fact]
+    public void SamOptions_RejectDropoutNonFiniteValuesAndOtherStageCounts()
+    {
+        static void Rejects(Action validate) => Assert.Throws<ArgumentException>(validate);
+        foreach (double bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAMOptions { MaskFocalWeight = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAMOptions { FocalGamma = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAMOptions { FocalAlpha = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { MaskDiceWeight = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { MlpRatio = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { LearningRate = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { WeightDecay = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions { FocalGamma = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions { MlpRatio = bad }.Validate());
+            Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions { MbConvExpandRatio = bad }.Validate());
+        }
+        Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAMOptions { DropRate = 0.1 }.Validate());
+        Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { DropRate = 0.1 }.Validate());
+        Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions { DropRate = 0.1 }.Validate());
+        Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions
+        {
+            EmbedDims = new[] { 64, 128, 160 }, Depths = new[] { 2, 2, 6 }, NumHeads = new[] { 2, 4, 5 }, WindowSizes = new[] { 7, 7, 14 },
+        }.Validate());
+        Rejects(() => new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions
+        {
+            EmbedDims = new[] { 64, 128, 160, 320, 320 }, Depths = new[] { 2, 2, 6, 2, 2 }, NumHeads = new[] { 2, 4, 5, 10, 10 },
+            WindowSizes = new[] { 7, 7, 14, 7, 7 },
+        }.Validate());
+
+        // Endpoints and custom four-stage widths stay valid.
+        new AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAMOptions { FocalAlpha = 0, FocalGamma = 0 }.Validate();
+        new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { FocalAlpha = 1, WeightDecay = 0 }.Validate();
+        new AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAMOptions
+        {
+            EmbedDims = new[] { 16, 24, 32, 40 }, Depths = new[] { 1, 1, 2, 1 }, NumHeads = new[] { 1, 2, 2, 4 }, WindowSizes = new[] { 3, 3, 3, 3 },
+        }.Validate();
+    }
+
+    // Invalid options must throw before the ONNX constructor opens an inference session: the missing model file would
+    // otherwise be reported (or a session opened and leaked) instead of the bad option.
+    [Fact]
+    public void MedSam_OnnxConstructor_ValidatesOptionsBeforeOpeningTheModel()
+    {
+        var architecture = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
+            AiDotNet.Enums.InputType.ThreeDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+            AiDotNet.Enums.NetworkComplexity.Deep, 0, 32, 32, 3, 0);
+        string missing = Path.Combine(Path.GetTempPath(), $"medsam-missing-{Guid.NewGuid():N}.onnx");
+        var error = Assert.Throws<ArgumentException>(() => new MedSAM<double>(architecture, missing, new MedSAMOptions { BoxShift = -1 }));
+        Assert.Equal("BoxShift", error.ParamName);
+    }
+
+    // Clone and deserialization rebuild a RepViT block through its generated factory; EdgeSAM's branch-normalized token
+    // mixer must come back as itself, not as RepViT's outer-normalized form.
+    [Fact]
+    public void RepViTBlock_EdgeSamTokenMixerForm_SurvivesRebuild()
+    {
+        var block = new RepViTBlockLayer<double>(8, 8, 1, true, RepViTTokenMixerForm.BranchNorm);
+        var input = new Tensor<double>(new[] { 1, 8, 6, 6 });
+        for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.37 * i + 0.1);
+        block.SetTrainingMode(false);
+        var original = block.Forward(input).ToArray();
+
+        var clone = Assert.IsType<RepViTBlockLayer<double>>(block.Clone());
+        Assert.Equal("BranchNorm", clone.GetMetadata()["TokenMixerForm"]);
+        Assert.Equal(block.ParameterCount, clone.ParameterCount);
+        clone.SetTrainingMode(false);
+        var cloned = clone.Forward(input).ToArray();
+        Assert.Equal(original.Length, cloned.Length);
+        for (int i = 0; i < original.Length; i++)
+            Assert.True(Math.Abs(original[i] - cloned[i]) <= 1e-12, $"clone differs at {i}: {original[i]:R} vs {cloned[i]:R}.");
+
+        var metadata = block.GetMetadata().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        var rebuilt = AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            "RepViTBlockLayer`1", new[] { 8, -1, -1 }, new[] { 8, -1, -1 }, metadata);
+        Assert.Equal("BranchNorm", Assert.IsType<RepViTBlockLayer<double>>(rebuilt).GetMetadata()["TokenMixerForm"]);
+    }
 }
