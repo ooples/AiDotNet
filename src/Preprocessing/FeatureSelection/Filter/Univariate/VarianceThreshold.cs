@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -80,6 +86,16 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
+        if (data.Rows > 0 && _nInputFeatures > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data);
+            return;
+        }
+
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
         var processed = new bool[_nInputFeatures];
         foreach (int col in columnsToProcess)
@@ -125,7 +141,178 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Selector has not been fitted.");
         }
 
+        if (data.Rows > 0 && _selectedFeatures.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedFeatures);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedFeatures);
+    }
+
+    private void FitFastCpu(Matrix<T> data)
+    {
+        int n = data.Rows;
+        int p = _nInputFeatures;
+        var columnsToProcess = GetColumnsToProcess(p);
+        byte[] processed = ArrayPool<byte>.Shared.Rent(p);
+        double[] means = ArrayPool<double>.Shared.Rent(p);
+        double[] variances = ArrayPool<double>.Shared.Rent(p);
+        int[] selectedBuf = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(processed, 0, p);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+                processed[columnsToProcess[i]] = 1;
+
+            Array.Clear(means, 0, p);
+            Array.Clear(variances, 0, p);
+
+            var dataSpan = data.AsSpan();
+            double invN = 1.0 / n;
+            bool isDouble = typeof(T) == typeof(double);
+
+            if (isDouble)
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                        means[c] += Unsafe.Add(ref dRef, rowOff + c);
+                }
+                for (int c = 0; c < p; c++) means[c] *= invN;
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + c) - means[c];
+                        variances[c] += diff * diff;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                        means[c] += Unsafe.Add(ref dRef, rowOff + c);
+                }
+                for (int c = 0; c < p; c++) means[c] *= invN;
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + c) - means[c];
+                        variances[c] += diff * diff;
+                    }
+                }
+            }
+
+            var varVec = new Vector<T>(p);
+            int selCount = 0;
+            if (isDouble)
+            {
+                ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
+                for (int c = 0; c < p; c++)
+                {
+                    double v = variances[c] * invN;
+                    if (processed[c] != 0)
+                    {
+                        Unsafe.Add(ref vRef, c) = v;
+                        if (v > _threshold) selectedBuf[selCount++] = c;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref vRef, c) = double.MaxValue;
+                        selectedBuf[selCount++] = c;
+                    }
+                }
+            }
+            else
+            {
+                float threshF = (float)_threshold;
+                ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
+                for (int c = 0; c < p; c++)
+                {
+                    float v = (float)(variances[c] * invN);
+                    if (processed[c] != 0)
+                    {
+                        Unsafe.Add(ref vRef, c) = v;
+                        if (v > threshF) selectedBuf[selCount++] = c;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref vRef, c) = float.MaxValue;
+                        selectedBuf[selCount++] = c;
+                    }
+                }
+            }
+
+            _variances = varVec;
+            var selected = new int[selCount];
+            Array.Copy(selectedBuf, 0, selected, 0, selCount);
+            _selectedFeatures = selected;
+
+            if (_selectedFeatures.Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"No features meet the variance threshold of {_threshold}. " +
+                    "Consider lowering the threshold or checking your data for constant features.");
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(processed);
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(variances);
+            ArrayPool<int>.Shared.Return(selectedBuf);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
