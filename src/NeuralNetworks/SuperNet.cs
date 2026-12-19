@@ -1259,41 +1259,12 @@ namespace AiDotNet.NeuralNetworks
             if (!fullPath.StartsWith(currentDirWithSep, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException($"Attempted to save model outside of the current directory. Path: {fullPath}");
 
-            using var fs = new System.IO.FileStream(fullPath, System.IO.FileMode.Create);
-            using var writer = new System.IO.BinaryWriter(fs);
-
-            writer.Write(_numNodes);
-            writer.Write(_numOperations);
-            writer.Write(_inputSize);
-            writer.Write(_outputSize);
-
-            // Serialize architecture parameters
-            writer.Write(_architectureParams.Count);
-            foreach (var alpha in _architectureParams)
-            {
-                writer.Write(alpha.Rows);
-                writer.Write(alpha.Columns);
-                for (int i = 0; i < alpha.Rows; i++)
-                {
-                    for (int j = 0; j < alpha.Columns; j++)
-                    {
-                        writer.Write(Convert.ToDouble(alpha[i, j]));
-                    }
-                }
-            }
-
-            // Serialize weights
-            writer.Write(_weights.Count);
-            foreach (var kvp in _weights)
-            {
-                writer.Write(kvp.Key);
-                writer.Write(kvp.Value.Length);
-                for (int i = 0; i < kvp.Value.Length; i++)
-                {
-                    writer.Write(Convert.ToDouble(kvp.Value[i]));
-                }
-            }
+            // The same payload Serialize() produces: the parameter vector plus the generated declared state, so the
+            // file carries everything a byte-array round trip does (including the pruned cell's edge mask) without a
+            // second hand-written format to keep in step with it.
+            System.IO.File.WriteAllBytes(fullPath, Serialize());
         }
+
         /// <inheritdoc />
         public override void LoadModel(string filePath)
         {
@@ -1318,62 +1289,9 @@ namespace AiDotNet.NeuralNetworks
             if (!System.IO.File.Exists(fullPath))
                 throw new System.IO.FileNotFoundException($"Model file not found: {filePath}");
 
-            using var fs = new System.IO.FileStream(fullPath, System.IO.FileMode.Open);
-            using var reader = new System.IO.BinaryReader(fs);
-
-            // Deserialize _numNodes and _numOperations (read-only fields need reflection or constructor)
-            var numNodes = reader.ReadInt32();
-            var numOperations = reader.ReadInt32();
-
-            // Validate that deserialized structure matches this instance
-            if (numNodes != _numNodes || numOperations != _numOperations)
-            {
-                throw new InvalidOperationException(
-                    $"Model file structure mismatch: file has numNodes={numNodes}, numOperations={numOperations}, " +
-                    $"but this instance has numNodes={_numNodes}, numOperations={_numOperations}.");
-            }
-
-            _inputSize = reader.ReadInt32();
-            _outputSize = reader.ReadInt32();
-
-            // Deserialize architecture parameters
-            int alphaCount = reader.ReadInt32();
-            _architectureParams.Clear();
-            _architectureGradients.Clear();
-            for (int idx = 0; idx < alphaCount; idx++)
-            {
-                int rows = reader.ReadInt32();
-                int cols = reader.ReadInt32();
-                var alpha = new Matrix<T>(rows, cols);
-                for (int i = 0; i < rows; i++)
-                {
-                    for (int j = 0; j < cols; j++)
-                    {
-                        alpha[i, j] = NumOps.FromDouble(reader.ReadDouble());
-                    }
-                }
-                _architectureParams.Add(alpha);
-                _architectureGradients.Add(new Matrix<T>(rows, cols));
-            }
-
-            // Deserialize weights
-            int weightCount = reader.ReadInt32();
-            _weights.Clear();
-            _weightGradients.Clear();
-            for (int idx = 0; idx < weightCount; idx++)
-            {
-                string key = reader.ReadString();
-                int length = reader.ReadInt32();
-                var weight = new Vector<T>(length);
-                for (int i = 0; i < length; i++)
-                {
-                    weight[i] = NumOps.FromDouble(reader.ReadDouble());
-                }
-                _weights[key] = weight;
-                _weightGradients[key] = new Vector<T>(length);
-            }
-
-            ReconcileWeightsWithPlan();
+            // Reads only the current Serialize() format; Deserialize restores the declared state (edge mask included)
+            // and reconciles the weights with the restored plan.
+            Deserialize(System.IO.File.ReadAllBytes(fullPath));
         }
         /// <summary>
         /// Declares the two collections the generator cannot place: the per-node architecture
