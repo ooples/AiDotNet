@@ -38,10 +38,7 @@ public static class OnnxTensorConverter
         var sourceData = tensor.ToArray();
         var buffer = onnxTensor.Buffer.Span;
 
-        for (int i = 0; i < sourceData.Length; i++)
-        {
-            buffer[i] = (float)numOps.ToDouble(sourceData[i]);
-        }
+        numOps.ToFloatSpan(sourceData, buffer.Slice(0, sourceData.Length));
 
         return onnxTensor;
     }
@@ -60,10 +57,7 @@ public static class OnnxTensorConverter
         var sourceData = tensor.ToArray();
         var buffer = onnxTensor.Buffer.Span;
 
-        for (int i = 0; i < sourceData.Length; i++)
-        {
-            buffer[i] = numOps.ToDouble(sourceData[i]);
-        }
+        ConversionsHelper.ToDoubles<T>(sourceData, buffer.Slice(0, sourceData.Length));
 
         return onnxTensor;
     }
@@ -82,9 +76,10 @@ public static class OnnxTensorConverter
         var sourceData = tensor.ToArray();
         var buffer = onnxTensor.Buffer.Span;
 
-        for (int i = 0; i < sourceData.Length; i++)
+        var values = ConversionsHelper.ToDoubles<T>(sourceData);
+        for (int i = 0; i < values.Length; i++)
         {
-            buffer[i] = (long)numOps.ToDouble(sourceData[i]);
+            buffer[i] = (long)values[i];
         }
 
         return onnxTensor;
@@ -104,9 +99,10 @@ public static class OnnxTensorConverter
         var sourceData = tensor.ToArray();
         var buffer = onnxTensor.Buffer.Span;
 
-        for (int i = 0; i < sourceData.Length; i++)
+        var values = ConversionsHelper.ToDoubles<T>(sourceData);
+        for (int i = 0; i < values.Length; i++)
         {
-            buffer[i] = (int)numOps.ToDouble(sourceData[i]);
+            buffer[i] = (int)values[i];
         }
 
         return onnxTensor;
@@ -125,12 +121,9 @@ public static class OnnxTensorConverter
         var length = shape.Aggregate(1, (a, b) => a * b);
 
         var data = new T[length];
-        int index = 0;
-
-        foreach (var value in onnxTensor)
-        {
-            data[index++] = numOps.FromDouble(value);
-        }
+        var values = onnxTensor.ToArray();
+        int count = Math.Min(values.Length, length);
+        numOps.FromFloatSpan(values.AsSpan(0, count), data.AsSpan(0, count));
 
         return new Tensor<T>(data, shape);
     }
@@ -148,12 +141,9 @@ public static class OnnxTensorConverter
         var length = shape.Aggregate(1, (a, b) => a * b);
 
         var data = new T[length];
-        int index = 0;
-
-        foreach (var value in onnxTensor)
-        {
-            data[index++] = numOps.FromDouble(value);
-        }
+        var values = onnxTensor.ToArray();
+        int count = Math.Min(values.Length, length);
+        ConversionsHelper.FromDoubles<T>(values.AsSpan(0, count), data.AsSpan(0, count));
 
         return new Tensor<T>(data, shape);
     }
@@ -171,12 +161,9 @@ public static class OnnxTensorConverter
         var length = shape.Aggregate(1, (a, b) => a * b);
 
         var data = new T[length];
-        int index = 0;
-
-        foreach (var value in onnxTensor)
-        {
-            data[index++] = numOps.FromDouble(value);
-        }
+        var values = onnxTensor.Select(v => (double)v).ToArray();
+        int count = Math.Min(values.Length, length);
+        ConversionsHelper.FromDoubles<T>(values.AsSpan(0, count), data.AsSpan(0, count));
 
         return new Tensor<T>(data, shape);
     }
@@ -194,12 +181,9 @@ public static class OnnxTensorConverter
         var length = shape.Aggregate(1, (a, b) => a * b);
 
         var data = new T[length];
-        int index = 0;
-
-        foreach (var value in onnxTensor)
-        {
-            data[index++] = numOps.FromDouble(value);
-        }
+        var values = onnxTensor.Select(v => (double)v).ToArray();
+        int count = Math.Min(values.Length, length);
+        ConversionsHelper.FromDoubles<T>(values.AsSpan(0, count), data.AsSpan(0, count));
 
         return new Tensor<T>(data, shape);
     }
@@ -221,10 +205,7 @@ public static class OnnxTensorConverter
         var sourceData = tensor.ToArray();
         var buffer = onnxTensor.Buffer.Span;
 
-        for (int i = 0; i < sourceData.Length; i++)
-        {
-            buffer[i] = (float)numOps.ToDouble(sourceData[i]);
-        }
+        numOps.ToFloatSpan(sourceData, buffer.Slice(0, sourceData.Length));
 
         return onnxTensor;
     }
@@ -253,13 +234,8 @@ public static class OnnxTensorConverter
 
         var length = shape.Aggregate(1, (a, b) => a * b);
         var data = new T[length];
-        int index = 0;
-
-        foreach (var value in onnxTensor)
-        {
-            if (index >= length) break;
-            data[index++] = numOps.FromDouble(value);
-        }
+        var values = onnxTensor.Take(length).ToArray();
+        numOps.FromFloatSpan(values, data.AsSpan(0, values.Length));
 
         return new Tensor<T>(data, shape);
     }

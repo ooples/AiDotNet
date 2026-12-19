@@ -12198,10 +12198,12 @@ public static partial class LayerHelper<T>
         // Calculate number of patches
         int numPatches = (sequenceLength - patchSize) / stride + 1;
 
-        // Patch embedding: maps each patch from patchSize to modelDimension
+        // Patch embedding W_P: a linear map of each patch from patchSize to modelDimension (Nie et al. 2023, Sec. 3.1),
+        // followed by the learnable position encoding W_pos added to every patch token (PatchTST_backbone: learn_pe).
         yield return new DenseLayer<T>(
             outputSize: modelDimension,
-            activationFunction: new ReLUActivation<T>());
+            activationFunction: (IActivationFunction<T>?)null);
+        yield return new LearnedPositionalEmbeddingLayer<T>(numPatches, modelDimension);
 
         // Transformer encoder layers
         for (int i = 0; i < numLayers; i++)
@@ -12214,7 +12216,10 @@ public static partial class LayerHelper<T>
         // Final layer normalization
         yield return new LayerNormalizationLayer<T>();
 
-        // Output projection: maps from (numPatches * modelDimension) to predictionHorizon
+        // Flatten head: the [numPatches, modelDimension] encoder output is flattened and mapped by one
+        // Linear(numPatches * modelDimension, predictionHorizon) (PatchTST_backbone's Flatten_Head), so every horizon
+        // value sees every patch.
+        yield return new FlattenLayer<T>();
         yield return new DenseLayer<T>(
             outputSize: EffectiveOutputSize(architecture, predictionHorizon),
             activationFunction: null);
@@ -14056,13 +14061,8 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Local prediction layer
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
-
-        // === Combination Layer ===
-        // Merge factor and local predictions
+        // Local noise-scale layer: the raw sigma of each forecast step (softplus in the model). The local model is the
+        // zero-mean random effect of Deep Factors, so there is no combination layer: the forecast is the factor path.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
             activationFunction: null);
@@ -17896,13 +17896,13 @@ public static partial class LayerHelper<T>
         => CreateDefaultHierarchicalRiskParityLayers(numFeatures: numFeatures, hiddenDimension: hiddenDimension, numAssets: numAssets, dropoutRate: dropoutRate);
 
     /// <summary>
-    /// Shared cross-asset attention trunk for the portfolio allocators, WITHOUT an output head.
+    /// Cross-asset attention trunk of <see cref="CreateDefaultSignatureInformedTransformerLayers"/>, WITHOUT an
+    /// output head.
     /// </summary>
     /// <remarks>
-    /// The head is left to the caller because the two allocators normalize differently and the choice
-    /// is load-bearing, not cosmetic — see
-    /// <see cref="CreateDefaultSignatureInformedTransformerLayers"/> and
-    /// <see cref="CreateDefaultGraphAttentionPortfolioLayers"/>.
+    /// The head is left to the caller because the allocators normalize differently and the choice is load-bearing,
+    /// not cosmetic. <see cref="CreateDefaultGraphAttentionPortfolioLayers"/> does not use this trunk: its firms
+    /// interact only through the graph attention over their TMFG neighbours, as in its paper.
     /// </remarks>
     private static IEnumerable<ILayer<T>> CreatePortfolioAttentionTrunk(
         int hiddenDimension, int numHeads, double dropoutRate)
@@ -17979,8 +17979,18 @@ public static partial class LayerHelper<T>
         int sequenceLength = 756,
         double dropoutRate = 0.1)
     {
-        foreach (var layer in CreatePortfolioAttentionTrunk(hiddenDimension, numHeads, dropoutRate))
-            yield return layer;
+        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): batch
+        // normalisation, a ReLU feed-forward network and dropout; then normalisation, dropout and the second
+        // feed-forward network that emits each firm's score. Firms interact only through the GAT layer's attention
+        // over their TMFG neighbours. The shared cross-asset attention trunk used here before attended over every
+        // asset with no residual path, so it averaged all the firms' tokens into nearly one vector (the
+        // across-asset variance fell from ~40% to ~0.01%): the shared ReLU head then gave every firm the same sign,
+        // all zero or all positive, so the allocation could neither exclude a firm nor read the graph attention.
+        yield return new BatchNormalizationLayer<T>();
+        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
+        yield return new BatchNormalizationLayer<T>();
+        yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
 
         // Non-negative scores with exact zeros, which the sum-normalizing allocation layer turns into
         // a sparse, long-only, fully invested portfolio.

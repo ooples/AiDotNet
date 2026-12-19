@@ -442,10 +442,11 @@ public sealed class LocalEngineChatClient<T> : IChatClient<T>
         }
 
         var scores = new double[count];
+        var logitValues = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
         var max = double.NegativeInfinity;
         for (var i = 0; i < count; i++)
         {
-            var value = allowedMask is null || allowedMask[i] ? Convert.ToDouble(logits[i]) : double.NegativeInfinity;
+            var value = allowedMask is null || allowedMask[i] ? logitValues[i] : double.NegativeInfinity;
             scores[i] = value;
             if (value > max)
             {

@@ -46,8 +46,7 @@ internal static class MaskGctSampling
 
     private static double Std<T>(Tensor<T> x)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var v = x.ToArray().Select(a => ops.ToDouble(a)).ToArray();
+        var v = ConversionsHelper.ToDoubles<T>(x.ToArray());
         double mean = v.Average();
         return Math.Sqrt(v.Sum(a => (a - mean) * (a - mean)) / (v.Length - 1));
     }
@@ -139,16 +138,16 @@ internal static class MaskGctSampling
 
     internal static Tensor<T> Ids<T>(IReadOnlyList<int> ids)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        return new Tensor<T>(new[] { ids.Count }, new Vector<T>(ids.Select(i => ops.FromDouble(i)).ToArray()));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids.Select(i => (double)i).ToArray()), new[] { ids.Count });
     }
 
     internal static double[,] Matrix<T>(Tensor<T> x)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var m = new double[x.Shape[0], x.Shape[1]];
-        for (int i = 0; i < x.Shape[0]; i++)
-            for (int j = 0; j < x.Shape[1]; j++) m[i, j] = ops.ToDouble(x[i, j]);
+        var values = ConversionsHelper.ToDoubles<T>(x.ToArray());
+        int rows = x.Shape[0], columns = x.Shape[1];
+        var m = new double[rows, columns];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < columns; j++) m[i, j] = values[i * columns + j];
         return m;
     }
 }
@@ -181,7 +180,7 @@ internal sealed class MaskGctTextToSemantic<T>
         Phone = Table(phones, phones - 1);
         Head = new DenseLayer<T>(semanticCodes, (IActivationFunction<T>)new IdentityActivation<T>());
         owner.Add(Head);
-        TorchParameters.Linear(engine, Head, h, semanticCodes, TorchParameters.Gaussian<T>(initialization, h * semanticCodes, 0.02).Select(v => NumOps.ToDouble(v)).ToArray(), null);
+        TorchParameters.Linear(engine, Head, h, semanticCodes, ConversionsHelper.ToDoubles<T>(TorchParameters.Gaussian<T>(initialization, h * semanticCodes, 0.02).ToArray()), null);
         Backbone = new MaskGctTransformer<T>(engine, owner, backbone with { PrefixCondition = true }, initialization);
     }
 
@@ -201,9 +200,11 @@ internal sealed class MaskGctTextToSemantic<T>
     private Tensor<T> Masked(IReadOnlyList<int> tokens, IReadOnlyList<bool> masked)
     {
         int n = tokens.Count, h = Mask.Table.Shape[1];
-        var m = new Tensor<T>(new[] { n, h });
+        var maskValues = new T[n * h];
+        T one = NumOps.One;
         for (int i = 0; i < n; i++)
-            if (masked[i]) for (int j = 0; j < h; j++) m[i, j] = NumOps.One;
+            if (masked[i]) maskValues.AsSpan(i * h, h).Fill(one);
+        var m = new Tensor<T>(maskValues, new[] { n, h });
         var keep = _engine.TensorAddScalar(_engine.TensorNegate(m), NumOps.One);
         return _engine.TensorAdd(_engine.TensorMultiply(m, MaskRow(n)), _engine.TensorMultiply(keep, Semantic.Forward(MaskGctSampling.Ids<T>(tokens))));
     }
@@ -292,7 +293,7 @@ internal sealed class MaskGctSemanticToAcoustic<T>
         {
             var head = new DenseLayer<T>(codebookSize, (IActivationFunction<T>)new IdentityActivation<T>());
             owner.Add(head);
-            TorchParameters.Linear(engine, head, h, codebookSize, TorchParameters.Gaussian<T>(initialization, h * codebookSize, 0.02).Select(v => NumOps.ToDouble(v)).ToArray(), null);
+            TorchParameters.Linear(engine, head, h, codebookSize, ConversionsHelper.ToDoubles<T>(TorchParameters.Gaussian<T>(initialization, h * codebookSize, 0.02).ToArray()), null);
             return head;
         }).ToArray();
         Semantic = Table(semanticCodes);
@@ -325,14 +326,24 @@ internal sealed class MaskGctSemanticToAcoustic<T>
 
     /// <summary>The training forward (<c>forward_diffusion</c> and <c>loss_t</c>) for a chosen layer, prompt length and
     /// mask: the logits <c>[frames, codes]</c> of layer <paramref name="layer"/>.</summary>
+    // [n, h]: ones on the masked rows.
+    private static Tensor<T> MaskedRows(IReadOnlyList<bool> masked, int n, int h)
+    {
+        var values = new T[n * h];
+        T one = NumOps.One;
+        for (int i = 0; i < n; i++)
+            if (masked[i]) values.AsSpan(i * h, h).Fill(one);
+        return new Tensor<T>(values, new[] { n, h });
+    }
+
     public Tensor<T> TrainingLogits(IReadOnlyList<int> semantic, int[,] codes, int layer, int promptLength, IReadOnlyList<bool> masked, double t)
     {
         int n = codes.GetLength(0), h = Mask.Table.Shape[1];
         Tensor<T> x = new(new[] { n, h });
         var maskRows = MaskRows(n);
-        var prompt = new Tensor<T>(new[] { n, h });
-        for (int i = 0; i < Math.Min(promptLength, n); i++)
-            for (int j = 0; j < h; j++) prompt[i, j] = NumOps.One;
+        var promptValues = new T[n * h];
+        promptValues.AsSpan(0, Math.Max(0, Math.Min(promptLength, n)) * h).Fill(NumOps.One);
+        var prompt = new Tensor<T>(promptValues, new[] { n, h });
         var notPrompt = _engine.TensorAddScalar(_engine.TensorNegate(prompt), NumOps.One);
         for (int q = 0; q < Quantizers; q++)
         {
@@ -340,9 +351,7 @@ internal sealed class MaskGctSemanticToAcoustic<T>
             if (q < layer) x = _engine.TensorAdd(x, e);
             else if (q == layer)
             {
-                var m = new Tensor<T>(new[] { n, h });
-                for (int i = 0; i < n; i++)
-                    if (masked[i]) for (int j = 0; j < h; j++) m[i, j] = NumOps.One;
+                var m = MaskedRows(masked, n, h);
                 var keep = _engine.TensorAddScalar(_engine.TensorNegate(m), NumOps.One);
                 x = _engine.TensorAdd(x, _engine.TensorAdd(_engine.TensorMultiply(m, maskRows), _engine.TensorMultiply(keep, e)));
             }
@@ -384,9 +393,7 @@ internal sealed class MaskGctSemanticToAcoustic<T>
             var cumulative = cum;
             var seq = MaskGctSampling.Decode(n, CodebookSize, decoding with { Steps = steps[layer] }, (tokens, mask, t) =>
             {
-                var m = new Tensor<T>(new[] { n, h });
-                for (int i = 0; i < n; i++)
-                    if (mask[i]) for (int j = 0; j < h; j++) m[i, j] = NumOps.One;
+                var m = MaskedRows(mask, n, h);
                 var keep = _engine.TensorAddScalar(_engine.TensorNegate(m), NumOps.One);
                 var cur = _engine.TensorAdd(cumulative, _engine.TensorAdd(_engine.TensorMultiply(m, maskRows), _engine.TensorMultiply(keep, Tokens[current].Forward(MaskGctSampling.Ids<T>(tokens)))));
                 cur = _engine.TensorAdd(cur, _engine.TensorMultiplyScalar(maskRows, NumOps.FromDouble(maxLayer - 1 - current)));

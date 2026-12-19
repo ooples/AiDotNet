@@ -5284,25 +5284,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"Use AiModelBuilder<float, ...> to enable mixed-precision training.");
             }
 
+            var mixedPrecisionConfig = ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
             var mixedPrecisionTargets = new List<string>();
 
             // Enable on neural network model if applicable
             if (_model is NeuralNetworkBase<T> neuralNet)
             {
-                neuralNet.EnableMixedPrecision(_mixedPrecisionConfig);
+                neuralNet.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("model");
             }
 
             // Enable on gradient-based optimizer if applicable
             if (optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gradOptimizer)
             {
-                gradOptimizer.EnableMixedPrecision(_mixedPrecisionConfig);
+                gradOptimizer.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("optimizer");
             }
 
             mixedPrecisionEngaged = mixedPrecisionTargets.Count > 0;
             mixedPrecisionStatus = mixedPrecisionEngaged
-                ? $"engaged: {_mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
+                ? $"engaged: {mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
                 : "ignored: neither the model nor the optimizer supports mixed precision";
         }
         else

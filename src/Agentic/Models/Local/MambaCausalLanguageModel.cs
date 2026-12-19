@@ -65,11 +65,13 @@ public sealed class MambaCausalLanguageModel<T> : IIncrementalCausalLanguageMode
         // Token IDS, shape [1, seq] -- not a one-hot [1, seq, vocab]. MambaLanguageModel's first
         // layer is EmbeddingLayer(vocab, modelDim), an id lookup, so a one-hot tensor was read as a
         // length-vocab sequence and the model returned rank-4 logits ([1, seq, vocab, vocab]).
-        var input = new Tensor<T>(new[] { 1, tokenIds.Count });
-        for (var position = 0; position < tokenIds.Count; position++)
+        var ids = new T[tokenIds.Count];
+        for (var position = 0; position < ids.Length; position++)
         {
-            input[new[] { 0, position }] = ToNumeric(ValidateToken(tokenIds[position]));
+            ids[position] = ToNumeric(ValidateToken(tokenIds[position]));
         }
+
+        var input = new Tensor<T>(ids, new[] { 1, ids.Length });
 
         // The full forward resets the underlying network, so any incremental
         // cache primed earlier no longer matches the network's state —
@@ -160,22 +162,16 @@ public sealed class MambaCausalLanguageModel<T> : IIncrementalCausalLanguageMode
                 $"Model produced logits of width {vocab}, but vocabulary size is {VocabularySize}.");
         }
 
-        var logits = new T[vocab];
+        T[] logits;
         if (shape.Length == 3)
         {
             var lastPosition = shape[1] - 1;
-            for (var v = 0; v < vocab; v++)
-            {
-                logits[v] = output[new[] { 0, lastPosition, v }];
-            }
+            logits = output.GetSlice(0).GetSlice(lastPosition).ToArray();
         }
         else if (shape.Length == 2)
         {
             var lastPosition = shape[0] - 1;
-            for (var v = 0; v < vocab; v++)
-            {
-                logits[v] = output[new[] { lastPosition, v }];
-            }
+            logits = output.GetSlice(lastPosition).ToArray();
         }
         else
         {

@@ -25,16 +25,16 @@ internal static class XttsOps<T>
 
     internal static Tensor<T> Ids(IEnumerable<int> values) => TtsIdTensors.From<T>(values.ToArray());
 
-    internal static int[] IdsOf(Tensor<T> values) => values.ToArray()
-        .Select(value => (int)Math.Round(NumOps.ToDouble(value))).ToArray();
+    internal static int[] IdsOf(Tensor<T> values) => ConversionsHelper.ToDoubles<T>(values.ToArray())
+        .Select(value => (int)Math.Round(value)).ToArray();
 
     internal static Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { length, length });
+        var mask = new T[length * length];
+        var blocked = NumOps.FromDouble(-1e9);
         for (int row = 0; row < length; row++)
-            for (int column = row + 1; column < length; column++)
-                mask[row, column] = NumOps.FromDouble(-1e9);
-        return mask;
+            mask.AsSpan(row * length + row + 1, length - row - 1).Fill(blocked);
+        return new Tensor<T>(mask, new[] { length, length });
     }
 
     internal static void LoadConv(Func<string, int[], double[]> read, Conv1DLayer<T> layer, string name, int input, int output, int kernel) =>
@@ -127,7 +127,8 @@ internal sealed class XttsGptBlock<T>
             for (int i = 0; i < d; i++) packed.Slice(i * 3 * d + p * d, d).CopyTo(span.Slice(i * d, d));
             _engine.InvalidatePersistentTensor(w);
             var b = layer.GetBiases();
-            for (int o = 0; o < d; o++) b[o] = XttsOps<T>.NumOps.FromDouble(bias[p * d + o]);
+            if (!b.IsContiguous) throw new InvalidOperationException("The projection bias is a contiguous tensor.");
+            ConversionsHelper.FromDoubles<T>(bias.AsSpan(p * d, d), b.AsWritableSpan().Slice(0, d));
             _engine.InvalidatePersistentTensor(b);
         }
         TorchParameters.LinearInOut(_engine, _attentionOut, d, d, source, prefix + "attn.c_proj.weight", prefix + "attn.c_proj.bias");
@@ -381,9 +382,13 @@ internal sealed class XttsLanguageModel<T>
     private int Sample(Tensor<T> logits, int row, IReadOnlyCollection<int> history, Random random)
     {
         var candidates = new List<(int Token, double Value)>(_options.AudioVocabularySize);
+        // Only the sampled row is copied and converted, not every earlier step's logits.
+        var scores = ConversionsHelper.ToDoubles<T>(
+            _engine.TensorSlice(logits, new[] { row, 0 }, new[] { 1, logits.Shape[1] }).ToArray());
+        int offset = 0;
         for (int id = 0; id < _options.AudioVocabularySize; id++)
         {
-            double value = XttsOps<T>.NumOps.ToDouble(logits[row, id]);
+            double value = scores[offset + id];
             if (history.Contains(id)) value = value >= 0 ? value / _options.RepetitionPenalty : value * _options.RepetitionPenalty;
             candidates.Add((id, value / _options.Temperature));
         }
@@ -523,8 +528,9 @@ internal sealed class XttsDiscreteVae<T>
 
     private Tensor<T> Nearest(Tensor<T> input, int factor)
     {
-        var indices = new Tensor<int>(new[] { input.Shape[2] * factor });
-        for (int t = 0; t < indices.Length; t++) indices[t] = t / factor;
+        var sources = new int[input.Shape[2] * factor];
+        for (int t = 0; t < sources.Length; t++) sources[t] = t / factor;
+        var indices = new Tensor<int>(sources, new[] { sources.Length });
         return _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(input,
             new[] { input.Shape[0] * input.Shape[1], input.Shape[2] }), indices, 1),
             new[] { input.Shape[0], input.Shape[1], indices.Length });
@@ -575,17 +581,19 @@ internal sealed class XttsWaveformDecoder<T>
     {
         int sourceFrames = input.Shape[0], channels = input.Shape[1];
         int frames = Math.Max(1, (int)Math.Floor(sourceFrames * scale));
-        var leftIndices = new Tensor<int>(new[] { frames });
-        var rightIndices = new Tensor<int>(new[] { frames });
-        var weights = new Tensor<T>(new[] { frames, channels });
+        var lefts = new int[frames];
+        var rights = new int[frames];
+        var fractions = new double[frames * channels];
         for (int t = 0; t < frames; t++)
         {
             double position = MathPolyfill.Clamp((t + 0.5) / scale - 0.5, 0, sourceFrames - 1);
             int left = (int)Math.Floor(position), right = Math.Min(sourceFrames - 1, left + 1);
-            double fraction = position - left;
-            leftIndices[t] = left; rightIndices[t] = right;
-            for (int c = 0; c < channels; c++) weights[t, c] = XttsOps<T>.NumOps.FromDouble(fraction);
+            lefts[t] = left; rights[t] = right;
+            fractions.AsSpan(t * channels, channels).Fill(position - left);
         }
+        var leftIndices = new Tensor<int>(lefts, new[] { frames });
+        var rightIndices = new Tensor<int>(rights, new[] { frames });
+        var weights = new Tensor<T>(ConversionsHelper.FromDoubles<T>(fractions), new[] { frames, channels });
         var leftRows = _engine.TensorIndexSelect(input, leftIndices, 0);
         var rightRows = _engine.TensorIndexSelect(input, rightIndices, 0);
         return _engine.TensorAdd(leftRows, _engine.TensorMultiply(_engine.TensorSubtract(rightRows, leftRows), weights));

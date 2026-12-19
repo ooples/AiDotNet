@@ -284,12 +284,66 @@ public class CompiledGradientAccumulationTests
     }
 
     [Fact]
+    public void CompiledAccumulation_Bf16OnTheCpuEngine_MatchesEagerBf16_AndScalesLikeIt()
+    {
+        // The CPU engine's matmul autocast multiplies in BF16, so a BF16 accumulation compiles there as on a GPU.
+        var schedule = Repeat(new[] { 3, 3, 3, 2 }, 5);
+        using var cpu = AiDotNetEngine.UseInCurrentContext(new CpuEngine());
+        var eager = TrainWith<float>(compile: false, schedule, MixedPrecisionConfig(MixedPrecisionType.BF16, 65536.0));
+        var compiled = TrainWith<float>(compile: true, schedule, MixedPrecisionConfig(MixedPrecisionType.BF16, 65536.0));
+        double maxRel = MaxRel(eager.Weights, compiled.Weights);
+        _output.WriteLine($"CPU BF16: route '{compiled.Route}', miss '{compiled.Miss}', compiled micro-batches {compiled.Compiled}, " +
+                          $"loss scale eager {eager.LossScale} compiled {compiled.LossScale}, max rel |d| {maxRel:E3}");
+        Assert.Equal(0, eager.Compiled);
+        Assert.Equal(20, compiled.Compiled);
+        Assert.Equal("compiled accumulation (per-micro-batch plan)", compiled.Route);
+        Assert.Equal(eager.LossScale, compiled.LossScale);
+        Assert.True(maxRel <= 1e-4, $"compiled BF16 accumulation drifts from eager BF16: max rel |d| {maxRel:E3}");
+    }
+
+    [Fact]
     public void CompiledAccumulation_MixedPrecisionOnAHostEngine_RunsEagerWithAReason()
     {
         var (_, compiled, _, miss, _) = TrainWith<float>(compile: true, Repeat(new[] { 3, 3 }, 2),
             MixedPrecisionConfig(MixedPrecisionType.FP16, 65536.0));
         Assert.Equal(0, compiled);
         Assert.Contains("matmul autocast", miss);
+    }
+
+    /// <summary>
+    /// A fresh sparse loss learns its class count only on its first forward, so the preflight cannot check any label;
+    /// a later micro-batch replaying the first one's plan must still refuse an out-of-range class index instead of
+    /// turning it into an all-zero one-hot row that contributes no loss.
+    /// </summary>
+    [Fact]
+    public void CompiledAccumulation_RefusesAnOutOfRangeLabelInALaterMicroBatch_OfAFreshSparseLoss()
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(4),
+            new DenseLayer<float>(2, activationFunction: new IdentityActivation<float>()),
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 4, outputSize: 2, layers: layers);
+        var model = new FeedForwardNeuralNetwork<float>(arch,
+            lossFunction: new SparseCategoricalCrossEntropyLoss<float>(),
+            options: new FeedForwardNeuralNetworkOptions { Seed = 17 });
+        var before = model.GetParameters().ToArray();
+
+        (Tensor<float>, Tensor<float>) Batch(float label)
+        {
+            var x = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(new[] { 0.1f, -0.2f, 0.3f, 0.4f }));
+            return (x, new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { label })));
+        }
+
+        Assert.ThrowsAny<ArgumentException>(() => model.TrainWithTapeAccumulated(new List<(Tensor<float>, Tensor<float>)>
+        {
+            Batch(0f),
+            Batch(2f),
+        }));
+        _output.WriteLine($"route '{model.LastTrainingRoute}', miss '{model.LastCompiledAccumulationMiss}'");
+        Assert.Equal(before, model.GetParameters().ToArray());
     }
 
     private static int[][] Repeat(int[] rows, int steps)

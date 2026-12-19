@@ -737,7 +737,6 @@ public class ModelRegistry<T, TInput, TOutput> : ModelRegistryBase<T, TInput, TO
         lock (SyncLock)
         {
             var model = GetModel(modelName, version);
-            var numOps = MathHelper.GetNumericOperations<T>();
 
             var modelCard = new ModelCard
             {
@@ -752,9 +751,11 @@ public class ModelRegistry<T, TInput, TOutput> : ModelRegistryBase<T, TInput, TO
             if (model.Metadata?.FeatureImportance != null)
             {
                 var performanceMetrics = new Dictionary<string, double>();
-                foreach (var kvp in model.Metadata.FeatureImportance)
+                var importances = model.Metadata.FeatureImportance.ToList();
+                var importanceValues = ConversionsHelper.ToDoubles<T>(importances.Select(kvp => kvp.Value).ToArray());
+                for (int i = 0; i < importances.Count; i++)
                 {
-                    performanceMetrics[$"FeatureImportance_{kvp.Key}"] = numOps.ToDouble(kvp.Value);
+                    performanceMetrics[$"FeatureImportance_{importances[i].Key}"] = importanceValues[i];
                 }
 
                 if (performanceMetrics.Count > 0)

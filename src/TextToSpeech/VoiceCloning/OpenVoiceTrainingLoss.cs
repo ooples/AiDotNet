@@ -15,7 +15,7 @@ internal static class OpenVoiceTrainingLoss<T>
             mask.Rank != 3 || mask.Shape[0] != transformedPosterior.Shape[0] || mask.Shape[1] != 1 || mask.Shape[2] != transformedPosterior.Shape[2])
             throw new ArgumentException("Expected matching [batch,channels,frames] Gaussian tensors and a [batch,1,frames] mask.");
         var numeric = MathHelper.GetNumericOperations<T>();
-        double frames = mask.ToArray().Sum(x => numeric.ToDouble(x));
+        double frames = ConversionsHelper.ToDoubles<T>(mask.ToArray()).Sum();
         if (frames <= 0) throw new ArgumentException("A nonempty alignment mask is required.", nameof(mask));
         var difference = engine.TensorSubtract(transformedPosterior, alignedMean);
         var inverseVariance = engine.TensorExp(engine.TensorMultiplyScalar(alignedLogScale, numeric.FromDouble(-2)));

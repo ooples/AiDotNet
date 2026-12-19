@@ -8734,6 +8734,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
                     "NumHeads = 2, DropoutRate = 0.0 })";
             }
+            else if (model.ClassName == "TabLLMGenGenerator" && model.TypeParameterCount == 1
+                     && typeName.StartsWith(
+                         "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
+            {
+                // Same as REaLTabFormer: Predict feeds the input into the transformer's FFN layers, which read
+                // EmbeddingDimension-wide states (128 at the paper defaults). The generic one-dimensional scaffold
+                // feeds 16 features, so this fixture sets the embedding width to 16 through the public
+                // architecture/options surface and keeps the production defaults intact.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 16, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TabLLMGenOptions<double> { " +
+                    "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
+                    "NumHeads = 2, DropoutRate = 0.0 })";
+            }
             else if (model.ClassName == "OCTGANGenerator" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
                          "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
@@ -23073,7 +23089,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // architecture, so the family default of 512 below was stated for models built for 96, 12 or 168 steps
             // without anyone noticing. FinancialModelBase now refuses an architecture that disagrees, so each states
             // its own options' default sequence length here.
-            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" => 96,
+            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
@@ -23174,6 +23190,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below so the generated fixture exercises the real training contract.
             "NonStationaryTransformer" => "1, 24, 7",
 
+            // TSMixer forecasts every channel: [batch, PredictionHorizon = 24, NumFeatures = 7] (Chen et al. 2023).
+            "TSMixer" => "1, 24, 7",
+
             // STGNN (Yu et al. 2018): per-node output [numNodes, forecastHorizon*
             // numFeatures] = [207, 12] (METR-LA defaults numNodes=207,
             // forecastHorizon=12, numFeatures=1). Pairs with input "207, 12, 1".
@@ -23229,6 +23248,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // The model's documented contract is [batch, sequence=96, features=7]. The former
             // family fallback emitted a rank-1 [512] vector and failed in the first attention.
             "NonStationaryTransformer" => "1, 96, 7",
+
+            // TSMixer reads [batch, SequenceLength = 96, NumFeatures = 7] (Chen et al. 2023): its time-mixing MLPs act on
+            // the 96-step axis and RevIN normalizes each channel over it. The rank-1 [512] family fallback put 512
+            // channels on one step, which the per-channel RevIN rejects.
+            "TSMixer" => "1, 96, 7",
 
             // Kronos (financial OHLCV decoder): paper-faithful multi-feature
             // candlestick input. KronosOptions.NumCandlestickFeatures = 5

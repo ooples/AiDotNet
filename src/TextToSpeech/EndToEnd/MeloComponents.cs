@@ -261,9 +261,9 @@ internal sealed class MeloStochasticDurationPredictor<T>
 
     private static Tensor<T> Noise(int length, Random random, double scale)
     {
-        var z = new Tensor<T>(new[] { 1, 2, length });
-        for (int i = 0; i < z.Length; i++) z[i] = NumOps.FromDouble(scale * Gaussian(random));
-        return z;
+        var draws = new double[2 * length];
+        for (int i = 0; i < draws.Length; i++) draws[i] = scale * Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, 2, length });
     }
 
     /// <summary>The negative variational lower bound of the durations <paramref name="w"/> <c>[1, 1, L]</c>, given the

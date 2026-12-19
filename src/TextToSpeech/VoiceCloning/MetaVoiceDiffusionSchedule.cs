@@ -30,6 +30,8 @@ internal sealed class MetaVoiceDiffusionSchedule<T>
         double alphaBar = alphaBars[alphaBars.Length - 1];
         var current = Scale(initial, noiseScale);
         var trajectory = new List<Tensor<T>> { current };
+        var numeric = MathHelper.GetNumericOperations<T>();
+        T lower = numeric.FromDouble(-clip), upper = numeric.FromDouble(clip);
         for (int index = 0; index < steps.Length - 1; index++)
         {
             int step = steps[index];
@@ -46,11 +48,7 @@ internal sealed class MetaVoiceDiffusionSchedule<T>
                 if (!draw.Shape.ToArray().SequenceEqual(initial.Shape.ToArray())) throw new ArgumentException("Gaussian draw shape must match the audio.", nameof(gaussian));
                 previous = _engine.TensorAdd(previous, Scale(draw, Math.Sqrt(variance) * noiseScale));
             }
-            if (clip > 0)
-            {
-                var numeric = MathHelper.GetNumericOperations<T>();
-                previous = _engine.TensorClamp(previous, numeric.FromDouble(-clip), numeric.FromDouble(clip));
-            }
+            if (clip > 0) previous = _engine.TensorClamp(previous, lower, upper);
             current = previous;
             alphaBar = index == steps.Length - 2 ? 1 : previousAlphaBar;
             trajectory.Add(current);

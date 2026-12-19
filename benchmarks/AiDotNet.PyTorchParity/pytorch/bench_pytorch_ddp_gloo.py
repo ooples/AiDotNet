@@ -71,12 +71,18 @@ def average_bucket(intervals, bucket):
     # DDP communication hooks replace its default divide-by-world-size and sum.
     buffer = bucket.buffer().div_(dist.get_world_size())
     start = time.perf_counter_ns()
-    work = dist.all_reduce(buffer, async_op=True)
+    # Gloo's all_reduce of a CUDA tensor access-violates on Windows (torch 2.14.1+cu126: exit 0xC0000005 in
+    # every rank), so a CUDA bucket is reduced through a host copy and copied back. The interval covers the
+    # device-to-host copy, the Gloo reduction and the copy back.
+    reduced = buffer.to("cpu") if buffer.is_cuda else buffer
+    work = dist.all_reduce(reduced, async_op=True)
 
     def finished(future):
         result = future.value()[0]
-        if result.is_cuda:
-            torch.cuda.current_stream(result.device).synchronize()
+        if buffer.is_cuda:
+            buffer.copy_(result)
+            torch.cuda.current_stream(buffer.device).synchronize()
+            result = buffer
         intervals.append((start, time.perf_counter_ns()))
         return result
 
@@ -218,7 +224,9 @@ def main():
     args.out.parent.mkdir(parents=True, exist_ok=True)
     report = {"status": "blocked", "device": args.device, "pytorch": str(torch.__version__),
               "cuda_runtime": torch.version.cuda, "world_size": 2, "backend": "gloo",
-              "tensor_device_for_all_reduce": args.device, "tf32": False, "deterministic_algorithms": True}
+              "tensor_device_for_all_reduce": "cpu",
+              "bucket_staging": "device-to-host copy, Gloo all_reduce, host-to-device copy" if args.device == "cuda" else "none",
+              "tf32": False, "deterministic_algorithms": True}
     try:
         if args.device == "cuda" and torch.cuda.device_count() < 2:
             raise RuntimeError("CUDA mode requires two visible GPUs")

@@ -85,9 +85,11 @@ internal sealed class DiTToProbabilisticRvq<T>
         Tensor<T> Detached(Tensor<T> x) => _engine.StopGradient(x);
         int frames = latents.Shape[0];
         var probabilities = _engine.Softmax(IndexTtsOps.Value(ScaleLogits), 1);
-        var tail = new Tensor<T>(new[] { Depth, Depth });
-        for (int source = 0; source < Depth; source++)
-            for (int target = 0; target <= source; target++) tail[source, target] = NumOps.One;
+        // Lower-triangular ones: row s sums the probabilities of levels 0..s.
+        var tailValues = new T[Depth * Depth];
+        T one = NumOps.One;
+        for (int source = 0; source < Depth; source++) tailValues.AsSpan(source * Depth, source + 1).Fill(one);
+        var tail = new Tensor<T>(tailValues, new[] { Depth, Depth });
         var scales = _engine.TensorMultiply(_engine.TensorMatMul(probabilities, tail),
             _engine.TensorTile(_engine.TensorExp(IndexTtsOps.Value(MaximumScaleLogit)), new[] { 1, Depth }));
         var tables = new List<Tensor<T>>();
@@ -182,11 +184,11 @@ internal sealed class DiTToProbabilisticRvq<T>
 
     internal double[] Scales()
     {
-        double maximum = Math.Exp(NumOps.ToDouble(IndexTtsOps.Value(MaximumScaleLogit)[0, 0]));
-        var raw = IndexTtsOps.Value(ScaleLogits);
+        double maximum = Math.Exp(ConversionsHelper.ToDoubles<T>(IndexTtsOps.Value(MaximumScaleLogit).ToArray().AsSpan(0, 1))[0]);
+        var raw = ConversionsHelper.ToDoubles<T>(IndexTtsOps.Value(ScaleLogits).ToArray().AsSpan(0, Depth));
         var probabilities = new double[Depth];
-        double peak = Enumerable.Range(0, Depth).Max(i => NumOps.ToDouble(raw[0, i])), sum = 0;
-        for (int i = 0; i < Depth; i++) sum += probabilities[i] = Math.Exp(NumOps.ToDouble(raw[0, i]) - peak);
+        double peak = raw.Max(), sum = 0;
+        for (int i = 0; i < Depth; i++) sum += probabilities[i] = Math.Exp(raw[i] - peak);
         for (int i = 0; i < Depth; i++) probabilities[i] /= sum;
         var scales = new double[Depth];
         double tail = 0;
@@ -198,20 +200,20 @@ internal sealed class DiTToProbabilisticRvq<T>
     public Tensor<T> Quantize(Tensor<T> latents)
     {
         int frames = latents.Shape[0];
-        var residual = latents.ToArray().Select(NumOps.ToDouble).ToArray();
+        var residual = ConversionsHelper.ToDoubles<T>(latents.ToArray());
         var output = new double[residual.Length];
         var ids = Enumerable.Range(0, Vocabulary).ToArray();
         var scales = Scales();
         for (int d = 0; d < Depth; d++)
         {
-            var table = Codebooks[d].Forward(IndexTtsOps.Ids<T>(ids));
+            var table = ConversionsHelper.ToDoubles<T>(Codebooks[d].Forward(IndexTtsOps.Ids<T>(ids)).ToArray());
             var normalized = new double[Vocabulary * Dimension];
             for (int k = 0; k < Vocabulary; k++)
             {
                 double norm = 0;
-                for (int j = 0; j < Dimension; j++) { double v = NumOps.ToDouble(table[k, j]); norm += v * v; }
+                for (int j = 0; j < Dimension; j++) { double v = table[k * Dimension + j]; norm += v * v; }
                 norm = Math.Max(Math.Sqrt(norm), 1e-12);
-                for (int j = 0; j < Dimension; j++) normalized[k * Dimension + j] = scales[d] * NumOps.ToDouble(table[k, j]) / norm;
+                for (int j = 0; j < Dimension; j++) normalized[k * Dimension + j] = scales[d] * table[k * Dimension + j] / norm;
             }
             for (int f = 0; f < frames; f++)
             {
@@ -229,7 +231,7 @@ internal sealed class DiTToProbabilisticRvq<T>
                 }
             }
         }
-        return new Tensor<T>(new[] { frames, Dimension }, new Vector<T>(output.Select(NumOps.FromDouble).ToArray()));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(output), new[] { frames, Dimension });
     }
 
     public void Load(Func<string, int[], double[]> read, string prefix) => Load(TorchTensorSource.From(read), prefix);
@@ -440,16 +442,15 @@ internal sealed class DiTToDiffusionTransformer<T>
 
     internal static Tensor<TValue> TimestepEmbedding<TValue>(double time, int dimension)
     {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        var result = new Tensor<TValue>(new[] { 1, dimension });
+        var result = new double[dimension];
         int half = dimension / 2;
         for (int i = 0; i < half; i++)
         {
             double frequency = Math.Exp(-Math.Log(10000.0) * i / Math.Max(half, 1));
-            result[0, i] = ops.FromDouble(Math.Cos(time * 1000 * frequency));
-            if (i + half < dimension) result[0, i + half] = ops.FromDouble(Math.Sin(time * 1000 * frequency));
+            result[i] = Math.Cos(time * 1000 * frequency);
+            if (i + half < dimension) result[i + half] = Math.Sin(time * 1000 * frequency);
         }
-        return result;
+        return new Tensor<TValue>(ConversionsHelper.FromDoubles<TValue>(result), new[] { 1, dimension });
     }
 
     private Tensor<T> Attention(Tensor<T> q, Tensor<T> k, Tensor<T> v, bool rotary)
@@ -596,8 +597,12 @@ internal sealed class DiTToLengthPredictor<T>
         Tensor<T>? bias = null;
         if (causal)
         {
-            bias = new Tensor<T>(new[] { q.Shape[0], k.Shape[0] });
-            for (int i = 0; i < q.Shape[0]; i++) for (int j = i + 1; j < k.Shape[0]; j++) bias[i, j] = NumOps.FromDouble(double.NegativeInfinity);
+            int queries = q.Shape[0], keys = k.Shape[0];
+            var biasValues = new T[queries * keys];
+            var blocked = NumOps.FromDouble(double.NegativeInfinity);
+            for (int i = 0; i < queries; i++)
+                if (i + 1 < keys) biasValues.AsSpan(i * keys + i + 1, keys - i - 1).Fill(blocked);
+            bias = new Tensor<T>(biasValues, new[] { queries, keys });
         }
         return IndexTtsOps.MergeHeads(_engine, IndexTtsOps.Attend(_engine, IndexTtsOps.SplitHeads(_engine, q, heads),
             IndexTtsOps.SplitHeads(_engine, k, heads), IndexTtsOps.SplitHeads(_engine, v, heads), 1.0 / Math.Sqrt(dk), bias));
@@ -624,11 +629,13 @@ internal sealed class DiTToLengthPredictor<T>
     /// <summary>The expected remaining frames under the final position's top-k distribution.</summary>
     public int ExpectedRemaining(Tensor<T> text, Tensor<T>? prompt)
     {
-        var logits = Forward(text, prompt); int row = logits.Shape[0] - 1;
-        int[] top = Enumerable.Range(0, logits.Shape[1]).OrderByDescending(i => NumOps.ToDouble(logits[row, i]))
-            .Take(Math.Min(Options.LengthTopK, logits.Shape[1])).ToArray();
-        double peak = top.Max(i => NumOps.ToDouble(logits[row, i])), total = 0, weighted = 0;
-        foreach (int i in top) { double p = Math.Exp(NumOps.ToDouble(logits[row, i]) - peak); total += p; weighted += i * p; }
+        var logits = Forward(text, prompt); int row = logits.Shape[0] - 1, width = logits.Shape[1];
+        // Only the final position's row is read: slice it before copying, so a long acoustic prompt adds no copy.
+        var last = ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { row, 0 }, new[] { 1, width }).ToArray());
+        int[] top = Enumerable.Range(0, width).OrderByDescending(i => last[i])
+            .Take(Math.Min(Options.LengthTopK, width)).ToArray();
+        double peak = top.Max(i => last[i]), total = 0, weighted = 0;
+        foreach (int i in top) { double p = Math.Exp(last[i] - peak); total += p; weighted += i * p; }
         return MathPolyfill.Clamp((int)Math.Round(weighted / Math.Max(total, 1e-12)), 0, Options.MaxLatentLength);
     }
 

@@ -37,13 +37,13 @@ internal sealed class MetaVoiceDeepFilterEnhancer<T>
     {
         if (waveform.Rank != 1 || waveform.Length == 0) throw new ArgumentException("A nonempty mono 48 kHz waveform is required.", nameof(waveform));
         using var noGrad = new NoGradScope<T>();
-        var samples = waveform.ToArray().Select(x => (float)Numeric.ToDouble(x)).ToArray();
+        var samples = ConversionsHelper.ToDoubles<T>(waveform.ToArray()).Select(x => (float)x).ToArray();
         var inputs = _frontend.Analyze(samples, pad: true);
-        Tensor<T> Convert(Tensor<float> value) => new(value.Shape.ToArray(),
-            new Vector<T>(value.ToArray().Select(x => Numeric.FromDouble(x))));
+        Tensor<T> Convert(Tensor<float> value) =>
+            new(ConversionsHelper.FromDoubles<T>(value.ToArray().Select(x => (double)x).ToArray()), value.Shape.ToArray());
         var output = Network.Forward(Convert(inputs.Spectrum), Convert(inputs.Erb), Convert(inputs.Features)).Spectrum;
-        var spectrum = new Tensor<float>(output.Shape.ToArray(), new Vector<float>(output.ToArray().Select(x => (float)Numeric.ToDouble(x))));
+        var spectrum = new Tensor<float>(ConversionsHelper.ToDoubles<T>(output.ToArray()).Select(x => (float)x).ToArray(), output.Shape.ToArray());
         var enhanced = _frontend.Synthesize(spectrum, samples.Length);
-        return new Tensor<T>(new[] { enhanced.Length }, new Vector<T>(enhanced.Select(x => Numeric.FromDouble(x))));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(enhanced.Select(x => (double)x).ToArray()), new[] { enhanced.Length });
     }
 }

@@ -366,10 +366,23 @@ public partial class FILM<T> : FrameInterpolationBase<T>
         return features;
     }
 
+    // Feature pyramid (FILM's large-motion path, Reda et al. 2022, Sec. 3.1): each pyramid convolution halves the
+    // resolution, and the coarsest level, bilinearly resized back to the feature grid, gives the flow estimator a
+    // receptive field that spans large displacements. These convolutions were built but never run (#3092).
+    private Tensor<T> PyramidContext(Tensor<T> features)
+    {
+        if (_pyramidLayers.Count == 0) return features;
+        var level = features;
+        foreach (var layer in _pyramidLayers)
+            level = ApplyLeakyReLU(layer.Forward(level), 0.2);
+        return Engine.Interpolate(level, new[] { features.Shape[2], features.Shape[3] }, InterpolateMode.Bilinear, false);
+    }
+
     private (Tensor<T> flow1to2, Tensor<T> flow2to1) EstimateFlow(Tensor<T> features1, Tensor<T> features2)
     {
-        // Concatenate features
-        var concat = ConcatenateChannels(features1, features2);
+        // Both frames' features and their pyramid context.
+        var concat = Engine.TensorConcatenate(
+            [features1, features2, PyramidContext(features1), PyramidContext(features2)], axis: 1);
 
         // Estimate flow
         var flowFeatures = concat;
@@ -383,6 +396,10 @@ public partial class FILM<T> : FrameInterpolationBase<T>
                 flowFeatures = ApplyLeakyReLU(flowFeatures, 0.2);
             }
         }
+
+        // Residual flow refinement from the features and the current flow (FILM refines its flow residually;
+        // this convolution was built but never run, #3092).
+        flowFeatures = Engine.TensorAdd(flowFeatures, _flowRefinement.Forward(ConcatenateChannels(concat, flowFeatures)));
 
         // Split the 4-channel head output into two 2-channel flows via the tape-aware Engine slice
         // (was a scalar per-pixel copy that detached the tape).
@@ -524,6 +541,20 @@ public partial class FILM<T> : FrameInterpolationBase<T>
         Layers.Add(_occlusionEstimator);
         foreach (var layer in _fusionLayers) Layers.Add(layer);
         Layers.Add(_synthesisHead);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// FILM's forward is not a linear pass over Layers (the pyramid feeds the flow estimator through a resize, and
+    /// the refinement reads the features and the flow), so the base linear walk would size the flow convolutions
+    /// from the pyramid's output. Resolve them through one real forward on a small frame pair instead.
+    /// </remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (LayerShapesResolved || Layers.Count < 11 + _pyramidCount) return;
+        var probe = new Tensor<T>([1, _channels, 32, 32]);
+        _ = Interpolate(probe, probe, 0.5);
+        MarkLayerShapesResolved();
     }
 
     /// <summary>
