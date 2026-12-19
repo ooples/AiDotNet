@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -74,7 +75,8 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
     private readonly int[] _channelDims;
-    private readonly int _decoderDim;
+    private int[] _stageEnds = Array.Empty<int>();
+    private bool _paperDecoder;
     private readonly int[] _depths;
     private readonly double _dropRate;
 
@@ -117,7 +119,6 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
 
         _channelDims = [64, 128, 256, 512];
         _depths = [2, 2, 4, 2];
-        _decoderDim = 256;
 
         InitializeLayers();
     }
@@ -147,7 +148,6 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
 
         _channelDims = [64, 128, 256, 512];
         _depths = [2, 2, 4, 2];
-        _decoderDim = 256;
 
         InitializeLayers();
     }
@@ -187,14 +187,32 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
+        if (!_paperDecoder) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
         var features = input;
         for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        // DiffCut has no learned decoder: recursive normalized cut of the 1/32 features, then high-resolution concept
+        // assignment at 1/8 of the input (the reference's 128x128 mask for a 1024 image).
+        var scores = DiffCutRecursiveNormalizedCut.Forward(Engine, features, _numClasses,
+            Math.Max(1, input.Shape[2] / 8), Math.Max(1, input.Shape[3] / 8));
+        return hasBatch ? scores : RemoveBatchDimension(scores);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The segmentation step reads the encoder's features directly, so training runs the prediction graph.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (!_paperDecoder) base.ResolveLazyLayerShapes();
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => !_paperDecoder ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -220,13 +238,18 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
     #region Abstract Implementation
 
     /// <summary>
-    /// Initializes the diffusion UNet encoder and Normalized Cut decoder layers.
+    /// Initializes the feature encoder. DiffCut has no learned decoder.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In native mode, creates layers that mimic the diffusion model's UNet
-    /// feature extraction (encoder) and Normalized Cut classification (decoder). In ONNX mode,
-    /// no layers are created.
+    /// <b>For Beginners:</b> In native mode, creates the layers that extract features. Segmenting them needs no
+    /// weights: a recursive normalized cut of the patch-affinity graph and a high-resolution concept assignment
+    /// (Couairon et al. 2024). In ONNX mode, no layers are created.
+    /// </para>
+    /// <para>
+    /// The paper reads the features of a frozen SSD-1B diffusion U-Net encoder (its last self-attention block, 1/32
+    /// resolution); the library has no such pretrained U-Net, so this encoder is a convolutional stack of the same
+    /// 1/32 output stride, and its features, unlike the paper's, are trainable.
     /// </para>
     /// </remarks>
     protected override void InitializeLayers()
@@ -243,17 +266,9 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
                 _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
-
-            int[] patchKernels = [7, 3, 3, 3]; int[] patchStrides = [4, 2, 2, 2]; int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height, featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
-
-            Layers.AddRange(LayerHelper<T>.CreateDiffCutDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW));
+            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
+            // No decoder layers: the paper's segmentation step (recursive NCut + concept assignment) has no weights.
+            _paperDecoder = true;
         }
     }
 
@@ -276,7 +291,7 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
             {
                 { "ModelName", "DiffCut" }, { "Description", "DiffCut Zero-Shot Semantic Segmentation" },
                 { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-                { "NumClasses", _numClasses }, { "DecoderDim", _decoderDim }, { "DropRate", _dropRate },
+                { "NumClasses", _numClasses }, { "DropRate", _dropRate },
                 { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()
