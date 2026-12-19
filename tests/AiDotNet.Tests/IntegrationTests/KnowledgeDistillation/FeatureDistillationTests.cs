@@ -242,7 +242,10 @@ public class FeatureDistillationTests
         return (x, new Tensor<float>(new[] { images, 1, 32, 32 }, new Vector<float>(y)));
     }
 
-    /// <summary>How far the student's box-prompted mask logits are from the teacher's, over the images.</summary>
+    /// <summary>The share of low-resolution mask cells where the student's and the teacher's box-prompted masks (logits
+    /// above 0) disagree, averaged over the images. Prompt-in-the-loop distillation trains the student on the teacher's
+    /// thresholded masks (EdgeSAM's default, <c>USE_TEACHER_LOGITS = False</c>), so it moves the masks, not the logits: the
+    /// student's logits grow toward ±∞ on those targets while an untrained teacher's stay near 0.</summary>
     private static double BoxDisagreement(EdgeSAM<float> student, SAM<float> teacher, Tensor<float> x, int images)
     {
         double total = 0;
@@ -252,7 +255,12 @@ public class FeatureDistillationTests
             var image = AiDotNetEngine.Current.TensorSlice(x, new[] { b, 0, 0, 0 }, new[] { 1, 3, 32, 32 });
             student.SetImage(image);
             teacher.SetImage(image);
-            total += Mse(student.SegmentFromBox(box).LowResLogits, teacher.SegmentFromBox(box).LowResLogits);
+            var s = student.SegmentFromBox(box).LowResLogits.ToArray();
+            var t = teacher.SegmentFromBox(box).LowResLogits.ToArray();
+            Assert.Equal(t.Length, s.Length);
+            int disagreeing = 0;
+            for (int i = 0; i < s.Length; i++) if ((s[i] > 0) != (t[i] > 0)) disagreeing++;
+            total += (double)disagreeing / s.Length;
         }
         return total / images;
     }
