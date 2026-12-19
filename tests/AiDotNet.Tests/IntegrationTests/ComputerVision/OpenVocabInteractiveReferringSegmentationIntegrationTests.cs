@@ -321,7 +321,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task PixelLM_Construction_Succeeds()
     {
-        using var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new PixelLMOptions { ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -329,7 +329,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task PixelLM_Predict_ReturnsOutput()
     {
-        using var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new PixelLMOptions { ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -338,7 +338,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task PixelLM_Dispose_DoesNotThrow()
     {
-        var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new PixelLM<double>(Arch(), new DeterministicTextEncoder<double>(), options: new PixelLMOptions { ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

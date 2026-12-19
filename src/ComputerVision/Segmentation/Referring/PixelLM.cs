@@ -38,17 +38,17 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 /// <b>Reference:</b> Ren et al., "PixelLM: Pixel Reasoning with Large Multimodal Model", CVPR 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts a per-pixel embedding (not class logits). Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
-/// After the head, <c>ClassifyPixels</c> scores each pixel embedding against the embedding of the text query (or of the vocabulary's class names) from the text
-/// encoder (cosine similarity over a temperature), so the predicted classes follow the text supplied at run time.
+/// <b>Architecture</b> (MaverickRen/PixelLM, PixelLM-7B): the frozen CLIP ViT-L/14 tower at 448 (32x32 patches),
+/// LLaVA-7B (LLaMA, 32,009 tokens) with LoRA r 8 on q_proj and v_proj, LLaVA's two-layer GELU <c>mm_projector</c> on
+/// 16x16 resized CLIP tokens, and the lightweight pixel decoder: <c>out_mm_projector</c> and a shared conv neck on CLIP
+/// hidden states -2 and -11, a codebook of 2 x 3 <c>[SEG]</c> tokens whose last LLM hidden states go through
+/// <c>text_hidden_fcs</c> and are fused per scale, and a SAM-style two-way transformer per scale (see
+/// <see cref="PixelLMNetwork{T}"/>). <see cref="SegmentFromExpression"/> runs the LLM on the LLaVA prompt with the
+/// expression followed by the codebook tokens; <see cref="NeuralNetworkBase{T}.Predict"/> does so for every class name
+/// (<see cref="Models.Options.TextQueriedSegmentationOptions"/>) and returns one mask logit map per class. The text is
+/// tokenized with Vicuna's SentencePiece model when <see cref="PixelLMOptions.TokenizerPath"/> or
+/// <see cref="PixelLMOptions.TokenizerModel"/> is set, and as LLaMA byte pieces otherwise. The <c>textEncoder</c> the
+/// constructors take only serves the base class's class-name vocabulary; PixelLM's own path does not read it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -63,11 +63,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.BinaryClassification,
-///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 1);
+///     inputHeight: 448, inputWidth: 448, inputDepth: 3, outputSize: 1);
 /// var model = new PixelLM&lt;double&gt;(architecture, textEncoder);
 /// // Every tunable is now set through the options object; these are the defaults:
 /// var custom = new PixelLM&lt;double&gt;(architecture, textEncoder,
-///     options: new PixelLMOptions { NumClasses = 1, DropRate = 0 });
+///     options: new PixelLMOptions { NumClasses = 1, TokenizerPath = "tokenizer.model" });
 ///
 /// // Or load a pre-trained ONNX model for pixel-level reasoning
 /// var onnxModel = new PixelLM&lt;double&gt;(architecture, "pixellm.onnx", textEncoder, options: null);
@@ -98,16 +98,21 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     // Only PixelLM's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from ReferringSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private PixelLMNetwork<T>? _network;
+    private LlmPromptTokenizer? _tokenizer;
+    private HashSet<Tensor<T>>? _trainable;
+    private HashSet<ILayer<T>>? _trainableLayers;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode and MaxTextLength (512)
     // are all inherited and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The CLIP tower, LLM and pixel decoder.</summary>
+    internal PixelLMNetwork<T> Network => _network ?? throw new InvalidOperationException("PixelLM has no native network in ONNX mode.");
+
+    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, bosId: 1, byteOffset: 3);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -144,7 +149,8 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="textEncoder">CLIP-style text encoder whose embeddings the pixel embeddings are scored against; the decoder emits embeddings of its TextEmbeddingDimension.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
+    /// <param name="lossFunction">Loss function (default: PixelLM's mask loss, 2 x sigmoid BCE + 0.5 x Dice on the mask
+    /// logits).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -159,17 +165,12 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         // The base resolves height/width/channels/numClasses/native-mode from the architecture and
         // defaults `optimizer` lazily via CreateDefaultOptimizer() - which PixelLM overrides above
         // with its options-driven AdamW - so null is passed straight through.
-        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new PixelLMOptions()))
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(), textEncoder, Validated(options ??= new PixelLMOptions()))
     {
         _options = options; Options = _options;
-        // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
-        _dropRate = _options.DropRate;
-        ValidateArchitectureOptions(_options);
-        _channelDims = (int[])_options.ChannelDimensions.Clone();
-        _depths = (int[])_options.StageDepths.Clone();
-        _decoderDim = _options.DecoderDimension;
+        // PixelLM's own fallback input geometry is its CLIP tower's 448x448.
+        if (architecture.InputHeight <= 0) _height = _options.ClipImageSize;
+        if (architecture.InputWidth <= 0) _width = _options.ClipImageSize;
         InitializeLayers();
     }
 
@@ -197,14 +198,9 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new PixelLMOptions()), maxTextLength: 512)
     {
         _options = options; Options = _options;
-        // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
-        _dropRate = _options.DropRate;
-        ValidateArchitectureOptions(_options);
-        _channelDims = (int[])_options.ChannelDimensions.Clone();
-        _depths = (int[])_options.StageDepths.Clone();
-        _decoderDim = _options.DecoderDimension;
+        // PixelLM's own fallback input geometry is its CLIP tower's 448x448.
+        if (architecture.InputHeight <= 0) _height = _options.ClipImageSize;
+        if (architecture.InputWidth <= 0) _width = _options.ClipImageSize;
         InitializeLayers();
     }
 
@@ -233,41 +229,138 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     #endregion
 
     #region Private Methods
-    private static void ValidateArchitectureOptions(PixelLMOptions options)
-    {
-        if (options.ChannelDimensions is null)
-            throw new ArgumentNullException(nameof(options.ChannelDimensions));
-        if (options.StageDepths is null)
-            throw new ArgumentNullException(nameof(options.StageDepths));
-        if (options.ChannelDimensions.Length == 0 ||
-            options.ChannelDimensions.Length != options.StageDepths.Length)
-        {
-            throw new ArgumentException(
-                "ChannelDimensions and StageDepths must be non-empty arrays with matching lengths.",
-                nameof(options));
-        }
-        if (options.ChannelDimensions.Any(value => value <= 0) ||
-            options.StageDepths.Any(value => value <= 0) ||
-            options.DecoderDimension <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options),
-                "All PixelLM channel dimensions, stage depths, and the decoder dimension must be positive.");
-        }
-    }
+    /// <summary>
+    /// PixelLM's mask loss (<c>bce_loss_weight</c> 2.0, <c>dice_loss_weight</c> 0.5) on the mask logits; the LLM's
+    /// text cross-entropy needs the answer tokens, which a mask target does not carry.
+    /// </summary>
+    private static ILossFunction<T> MaskLoss() => new CompositeLossWithLogits<T>(
+        (new BinaryCrossEntropyLoss<T>(), 2.0),
+        (new DiceLoss<T>(), 0.5));
 
-    /// <inheritdoc />
+    /// <summary>The network sizes the options describe.</summary>
+    internal static PixelLMConfiguration Configuration(PixelLMOptions o) => new()
+    {
+        Clip = new ClipVisionConfiguration
+        {
+            ImageSize = o.ClipImageSize, PatchSize = o.ClipPatchSize, Hidden = o.ClipHidden, Layers = o.ClipLayers,
+            Heads = o.ClipHeads, Intermediate = o.ClipIntermediate,
+        },
+        Llm = new LlamaConfiguration
+        {
+            VocabSize = o.LlmVocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers, Heads = o.LlmHeads, KeyValueHeads = o.LlmHeads,
+            Intermediate = o.LlmIntermediate, LoraRank = o.LoraRank, LoraAlpha = o.LoraAlpha, LoraDropout = o.LoraDropout,
+        },
+        SegTokensPerScale = o.SegTokensPerScale,
+        Scales = o.FeatureScales,
+        PromptDim = o.PromptDimension,
+        DecoderDepth = o.MaskDecoderDepth,
+        DecoderMlp = o.MaskDecoderMlpDimension,
+        DecoderHeads = o.MaskDecoderHeads,
+    };
+
+    /// <summary>
+    /// The mask logits <c>[B, K, H, W]</c> of the K class names: each runs as a referring expression.
+    /// </summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        features = ClassifyPixels(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        var names = _options.ResolveClassNames();
+        var perImage = new List<Tensor<T>>(input.Shape[0]);
+        for (int b = 0; b < input.Shape[0]; b++)
+        {
+            var image = Engine.TensorSlice(input, new[] { b, 0, 0, 0 }, new[] { 1, input.Shape[1], input.Shape[2], input.Shape[3] });
+            perImage.Add(MaskLogits(image, names));
+        }
+        var logits = perImage.Count == 1 ? perImage[0] : Engine.TensorConcatenate(perImage.ToArray(), 0);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
 
     /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardGpu(Tensor<T> input) => Forward(input);
+
+    /// <summary>The mask logits <c>[1, E, H, W]</c> of one image <c>[1, C, H, W]</c> for each expression.</summary>
+    private Tensor<T> MaskLogits(Tensor<T> image, IReadOnlyList<string> expressions)
+    {
+        var network = Network;
+        int h = image.Shape[2], w = image.Shape[3], side = network.Configuration.Clip.ImageSize;
+        // PixelLM resizes the image to the tower's side; the masks come back at the tower's side, then the image's.
+        var resized = h == side && w == side ? image : Engine.Interpolate(image, new[] { side, side }, InterpolateMode.Bilinear, false);
+        var (tokens, scales) = network.EncodeImages(resized);
+        var masks = new Tensor<T>[expressions.Count];
+        for (int k = 0; k < expressions.Count; k++)
+        {
+            var (before, after) = Prompt(expressions[k]);
+            var low = network.DecodeMask(scales, network.CodebookEmbeddings(before, tokens, after));
+            var full = Engine.Interpolate(low, new[] { side, side }, InterpolateMode.Bilinear, false);
+            masks[k] = h == side && w == side ? full : Engine.Interpolate(full, new[] { h, w }, InterpolateMode.Bilinear, false);
+        }
+        return masks.Length == 1 ? masks[0] : Engine.TensorConcatenate(masks, 1);
+    }
+
+    /// <summary>
+    /// LLaVA v1's conversation with the image and the request, answered with the codebook tokens: the ids before the
+    /// image tokens and the ids after them (ending with the codebook).
+    /// </summary>
+    private (int[] Before, int[] After) Prompt(string expression)
+    {
+        const string system = "A chat between a curious human and an artificial intelligence assistant. "
+            + "The assistant gives helpful, detailed, and polite answers to the human's questions.";
+        var before = Tokenizer.Encode(system + " USER: ", withBos: true);
+        var question = Tokenizer.Encode($"\nWhat is {expression} in this image? Please output segmentation mask. ASSISTANT:", withBos: false);
+        var c = Network.Configuration;
+        var codebook = Enumerable.Range(c.FirstCodebookId, c.CodebookSize);
+        return (before, question.Concat(codebook).ToArray());
+    }
+
+    /// <summary>Only the modules PixelLM's training updates (<see cref="PixelLMNetwork{T}.TrainableLayers"/>).</summary>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
+    {
+        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
+            TensorReferenceComparer<Tensor<T>>.Instance);
+        return candidates.Where(_trainable.Contains).ToList();
+    }
+
+    /// <summary>The frozen modules (the CLIP tower and the LLM's base weights) are frozen parameters of the model.</summary>
+    protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+    {
+        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || _network is null) return declared;
+        _trainableLayers ??= new HashSet<ILayer<T>>(_network.TrainableLayers());
+        return _trainableLayers.Contains(Layers[layerIndex]) ? declared : AiDotNet.Models.Parameters.ParameterSlotRole.Frozen;
+    }
+
+    /// <inheritdoc />
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        if (_network is not null) _network.Training = isTraining;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Adds the prompt encoder's and the decoder's Fourier matrices, which are not layer parameters.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDoubleVector("PixelLMNetwork.FourierMatrices",
+            () => _network?.FourierMatrices(),
+            value =>
+            {
+                if (value is null) return;
+                (_network ?? throw new InvalidOperationException("The saved model has a native PixelLM network but this instance has none."))
+                    .SetFourierMatrices(value);
+            });
+    }
+
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
+
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
@@ -298,17 +391,16 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreatePixelLMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreatePixelLMDecoderLayers(_channelDims[^1], _decoderDim, TextEmbeddingDimension, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("PixelLM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new PixelLMNetwork<T>(Engine, layers, Configuration(_options));
+        _network.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.ClipLayers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -336,8 +428,23 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     // SupportsConversation (false) and SupportsVideoInput (false) all come from the base;
     // only the model-specific members remain.
 
-    // SegmentFromExpression comes from ReferringSegmentationBase: the expression's CLIP text embedding
-    // is scored against the decoder's pixel embeddings and the sigmoid mask is thresholded.
+    /// <summary>
+    /// Segments what <paramref name="expression"/> refers to: the LLM reads the image and the request, and the codebook
+    /// tokens' states prompt the pixel decoder.
+    /// </summary>
+    public override ReferringSegmentationResult<T> SegmentFromExpression(Tensor<T> image, string expression)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (expression is null) throw new ArgumentNullException(nameof(expression));
+        if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
+        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
+        Tensor<T> logits;
+        using (InferenceMode.Enter())
+        {
+            logits = MaskLogits(batched, new[] { expression });
+        }
+        return BuildResult(Engine, NumOps, RemoveBatchDimension(logits), _maskThreshold, expression);
+    }
 
     /// <inheritdoc/>
     /// <remarks>

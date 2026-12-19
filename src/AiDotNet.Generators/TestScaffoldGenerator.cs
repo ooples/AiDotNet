@@ -7553,16 +7553,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "DiffCutSegmentation" && model.TypeParameterCount == 1)
             {
-                // DiffCut keeps the Stable-Diffusion U-Net widths and depths as production
-                // defaults. Exercise the same four-stage encoder/decoder topology through its
-                // public options at CI scale so ordinary invariants also fit the CPU runner.
+                // DiffCut builds the SDXL VAE and the SSD-1B U-Net encoder; the fixture keeps the
+                // VAE, both U-Net level kinds and the tapped attention at CI width.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentationOptions { " +
-                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 8 })";
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 })";
             }
             else if (model.ClassName == "SAM2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Segmentation.", System.StringComparison.Ordinal))
@@ -9012,20 +9011,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "PixelLM" && model.TypeParameterCount == 1)
             {
-                // PixelLM retains its paper-default SegFormer-B5 widths [64,128,320,768],
-                // depths [2,2,4,12], and 256-wide decoder in production. Even in FP32 a
-                // generated forward held over 6 GiB and the next invariant made no progress
-                // for 40 seconds. Exercise all four encoder stages and the pixel decoder via
-                // the public architecture controls at CI-smoke scale.
+                // PixelLM builds the paper's CLIP ViT-L/14 tower, LLaVA-7B with LoRA, codebook and
+                // multi-scale pixel decoder. The fixture keeps every module at test width.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: " +
                     "new AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions { " +
-                    "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, " +
-                    "StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 16, " +
-                    "OptimizerBatchSize = 1 })";
+                    "NumClasses = 1, OptimizerBatchSize = 1, " +
+                    "ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 })";
             }
             else if (model.ClassName == "PointNetPlusPlus" && model.TypeParameterCount == 1)
             {
@@ -12626,19 +12621,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CUPS" && model.TypeParameterCount == 1)
             {
-                // CUPS retains its paper-scale four-stage 96/192/384/768
-                // encoder, 2/2/6/2 stage depths, 256-wide panoptic decoder
-                // and 133 classes in production. Exercise the complete
-                // hierarchical encoder and semantic/instance reconstruction
-                // topology with bounded public options for optimizer and clone
-                // invariants on a 16 GB runner.
+                // CUPS builds the paper's Panoptic Cascade Mask R-CNN: a ResNet-50, a 256-wide FPN, the
+                // 128-wide Panoptic FPN semantic head and a cascade head with 1024-wide box FCs. The fixture
+                // keeps every module (bottleneck ResNet, FPN, GN semantic head, RPN, three cascade stages,
+                // mask head) and shrinks only widths and block counts.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.CUPSOptions { " +
-                    "NumClasses = 4, DropRate = 0.0, ChannelDimensions = new[] { 16, 32, 64, 128 }, " +
-                    "StageDepths = new[] { 1, 1, 2, 1 }, DecoderDimension = 32 })";
+                    "NumClasses = 4, BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, " +
+                    "FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32 })";
             }
             else if (model.ClassName == "OpenVocabSAM" && model.TypeParameterCount == 1)
             {
@@ -19089,9 +19082,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int TrainingIterations => 2;");
         }
 
-        // DiffCutSegmentation keeps its Stable-Diffusion encoder widths
-        // (320/640/1280/1280) as production defaults. Its generated fixture uses
-        // the same public four-stage topology at bounded widths, while MoreData's
+        // DiffCutSegmentation's fixture runs the VAE, U-Net encoder and recursive cut at
+        // bounded widths, while MoreData's
         // generic 50 + 200 backward passes would still exceed the CPU gate.
         // Compare one update with two so the same extra-training direction is
         // exercised without changing the production model or other test budgets.
