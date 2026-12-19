@@ -306,7 +306,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SEEM_PromptableInterface_SetImageAndSegmentFromPoints()
     {
-        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = SEEMModelSize.Tiny });
+        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = SEEMModelSize.Tiny, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var promptable = (IPromptableSegmentation<float>)model;
         promptable.SetImage(Rand(3, 32, 32));
         var result = promptable.SegmentFromPoints(Rand(1, 2), Rand(1));
@@ -498,7 +498,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task BiomedParse_MedicalInterface_SegmentSlice()
     {
-        var model = new BiomedParse<float>(Arch(), options: new BiomedParseOptions { NumClasses = 5 });
+        var model = new BiomedParse<float>(Arch(), options: new BiomedParseOptions { NumClasses = 5, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);

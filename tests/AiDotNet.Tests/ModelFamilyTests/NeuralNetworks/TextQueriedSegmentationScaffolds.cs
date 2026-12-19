@@ -119,7 +119,7 @@ public class OpenVocabSAMTests : SegmentationTestBase<float>
             {
                 NumClasses = TextQueriedScaffold.NumClasses,
                 DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
+                ChannelDimensions = new[] { 16, 32, 64, 128 },
                 StageDepths = new[] { 1, 1, 1, 1 },
                 NeckEmbeddingDimension = 32,
                 DecoderDimension = 32,
