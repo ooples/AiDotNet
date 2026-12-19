@@ -62,6 +62,49 @@ public class PanopticIgnoreIndexReferenceTests
     }
 
     [Fact]
+    public void SemanticLoss_BatchesASingleImagesLabelMask()
+    {
+        var k = Fixture();
+        var all = Values(k.GetProperty("logits"));
+        var labels = Values(k.GetProperty("labels")).Take(12).ToArray();
+        var logits = new Tensor<double>(new[] { 1, 5, 3, 4 }, new Vector<double>(all.Take(60).ToArray()));
+        var loss = new IgnoreIndexCrossEntropyLoss<double>(5, 255);
+        double batched = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 1, 3, 4 }, new Vector<double>(labels)))[0];
+        double single = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 3, 4 }, new Vector<double>(labels)))[0];
+        Assert.Equal(batched, single);
+    }
+
+    [Fact]
+    public void SemanticLoss_CountsTheScoredPixels_ForDistributedWeighting()
+    {
+        var loss = new IgnoreIndexCrossEntropyLoss<double>(3, 255);
+        var logits = new Tensor<double>(new[] { 1, 3, 2, 2 });
+        var labels = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new double[] { 0, 255, 2, 255 }));
+        MeanReductionRecord<double>? captured;
+        using (var scope = MeanReductionCapture<double>.Begin())
+        {
+            loss.ComputeTapeLoss(logits, labels);
+            captured = scope.Captured;
+        }
+        Assert.NotNull(captured);
+        Assert.Same(loss, captured!.Loss);
+        Assert.Equal(2L, loss.CountMeanReductionElements(labels));
+        Assert.Equal(2L, loss.CountMeanReductionElements(labels, captured.Layout));
+        var ignored = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new double[] { 255, 255, 255, 255 }));
+        Assert.Equal(0L, loss.CountMeanReductionElements(ignored, captured.Layout));
+
+        // A one-hot target scores every pixel.
+        var oneHot = new Tensor<double>(new[] { 1, 3, 2, 2 }, new Vector<double>(new double[] { 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0 }));
+        using (var scope = MeanReductionCapture<double>.Begin())
+        {
+            loss.ComputeTapeLoss(logits, oneHot);
+            captured = scope.Captured;
+        }
+        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot, captured!.Layout));
+        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot));
+    }
+
+    [Fact]
     public void SemanticLoss_PromotesOneSamplesLabelMap_BesideABatchedPrediction()
     {
         // Training batches a single [C, H, W] image to [1, C, H, W] but leaves its [H, W] label map as it is: the loss
@@ -89,7 +132,8 @@ public class PanopticIgnoreIndexReferenceTests
         var labels = new Tensor<float>(new[] { 32, 32 });
         for (int i = 0; i < labels.Length; i++) labels[i] = i % 7 == 0 ? 255f : i % options.NumClasses;
         await System.Threading.Tasks.Task.Run(() => model.Train(image, labels));
-        Assert.True(float.IsFinite(model.GetLastLoss()), "training produced a nonfinite loss");
+        float lastLoss = model.GetLastLoss();
+        Assert.True(!float.IsNaN(lastLoss) && !float.IsInfinity(lastLoss), "training produced a nonfinite loss");
     }
 
     [Fact]

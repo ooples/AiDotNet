@@ -1121,6 +1121,60 @@ public class SegmentationTrainingRobustnessTests : IDisposable
         }
     }
 
+    private static SlimSAMOptions SmallSlimSamOptions() => new()
+    {
+        NumClasses = 1, EncoderDim = 32, MlpDim = 64, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 },
+    };
+
+    [Fact(Timeout = 120000)]
+    public async Task SlimSAM_Train_OnABatch_TakesOneStepOverEveryImage()
+    {
+        // SAM's interactive objective per image, averaged: a batch of two trains rather than being refused.
+        using var model = new SlimSAM<float>(Arch(), options: SmallSlimSamOptions());
+        var input = Rand(42, 2, 3, 32, 32);
+        var masks = Rand(100, 2, 1, 32, 32);
+        var before = model.GetParameters().ToArray();
+        Assert.Null(Record.Exception(() => model.Train(input, masks)));
+        var after = model.GetParameters().ToArray();
+        Assert.Equal(before.Length, after.Length);
+        Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != after[i]);
+        Assert.Throws<ArgumentException>(() => model.Train(input, Rand(101, 3, 1, 32, 32)));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task SlimSAM_Pruning_RecordsTheEmbeddingAndAttentionWidthsApart()
+    {
+        // Width 32, two heads, one pruning at 0.15 without rounding to the head count: 27 embedding channels and 14 per
+        // head (attention width 28). The options rebuild exactly that encoder.
+        var options = SmallSlimSamOptions();
+        using var model = new SlimSAM<float>(Arch(), options: options);
+        var x = Rand(42, 1, 3, 32, 32);
+        _ = model.Predict(x);
+        var encoder = Assert.IsType<SamViTImageEncoder<float>>(model.Network.ImageEncoder);
+        var pruning = new AiDotNet.Pruning.StructuredPruningOptions
+        {
+            TargetRatio = 0.15, ImportanceSteps = 1, StepsBetweenPrunings = 1, PruningIterations = 1, RoundToHeadCount = false,
+        };
+        var schedule = new AiDotNet.Pruning.NetworkPruningSchedule<float>(new AiDotNet.Pruning.StructuredPruningStrategy<float>(
+            AiDotNet.Pruning.StructuredPruningStrategy<float>.StructurePruningType.Neuron, pruning), pruning);
+        schedule.Attach(model);
+        schedule.AfterOptimizerStep(model);
+        schedule.Complete(model);
+        var widths = encoder.Widths;
+        Assert.NotEqual(widths.Embedding, widths.Attention);
+        Assert.Equal(widths.Embedding, options.EncoderDim);
+        Assert.Equal(widths.Attention, options.AttentionDim);
+
+        using var rebuilt = new SlimSAM<float>(Arch(), options: new SlimSAMOptions(options));
+        _ = rebuilt.Predict(x);
+        Assert.Equal(widths, ((SamViTImageEncoder<float>)rebuilt.Network.ImageEncoder).Widths);
+        Assert.Equal(model.GetParameterCount(), rebuilt.GetParameterCount());
+        rebuilt.SetParameters(model.GetParameters());
+        // The image encoders agree (the prompt encoder's random Fourier features are not parameters).
+        Tensor<float> Embed(SlimSAM<float> m) => m.Network.EncodeImage(m.Network.Preprocess(x));
+        Assert.Equal(Embed(model).ToArray(), Embed(rebuilt).ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task EfficientSAM_MultiStepTrain_DoesNotThrow()
     {

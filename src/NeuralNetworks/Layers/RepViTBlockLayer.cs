@@ -52,24 +52,20 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     private readonly BatchNormalizationLayer<T> _channelProjectBn;
 
     /// <summary>Creates one RepViT block for known input and output channel widths.</summary>
-    public RepViTBlockLayer(
-        [LayerState] int inChannels,
-        [LayerState] int outChannels,
-        [LayerState] int stride = 1,
-        [LayerState] bool useSE = false)
+    public RepViTBlockLayer(int inChannels, int outChannels, int stride = 1, bool useSE = false)
         : this(inChannels, outChannels, stride, useSE, RepViTTokenMixerForm.OuterNorm)
     {
     }
 
     /// <summary>Creates one RepViT block whose stride-1 token mixer has the given form.</summary>
-    /// <remarks>Every argument is layer state, so a saved block is rebuilt through this constructor with its own token
-    /// mixer form (the forms differ in their graph and bias layout).</remarks>
+    /// <remarks>The construction state lives on this constructor, so the generated factory that rebuilds a block (clone
+    /// and deserialization) restores its token-mixer form: an EdgeSAM block stays EdgeSAM's branch-normalized form.</remarks>
     internal RepViTBlockLayer(
         [LayerState] int inChannels,
         [LayerState] int outChannels,
         [LayerState] int stride,
         [LayerState] bool useSE,
-        [LayerState] RepViTTokenMixerForm form)
+        [LayerState(Key = "TokenMixerForm")] RepViTTokenMixerForm form)
         : base([inChannels, -1, -1], [outChannels, -1, -1])
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));

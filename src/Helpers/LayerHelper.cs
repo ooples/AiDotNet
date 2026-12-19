@@ -28511,6 +28511,7 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
+
     #region Diffusion Models (Golden Pattern Refactoring)
 
     /// <summary>

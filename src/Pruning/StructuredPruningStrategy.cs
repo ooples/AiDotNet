@@ -62,11 +62,12 @@ namespace AiDotNet.Pruning;
 public class StructuredPruningStrategy<T> : IPruningStrategy<T>
 {
     private readonly StructurePruningType _pruningType;
+    private readonly bool _taylor;
 
     /// <summary>
     /// Gets whether this strategy requires gradients (false for structured pruning).
     /// </summary>
-    public bool RequiresGradients => false;
+    public bool RequiresGradients => _taylor;
 
     /// <summary>
     /// Gets whether this is structured pruning (true).
@@ -123,10 +124,18 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     }
 
     /// <summary>
+    /// Creates a new structured pruning strategy that prunes whole neurons.
+    /// </summary>
+    public StructuredPruningStrategy()
+        : this(StructurePruningType.Neuron)
+    {
+    }
+
+    /// <summary>
     /// Creates a new structured pruning strategy.
     /// </summary>
     /// <param name="pruningType">Type of structural pruning to perform</param>
-    public StructuredPruningStrategy(StructurePruningType pruningType = StructurePruningType.Neuron)
+    public StructuredPruningStrategy(StructurePruningType pruningType)
     {
         _pruningType = pruningType;
 
@@ -146,6 +155,55 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 break;
         }
         SupportedPatterns = patterns.AsReadOnly();
+    }
+
+    /// <summary>
+    /// Creates a structured pruning strategy with the importance criterion of <paramref name="options"/>: with
+    /// <see cref="StructuredPruningOptions.UseTaylorImportance"/>, each group (neuron, filter or channel) is scored by its
+    /// first-order Taylor importance, the sum of |weight × gradient| over its weights (SlimSAM's criterion), and the
+    /// gradients become required; otherwise by the L2 norm of its weights, as the other constructor does.
+    /// </summary>
+    /// <param name="pruningType">The structures to prune.</param>
+    /// <param name="options">The pruning settings; only the importance criterion is read here.</param>
+    public StructuredPruningStrategy(StructurePruningType pruningType, StructuredPruningOptions options)
+        : this(pruningType)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        options.Validate();
+        _taylor = options.UseTaylorImportance;
+    }
+
+    /// <summary>Whether the structures this strategy scores in a matrix are its rows (filters) rather than its columns
+    /// (neurons and channels).</summary>
+    internal bool ScoresRows => _pruningType == StructurePruningType.Filter;
+
+    /// <summary>Each group's first-order Taylor importance, Σ|w·g| over the slice of <paramref name="axis"/> it is,
+    /// given to every weight of the group.</summary>
+    private static Tensor<T> TaylorScores(Tensor<T> weights, Tensor<T> gradients, int axis)
+    {
+        var shape = weights.Shape.ToArray();
+        if (!gradients.Shape.ToArray().SequenceEqual(shape))
+            throw new ArgumentException(
+                $"Weights and gradients must have the same shape; got [{string.Join(", ", shape)}] and "
+                + $"[{string.Join(", ", gradients.Shape.ToArray())}].", nameof(gradients));
+        int outer = 1, inner = 1, count = shape[axis];
+        for (int i = 0; i < axis; i++) outer *= shape[i];
+        for (int i = axis + 1; i < shape.Length; i++) inner *= shape[i];
+        var w = ChannelSlicing.Values(weights);
+        var g = ChannelSlicing.Values(gradients);
+        var group = new double[count];
+        for (int o = 0; o < outer; o++)
+            for (int c = 0; c < count; c++)
+                for (int i = 0; i < inner; i++)
+                {
+                    int at = (o * count + c) * inner + i;
+                    group[c] += Math.Abs(w[at] * g[at]);
+                }
+        var scores = new double[w.Length];
+        for (int o = 0; o < outer; o++)
+            for (int c = 0; c < count; c++)
+                for (int i = 0; i < inner; i++) scores[(o * count + c) * inner + i] = group[c];
+        return ChannelSlicing.FromValues<T>(scores, shape);
     }
 
     /// <summary>
@@ -169,6 +227,14 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     public Matrix<T> ComputeImportanceScores(Matrix<T> weights, Matrix<T>? gradients = null)
     {
+        if (_taylor)
+        {
+            if (gradients is null) throw new ArgumentException("Taylor importance needs the weights' gradients.", nameof(gradients));
+            // Neurons and channels are a matrix's columns, filters its rows.
+            return TaylorScores(Tensor<T>.FromMatrix(weights), Tensor<T>.FromMatrix(gradients),
+                _pruningType == StructurePruningType.Filter ? 0 : 1).ToMatrix();
+        }
+
         var scores = new Matrix<T>(weights.Rows, weights.Columns);
         var weightValues = ConversionsHelper.ToDoubles<T>(weights.AsSpan().Slice(0, weights.Rows * weights.Columns));
         double[]? values = null;
@@ -353,10 +419,25 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// Computes importance scores for vector weights.
     /// </summary>
     /// <param name="weights">Weight vector</param>
-    /// <param name="gradients">Gradients (not used for structured pruning)</param>
+    /// <param name="gradients">The weights' gradients: required with Taylor importance (each weight scores |w·g|),
+    /// unused otherwise.</param>
     /// <returns>Vector of importance scores</returns>
     public Vector<T> ComputeImportanceScores(Vector<T> weights, Vector<T>? gradients = null)
     {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (_taylor)
+        {
+            if (gradients is null) throw new ArgumentException("Taylor importance needs the weights' gradients.", nameof(gradients));
+            if (gradients.Length != weights.Length)
+                throw new ArgumentException(
+                    $"Weights and gradients must have the same length; got {weights.Length} and {gradients.Length}.", nameof(gradients));
+            var w = ChannelSlicing.Values(weights.AsTensor());
+            var g = ChannelSlicing.Values(gradients.AsTensor());
+            var taylor = new double[w.Length];
+            for (int i = 0; i < w.Length; i++) taylor[i] = Math.Abs(w[i] * g[i]);
+            return new Vector<T>(ChannelSlicing.FromValues<T>(taylor, new[] { taylor.Length }).ToArray());
+        }
+
         // For vectors, importance is just the absolute value
         var scores = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         for (int i = 0; i < scores.Length; i++)
@@ -382,6 +463,19 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     public Tensor<T> ComputeImportanceScores(Tensor<T> weights, Tensor<T>? gradients = null)
     {
+        if (_taylor)
+        {
+            if (gradients is null) throw new ArgumentException("Taylor importance needs the weights' gradients.", nameof(gradients));
+            if (weights.Rank != 2 && weights.Rank != 4)
+                throw new ArgumentException($"Taylor structured pruning scores 2D or 4D weights; got {weights.Rank}D.", nameof(weights));
+            // A matrix's neurons and channels are its columns and its filters its rows; a 4D kernel's filters are its
+            // first axis and its channels its second.
+            int axis = weights.Rank == 2
+                ? (_pruningType == StructurePruningType.Filter ? 0 : 1)
+                : (_pruningType == StructurePruningType.Channel ? 1 : 0);
+            return TaylorScores(weights, gradients, axis);
+        }
+
         switch (_pruningType)
         {
             case StructurePruningType.Filter:

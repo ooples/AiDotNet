@@ -234,7 +234,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
             : null;
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
-        var auxiliaryObjective = CompositeDistillationObjective<T>.Combine(multiTokenObjective, featureObjective, promptObjective);
+        IDistillationAuxiliaryObjective<T>? auxiliaryObjective;
+        try
+        {
+            auxiliaryObjective = CompositeDistillationObjective<T>.Combine(multiTokenObjective, featureObjective, promptObjective);
+        }
+        catch
+        {
+            // The multi-token heads are already on the student and the completion callback is not registered yet; a
+            // failed setup must not leave them (and their taps) attached to the caller's model.
+            multiTokenObjective?.Finish(discard: true);
+            throw;
+        }
         if (nnStudent is not null)
         {
             endDistillationSession = () =>

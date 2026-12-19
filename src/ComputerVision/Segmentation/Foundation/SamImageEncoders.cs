@@ -90,7 +90,8 @@ internal abstract class SamImageEncoder<T>
         Configuration = configuration;
     }
 
-    public SamConfiguration Configuration { get; }
+    /// <summary>The encoder's configuration; structured pruning narrows its widths.</summary>
+    public SamConfiguration Configuration { get; protected set; }
 
     /// <summary>The embedding of a preprocessed batch.</summary>
     public abstract Tensor<T> Encode(Tensor<T> preprocessed);
@@ -182,6 +183,18 @@ internal abstract class SamImageEncoder<T>
         return ChannelNorm(norm2, conv2.Forward(ChannelNorm(norm1, conv1.Forward(x))));
     }
 
+    /// <summary>Keeps only the neck's input channels <paramref name="keep"/> lists (structured pruning of the encoder's
+    /// output width).</summary>
+    protected void SlimNeckInputs(int[] keep)
+    {
+        var conv1 = _neckConv1 ?? throw new InvalidOperationException("The neck is not built.");
+        ((AiDotNet.Pruning.IChannelPrunableLayer<T>)conv1).SlimInputChannels(keep);
+        _neckInputs = keep.Length;
+    }
+
+    /// <summary>The neck's first convolution, which reads the encoder's output width.</summary>
+    protected ConvolutionalLayer<T> NeckInput => _neckConv1 ?? throw new InvalidOperationException("The neck is not built.");
+
     protected void LoadNeck(TorchTensorSource source)
     {
         var conv1 = _neckConv1 ?? throw new InvalidOperationException("The neck is not built.");
@@ -204,10 +217,10 @@ internal abstract class SamImageEncoder<T>
 /// whose grid is bicubically resized to the patch grid (<c>get_abs_pos</c>). SlimSAM's pruned ViT is SAM's with narrower
 /// widths and its own MLP width (<see cref="SamConfiguration.EncoderMlpDim"/>).
 /// </summary>
-internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
+internal sealed partial class SamViTImageEncoder<T> : SamImageEncoder<T>
 {
     private readonly bool _plain;
-    private readonly int _mlp;
+    private int _mlp;
 
     public SamViTImageEncoder(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, SamConfiguration c)
         : base(engine, own, c)
@@ -247,8 +260,9 @@ internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
     public override Tensor<T> Encode(Tensor<T> preprocessed)
     {
         var c = Configuration;
-        int b = preprocessed.Shape[0], g = c.Grid, d = c.EncoderDim;
+        int b = preprocessed.Shape[0], g = c.Grid;
         var x = ChannelsLast(PatchProjection.Forward(preprocessed));                                       // [B, g, g, D]
+        int d = x.Shape[3];
         x = Engine.TensorAdd(x, Engine.TensorBroadcastTo(Positions(), new[] { b, g, g, d }));
         foreach (var block in Blocks) x = Run(block, x);
         return Neck(ChannelsFirst(x));
@@ -257,7 +271,7 @@ internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
     /// <summary>The absolute positions <c>[1, g, g, D]</c>.</summary>
     private Tensor<T> Positions()
     {
-        int g = Configuration.Grid, d = Configuration.EncoderDim;
+        int g = Configuration.Grid, d = PatchProjection.OutputDepth;
         var table = Value(PositionTable);
         if (!_plain) return Engine.Reshape(table, new[] { 1, g, g, d });
         int p = PretrainGrid;
@@ -302,8 +316,11 @@ internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
     /// <summary>Multi-head attention over a <c>[N, S, S, D]</c> grid with decomposed relative positions.</summary>
     private Tensor<T> Attend(EncoderBlock block, Tensor<T> x)
     {
-        int n = x.Shape[0], s = x.Shape[1], d = x.Shape[3], heads = Configuration.EncoderHeads, hd = d / heads, tokens = s * s;
-        var qkv = Engine.Reshape(Rows(block.Qkv, x), new[] { n, tokens, 3, heads, hd });
+        // The attention width is the projection's (it equals the embedding width until structured pruning narrows the
+        // heads).
+        var projected = Rows(block.Qkv, x);
+        int n = x.Shape[0], s = x.Shape[1], inner = projected.Shape[3] / 3, heads = Configuration.EncoderHeads, hd = inner / heads, tokens = s * s;
+        var qkv = Engine.Reshape(projected, new[] { n, tokens, 3, heads, hd });
         qkv = Engine.Reshape(Engine.TensorPermute(qkv, new[] { 2, 0, 3, 1, 4 }), new[] { 3, n * heads, tokens, hd });
         Tensor<T> Part(int i) => Engine.Reshape(Engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, n * heads, tokens, hd }),
             new[] { n * heads, tokens, hd });
@@ -315,7 +332,7 @@ internal sealed class SamViTImageEncoder<T> : SamImageEncoder<T>
             scores = Engine.TensorAdd(scores, RelativeBias(block.RelativeHeight, block.RelativeWidth, q, n * heads, s, hd));
         var context = Engine.BatchMatMul(Engine.Softmax(scores, axis: 2), v);                                 // [N·h, T, hd]
         context = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(context, new[] { n, heads, s, s, hd }), new[] { 0, 2, 3, 1, 4 }),
-            new[] { n, s, s, d });
+            new[] { n, s, s, inner });
         return Rows(block.Projection, context);
     }
 

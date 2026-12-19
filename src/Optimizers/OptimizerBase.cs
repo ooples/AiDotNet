@@ -1755,6 +1755,34 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// This is a key part of optimization - always keeping track of the best solution found so far.
     /// </para>
     /// </remarks>
+    /// <summary>Set by <see cref="RestartBestSolutionTracking"/>: the next evaluated step becomes the best outright.</summary>
+    private bool _restartBestSolution;
+
+    /// <summary>
+    /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
+    /// Structured pruning calls this after its last pruning: a snapshot from before it is a different (unpruned)
+    /// network, so only steps after it compete for best.
+    /// </summary>
+    internal void RestartBestSolutionTracking()
+    {
+        _restartBestSolution = true;
+        RestartRefusedNonFiniteCandidate = false;
+    }
+
+    /// <summary>
+    /// True when a restart <see cref="RestartBestSolutionTracking"/> asked for is still pending because every step
+    /// evaluated since had a non-finite fitness: the recorded best is from before the restart, and no finite candidate
+    /// replaced it.
+    /// </summary>
+    internal bool RestartRefusedNonFiniteCandidate { get; private set; }
+
+    /// <summary>Drops a pending restart and its state (a new training run starts its own tracking).</summary>
+    internal void ClearBestSolutionRestart()
+    {
+        _restartBestSolution = false;
+        RestartRefusedNonFiniteCandidate = false;
+    }
+
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         try
@@ -1808,8 +1836,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // optimization result (observed as a Transformer build returning a 3-layer default
         // NeuralNetwork only under parallel test execution).
         var bestSolution = bestStepData.Solution;
-        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder)
+        // A restart takes the next FINITE step: a diverged step never replaces a recorded best, so the restart stays
+        // pending and the comparison below keeps the current best (a non-finite score never wins it).
+        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder
+            || _restartBestSolution && IsFiniteFitness(currentStepData.FitnessScore))
         {
+            _restartBestSolution = false;
+            RestartRefusedNonFiniteCandidate = false;
             bestStepData.Solution = currentStepData.Solution;
             bestStepData.FitnessScore = currentStepData.FitnessScore;
             bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;
@@ -1820,6 +1853,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             bestStepData.IsUninitializedPlaceholder = false;
             return;
         }
+
+        if (_restartBestSolution) RestartRefusedNonFiniteCandidate = true;
 
         var currentResult = new ModelResult<T, TInput, TOutput>
         {
@@ -1856,6 +1891,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             CopyDataSubsets(currentStepData, bestStepData);
         }
         bestStepData.SelectedFeatureIndices = bestResult.SelectedFeatureIndices;
+    }
+
+    private static bool IsFiniteFitness(T fitness)
+    {
+        double value = Convert.ToDouble(fitness);
+        return !double.IsNaN(value) && !double.IsInfinity(value);
     }
 
     // The best step's data subsets go with it into the optimization result (its TrainingResult / ValidationResult /

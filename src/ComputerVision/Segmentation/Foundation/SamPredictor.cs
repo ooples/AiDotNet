@@ -65,6 +65,14 @@ internal sealed class SamPredictor<T>
         return image;
     }
 
+    /// <summary>Images as a batch: <c>[C, H, W]</c> as a batch of one, or <c>[B, C, H, W]</c>.</summary>
+    public static Tensor<T> Batch(IEngine engine, Tensor<T> images)
+    {
+        if (images.Rank == 3) return engine.Reshape(images, new[] { 1, images.Shape[0], images.Shape[1], images.Shape[2] });
+        if (images.Rank != 4 || images.Shape[0] < 1) throw new ArgumentException("The model trains on images [C,H,W] or [B,C,H,W].", nameof(images));
+        return images;
+    }
+
     /// <summary>The size the encoder sees an image of the given size at, before padding (the official
     /// <c>ResizeLongestSide</c>, or the whole square).</summary>
     public (int Height, int Width) ResizedSize(int height, int width)
@@ -247,7 +255,9 @@ internal sealed class SamPredictor<T>
     /// The mask for a mask prompt of logits: either low-resolution logits <c>[4·g, 4·g]</c> (a previous result's
     /// <see cref="PromptedSegmentationResult{T}.LowResLogits"/> plane, SamPredictor's <c>mask_input</c>), or a map of the
     /// image's size <c>[H, W]</c>, which is brought to the prompt resolution the way the image reaches the encoder
-    /// (resized, padded to a square) and then downscaled 4×.
+    /// (resized, padded to a square) and then downscaled 4×. The two are told apart by the plane's last two dimensions
+    /// (any leading ones are 1), not its value count; a plane that is both (an image of 4·g × 4·g pixels) is taken as
+    /// low-resolution logits.
     /// </summary>
     public PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
@@ -439,5 +449,52 @@ internal sealed class SamPredictor<T>
             outputs[i] = Postprocess(probabilities ? _engine.TensorSigmoid(low) : low, rh, rw, h, w);
         }
         return b == 1 ? outputs[0] : _engine.TensorConcatenate(outputs, 0);
+    }
+}
+
+/// <summary>
+/// Prompting for a SAM-family model built from an ONNX file, whose session maps an image to a feature map
+/// <c>[C, h, w]</c> (the embedding <see cref="Common.PromptableSegmentationBase{T}.SetImage"/> keeps): the prompt gates
+/// the per-pixel channel mean of the features and the gated scores are thresholded into masks. The native network's
+/// prompt encoder and mask decoder are not in the session, so this is the generic promptable path.
+/// </summary>
+internal static class SamFeatureMapPrompts
+{
+    /// <summary>The masks for points <c>[k, 2]</c> with labels <c>[k]</c>: a Gaussian attention around each point.</summary>
+    public static PromptedSegmentationResult<T> FromPoints<T>(Tensor<T> embedding, Tensor<T> points, Tensor<T> labels)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        var attention = Common.SegmentationPostProcessing.PointAttention(points, labels, h, w, sigma: Math.Max(h, w) / 10.0);
+        var scores = Common.SegmentationPostProcessing.GatedChannelMean(features, Common.SegmentationTensorOps.Sigmoid(attention));
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(scores, h, w);
+    }
+
+    /// <summary>The masks for a box <c>[4]</c> (x0, y0, x1, y1 on the feature grid).</summary>
+    public static PromptedSegmentationResult<T> FromBox<T>(Tensor<T> embedding, Tensor<T> box)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        var gate = Common.SegmentationTensorOps.BoxMask<T>(h, w,
+            (int)numOps.ToDouble(box[0]), (int)numOps.ToDouble(box[1]), (int)numOps.ToDouble(box[2]), (int)numOps.ToDouble(box[3]));
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(
+            Common.SegmentationPostProcessing.GatedChannelMean(features, gate), h, w);
+    }
+
+    /// <summary>The masks for a mask prompt <c>[H, W]</c>: its positive pixels gate the features.</summary>
+    public static PromptedSegmentationResult<T> FromMask<T>(Tensor<T> embedding, Tensor<T> mask)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        int h = features.Shape[1], w = features.Shape[2];
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(Common.SegmentationPostProcessing.GatedChannelMean(
+            features, Common.SegmentationPostProcessing.PositiveMaskGate(mask, h, w)), h, w);
+    }
+
+    /// <summary>One mask per class of the feature map.</summary>
+    public static List<PromptedSegmentationResult<T>> Everything<T>(Tensor<T> embedding)
+    {
+        var features = Common.SegmentationPostProcessing.PromptFeatures(embedding);
+        return Common.SegmentationPostProcessing.SegmentEveryClass(features, Common.SegmentationTensorOps.SoftmaxAlongClassDim(features));
     }
 }

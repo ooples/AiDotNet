@@ -90,15 +90,17 @@ public class MobileSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("MobileSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
-        // The SAM encoders have no dropout (nor do the official ones), so a dropout rate would silently do nothing.
-        if (DropRate != 0) throw new ArgumentException("MobileSAM's encoder has no dropout: DropRate must be 0.", nameof(DropRate));
+        if (DropRate != 0)
+            throw new ArgumentException("MobileSAM's encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || !IsFinite(FocalGamma) || !IsFinite(FocalAlpha) || !IsFinite(MlpRatio) || !IsFinite(MbConvExpandRatio))
+            throw new ArgumentException("MaskFocalWeight, MaskDiceWeight, FocalGamma, FocalAlpha, MlpRatio and MbConvExpandRatio must be finite numbers.");
         if (EmbedDims is not { } embedDims || Depths is not { } depths || NumHeads is not { } numHeads || WindowSizes is not { } windowSizes)
             throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes must be set.");
         int stages = embedDims.Length;
-        // TinyViT's four stages bring the image to the mask decoder's grid (a 4x stem, then 2x, 2x and 1x merges, so
-        // 1/16 of the encoder square); another stage count gives an embedding of another size.
+        // TinyViT's stem is stride 4 and every patch merge but the last (stride 1) halves the grid, so only four
+        // stages reach the stride-16 embedding grid SAM's prompt encoder and mask decoder are built for.
         if (stages != 4 || depths.Length != stages || numHeads.Length != stages || windowSizes.Length != stages)
-            throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes need one entry for each of TinyViT's four stages.");
+            throw new ArgumentException("EmbedDims, Depths, NumHeads and WindowSizes need one entry per stage, and exactly four stages (SAM's decoder expects the stride-16 grid four TinyViT stages produce).");
         for (int s = 0; s < stages; s++)
         {
             if (embedDims[s] <= 0 || depths[s] <= 0 || windowSizes[s] <= 0 || numHeads[s] <= 0)
@@ -107,15 +109,15 @@ public class MobileSAMOptions : SegmentationModelOptions
                 throw new ArgumentException($"Stage {s}'s width {embedDims[s]} must divide by its {numHeads[s]} heads.");
         }
         if (embedDims[0] % 2 != 0) throw new ArgumentException("The first stage width must be even (the stem halves it).", nameof(EmbedDims));
-        if (!Finite(MlpRatio) || MlpRatio <= 0 || !Finite(MbConvExpandRatio) || MbConvExpandRatio <= 0)
+        if (!IsFinite(MlpRatio) || MlpRatio <= 0 || !IsFinite(MbConvExpandRatio) || MbConvExpandRatio <= 0)
             throw new ArgumentException("MlpRatio and MbConvExpandRatio must be finite and positive.");
         if (LocalConvSize <= 0 || LocalConvSize % 2 == 0) throw new ArgumentException("LocalConvSize must be a positive odd kernel.", nameof(LocalConvSize));
-        if (!Finite(MaskFocalWeight) || !Finite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0
             || MaskFocalWeight + MaskDiceWeight <= 0)
             throw new ArgumentException("The mask loss weights must be finite, non-negative and not both zero.");
-        if (!Finite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
-        if (!Finite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
+        if (!IsFinite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
+        if (!IsFinite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
 
-    private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

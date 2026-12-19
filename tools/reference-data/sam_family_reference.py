@@ -46,9 +46,13 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _fixture  # noqa: E402  (beside this script)
+import _fixture  # noqa: E402
 
+# Resolved from the repository root (this script's grandparent), so verify and --write read and replace the tracked
+# fixture whether the command runs from the repository root or from tools/reference-data.
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/{}_reference.json"
+# Relative to max(1, |stored value|), for every recomputed number; keys, shapes and labels are compared exactly.
+RELATIVE_TOLERANCE = 1e-12
 REPOS = {
     "mobilesam": ("MobileSAM-master", "mobile_sam"),
     "edgesam": ("EdgeSAM-master", "edge_sam"),
@@ -217,8 +221,8 @@ def randomize(sam, g):
             elif ".bn." in name and name.endswith("weight"):
                 p.copy_(1.0 + 0.2 * torch.randn(p.shape, generator=g))
             p.copy_(p.float().double())
-    # TinyViT's Attention caches attention_biases gathered by offset (ab) when it enters eval mode, which build() did
-    # before the table was randomized; re-entering eval mode gathers the randomized table.
+    # TinyViT's Attention caches attention_biases[:, idxs] as `ab` when it enters eval mode, which build() did before the
+    # biases above were drawn; re-entering eval mode gathers the randomized biases (as sgd() does after its step).
     sam.train()
     sam.eval()
 
@@ -392,9 +396,16 @@ def main():
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     result = compute(args.model, args.refs)
-    # Verification compares every key, shape and value of the fixture (state, inputs, embeddings, losses, MedSAM resizes).
-    _fixture.write_or_verify(_fixture.fixture_path(FIXTURE.format(args.model)), result, args.write,
-                             relative_tolerance=1e-12)
+    fixture = _fixture.fixture_path(FIXTURE.format(args.model))
+    if args.write:
+        os.makedirs(os.path.dirname(fixture), exist_ok=True)
+        # Atomic: serialized to a temporary file beside the fixture, then os.replace; a failure leaves it unchanged.
+        _fixture.write_json(fixture, result)
+        print("wrote", fixture, round(result["loss"], 9), round(result["loss_after_sgd"], 9))
+        return
+    # The whole fixture: every key, shape and label exactly, every number within RELATIVE_TOLERANCE; a mismatch lists
+    # the differing fields in fixture order (the first one first) and exits with code 1.
+    _fixture.write_or_verify(fixture, result, write=False, relative_tolerance=RELATIVE_TOLERANCE)
 
 
 if __name__ == "__main__":

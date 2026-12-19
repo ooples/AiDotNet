@@ -123,22 +123,6 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
         return 1;
     }
 
-    /// <summary>A model loaded from ONNX runs the exported model's prompt-free forward (<c>Predict</c>) only: it has no
-    /// image encoder whose embedding the prompts could be decoded against.</summary>
-    private void RequireNativePrompting()
-    {
-        if (!_useNativeMode)
-            throw new NotSupportedException(
-                "EfficientSAM loaded from ONNX runs the exported model's prompt-free forward (Predict) only; it takes no image "
-                + "to prompt. Use the native constructor (and load its weights) to prompt with points, boxes or masks.");
-    }
-
-    /// <inheritdoc />
-    public override bool SupportsPointPrompts => _useNativeMode;
-
-    /// <inheritdoc />
-    public override bool SupportsBoxPrompts => _useNativeMode;
-
     /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
     private static ILossFunction<T> MaskLoss(EfficientSAMOptions options) => new CompositeLossWithLogits<T>(
         (new FocalLoss<T>(gamma: options.FocalGamma, alpha: options.FocalAlpha), options.MaskFocalWeight),
@@ -205,13 +189,18 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
     // ------------------------------------------------------------------ image setting and prompts
 
     /// <summary>The embedding of an image (pixel values in 0..255) brought to the encoder square.</summary>
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predictor.Encode(image);
+    /// <remarks>From an ONNX file, the session's output for the image.</remarks>
+    protected override Tensor<T> EncodeImage(Tensor<T> image) => _useNativeMode ? Predictor.Encode(image) : Predict(image);
 
     /// <inheritdoc />
+    /// <remarks>From an ONNX file, the session's feature map is the embedding the prompts gate.</remarks>
     public override void SetImage(Tensor<T> image)
     {
-        RequireNativePrompting();
-        // The model's own EncodeImage encodes the image, so a subclass that overrides it still decides the embedding.
+        if (!_useNativeMode)
+        {
+            base.SetImage(image);
+            return;
+        }
         _imageEmbedding = Predictor.SetImage(image, EncodeImage);
         _imageSet = true;
     }
@@ -220,24 +209,24 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
     /// (1 foreground, 0 background).</summary>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromPoints(RequireImageEmbedding(), points, labels);
         return Predictor.SegmentFromPoints(points, labels);
     }
 
     /// <summary>The mask for a box <c>[4]</c> (x0, y0, x1, y1 in the image): a single unambiguous mask.</summary>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromBox(RequireImageEmbedding(), box);
         return Predictor.SegmentFromBox(box);
     }
 
     /// <summary>Not supported: EfficientSAM's prompt encoder has no mask prompt.</summary>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) throw new NotSupportedException("EfficientSAM's prompt encoder takes points and boxes only; it has no mask prompt.");
         return Predictor.SegmentFromMask(mask);
     }
 
@@ -245,8 +234,8 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
     /// stability at least 0.95, box non-maximum suppression at IoU 0.7).</summary>
     public override List<PromptedSegmentationResult<T>> SegmentEverything()
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.Everything(RequireImageEmbedding());
         return Predictor.SegmentEverything();
     }
 

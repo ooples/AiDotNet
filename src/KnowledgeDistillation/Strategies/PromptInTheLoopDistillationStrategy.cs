@@ -15,7 +15,8 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// EdgeSAM, SlimSAM, EfficientSAM or MedSAM) and a SAM-family student, and pass ground-truth masks as the training
 /// targets: the first prompt of each image is the box around its mask or a point inside it. The image encoder and
 /// mask decoder learn; the prompt encoder is frozen, as in the paper. The losses are computed in the prompt loop, so
-/// this strategy adds nothing on the student's plain output.
+/// this strategy adds nothing on the student's plain output. For the same reason it must be the top-level strategy:
+/// <see cref="HybridDistillationStrategy{T}"/> rejects it as a child, where no prompt loop would run.
 /// </para>
 /// <para><b>For Beginners:</b> rather than copying the teacher's answers everywhere, the student is quizzed with the
 /// same prompts as the teacher and re-quizzed where it got the answer wrong.</para>
