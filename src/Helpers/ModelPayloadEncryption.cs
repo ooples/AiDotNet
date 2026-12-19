@@ -128,21 +128,7 @@ internal static class ModelPayloadEncryption
     /// <exception cref="PlatformNotSupportedException">Thrown on the net462, net471 and netstandard2.0 builds.</exception>
     public static byte[] Decrypt(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
     {
-        string material = ModelKeyMaterial(licenseKey);
-        if (string.Equals(material, licenseKey, StringComparison.Ordinal))
-        {
-            return DecryptCore(ciphertext, licenseKey, salt, nonce, tag, aadText);
-        }
-
-        try
-        {
-            return DecryptCore(ciphertext, material, salt, nonce, tag, aadText);
-        }
-        catch (CryptographicException)
-        {
-            // Written before keys were derived from the stable license id: the whole token was the key.
-            return DecryptCore(ciphertext, licenseKey, salt, nonce, tag, aadText);
-        }
+        return DecryptCore(ciphertext, ModelKeyMaterial(licenseKey), salt, nonce, tag, aadText);
     }
 
     private static byte[] DecryptCore(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
@@ -207,11 +193,15 @@ internal static class ModelPayloadEncryption
     /// </summary>
     /// <remarks>
     /// The secret is a random 256-bit value only present inside genuine signed tokens for the license, so
-    /// the model key cannot be reconstructed from public data such as the license id. Files written before
-    /// this change were keyed by the whole token string; the decrypt methods fall back to that.
+    /// the model key cannot be reconstructed from public data such as the license id. Only this derivation
+    /// is accepted when reading: the model file format is internal until v1, so files keyed any other way
+    /// are not opened.
     /// </remarks>
     internal static string ModelKeyMaterial(string licenseKey)
     {
+        // Left to the caller's argument validation, which reports a missing key.
+        if (string.IsNullOrWhiteSpace(licenseKey)) return licenseKey;
+
         string trimmed = licenseKey.Trim();
         if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(trimmed)
             && AsymmetricLicenseVerifier.TryVerifySignature(trimmed, out LicenseClaims claims, out _)
@@ -323,21 +313,7 @@ internal static class ModelPayloadEncryption
         byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag,
         string aadText, byte[]? decryptionToken = null)
     {
-        string material = ModelKeyMaterial(licenseKey);
-        if (string.Equals(material, licenseKey, StringComparison.Ordinal))
-        {
-            return DecryptSignedCore(ciphertext, licenseKey, salt, nonce, tag, aadText, decryptionToken);
-        }
-
-        try
-        {
-            return DecryptSignedCore(ciphertext, material, salt, nonce, tag, aadText, decryptionToken);
-        }
-        catch (CryptographicException)
-        {
-            // Written before keys were derived from the stable license id: the whole token was the key.
-            return DecryptSignedCore(ciphertext, licenseKey, salt, nonce, tag, aadText, decryptionToken);
-        }
+        return DecryptSignedCore(ciphertext, ModelKeyMaterial(licenseKey), salt, nonce, tag, aadText, decryptionToken);
     }
 
     private static byte[] DecryptSignedCore(

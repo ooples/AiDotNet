@@ -165,8 +165,8 @@ internal static class OnlineValidationAttestation
             }
 
             string[] parts = data.Split('|');
-            // Two fields: a receipt from before capabilities were recorded (valid, grants none). Three: with them.
-            if (parts.Length != 2 && parts.Length != 3)
+            // Key hash, time and granted capabilities. Only the current receipt layout is read.
+            if (parts.Length != 3)
             {
                 return false;
             }
@@ -196,7 +196,7 @@ internal static class OnlineValidationAttestation
                 return false;
             }
 
-            if (parts.Length == 3 && parts[2].Length > 0)
+            if (parts[2].Length > 0)
             {
                 capabilities = parts[2].Split(',');
             }

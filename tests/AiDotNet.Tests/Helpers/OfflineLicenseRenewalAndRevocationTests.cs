@@ -111,11 +111,12 @@ public class OfflineLicenseRenewalAndRevocationTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task ModelFile_WrittenBeforeTheChange_KeyedByTheWholeToken_StillOpens()
+    public async Task ModelFile_KeyedByTheWholeToken_DoesNotOpen()
     {
-        // Files written by earlier SDKs were keyed by the whole token string. Reproduce one by encrypting
-        // while this build cannot verify the token (so the token itself is the key material), then open it
-        // with the token trusted again: the new derivation fails and the legacy fallback succeeds.
+        // The model file format is internal until v1, so a reader accepts only the current key derivation.
+        // Reproduce a file keyed by the whole token string by encrypting while this build cannot verify the
+        // token (so the token itself is the key material), then open it with the token trusted again: the
+        // current derivation does not match and nothing else is tried.
         await Task.Yield();
         byte[] payload = Encoding.UTF8.GetBytes("model weights");
         string token = FileFor("license-legacy", "issuance-a", 30);
@@ -130,8 +131,10 @@ public class OfflineLicenseRenewalAndRevocationTests
         }
 
         Assert.NotEqual(token, ModelPayloadEncryption.ModelKeyMaterial(token));
-        Assert.Equal(payload, ModelPayloadEncryption.Decrypt(plain.Ciphertext, token, plain.Salt, plain.Nonce, plain.Tag, Aad));
-        Assert.Equal(payload, ModelPayloadEncryption.DecryptSigned(signed.Ciphertext, token, signed.Salt, signed.Nonce, signed.Tag, Aad));
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() =>
+            ModelPayloadEncryption.Decrypt(plain.Ciphertext, token, plain.Salt, plain.Nonce, plain.Tag, Aad));
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() =>
+            ModelPayloadEncryption.DecryptSigned(signed.Ciphertext, token, signed.Salt, signed.Nonce, signed.Tag, Aad));
     }
 
 

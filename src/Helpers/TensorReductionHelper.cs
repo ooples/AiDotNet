@@ -21,11 +21,6 @@ internal static class TensorReductionHelper
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
 
-        if (tensor is SparseTensor<T> sparse)
-        {
-            return SparseSumOfSquares(sparse);
-        }
-
         // The CPU engine reads the storage as one span on some targets (net471), which a strided view cannot give.
         // A sparse tensor has no dense storage to make contiguous (Contiguous throws), so it is densified first, as
         // Widen does; its stored entries alone would also miss duplicate coordinates, which sum before squaring.
@@ -35,24 +30,6 @@ internal static class TensorReductionHelper
         }
 
         return engine.TensorSumOfSquares(tensor.IsContiguous ? tensor : tensor.Contiguous());
-    }
-
-    /// <summary>
-    /// The sum of squares of a sparse tensor taken over its stored values. A sparse tensor cannot be made contiguous,
-    /// and every element it does not store is zero, so only the stored values contribute. Duplicate coordinates are
-    /// merged first: a COO tensor holding a and b at one coordinate has the element a + b, whose square is not
-    /// a^2 + b^2.
-    /// </summary>
-    private static T SparseSumOfSquares<T>(SparseTensor<T> sparse)
-    {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        T sum = numOps.Zero;
-        foreach (T value in sparse.ToCoo().Coalesce().Values)
-        {
-            sum = numOps.Add(sum, numOps.Multiply(value, value));
-        }
-
-        return sum;
     }
 
     /// <summary>

@@ -77,11 +77,11 @@ own. Issuing a file when every seat is in use fails: revoke a file or deactivate
 
 Files expire after at most a year and never outlive the license. Ask for a new file before then. Every file for
 a license carries the same random model-key secret, and model files are encrypted with a key derived from it,
-not from the token, so models saved under the old file open with the renewed one. Files saved by earlier SDK versions, which were keyed by the whole token, open
-only with that same token, because the old derivation is retried with the token you load with. So
-**before replacing a token or a legacy key, load each model it saved and save it again under the new file.**
-Files saved under a legacy `aidn.` key need that key; it still validates online, so do this on a connected
-machine before you switch that host to an offline file.
+not from the token, so models saved under the old file open with the renewed one. The model file format is
+internal until v1, so this SDK reads only files keyed this way: files saved by earlier SDK versions, which were
+keyed by the whole token, do not open with it. **Before upgrading, load each model with the SDK version that saved
+it and keep its training inputs, so you can retrain and save it again with this version.** Files saved under a
+legacy `aidn.` key are keyed by that key; it still validates online, so open them on a connected machine.
 
 ### Revocation
 
