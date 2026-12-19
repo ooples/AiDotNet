@@ -13738,7 +13738,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below. Production behavior is unchanged; only generated fixtures use the bounded constructors.
             else if (model.HasParameterlessConstructor
                      && model.ClassName is not ("RAFT" or "DPFlow" or "FlashVSR" or
-                                                "FlowFormer" or "FlowFormerPlusPlus" or "FILM"))
+                                                "FlowFormer" or "FlowFormerPlusPlus" or "FILM" or "SlowFast"))
             {
                 // Zero-arg constructor: simple instantiation. A foundation-scale VLM whose constructor
                 // parameters are all optional reaches this branch instead of the architecture branch
@@ -14187,15 +14187,35 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "AsymmetricDecoderWidths = new[] { 4, 4, 4, 4, 4 }, AsymmetricDisplacement = 1, " +
                     "SynthesisWidths = new[] { 4, 4, 4 } })";
             }
+            else if (model.ClassName == "SlowFast" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Video.ActionRecognition.", System.StringComparison.Ordinal))
+            {
+                // SlowFast classifies a CLIP: its frame-stacked stems are sized for SlowFrames * Alpha frames. The
+                // parameterless constructor declares a single 224x224 image, so the generated fixture fed one frame
+                // to stems built for a 32-frame clip ("Expected input depth 12, but got 3" in the slow pathway). Build
+                // it on the temporal-video fixture's 4-frame clip with a clip length that matches: SlowFrames 2 at
+                // Alpha 2 keeps both pathways (2 slow frames, 4 fast frames) and the lateral fusion.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputFrames: 4, inputDepth: 3, inputHeight: 32, inputWidth: 32, " +
+                    "outputSize: 4), " +
+                    "options: new AiDotNet.Video.Options.SlowFastOptions { SlowFrames = 2, Alpha = 2 })";
+            }
             else if (model.ClassName == "FILM" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.FrameInterpolation.", System.StringComparison.Ordinal))
             {
                 // Retain FILM's seven-scale, 64-feature production default. The fixture
                 // keeps its multi-scale flow/warping topology with two scales at CI width.
+                // inputDepth is ONE frame's channels, the frame-interpolation contract (see the two-frame
+                // InputShape branch): FILM resolves its shared feature extractor from a probe frame of
+                // InputDepth channels, and the 6-channel fixture input is the two frames stacked. Declaring
+                // 6 resolved that convolution to 6 and every real 3-channel frame then failed with
+                // "Expected input depth 6, but got 3".
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 3), " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 3), " +
                     "options: new AiDotNet.Video.Options.FILMOptions { NumScales = 2, NumFeatures = 8 }" + ")";
             }
             else if (model.ClassName == "DynamiCrafter"

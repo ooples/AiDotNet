@@ -29628,3 +29628,4 @@ virtual AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateWithMultiCont
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(out long count) -> bool
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
+override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
