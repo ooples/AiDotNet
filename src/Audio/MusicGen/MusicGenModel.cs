@@ -284,13 +284,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     {
         if (_codec is not null) return;
         var o = _options;
-        var (d, heads, layers) = Dimensions;
+        int d = Dimensions.ModelDim;
         var initialization = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Architecture.RandomSeed ?? o.Seed ?? 0);
-        _core = new MusicGenCore<T>(Engine, _lmLayers, new MusicGenConfiguration(o.ResolveDelays().Length, o.Codec.CodebookSize, d,
-            heads, layers, o.FeedForwardScale * d, o.DropoutRate, o.ResolveDelays(), CrossAttention: !o.MelodyConditioning));
+        _core = new MusicGenCore<T>(Engine, _lmLayers, LanguageModelConfiguration());
         _core.InitializeLikeReference(initialization);
-        _textEncoder = new T5Seq2Seq<T>(Engine, _textLayers, new T5Configuration(o.TextVocabularySize, o.TextModelDim,
-            o.TextFeedForwardDim, o.TextKeyValueDim, o.TextHeads, o.TextLayers, DecoderLayers: 0, Dropout: 0.1));
+        _textEncoder = new T5Seq2Seq<T>(Engine, _textLayers, TextEncoderConfiguration());
         _textEncoder.InitializeLikeHuggingFace(initialization);
         // audiocraft T5Conditioner.output_proj: nn.Linear(768, D) with PyTorch's default initialization.
         _projection = new DenseLayer<T>(d, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.IdentityActivation<T>());
@@ -311,15 +309,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             for (int i = 0; i < chromaBias.Length; i++) chromaBias[i] = (2 * initialization.NextDouble() - 1) * chromaBound;
             TorchParameters.Linear(Engine, _melodyProjection, MusicGenChroma.Bins, d, chromaWeight, chromaBias);
         }
-        var codecOptions = (EnCodecOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(o.Codec);
-        codecOptions.IncludeDiscriminators = false;
+        var codecOptions = CodecOptions();
         var codec = new EnCodec<T>(new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1)
         { RandomSeed = Architecture.RandomSeed }, codecOptions);
-        int codebooks = codec.QuantizersForBandwidth(codecOptions.TargetBandwidthKbps);
-        int modelled = (o.Stereo ? 2 : 1) * codebooks;
-        if (codebooks != o.Codec.NumQuantizers || o.ResolveDelays().Length != modelled)
-            throw new ArgumentException($"MusicGen models {o.ResolveDelays().Length} delayed codebooks; the codec's bandwidth gives {modelled}.");
+        ValidateCodebooks(codec.QuantizersForBandwidth(codecOptions.TargetBandwidthKbps));
         _hopLength = codec.HopLength;
         _codec = new AudioCodecLayer<T>(codec);
         // Every stage owns its parameters through the layer list, the text encoder first: its token embedding is
@@ -331,6 +325,70 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         // The frozen codec is not a sequential layer: the parameter walk reaches it through _codec, as AudioLM's and
         // Bark's do. Listed here, a clone rebuilt it from the serialized layer list, which needs EnCodec to have a
         // parameterless constructor it does not have, so Clone threw.
+    }
+
+    private MusicGenConfiguration LanguageModelConfiguration()
+    {
+        var o = _options;
+        var (d, heads, layers) = Dimensions;
+        return new MusicGenConfiguration(o.ResolveDelays().Length, o.Codec.CodebookSize, d, heads, layers, o.FeedForwardScale * d,
+            o.DropoutRate, o.ResolveDelays(), CrossAttention: !o.MelodyConditioning);
+    }
+
+    private T5Configuration TextEncoderConfiguration()
+    {
+        var o = _options;
+        return new T5Configuration(o.TextVocabularySize, o.TextModelDim, o.TextFeedForwardDim, o.TextKeyValueDim, o.TextHeads,
+            o.TextLayers, DecoderLayers: 0, Dropout: 0.1);
+    }
+
+    private EnCodecOptions CodecOptions()
+    {
+        var codecOptions = (EnCodecOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(_options.Codec);
+        codecOptions.IncludeDiscriminators = false;
+        return codecOptions;
+    }
+
+    [Scratch]
+    private long? _unbuiltParameterCount;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #3075: the count is answered from the options until the networks are built. The base count reads the
+    /// parameter layout, which builds the model, so counting a paper-size MusicGen (1.5 B parameters by default)
+    /// allocated every weight. The language model, text encoder and projections are counted from the same
+    /// configurations their constructors read; the frozen codec, a small fraction of the model, is counted from a
+    /// throwaway single-precision build, whose layer shapes do not depend on the numeric type.
+    /// </remarks>
+    protected override bool TryCountParametersBeforeBuild(out long count)
+    {
+        count = 0;
+        if (_codec is not null || _options is null || _disposed) return false;
+        count = _unbuiltParameterCount ??= CountWithoutBuilding();
+        return true;
+    }
+
+    private void ValidateCodebooks(int codebooks)
+    {
+        var o = _options;
+        int modelled = (o.Stereo ? 2 : 1) * codebooks;
+        if (codebooks != o.Codec.NumQuantizers || o.ResolveDelays().Length != modelled)
+            throw new ArgumentException($"MusicGen models {o.ResolveDelays().Length} delayed codebooks; the codec's bandwidth gives {modelled}.");
+    }
+
+    private long CountWithoutBuilding()
+    {
+        var o = _options;
+        long d = Dimensions.ModelDim;
+        long count = MusicGenCore<T>.ParameterCount(LanguageModelConfiguration())
+            + T5Seq2Seq<T>.ParameterCount(TextEncoderConfiguration())
+            + o.TextModelDim * d + d
+            + (o.MelodyConditioning ? MusicGenChroma.Bins * d + d : 0);
+        var codecOptions = CodecOptions();
+        using var codec = new EnCodec<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), codecOptions);
+        ValidateCodebooks(codec.QuantizersForBandwidth(codecOptions.TargetBandwidthKbps));
+        return count + codec.GetParameterCount();
     }
 
     /// <inheritdoc />
