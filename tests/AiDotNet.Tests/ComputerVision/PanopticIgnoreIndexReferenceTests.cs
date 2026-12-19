@@ -87,7 +87,7 @@ public class PanopticIgnoreIndexReferenceTests
             captured = scope.Captured;
         }
         Assert.NotNull(captured);
-        Assert.Same(loss, captured!.Loss);
+        Assert.Same(loss, captured.Loss);
         Assert.Equal(2L, loss.CountMeanReductionElements(labels));
         Assert.Equal(2L, loss.CountMeanReductionElements(labels, captured.Layout));
         var ignored = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new double[] { 255, 255, 255, 255 }));
@@ -100,7 +100,8 @@ public class PanopticIgnoreIndexReferenceTests
             loss.ComputeTapeLoss(logits, oneHot);
             captured = scope.Captured;
         }
-        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot, captured!.Layout));
+        Assert.NotNull(captured);
+        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot, captured.Layout));
         Assert.Equal(4L, loss.CountMeanReductionElements(oneHot));
     }
 
