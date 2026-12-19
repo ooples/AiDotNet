@@ -1180,7 +1180,7 @@ namespace AiDotNet.AutoML
 
             var latentShape = new[] { batch, LatentChannels, _config.LatentHeight, _config.LatentWidth };
             var latents = SampleNoiseTensor(latentShape, CreateInferenceRng(seed));
-            Scheduler.SetTimesteps(_config.InferenceSteps);
+            SetSchedulerTimesteps(_config.InferenceSteps, latentShape);
             foreach (var timestep in Scheduler.Timesteps)
             {
                 var noise = _noisePredictor.PredictNoise(latents, timestep, context);

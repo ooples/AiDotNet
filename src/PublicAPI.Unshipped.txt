@@ -29008,6 +29008,8 @@ AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Width.get -> int
 AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ProgramSynthesis.Engines.CodeModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ThreeD.PointEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ThreeD.ShapEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 
 override AiDotNet.Audio.Features.ConstantQTransform<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void

@@ -27,7 +27,9 @@ internal sealed class FakeCodeModel : CodeModelBase<double>
 
     public override Tensor<double> Predict(Tensor<double> input)
     {
-        return input;
+        // Echo the token ids in the [batch, seq, 1] id layout a code model's output takes: the ids come in as the
+        // [1, seq] batch item CodeModelBase builds since #3009, and DecodeCode reads rank-3 encodings only.
+        return input.Rank == 2 ? input.Reshape(input.Shape[0], input.Shape[1], 1) : input;
     }
 
     public override void UpdateParameters(Vector<double> parameters)
