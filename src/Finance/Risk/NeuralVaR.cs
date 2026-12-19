@@ -306,129 +306,54 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         if (!UseNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        // The paper's reference training restores the iterate with the best
-        // validation quantile loss. Preserve that property at the incremental
-        // Train API boundary: a single-observation pinball gradient is constant
-        // on either side of its kink, so Adam can otherwise step across the
-        // optimum and finish a short training budget worse than its best iterate.
-        // This is parameter selection, not a replacement objective: the candidate
-        // step is still computed by the configured optimizer and quantile loss.
-        // With a shortfall head the step descends the joint objective, so the iterate is judged on that objective: judged
-        // on the quantile loss alone, every step that improved the shortfall head at a small cost to the VaR head was
-        // rolled back, and the shortfall head froze wherever the VaR head stopped improving.
-        var parametersBefore = GetParameters();
-        var headsBefore = InInferenceMode(() => ForwardHeads(input));
-        bool joint = HasShortfallHead(headsBefore);
-        // The Rockafellar-Uryasev target of the shortfall head is formed from the VaR head, and its gradient treats it
-        // as a constant. It is fixed at the pre-step VaR for the step AND for judging the candidates: recomputed from
-        // each candidate's VaR it is a moving target the gradient never saw, and a step that improved both heads
-        // against the fixed target could raise the recomputed loss at every scale, so backtracking undid every update.
-        Tensor<T>? shortfallTarget = joint ? ShortfallTarget(headsBefore, target) : null;
-        double lossBefore = NumOps.ToDouble(SelectionLoss(input, target, shortfallTarget));
-
-        if (joint)
-        {
-            // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
-            // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
-            SetTrainingMode(true);
-            TrainDeclaredObjective(new Training.TrainingObjective<T>(
-                // The fixed shortfall target travels as an input, not a captured constant, so a compiled objective
-                // replays it per call.
-                new[] { input, target, shortfallTarget! },
-                data => JointLossAgainst(ForwardHeads(data[0]), data[1], data[2]))
-            { Optimizer = _optimizer });
-        }
-        else
-        {
-            TrainStandardStep(input, target);
-        }
-
-        double lossAfter = NumOps.ToDouble(SelectionLoss(input, target, shortfallTarget));
-        if (double.IsNaN(lossAfter) || double.IsInfinity(lossAfter) || lossAfter > lossBefore)
-        {
-            var candidateParameters = GetParameters();
-            bool accepted = false;
-
-            // Backtrack along the optimizer's proposed direction. Pinball loss is
-            // locally affine away from its kink, so a sufficiently small step in
-            // the computed descent direction must improve the objective; retaining
-            // a smaller improving update is preferable to turning the call into a
-            // no-op by restoring the old iterate outright.
-            var direction = Engine.Subtract(candidateParameters, parametersBefore);
-            var half = NumOps.FromDouble(0.5);
-            var step = direction;
-            for (double scale = 0.5; scale >= 1.0 / 65536.0; scale *= 0.5)
+        // Barrera et al. score their learners on an independent sample. At the incremental Train API boundary the
+        // model holds out NeuralVaROptions.ValidationFraction of each call's rows and exposes the iterate with the lowest
+        // held-out loss (RiskModelBase.TrainWithHeldOutSelection), while the optimizer continues along its own
+        // trajectory. The previous rule rolled the optimizer's step back whenever it raised the training loss; Adam's
+        // step is not a descent direction for every call, so with some initializations most steps were refused and the
+        // shortfall head stopped short of the expected shortfall.
+        bool joint = HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+        TrainWithHeldOutSelection(
+            input,
+            target,
+            _options.ValidationFraction,
+            (rows, rowTargets) =>
             {
-                // before + direction * scale, with the step halved each round.
-                step = Engine.Multiply(step, half);
-                UpdateParameters(Engine.Add(parametersBefore, step));
-                if (ImprovesOn(SelectionLoss(input, target, shortfallTarget), lossBefore))
+                if (joint)
                 {
-                    accepted = true;
-                    break;
+                    // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
+                    // Rockafellar-Uryasev regression of the expected-shortfall head
+                    // (RiskModelBase.JointQuantileShortfallLoss).
+                    SetTrainingMode(true);
+                    TrainDeclaredObjective(new Training.TrainingObjective<T>(
+                        new[] { rows, rowTargets },
+                        data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
+                    { Optimizer = _optimizer });
                 }
-            }
-
-            if (!accepted)
-                UpdateParameters(parametersBefore);
-        }
+                else
+                {
+                    TrainStandardStep(rows, rowTargets);
+                }
+            },
+            (rows, rowTargets) => NumOps.ToDouble(SelectionLoss(rows, rowTargets, joint)));
 
         return true;
     }
 
     /// <summary>
-    /// The loss a step is accepted on: the joint quantile and expected-shortfall objective the step descended when the
+    /// The held-out loss an iterate is selected on: the joint quantile and expected-shortfall objective the step descended when the
     /// network has a shortfall head, otherwise the quantile loss of the VaR prediction.
     /// </summary>
-    private T SelectionLoss(Tensor<T> input, Tensor<T> target, Tensor<T>? shortfallTarget)
+    private T SelectionLoss(Tensor<T> input, Tensor<T> target, bool joint)
     {
-        if (shortfallTarget is null)
+        if (!joint)
             return _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector());
 
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var heads = InInferenceMode(() => ForwardHeads(input));
-            return JointLossAgainst(heads, target, shortfallTarget).GetFlat(0);
+            return JointQuantileShortfallLoss(heads, target, _lossFunction, _shortfallLoss).GetFlat(0);
         }
-    }
-
-    /// <summary>
-    /// The Rockafellar-Uryasev regression target of the shortfall head at the VaR of <paramref name="heads"/>:
-    /// VaR + (L - VaR)+ / (1 - alpha) (RiskModelBase.JointQuantileShortfallLoss), detached.
-    /// </summary>
-    private Tensor<T> ShortfallTarget(Tensor<T> heads, Tensor<T> target)
-    {
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var valueAtRisk = Engine.StopGradient(RiskHead(heads, 0));
-            if (target.Length != valueAtRisk.Length)
-                throw new ArgumentException(
-                    $"{GetType().Name} trains on one loss per input row: {valueAtRisk.Length} rows, {target.Length} targets.",
-                    nameof(target));
-            var loss = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
-            var excess = Engine.TensorReLU(Engine.TensorSubtract(loss, valueAtRisk));
-            return Engine.TensorAdd(valueAtRisk,
-                Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel)))).Contiguous();
-        }
-    }
-
-    /// <summary>
-    /// The joint objective with the shortfall head regressed on a fixed <paramref name="shortfallTarget"/>: the
-    /// configured quantile loss of the VaR head plus the shortfall loss.
-    /// </summary>
-    private Tensor<T> JointLossAgainst(Tensor<T> heads, Tensor<T> target, Tensor<T> shortfallTarget)
-    {
-        var valueAtRisk = RiskHead(heads, 0);
-        var quantileTerm = _lossFunction.ComputeTapeLoss(valueAtRisk, Engine.Reshape(target, valueAtRisk.Shape.ToArray()));
-        var shortfallTerm = _shortfallLoss.ComputeTapeLoss(RiskHead(heads, 1), shortfallTarget);
-        return Engine.TensorAdd(quantileTerm, shortfallTerm);
-    }
-
-    /// <summary>True when a trial loss is finite and strictly below the loss before the step.</summary>
-    private bool ImprovesOn(T trialLoss, double lossBefore)
-    {
-        double trial = NumOps.ToDouble(trialLoss);
-        return !double.IsNaN(trial) && !double.IsInfinity(trial) && trial < lossBefore;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
