@@ -50,6 +50,8 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     private readonly ConvolutionalLayer<T> _inputConv;
     private readonly DenseLayer<T> _timeMlp1;
     private readonly DenseLayer<T> _timeMlp2;
+    private readonly DenseLayer<T>? _addMlp1;
+    private readonly DenseLayer<T>? _addMlp2;
     private readonly List<UNetNoisePredictor<T>.UNetBlock> _encoderBlocks;
     private readonly List<UNetNoisePredictor<T>.UNetBlock> _middleBlocks;
     private readonly List<ConvolutionalLayer<T>> _hintBlock;
@@ -87,6 +89,8 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         _inputConv = copy.InputConv;
         _timeMlp1 = copy.TimeMlp1;
         _timeMlp2 = copy.TimeMlp2;
+        _addMlp1 = copy.AddMlp1;
+        _addMlp2 = copy.AddMlp2;
         _encoderBlocks = copy.Encoder;
         _middleBlocks = copy.Middle;
 
@@ -126,7 +130,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
 
     /// <summary>Each layer of the U-Net the copy starts from, with the copy's layer.</summary>
     internal IReadOnlyList<(ILayer<T> Source, ILayer<T> Copy)> CopiedLayers() =>
-        _unet.PairEncoderCopyLayers(_inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks);
+        _unet.PairEncoderCopyLayers(_inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks, _addMlp1, _addMlp2);
 
     /// <summary>
     /// Copies the locked U-Net's input convolution, time-embedding projection, encoder and middle block into the
@@ -155,6 +159,17 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
 
     /// <summary>Encodes a control image onto the latent grid at the U-Net's base width.</summary>
     /// <param name="controlImage">The control image, [batch, hint channels, 8 x latent height, 8 x latent width].</param>
+    /// <summary>
+    /// The copy's input-convolution features of <paramref name="noisyLatent"/> (diffusers' conv_in output before the
+    /// control image is added), for models such as ControlNet-Union that derive the addition from them.
+    /// </summary>
+    internal Tensor<T> InputFeatures(Tensor<T> noisyLatent)
+    {
+        if (noisyLatent is null) throw new ArgumentNullException(nameof(noisyLatent));
+        EnsureInitializedFromBase();
+        return ControlResiduals.InInferenceMode(new ILayer<T>[] { _inputConv }, () => _inputConv.Forward(noisyLatent));
+    }
+
     internal Tensor<T> EncodeHint(Tensor<T> controlImage)
     {
         controlImage = ControlResiduals.AsHintImage(controlImage, HintChannels);
@@ -197,7 +212,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     {
         var (skips, middle) = unet.ForwardEncoderCopy(
             _inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks,
-            noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding);
+            noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding, _addMlp1, _addMlp2);
 
         if (skips.Count != _zeroConvs.Count)
             throw new InvalidOperationException(
@@ -227,6 +242,8 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         yield return _inputConv;
         yield return _timeMlp1;
         yield return _timeMlp2;
+        if (_addMlp1 is not null) yield return _addMlp1;
+        if (_addMlp2 is not null) yield return _addMlp2;
         foreach (var block in _encoderBlocks.Concat(_middleBlocks))
         {
             if (block.ResBlock is not null) yield return block.ResBlock;
