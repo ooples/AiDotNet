@@ -1,6 +1,7 @@
 ﻿using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
@@ -38,19 +39,16 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 /// <b>Reference:</b> Yuan et al., "Open-Vocabulary SAM: Segment and Recognize Twenty-thousand Classes Interactively", ECCV 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts a per-pixel embedding (not class logits). Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. The prompt is text: it is not a point or box prompt,
-/// and there is no prompt encoder or two-way mask decoder.
-/// After the head, <c>ClassifyPixels</c> scores each pixel embedding against the embeddings of the requested class names from the text
-/// encoder (cosine similarity over a temperature), so the predicted classes follow the text supplied at run time.
-/// </para>
+/// <b>Architecture</b> (HarborYuan/ovsam, <c>ovsam_coco_rn50x16_point.py</c>): a frozen CLIP RN50x16 image tower; the
+/// SAM2CLIP adapter (patch embeddings of the four CLIP stages at stride 16, a level encoding, five SAM ViT-H-width blocks and
+/// SAM's neck) that stands in for SAM ViT-H's image encoder; SAM ViT-H's prompt encoder; SAM's two-way mask decoder with a
+/// label token in place of the IoU token and a single mask token; and the CLIP2SAM recognition head (an FPN on the CLIP
+/// stages, RoIAlign of the mask's box, a 1×1 projection to the CLIP embedding). Recognition fuses that embedding with
+/// CLIP's own attention-pooled embedding of the prompt box (the reference's geometric ensemble), scoring both against the
+/// text encoder's class-name embeddings. The defaults give the paper's configuration (304,046,908 parameters at
+/// 1024×1024). <see cref="NeuralNetworks.NeuralNetworkBase{T}.Predict"/> prompts each image with its whole-image box and
+/// returns per-class log scores <c>log(p(class) · sigmoid(mask))</c> at the image's size.
+/// /// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -96,117 +94,145 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from OpenVocabSegmentationBase -> SegmentationModelBase.
     private const int MaxCategoriesSupported = 20000;
-    private readonly int[] _channelDims;
-    private readonly int _neckEmbeddingDim;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private OvSamNetwork<T>? _network;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, MaxCategories
     // (20000, passed to the base) and MaxPromptLength (77) are all supplied by the base.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The paper's network (native mode).</summary>
+    internal OvSamNetwork<T> Network => _network ?? throw new InvalidOperationException("Open-Vocabulary SAM has no native network in ONNX mode.");
     #endregion
 
     #region Constructors
     /// <summary>
-    /// Initializes OpenVocabSAM in native (trainable) mode.
+    /// Initializes Open-Vocabulary SAM in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="textEncoder">CLIP-style text encoder whose embeddings the pixel embeddings are scored against; the decoder emits embeddings of its TextEmbeddingDimension.</param>
+    /// <param name="textEncoder">The CLIP text encoder whose class-name embeddings classify the masks; its embedding width
+    /// is the CLIP joint embedding (768 for RN50x16).</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
     /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable OpenVocabSAM model.
-    /// </para>
-    /// </remarks>
     public OpenVocabSAM(NeuralNetworkArchitecture<T> architecture,
         ITextEncoder<T> textEncoder,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         OpenVocabSAMOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
-        // lazily via CreateDefaultOptimizer(), which is now an override of the base's hook rather
-        // than a private helper the base could never reach.
+        // lazily via CreateDefaultOptimizer().
         : base(architecture, optimizer, lossFunction, textEncoder, options ??= new OpenVocabSAMOptions(), MaxCategoriesSupported)
     {
         _options = options; Options = _options;
         // Open-Vocabulary SAM defaults to 1024x1024, not the base's 512x512, so the fallback stays.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
-        _dropRate = _options.DropRate;
         ValidateOptions(_options);
-        _channelDims = (int[])_options.ChannelDimensions.Clone();
-        _depths = (int[])_options.StageDepths.Clone();
-        _neckEmbeddingDim = _options.NeckEmbeddingDimension;
-        _decoderDim = _options.DecoderDimension;
         InitializeLayers();
     }
 
     /// <summary>
-    /// Initializes OpenVocabSAM in ONNX (inference-only) mode.
+    /// Initializes Open-Vocabulary SAM in ONNX (inference-only) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="textEncoder">CLIP-style text encoder whose embeddings the pixel embeddings are scored against; the decoder emits embeddings of its TextEmbeddingDimension.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Model options, or <c>null</c> for the defaults.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained OpenVocabSAM from ONNX for inference.
-    /// </para>
-    /// </remarks>
+    /// <param name="textEncoder">The CLIP text encoder whose class-name embeddings classify the exported embeddings.</param>
+    /// <param name="options">Optional model options.</param>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public OpenVocabSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         ITextEncoder<T> textEncoder,
         OpenVocabSAMOptions? options)
-        // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
-        // InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, textEncoder, options ??= new OpenVocabSAMOptions(), MaxCategoriesSupported, maxPromptLength: 77)
     {
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
-        _dropRate = _options.DropRate;
         ValidateOptions(_options);
-        _channelDims = (int[])_options.ChannelDimensions.Clone();
-        _depths = (int[])_options.StageDepths.Clone();
-        _neckEmbeddingDim = _options.NeckEmbeddingDimension;
-        _decoderDim = _options.DecoderDimension;
         InitializeLayers();
     }
     #endregion
 
     #region Public Methods
-    /// <summary>
-    /// Runs a forward pass to produce segmentation logits.
-    /// </summary>
-    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Segmentation logits tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pass an image to get a per-pixel class prediction map.
-    /// </para>
-    /// </remarks>
+    /// <summary>Runs the native network, or the ONNX model followed by text classification of its pixel embeddings.</summary>
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : ClassifyPixels(PredictOnnx(input));
 
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardGpu(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardGpu(input);
     #endregion
 
     #region Private Methods
-    /// <inheritdoc />
+    /// <summary>The SAM configuration the options select: the OVSAM encoder, SAM ViT-H's prompt encoder and the
+    /// single-mask, label-token decoder.</summary>
+    internal SamConfiguration BuildConfiguration()
+    {
+        int side = (Math.Max(Math.Max(_height, _width), 32) + 31) / 32 * 32;
+        return new SamConfiguration
+        {
+            ImageSize = side,
+            Channels = _channels,
+            EncoderDim = _options.NeckEmbeddingDimension,
+            EncoderDepth = 5,
+            EncoderHeads = 16,
+            WindowSize = 14,
+            GlobalAttention = new[] { 4 },
+            OutChannels = _options.DecoderDimension,
+            MultimaskOutputs = 0,
+            IouPrediction = false,
+            Encoder = SamEncoderKind.OvSamClip,
+            OvSam = new OvSamEncoderConfiguration
+            {
+                ClipWidth = _options.ChannelDimensions[0] / 4,
+                ClipLayers = (int[])_options.StageDepths.Clone(),
+                EmbedDim = TextEmbeddingDimension,
+                FpnChannels = _options.DecoderDimension,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Per-class log scores <c>[B, K, H, W]</c> (or <c>[K, H, W]</c>): each image is prompted with its whole-image box,
+    /// its mask is recognized by the CLIP2SAM query embedding and CLIP's own embedding of the box, fused by the
+    /// reference's geometric ensemble, and spread over the mask as <c>log(p(class) · sigmoid(mask) + 1e-8)</c>.
+    /// </summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        features = ClassifyPixels(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        bool hasBatch = input.Rank == 4;
+        var x = hasBatch ? input : AddBatchDimension(input);
+        int b = x.Shape[0], h = x.Shape[2], w = x.Shape[3];
+        var (masks, query, clip, valid) = Network.Forward(x);
+        int classes = Logits(query).Shape[1];
+        Tensor<T> LogProbabilities(Tensor<T> logits)
+            => Engine.TensorLogSoftmax(Engine.TensorConcatenate(new[] { logits, new Tensor<T>(new[] { b, 1 }) }, 1), axis: -1);
+        var q = LogProbabilities(Logits(query));
+        var c = LogProbabilities(Logits(clip));
+        // q^(1-beta) c^beta: beta = 0.9 for the classes ("unseen" without a base/novel split), alpha = 0.1 for the
+        // background, both 0 when the mask covers no CLIP cell.
+        var beta = new Tensor<T>(new[] { b, classes + 1 });
+        for (int i = 0; i < b; i++)
+            if (valid[i])
+                for (int k = 0; k <= classes; k++) beta[i * (classes + 1) + k] = NumOps.FromDouble(k < classes ? 0.9 : 0.1);
+        var ensemble = Engine.TensorAdd(q, Engine.TensorMultiply(beta, Engine.TensorSubtract(c, q)));
+        var classProbabilities = Engine.Reshape(
+            Engine.TensorSlice(Engine.Softmax(ensemble, axis: 1), new[] { 0, 0 }, new[] { b, classes }), new[] { b, 1, classes });
+        var maskProbabilities = Engine.Reshape(Engine.Sigmoid(masks), new[] { b, 1, h * w });
+        var scores = Common.MaskClassificationOps.SemanticLogScores(classProbabilities, maskProbabilities, h, w);
+        return hasBatch ? scores : RemoveBatchDimension(scores);
+    }
+
+    /// <summary>The class-name logits <c>[B, K]</c> of embeddings <c>[B, E]</c>: cosine similarity to the text encoder's
+    /// embeddings over the temperature (exp(4.6052) = 100 at the default 0.01).</summary>
+    private Tensor<T> Logits(Tensor<T> embeddings)
+    {
+        int b = embeddings.Shape[0], e = embeddings.Shape[1];
+        var logits = ClassifyPixels(Engine.Reshape(embeddings, new[] { b, e, 1, 1 }));
+        return Engine.Reshape(logits, new[] { b, logits.Shape[1] });
     }
 
     /// <inheritdoc />
@@ -227,67 +253,57 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
         if (!hasBatch) result = RemoveBatchDimension(result); return result;
     }
 
-    // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase; the copies
-    // that used to live here were line-for-line identical apart from the base's extra rank guards.
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        SamNetwork<T>.DeclareFourierMatrix(state, () => _network?.Sam);
+    }
     #endregion
 
     #region Abstract Implementation
     /// <summary>
-    /// Initializes the encoder and decoder layers.
+    /// Builds the paper's network in native mode; ONNX mode has no layers.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            int encoderLayerEnd = _options.EncoderLayerCount ?? Architecture.Layers.Count / 2;
-            if (encoderLayerEnd < 0 || encoderLayerEnd > Architecture.Layers.Count)
-                throw new ArgumentOutOfRangeException(
-                    nameof(_options.EncoderLayerCount),
-                    $"EncoderLayerCount must be between 0 and {Architecture.Layers.Count}.");
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = encoderLayerEnd;
-        }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateOpenVocabSAMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateOpenVocabSAMDecoderLayers(
-                _channelDims[^1], _neckEmbeddingDim, _decoderDim, TextEmbeddingDimension, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("Open-Vocabulary SAM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new OvSamNetwork<T>(Engine, layers, BuildConfiguration());
+        _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.IndexOf(_network.Sam.NotAPoint);
     }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
 
     /// <summary>
     /// Collects metadata describing this model's configuration.
     /// </summary>
     /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
         AdditionalInfo = new Dictionary<string, object> { { "ModelName", "OpenVocabSAM" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
-    /// <summary>
-    /// Open-Vocabulary SAM's default optimizer is AdamW configured from the model options.
-    /// </summary>
+    /// <summary>Creates the paper's AdamW (weight decay 1e-4).</summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() => PaperOptimizerFactory.VerifyHandBuilt(this,
-
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -300,14 +316,21 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
 
     private static void ValidateOptions(OpenVocabSAMOptions options)
     {
-        if (options.ChannelDimensions is null || options.ChannelDimensions.Length == 0)
-            throw new ArgumentException("At least one encoder channel dimension is required.", nameof(options));
-        if (options.StageDepths is null || options.StageDepths.Length != options.ChannelDimensions.Length)
-            throw new ArgumentException("StageDepths must contain one value per ChannelDimensions entry.", nameof(options));
+        if (options.ChannelDimensions is null || options.ChannelDimensions.Length != 4)
+            throw new ArgumentException("The CLIP ResNet has four stages, so four channel dimensions are required.", nameof(options));
+        if (options.StageDepths is null || options.StageDepths.Length != 4)
+            throw new ArgumentException("StageDepths must contain one value per CLIP stage.", nameof(options));
         if (options.ChannelDimensions.Any(d => d <= 0) || options.StageDepths.Any(d => d <= 0))
             throw new ArgumentOutOfRangeException(nameof(options), "Encoder channel dimensions and stage depths must be positive.");
+        int width = options.ChannelDimensions[0] / 4;
+        if (width < 2 || width % 2 != 0 || Enumerable.Range(0, 4).Any(i => options.ChannelDimensions[i] != 4 * width << i))
+            throw new ArgumentException("The CLIP ResNet's stages are 4·w, 8·w, 16·w and 32·w channels wide for an even base width w.", nameof(options));
         if (options.NeckEmbeddingDimension <= 0 || options.DecoderDimension <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "Neck and decoder dimensions must be positive.");
+        if (options.NeckEmbeddingDimension % 16 != 0)
+            throw new ArgumentException("The SAM2CLIP neck has 16 heads, so its width must divide by 16.", nameof(options));
+        if (options.DecoderDimension % 8 != 0)
+            throw new ArgumentException("SAM's decoder has 8 heads and upscales to an eighth of its width, so its width must divide by 8.", nameof(options));
         if (options.LearningRate <= 0 || double.IsNaN(options.LearningRate) || double.IsInfinity(options.LearningRate))
             throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be finite and positive.");
         if (options.WeightDecay < 0 || double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay))
@@ -318,6 +341,6 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     // and OpenVocabSAM owns no other unmanaged resource.
     #endregion
 
-    // SegmentWithText and SegmentWithPrompt come from OpenVocabSegmentationBase: they score the
-    // decoder's pixel embeddings against CLIP text embeddings of the names (cosine / temperature).
+    // SegmentWithText and SegmentWithPrompt come from OpenVocabSegmentationBase: they swap the class-name embeddings
+    // ClassifyPixels scores against for the given names.
 }

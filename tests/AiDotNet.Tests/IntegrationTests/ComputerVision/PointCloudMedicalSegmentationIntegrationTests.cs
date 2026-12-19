@@ -436,7 +436,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BiomedParse_Construction_Succeeds()
     {
-        var model = new BiomedParse<double>(Arch());
+        var model = new BiomedParse<double>(Arch(), options: new BiomedParseOptions { ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -445,7 +445,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     public async Task BiomedParse_Predict_ReturnsOutput()
     {
         await Task.Yield();
-        var model = new BiomedParse<double>(Arch());
+        var model = new BiomedParse<double>(Arch(), options: new BiomedParseOptions { ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         // The decoder's 1/32-resolution logits (1x1 for a 32x32 image) are resampled to the image's size by
         // SegmentationModelBase.Predict, as the reference implementation upsamples its mask logits.
@@ -459,7 +459,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BiomedParse_Dispose_DoesNotThrow()
     {
-        var model = new BiomedParse<double>(Arch());
+        var model = new BiomedParse<double>(Arch(), options: new BiomedParseOptions { ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

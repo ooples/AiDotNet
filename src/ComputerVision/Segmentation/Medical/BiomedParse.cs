@@ -6,6 +6,7 @@ using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 
@@ -36,15 +37,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <b>Reference:</b> Zhao et al., "BiomedParse: a biomedical foundation model for image parsing of everything everywhere all at once", Nature Methods 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Architecture</b> (microsoft/BiomedParse, <c>biomedparse_inference.yaml</c>, built on SEEM): a Focal-L backbone
+/// (<c>focal</c>, width 192, depths 2-2-18-2, 4 focal levels, post-norm with layer scale), X-Decoder's transformer-encoder
+/// FPN pixel decoder (512 wide, 6 encoder layers) and the SEEM decoder (101 queries, 9 masked-attention layers, 512 wide,
+/// joint visual-semantic space): 277,753,080 parameters as the reference builds them without its PubMedBERT text encoder.
+/// The text encoder is not built: each target class's prompt embedding is a learned row of a class-embedding table, so
+/// <see cref="SegmentationModelBase{T}.Predict"/> returns one grounded mask's logits per class <c>[K, H, W]</c> (each class
+/// takes the queries' masks weighted by how well their class embeddings match the class, the reference's arg-max made
+/// differentiable). The default loss is the reference's binary cross-entropy plus Dice on those masks.
 /// </para>
 /// </remarks>
 /// <example>
@@ -73,10 +73,6 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
 {
     private readonly BiomedParseOptions _options;
 
-    // BiomedParse paper defaults: Swin-B backbone (Zhao et al., Nature Methods 2024)
-    private static readonly int[] DefaultChannelDims = [96, 192, 384, 768];
-    private static readonly int[] DefaultDepths = [2, 2, 6, 2];
-    private const int DefaultDecoderDim = 256;
 
     /// <summary>
     /// The imaging modalities BiomedParse was trained on, passed to the base constructor.
@@ -85,20 +81,15 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         ["CT", "MRI_T1", "MRI_T2", "Xray", "Ultrasound", "Pathology", "Dermoscopy", "Fundus", "Microscopy"];
 
     #region Fields
-    // Only BiomedParse's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from MedicalSegmentationBase -> SegmentationModelBase, as do SupportedModalities and
-    // Supports2D.
-    private int[] _channelDims;
-    private int _decoderDim;
-    private int[] _depths;
-    private double _dropRate;
+    private SeemNetwork<T>? _network;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
+
+    internal SeemNetwork<T>? NativeNetwork => _network;
 
     /// <summary>
     /// BiomedParse is a 2D slice model; it does not process volumes.
@@ -135,14 +126,10 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         // null; the base's lazy CreateDefaultOptimizer() produces the same
         // `new AdamWOptimizer<...>(this)` default, which could never be written as a
         // base-constructor argument because `this` is unavailable there.
-        : base(architecture, optimizer, lossFunction, (options ??= new BiomedParseOptions()).NumClasses, BiomedParseModalities)
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(), (options ??= new BiomedParseOptions()).NumClasses, BiomedParseModalities)
     {
         _options = options; Options = _options;
         ApplyBiomedParseInputFallback(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = DefaultChannelDims;
-        _depths = DefaultDepths;
-        _decoderDim = DefaultDecoderDim;
         InitializeLayers();
     }
 
@@ -187,10 +174,6 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     {
         _options = options; Options = _options;
         ApplyBiomedParseInputFallback(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = DefaultChannelDims;
-        _depths = DefaultDepths;
-        _decoderDim = DefaultDecoderDim;
         InitializeLayers();
     }
     #endregion
@@ -206,17 +189,26 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
-        if (!hasBatch) input = AddBatchDimension(input);
-
-        var features = input;
-        for (int i = 0; i < Layers.Count; i++)
-            features = Layers[i].Forward(features);
-
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        var x = hasBatch ? input : AddBatchDimension(input);
+        var masks = Network.GroundedMaskLogits(Network.Run(x), x.Shape[2], x.Shape[3]);
+        return hasBatch ? masks : RemoveBatchDimension(masks);
     }
 
     /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
+
+    /// <summary>The reference's mask loss: binary cross-entropy plus Dice on the mask logits.</summary>
+    private static ILossFunction<T> MaskLoss() => new CompositeLossWithLogits<T>(
+        (new BinaryCrossEntropyLoss<T>(), 1.0), (new DiceLoss<T>(), 1.0));
+
+    /// <summary>The network's configuration, as the options select it.</summary>
+    internal SeemConfiguration BuildConfiguration()
+        => SeemConfiguration.ForOptions(FocalNetConfiguration.Large(), _height, _width, _channels, _numClasses,
+            _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
+            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension);
+
+    private SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("BiomedParse loaded from ONNX has no native network.");
+
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null)
@@ -251,21 +243,28 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = _options.EncoderLayerCount ?? Architecture.Layers.Count / 2;
-        }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateBiomedParseEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateBiomedParseDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("BiomedParse builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new SeemNetwork<T>(Engine, layers, BuildConfiguration(), Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
+
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    protected override bool SupportsFusedCompiledTraining => false;
 
     // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
     /// <summary>
@@ -296,24 +295,35 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
     {
-        var output = Predict(slice);
-        var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
-        var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
-        int h = labels.Shape[0], w = labels.Shape[1];
-        int numC = probs.Shape[0];
-        var structures = new List<SegmentedStructure>();
-        for (int c = 0; c < numC; c++)
+        // Each class's grounded mask is a sigmoid map; a pixel takes the most probable class above 0.5, else background (0).
+        var logits = Predict(slice);
+        var probabilities = Engine.Sigmoid(logits.Rank == 4 ? RemoveBatchDimension(logits) : logits);
+        int classes = probabilities.Shape[0], h = probabilities.Shape[1], w = probabilities.Shape[2], hw = h * w;
+        var values = probabilities.Contiguous().Cast<double>().ToArray();
+        var labels = new double[hw];
+        var area = new int[classes];
+        var confidence = new double[classes];
+        for (int p = 0; p < hw; p++)
         {
-            int area = 0; double confSum = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                    if ((int)NumOps.ToDouble(labels[y, x]) == c) { area++; confSum += NumOps.ToDouble(probs[c, y, x]); }
-            if (area > 0)
-                structures.Add(new SegmentedStructure { ClassId = c, Name = $"Class_{c}", VolumeOrArea = area, MeanConfidence = confSum / area });
+            int best = -1; double top = 0.5;
+            for (int c = 0; c < classes; c++)
+                if (values[c * hw + p] > top) { top = values[c * hw + p]; best = c; }
+            if (best < 0) continue;
+            labels[p] = best + 1;
+            area[best]++;
+            confidence[best] += top;
         }
-        return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
+        var structures = new List<SegmentedStructure>();
+        for (int c = 0; c < classes; c++)
+            if (area[c] > 0)
+                structures.Add(new SegmentedStructure { ClassId = c + 1, Name = $"Class_{c + 1}", VolumeOrArea = area[c], MeanConfidence = confidence[c] / area[c] });
+        return new MedicalSegmentationResult<T>
+        {
+            Labels = new Tensor<double>(labels, new[] { h, w }).Cast<T>(),
+            Probabilities = probabilities,
+            Structures = structures,
+        };
     }
-    /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
         => throw new NotSupportedException("BiomedParse does not support 3D volumetric segmentation. Use SegmentSlice for 2D slices.");
 

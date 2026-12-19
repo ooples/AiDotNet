@@ -1,0 +1,656 @@
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Helpers;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
+
+namespace AiDotNet.ComputerVision.Segmentation.Common;
+
+/// <summary>
+/// The configuration of the X-Decoder / SEEM network SEEM and BiomedParse share (the reference configs
+/// <c>focalt_unicl_lang_v1.yaml</c> and <c>biomedparse_inference.yaml</c>).
+/// </summary>
+internal sealed record SeemConfiguration
+{
+    /// <summary>The image height (a multiple of 32).</summary>
+    public int ImageHeight { get; init; } = 1024;
+
+    /// <summary>The image width (a multiple of 32).</summary>
+    public int ImageWidth { get; init; } = 1024;
+
+    /// <summary>The FocalNet backbone.</summary>
+    public FocalNetConfiguration Backbone { get; init; } = FocalNetConfiguration.SeemTiny();
+
+    /// <summary>The pixel decoder's width (<c>CONVS_DIM</c>, 512).</summary>
+    public int ConvDim { get; init; } = 512;
+
+    /// <summary>The mask features' width (<c>MASK_DIM</c>, 512).</summary>
+    public int MaskDim { get; init; } = 512;
+
+    /// <summary>The pixel decoder's transformer encoder layers on the stride-32 map (<c>TRANSFORMER_ENC_LAYERS</c>, 6).</summary>
+    public int EncoderLayers { get; init; } = 6;
+
+    /// <summary>The query width (<c>HIDDEN_DIM</c>, 512).</summary>
+    public int HiddenDim { get; init; } = 512;
+
+    /// <summary>The joint visual-semantic width (<c>DIM_PROJ</c>, 512).</summary>
+    public int ProjectionDim { get; init; } = 512;
+
+    /// <summary>Learnable object queries (<c>NUM_OBJECT_QUERIES</c>, 101).</summary>
+    public int Queries { get; init; } = 101;
+
+    /// <summary>Decoder layers (<c>DEC_LAYERS − 1</c> = 9).</summary>
+    public int DecoderLayers { get; init; } = 9;
+
+    /// <summary>Attention heads in the pixel decoder's encoder and the decoder (<c>NHEADS</c>, 8).</summary>
+    public int Heads { get; init; } = 8;
+
+    /// <summary>The feed-forward width (<c>DIM_FEEDFORWARD</c>, 2048).</summary>
+    public int FeedForwardDim { get; init; } = 2048;
+
+    /// <summary>The spatial memory slots (<c>SPATIAL_MEMORIES</c>, 32).</summary>
+    public int SpatialMemories { get; init; } = 32;
+
+    /// <summary>Spatial queries per visual prompt (<c>QUERY_NUMBER</c>, 3).</summary>
+    public int SpatialQueries { get; init; } = 3;
+
+    /// <summary>The most prompt points sampled per level (<c>MAX_SPATIAL_LEN</c>, 512).</summary>
+    public int MaxSpatialPoints { get; init; } = 512;
+
+    /// <summary>The classes (a background class is added after them).</summary>
+    public int Classes { get; init; } = 133;
+
+    /// <summary>The pixel mean (<c>INPUT.PIXEL_MEAN</c>).</summary>
+    public double[] PixelMean { get; init; } = { 123.675, 116.28, 103.53 };
+
+    /// <summary>The pixel standard deviation (<c>INPUT.PIXEL_STD</c>).</summary>
+    public double[] PixelStd { get; init; } = { 58.395, 57.12, 57.375 };
+
+    /// <summary>
+    /// The configuration a SEEM-family model's options select: <paramref name="preset"/>'s backbone (and the reference's
+    /// decoder sizes) unless an option overrides it. <paramref name="channelDimensions"/> are the four backbone stage
+    /// widths (each twice the previous); <paramref name="decoderDimension"/> sets the pixel decoder, mask, query and joint
+    /// widths together, as the reference configs do (512).
+    /// </summary>
+    internal static SeemConfiguration ForOptions(FocalNetConfiguration preset, int height, int width, int channels, int classes,
+        int[]? channelDimensions, int[]? stageDepths, int? focalLevels, int? decoderDimension, int? queries, int? decoderLayers,
+        int? pixelDecoderLayers, int? heads, int? feedForward)
+    {
+        if (channelDimensions is not null && (channelDimensions.Length != 4 || channelDimensions[0] < 1
+            || Enumerable.Range(1, 3).Any(i => channelDimensions[i] != channelDimensions[0] << i)))
+            throw new ArgumentException("FocalNet's four stage widths are E, 2E, 4E and 8E.", nameof(channelDimensions));
+        if (stageDepths is not null && (stageDepths.Length != 4 || stageDepths.Any(d => d < 1)))
+            throw new ArgumentException("FocalNet has four stages of at least one block.", nameof(stageDepths));
+        var backbone = preset with
+        {
+            InputChannels = channels,
+            EmbedDim = channelDimensions?[0] ?? preset.EmbedDim,
+            Depths = stageDepths?.ToArray() ?? preset.Depths,
+            FocalLevel = focalLevels ?? preset.FocalLevel,
+        };
+        int dim = decoderDimension ?? 512;
+        return new SeemConfiguration
+        {
+            ImageHeight = (Math.Max(height, 32) + 31) / 32 * 32,
+            ImageWidth = (Math.Max(width, 32) + 31) / 32 * 32,
+            Backbone = backbone,
+            ConvDim = dim,
+            MaskDim = dim,
+            HiddenDim = dim,
+            ProjectionDim = dim,
+            Queries = queries ?? 101,
+            DecoderLayers = decoderLayers ?? 9,
+            EncoderLayers = pixelDecoderLayers ?? 6,
+            Heads = heads ?? 8,
+            FeedForwardDim = feedForward ?? 2048,
+            Classes = classes,
+        };
+    }
+
+    /// <summary>The network's parameters, counted as <see cref="SeemNetwork{T}"/> builds them: the reference's backbone,
+    /// pixel decoder and SEEM decoder (whose language encoder is not built), then the class embeddings and logit scale that
+    /// stand in for the language encoder's class-name embeddings.</summary>
+    public long ParameterCount() => Backbone.ParameterCount() + PixelDecoderParameterCount() + DecoderParameterCount() + (Classes + 1L) * ProjectionDim + 1;
+
+    /// <summary>The pixel decoder's parameters (<c>TransformerEncoderPixelDecoder</c>).</summary>
+    public long PixelDecoderParameterCount()
+    {
+        long cd = ConvDim, f = FeedForwardDim, total = 0;
+        for (int s = 0; s < 3; s++) total += Backbone.StageChannels(s) * cd + 2 * cd + cd * cd * 9 + 2 * cd;   // adapter_i, layer_i
+        total += Backbone.StageChannels(3) * cd + cd;                                                          // input_proj
+        total += EncoderLayers * (4 * cd * cd + 4 * cd + cd * f + f + f * cd + cd + 4 * cd);                 // encoder layers
+        total += cd * cd * 9 + 2 * cd;                                                                         // layer_4
+        total += cd * MaskDim * 9 + MaskDim;                                                                   // mask_features
+        return total;
+    }
+
+    /// <summary>The SEEM decoder's parameters (<c>SEEMDecoder</c> without its language encoder).</summary>
+    public long DecoderParameterCount()
+    {
+        long d = HiddenDim, f = FeedForwardDim;
+        long total = DecoderLayers * (2 * (4 * d * d + 4 * d + 2 * d) + d * f + f + f * d + d + 2 * d);
+        total += 2 * d + 2 * Queries * d + 3 * d;                                                               // decoder_norm, query_feat/embed, level_embed
+        if (ConvDim != HiddenDim) total += 3 * (ConvDim * d + d);                                              // input_proj
+        total += 2 * (d * d + d) + d * MaskDim + MaskDim;                                                      // mask_embed MLP
+        total += d * ProjectionDim;                                                                            // class_embed
+        total += 3 * d * d + 2 * SpatialMemories * d + 2 * d;                                                 // spatial embeddings
+        return total;
+    }
+}
+
+/// <summary>
+/// The network SEEM (Zou et al. 2023) and BiomedParse (Zhao et al. 2025) share, as the X-Decoder code base builds it
+/// (UX-Decoder/Segment-Everything-Everywhere-All-At-Once <c>seem_model_v1</c>, whose code microsoft/BiomedParse reuses):
+/// a FocalNet backbone, X-Decoder's transformer-encoder FPN pixel decoder and the SEEM decoder.
+/// </summary>
+/// <remarks>
+/// <para><b>Pixel decoder</b> (<c>TransformerEncoderPixelDecoder</c>): the stride-32 map is projected by a 1×1 convolution and
+/// refined by a post-norm transformer encoder (sine positions); a 3×3 convolution, GroupNorm(32) and ReLU follow; the
+/// FPN adds 1×1-convolved, GroupNormed laterals of strides 16, 8 and 4 to the nearest-upsampled map, each sum passing a
+/// 3×3 convolution, GroupNorm and ReLU; the stride-32, 16 and 8 outputs feed the decoder and a 3×3 convolution of the
+/// stride-4 output gives the mask features.</para>
+/// <para><b>SEEM decoder</b> (<c>SEEMDecoder</c>): 101 learnable queries pass nine layers of masked cross-attention (round
+/// robin over the three scales, each with a learned level embedding and sine positions; a query attends only where its
+/// previous mask has <c>sigmoid ≥ 0.5</c>), self-attention and a feed-forward network, all post-norm. Before the first
+/// layer and after each, the normed queries give mask embeddings (a 3-layer MLP) dotted with the mask features, and class
+/// embeddings (a linear map to the joint space) whose cosine similarity to the class-name embeddings, times
+/// <c>exp(logit_scale)</c>, are the class logits. Visual prompts add SEEM's spatial queries: copies of three object
+/// queries that self-attend to point tokens sampled from each scale (projected by that scale's
+/// <c>mask_sptial_embed</c>, plus a learned positive/negative indicator); the spatial query whose mask embedding best
+/// matches the prompt's mean mask feature gives the mask.</para>
+/// <para><b>Not built.</b> The language encoder (SEEM's UniCL transformer, BiomedParse's PubMedBERT) and its tokenizer: the
+/// class names' embeddings, which the reference computes once per vocabulary and caches, are a learned table
+/// <c>[classes + 1, DIM_PROJ]</c> (the last row is the background), so text and grounding prompts are not supported.
+/// Prompt points are subsampled evenly (the reference samples them at random), and the spatial queries copy the
+/// object queries at evenly spaced indices (the reference picks them at random).</para>
+/// </remarks>
+internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private readonly IEngine _engine;
+
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "SEEM");
+
+    /// <summary>A post-norm attention sublayer: Q, K, V and output projections and the LayerNorm.</summary>
+    internal sealed record AttentionUnit(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, LayerNormalizationLayer<T> Norm);
+
+    /// <summary>A post-norm feed-forward sublayer.</summary>
+    internal sealed record FeedForwardUnit(DenseLayer<T> Fc1, DenseLayer<T> Fc2, LayerNormalizationLayer<T> Norm);
+
+    /// <summary>A convolution and its GroupNorm (detectron2's <c>Conv2d(norm=GN)</c>).</summary>
+    internal sealed record ConvNorm(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm);
+
+    /// <summary>A decoder layer: masked cross-attention, self-attention, FFN.</summary>
+    internal sealed record DecoderLayer(AttentionUnit Cross, AttentionUnit Self, FeedForwardUnit FeedForward);
+
+    /// <summary>A pixel-decoder encoder layer: self-attention, FFN.</summary>
+    internal sealed record EncoderLayer(AttentionUnit Self, FeedForwardUnit FeedForward);
+
+    /// <summary>Builds the network; its layers are appended to <paramref name="layers"/>.</summary>
+    internal SeemNetwork(IEngine engine, List<LayerBase<T>> layers, SeemConfiguration configuration, Random random)
+    {
+        if (layers is null) throw new ArgumentNullException(nameof(layers));
+        var c = Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+        if (c.ImageHeight <= 0 || c.ImageWidth <= 0 || c.ImageHeight % 32 != 0 || c.ImageWidth % 32 != 0)
+            throw new ArgumentException($"SEEM needs image sides that are positive multiples of 32, got {c.ImageHeight}x{c.ImageWidth}.", nameof(configuration));
+        if (c.ConvDim % 32 != 0) throw new ArgumentException("The pixel decoder's GroupNorm has 32 groups, so its width must divide by 32.", nameof(configuration));
+        if (c.HiddenDim % c.Heads != 0 || c.ConvDim % c.Heads != 0)
+            throw new ArgumentException("The head count must divide the pixel decoder's and the decoder's widths.", nameof(configuration));
+        if (c.ConvDim % 2 != 0 || c.HiddenDim % 2 != 0) throw new ArgumentException("Sine positions need even widths.", nameof(configuration));
+        if (c.Queries < c.SpatialQueries || c.SpatialQueries < 1 || c.DecoderLayers < 1 || c.EncoderLayers < 0 || c.Classes < 1)
+            throw new ArgumentException("The decoder needs at least one layer, the spatial queries and one class.", nameof(configuration));
+        _engine = engine;
+        LayerBase<T> Own(LayerBase<T> layer)
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> => (TLayer)Own(layer);
+        DenseLayer<T> Linear(int inputs, int outputs, Func<double> weight)
+        {
+            var layer = Add(new DenseLayer<T>(outputs));
+            TorchParameters.Linear(engine, layer, inputs, outputs, weight, () => 0.0);
+            return layer;
+        }
+        Func<double> Xavier(int inputs, int outputs)
+        {
+            double bound = Math.Sqrt(6.0 / (inputs + outputs));
+            return () => (2 * random.NextDouble() - 1) * bound;
+        }
+        Func<double> Uniform(int fanIn) => () => (2 * random.NextDouble() - 1) / Math.Sqrt(fanIn);
+        BiasFreeLinearLayer<T> Table(int count, Func<double> value)
+        {
+            var holder = Add(new BiasFreeLinearLayer<T>(1, count));
+            TorchParameters.Linear(holder, 1, count, value);
+            return holder;
+        }
+        Func<double> TruncNormal(double std) => () => FocalNetBackbone<T>.TruncatedNormal(random, std);
+        Func<double> Normal() => () => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        LayerNormalizationLayer<T> Norm(int dim) => Add(new LayerNormalizationLayer<T>(dim, 1e-5));
+        AttentionUnit Attention(int dim)
+            => new(Linear(dim, dim, Xavier(dim, 3 * dim)), Linear(dim, dim, Xavier(dim, 3 * dim)), Linear(dim, dim, Xavier(dim, 3 * dim)),
+                Linear(dim, dim, Xavier(dim, dim)), Norm(dim));
+        FeedForwardUnit FeedForward(int dim)
+            => new(Linear(dim, c.FeedForwardDim, Xavier(dim, c.FeedForwardDim)), Linear(c.FeedForwardDim, dim, Xavier(c.FeedForwardDim, dim)), Norm(dim));
+        ConvolutionalLayer<T> Conv(int inputs, int outputs, int kernel, bool bias)
+            => Add(ConvolutionalLayer<T>.WithInputDepth(inputs, outputs, kernel, 1, padding: kernel / 2,
+                biasMode: bias ? Enums.BiasMode.Always : Enums.BiasMode.Never));
+        ConvNorm ConvGn(int inputs, int outputs, int kernel) => new(Conv(inputs, outputs, kernel, bias: false), Add(new GroupNormalizationLayer<T>(32, outputs, 1e-5)));
+
+        Backbone = new FocalNetBackbone<T>(engine, Own, c.Backbone, random);
+
+        int cd = c.ConvDim;
+        for (int s = 0; s < 3; s++)
+        {
+            Laterals.Add(ConvGn(c.Backbone.StageChannels(s), cd, 1));
+            Outputs.Add(ConvGn(cd, cd, 3));
+        }
+        InputProjection = Conv(c.Backbone.StageChannels(3), cd, 1, bias: true);
+        for (int i = 0; i < c.EncoderLayers; i++) EncoderLayers.Add(new EncoderLayer(Attention(cd), FeedForward(cd)));
+        TopOutput = ConvGn(cd, cd, 3);
+        MaskFeatures = Conv(cd, c.MaskDim, 3, bias: true);
+
+        int d = c.HiddenDim;
+        for (int i = 0; i < c.DecoderLayers; i++) DecoderLayers.Add(new DecoderLayer(Attention(d), Attention(d), FeedForward(d)));
+        DecoderNorm = Norm(d);
+        QueryFeatures = Table(c.Queries * d, Normal());
+        QueryEmbeddings = Table(c.Queries * d, Normal());
+        LevelEmbeddings = Table(3 * d, Normal());
+        if (cd != d) for (int l = 0; l < 3; l++) InputProjections.Add(Conv(cd, d, 1, bias: true));
+        MaskEmbed = new[] { Linear(d, d, Uniform(d)), Linear(d, d, Uniform(d)), Linear(d, c.MaskDim, Uniform(d)) };
+        ClassEmbed = Add(new BiasFreeLinearLayer<T>(d, c.ProjectionDim));
+        TorchParameters.Linear(ClassEmbed, d, c.ProjectionDim, TruncNormal(0.02));
+        for (int l = 0; l < 3; l++)
+        {
+            var spatial = Add(new BiasFreeLinearLayer<T>(d, d));
+            TorchParameters.Linear(spatial, d, d, TruncNormal(0.02));
+            MaskSpatialEmbed.Add(spatial);
+        }
+        SpatialEmbed = Table(c.SpatialMemories * d, Normal());
+        SpatialFeatured = Table(c.SpatialMemories * d, Normal());
+        PositiveNegative = Table(2 * d, Normal());
+        ClassText = Table((c.Classes + 1) * c.ProjectionDim, Normal());
+        LogitScale = Table(1, () => 1.0);
+    }
+
+    internal SeemConfiguration Configuration { get; }
+    internal FocalNetBackbone<T> Backbone { get; }
+    internal List<ConvNorm> Laterals { get; } = new();
+    internal List<ConvNorm> Outputs { get; } = new();
+    internal ConvolutionalLayer<T> InputProjection { get; }
+    internal List<EncoderLayer> EncoderLayers { get; } = new();
+    internal ConvNorm TopOutput { get; }
+    internal ConvolutionalLayer<T> MaskFeatures { get; }
+    internal List<DecoderLayer> DecoderLayers { get; } = new();
+    internal LayerNormalizationLayer<T> DecoderNorm { get; }
+    internal BiasFreeLinearLayer<T> QueryFeatures { get; }
+    internal BiasFreeLinearLayer<T> QueryEmbeddings { get; }
+    internal BiasFreeLinearLayer<T> LevelEmbeddings { get; }
+    internal List<ConvolutionalLayer<T>> InputProjections { get; } = new();
+    internal DenseLayer<T>[] MaskEmbed { get; }
+    internal BiasFreeLinearLayer<T> ClassEmbed { get; }
+    internal List<BiasFreeLinearLayer<T>> MaskSpatialEmbed { get; } = new();
+    internal BiasFreeLinearLayer<T> SpatialEmbed { get; }
+    internal BiasFreeLinearLayer<T> SpatialFeatured { get; }
+    internal BiasFreeLinearLayer<T> PositiveNegative { get; }
+
+    /// <summary>The class names' embeddings in the joint space, the background last (the language encoder's cached
+    /// <c>default_text_embeddings</c>).</summary>
+    internal BiasFreeLinearLayer<T> ClassText { get; }
+
+    /// <summary>The language encoder's <c>logit_scale</c> (initially 1; the logits are scaled by its exponential).</summary>
+    internal BiasFreeLinearLayer<T> LogitScale { get; }
+
+    // ------------------------------------------------------------------ features
+
+    /// <summary>The multi-scale features the decoder reads.</summary>
+    internal sealed class Features
+    {
+        internal Features(Tensor<T> maskFeatures, List<Tensor<T>> sources, List<Tensor<T>> positions, List<(int Height, int Width)> sizes)
+        {
+            MaskFeatures = maskFeatures;
+            Sources = sources;
+            Positions = positions;
+            Sizes = sizes;
+        }
+
+        /// <summary>The mask features <c>[B, MaskDim, H/4, W/4]</c>.</summary>
+        internal Tensor<T> MaskFeatures { get; }
+
+        /// <summary>The decoder's memory per scale (strides 32, 16, 8): projected, plus the level embedding, <c>[B, HW, D]</c>.</summary>
+        internal List<Tensor<T>> Sources { get; }
+
+        /// <summary>The sine positions per scale <c>[B, HW, D]</c>.</summary>
+        internal List<Tensor<T>> Positions { get; }
+
+        internal List<(int Height, int Width)> Sizes { get; }
+    }
+
+    /// <summary>Normalizes raw images <c>[B, C, H, W]</c> by the pixel mean and std.</summary>
+    internal Tensor<T> Normalize(Tensor<T> images)
+    {
+        var c = Configuration;
+        int ch = images.Shape[1];
+        var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
+        var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
+        for (int i = 0; i < ch; i++)
+        {
+            mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
+            scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
+        }
+        var shape = images.Shape.ToArray();
+        return _engine.TensorMultiply(_engine.TensorSubtract(images, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(scale, shape));
+    }
+
+    /// <summary>The backbone and pixel decoder on raw images <c>[B, C, H, W]</c> at the configured size.</summary>
+    internal Features Encode(Tensor<T> images)
+    {
+        var c = Configuration;
+        if (images.Rank != 4 || images.Shape[2] != c.ImageHeight || images.Shape[3] != c.ImageWidth)
+            throw new ArgumentException($"Expected images [B, C, {c.ImageHeight}, {c.ImageWidth}].", nameof(images));
+        var stages = Backbone.Forward(Normalize(images));
+        int b = images.Shape[0], cd = c.ConvDim;
+
+        // The stride-32 map through the transformer encoder, then the FPN top-down.
+        var top = InputProjection.Forward(stages[3]);
+        int th = top.Shape[2], tw = top.Shape[3];
+        var tokens = Sequence(top);
+        var position = Positions(cd, th, tw, b);
+        foreach (var layer in EncoderLayers)
+        {
+            var positioned = _engine.TensorAdd(tokens, position);
+            tokens = Rows(layer.Self.Norm, _engine.TensorAdd(tokens, Attend(layer.Self, positioned, positioned, tokens, null)));
+            tokens = FeedForward(layer.FeedForward, tokens);
+        }
+        var y = Relu(TopOutput, Grid(tokens, th, tw));
+        var multiScale = new List<Tensor<T>> { y };
+        for (int s = 2; s >= 0; s--)
+        {
+            var lateral = Laterals[s].Norm.Forward(Laterals[s].Conv.Forward(stages[s]));
+            y = _engine.TensorAdd(lateral, _engine.Interpolate(y, new[] { lateral.Shape[2], lateral.Shape[3] }, InterpolateMode.Nearest, false));
+            y = Relu(Outputs[s], y);
+            if (multiScale.Count < 3) multiScale.Add(y);
+        }
+        var maskFeatures = MaskFeatures.Forward(y);
+
+        int d = c.HiddenDim;
+        var levels = _engine.Reshape(Value(LevelEmbeddings), new[] { 3, d });
+        var sources = new List<Tensor<T>>(3);
+        var positions = new List<Tensor<T>>(3);
+        var sizes = new List<(int, int)>(3);
+        for (int l = 0; l < 3; l++)
+        {
+            var x = InputProjections.Count > 0 ? InputProjections[l].Forward(multiScale[l]) : multiScale[l];
+            int h = x.Shape[2], w = x.Shape[3];
+            var level = _engine.Reshape(_engine.TensorSlice(levels, new[] { l, 0 }, new[] { 1, d }), new[] { 1, 1, d });
+            sources.Add(_engine.TensorAdd(Sequence(x), _engine.TensorBroadcastTo(level, new[] { b, h * w, d })));
+            positions.Add(Positions(d, h, w, b));
+            sizes.Add((h, w));
+        }
+        return new Features(maskFeatures, sources, positions, sizes);
+    }
+
+    // ------------------------------------------------------------------ decoder
+
+    /// <summary>One prediction of the decoder: class logits <c>[B, N, classes + 1]</c>, mask logits <c>[B, N, H/4, W/4]</c>
+    /// and mask embeddings <c>[B, N, MaskDim]</c>.</summary>
+    internal sealed record Prediction(Tensor<T> ClassLogits, Tensor<T> MaskLogits, Tensor<T> MaskEmbeddings);
+
+    /// <summary>The object queries' predictions (before the first layer, then after each; the last is the output).</summary>
+    internal IReadOnlyList<Prediction> Decode(Features features)
+    {
+        var c = Configuration;
+        int b = features.MaskFeatures.Shape[0], n = c.Queries, d = c.HiddenDim;
+        var queries = _engine.TensorBroadcastTo(_engine.Reshape(Value(QueryFeatures), new[] { 1, n, d }), new[] { b, n, d });
+        var positions = _engine.TensorBroadcastTo(_engine.Reshape(Value(QueryEmbeddings), new[] { 1, n, d }), new[] { b, n, d });
+        var predictions = new List<Prediction>(c.DecoderLayers + 1);
+        var prediction = Heads(queries, features.MaskFeatures);
+        predictions.Add(prediction);
+        for (int i = 0; i < c.DecoderLayers; i++)
+        {
+            int level = i % 3;
+            queries = CrossAttend(DecoderLayers[i].Cross, queries, positions, features, level, prediction.MaskLogits);
+            var positioned = _engine.TensorAdd(queries, positions);
+            queries = Rows(DecoderLayers[i].Self.Norm, _engine.TensorAdd(queries, Attend(DecoderLayers[i].Self, positioned, positioned, queries, null)));
+            queries = FeedForward(DecoderLayers[i].FeedForward, queries);
+            prediction = Heads(queries, features.MaskFeatures);
+            predictions.Add(prediction);
+        }
+        return predictions;
+    }
+
+    /// <summary>
+    /// SEEM's visual-prompt path for one image: positive and negative prompt points as normalized <c>(y, x)</c> pairs in
+    /// <c>[0, 1)</c>. Returns the chosen spatial query's mask logits <c>[1, 1, H/4, W/4]</c>.
+    /// </summary>
+    internal Tensor<T> DecodeSpatial(Features features, IReadOnlyList<(double Y, double X)> positive, IReadOnlyList<(double Y, double X)> negative)
+    {
+        var c = Configuration;
+        if (features.MaskFeatures.Shape[0] != 1) throw new ArgumentException("A visual prompt is decoded for one image.", nameof(features));
+        if (positive.Count == 0) throw new ArgumentException("A visual prompt needs at least one positive point.", nameof(positive));
+        int n = c.Queries, d = c.HiddenDim, sq = c.SpatialQueries, m = c.MaskDim;
+        var pos = Subsample(positive, c.MaxSpatialPoints);
+        var neg = Subsample(negative, c.MaxSpatialPoints);
+
+        // The prompt's mean mask feature (spatial_query_pos), which picks the output among the spatial queries.
+        var maskFeatures = features.MaskFeatures;
+        var promptEmbedding = _engine.ReduceMean(Sample(maskFeatures, pos), new[] { 0 }, true);                       // [1, M]
+
+        // Point tokens per scale: the level's memory projected by mask_sptial_embed, sampled, plus the +/- indicator.
+        var indicator = _engine.Reshape(Value(PositiveNegative), new[] { 2, d });
+        var tokens = new Tensor<T>[3];
+        for (int l = 0; l < 3; l++)
+        {
+            var (h, w) = features.Sizes[l];
+            var projected = Rows(MaskSpatialEmbed[l], features.Sources[l]);                                               // [1, HW, D]
+            var grid = _engine.Reshape(_engine.TensorPermute(projected, new[] { 0, 2, 1 }), new[] { 1, d, h, w });
+            var parts = new List<Tensor<T>>
+            {
+                _engine.TensorAdd(Sample(grid, pos), _engine.TensorBroadcastTo(_engine.TensorSlice(indicator, new[] { 0, 0 }, new[] { 1, d }), new[] { pos.Count, d })),
+            };
+            if (neg.Count > 0)
+                parts.Add(_engine.TensorAdd(Sample(grid, neg), _engine.TensorBroadcastTo(_engine.TensorSlice(indicator, new[] { 1, 0 }, new[] { 1, d }), new[] { neg.Count, d })));
+            tokens[l] = _engine.Reshape(_engine.TensorConcatenate(parts.ToArray(), 0), new[] { 1, pos.Count + neg.Count, d });
+        }
+        int t = pos.Count + neg.Count;
+
+        // Object queries, then the spatial queries (copies of object queries).
+        var objectFeatures = _engine.Reshape(Value(QueryFeatures), new[] { 1, n, d });
+        var objectPositions = _engine.Reshape(Value(QueryEmbeddings), new[] { 1, n, d });
+        var picks = Enumerable.Range(0, sq).Select(i => i * n / sq).ToArray();
+        Tensor<T> Pick(Tensor<T> table) => _engine.TensorConcatenate(picks.Select(i => _engine.TensorSlice(table, new[] { 0, i, 0 }, new[] { 1, 1, d })).ToArray(), 1);
+        var queries = _engine.TensorConcatenate(new[] { objectFeatures, Pick(objectFeatures) }, 1);                     // [1, n + sq, D]
+        var positions = _engine.TensorConcatenate(new[] { objectPositions, Pick(objectPositions) }, 1);
+
+        // Self-attention groups: object ↔ object; spatial queries ↔ spatial queries and tokens; tokens ↔ tokens.
+        int total = n + sq + t;
+        var blocked = new double[total * total];
+        for (int r = 0; r < total; r++)
+            for (int col = 0; col < total; col++)
+            {
+                bool allowed = r < n ? col < n : r < n + sq ? col >= n : col >= n + sq;
+                blocked[r * total + col] = allowed ? 0.0 : 1.0;
+            }
+        var selfBlocked = new Tensor<double>(blocked, new[] { 1, total, total }).Cast<T>();
+
+        var prediction = Heads(queries, maskFeatures);
+        for (int i = 0; i < c.DecoderLayers; i++)
+        {
+            int level = i % 3;
+            queries = CrossAttend(DecoderLayers[i].Cross, queries, positions, features, level, prediction.MaskLogits);
+            var all = _engine.TensorConcatenate(new[] { queries, tokens[level] }, 1);
+            var allPositions = _engine.TensorConcatenate(new[] { positions, _engine.StopGradient(tokens[level]) }, 1);
+            var positioned = _engine.TensorAdd(all, allPositions);
+            all = Rows(DecoderLayers[i].Self.Norm, _engine.TensorAdd(all, Attend(DecoderLayers[i].Self, positioned, positioned, all, selfBlocked)));
+            all = FeedForward(DecoderLayers[i].FeedForward, all);
+            queries = _engine.TensorSlice(all, new[] { 0, 0, 0 }, new[] { 1, n + sq, d });
+            prediction = Heads(queries, maskFeatures);
+        }
+
+        // The spatial query whose mask embedding best matches the prompt's mean mask feature.
+        var spatialEmbeddings = _engine.Reshape(_engine.TensorSlice(prediction.MaskEmbeddings, new[] { 0, n, 0 }, new[] { 1, sq, m }), new[] { sq, m });
+        var scores = _engine.TensorMatMul(spatialEmbeddings, _engine.TensorTranspose(promptEmbedding)).Contiguous().Cast<double>().ToArray();
+        int best = 0;
+        for (int i = 1; i < sq; i++) if (scores[i] > scores[best]) best = i;
+        var masks = prediction.MaskLogits;
+        return _engine.TensorSlice(masks, new[] { 0, n + best, 0, 0 }, new[] { 1, 1, masks.Shape[2], masks.Shape[3] });
+    }
+
+    /// <summary>The object queries' final prediction for raw images of any size: an image that is not the configured size
+    /// is resized to it bilinearly.</summary>
+    internal Prediction Run(Tensor<T> images)
+    {
+        var c = Configuration;
+        if (images.Shape[2] != c.ImageHeight || images.Shape[3] != c.ImageWidth)
+            images = _engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+        var predictions = Decode(Encode(images));
+        return predictions[predictions.Count - 1];
+    }
+
+    /// <summary>Mask logits <c>[B, N, H/4, W/4]</c> resized bilinearly to <c>[B, N, h, w]</c>.</summary>
+    internal Tensor<T> Upsampled(Tensor<T> masks, int h, int w)
+        => masks.Shape[2] == h && masks.Shape[3] == w ? masks : _engine.Interpolate(masks, new[] { h, w }, InterpolateMode.Bilinear, false);
+
+    /// <summary>X-Decoder's semantic inference as log scores <c>[B, K, h, w]</c>:
+    /// <c>log(Σ_n softmax(class)[n, k] · sigmoid(mask)[n] + 1e-8)</c>, the background class dropped.</summary>
+    internal Tensor<T> SemanticLogScores(Prediction prediction, int h, int w)
+    {
+        int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = Configuration.Classes;
+        var classes = _engine.TensorSlice(_engine.Softmax(prediction.ClassLogits, axis: 2), new[] { 0, 0, 0 }, new[] { b, n, k });
+        var masks = _engine.Reshape(_engine.Sigmoid(Upsampled(prediction.MaskLogits, h, w)), new[] { b, n, h * w });
+        return MaskClassificationOps.SemanticLogScores(classes, masks, h, w);
+    }
+
+    /// <summary>
+    /// One mask's logits per class <c>[B, K, h, w]</c>, as BiomedParse grounds a text prompt in the query whose class
+    /// embedding best matches it: each class takes the queries' masks weighted by the softmax over queries of their
+    /// logits for that class (the reference's argmax, made differentiable; the weights sharpen as the logit scale grows).
+    /// </summary>
+    internal Tensor<T> GroundedMaskLogits(Prediction prediction, int h, int w)
+    {
+        int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = Configuration.Classes;
+        var logits = _engine.TensorSlice(prediction.ClassLogits, new[] { 0, 0, 0 }, new[] { b, n, k });
+        var weights = _engine.TensorPermute(_engine.Softmax(logits, axis: 1), new[] { 0, 2, 1 });                 // [B, K, N]
+        var masks = _engine.Reshape(Upsampled(prediction.MaskLogits, h, w), new[] { b, n, h * w });
+        return _engine.Reshape(_engine.TensorMatMul(weights, masks), new[] { b, k, h, w });
+    }
+
+    private static List<(double Y, double X)> Subsample(IReadOnlyList<(double Y, double X)> points, int max)
+    {
+        if (points.Count <= max) return points.ToList();
+        var chosen = new List<(double, double)>(max);
+        for (int i = 0; i < max; i++) chosen.Add(points[(int)((long)i * points.Count / max)]);
+        return chosen;
+    }
+
+    /// <summary>Bilinear samples (<c>point_sample</c>, <c>align_corners=True</c>) of <c>[1, C, H, W]</c> at normalized
+    /// points: <c>[P, C]</c>.</summary>
+    private Tensor<T> Sample(Tensor<T> map, IReadOnlyList<(double Y, double X)> points)
+    {
+        int ch = map.Shape[1], h = map.Shape[2], w = map.Shape[3], p = points.Count;
+        var weights = new double[p * h * w];
+        for (int i = 0; i < p; i++)
+        {
+            double y = points[i].Y * (h - 1), x = points[i].X * (w - 1);
+            int y0 = (int)Math.Floor(y), x0 = (int)Math.Floor(x);
+            double fy = y - y0, fx = x - x0;
+            void Tap(int yy, int xx, double weight)
+            {
+                if (yy >= 0 && yy < h && xx >= 0 && xx < w) weights[i * h * w + yy * w + xx] += weight;
+            }
+            Tap(y0, x0, (1 - fy) * (1 - fx));
+            Tap(y0, x0 + 1, (1 - fy) * fx);
+            Tap(y0 + 1, x0, fy * (1 - fx));
+            Tap(y0 + 1, x0 + 1, fy * fx);
+        }
+        var select = new Tensor<double>(weights, new[] { p, h * w }).Cast<T>();
+        return _engine.TensorMatMul(select, _engine.TensorTranspose(_engine.Reshape(map, new[] { ch, h * w })));
+    }
+
+    /// <summary>Masked cross-attention of the queries to scale <paramref name="level"/>: a query attends where the previous
+    /// mask, resized to the scale, has <c>sigmoid ≥ 0.5</c> (everywhere if it has no such pixel).</summary>
+    private Tensor<T> CrossAttend(AttentionUnit unit, Tensor<T> queries, Tensor<T> positions, Features features, int level, Tensor<T> previousMasks)
+    {
+        var (h, w) = features.Sizes[level];
+        int b = previousMasks.Shape[0], n = previousMasks.Shape[1];
+        var resized = _engine.Interpolate(_engine.StopGradient(previousMasks), new[] { h, w }, InterpolateMode.Bilinear, false);
+        var blocked = Mask2FormerTransformerDecoder.AttentionMask(_engine.Reshape(resized, new[] { b, n, h * w }));
+        var memory = features.Sources[level];
+        var memoryKey = _engine.TensorAdd(memory, features.Positions[level]);
+        var attended = Attend(unit, _engine.TensorAdd(queries, positions), memoryKey, memory, blocked);
+        return Rows(unit.Norm, _engine.TensorAdd(queries, attended));
+    }
+
+    /// <summary>The prediction heads on <c>LN(X)</c>.</summary>
+    private Prediction Heads(Tensor<T> queries, Tensor<T> maskFeatures)
+    {
+        var c = Configuration;
+        int b = queries.Shape[0], n = queries.Shape[1], h = maskFeatures.Shape[2], w = maskFeatures.Shape[3];
+        var normed = Rows(DecoderNorm, queries);
+        var classEmbeddings = Rows(ClassEmbed, normed);                                                            // [B, N, P]
+        var text = _engine.Reshape(Value(ClassText), new[] { c.Classes + 1, c.ProjectionDim });
+        var similarity = _engine.Reshape(_engine.TensorMatMul(
+            _engine.Reshape(MaskClassificationOps.NormalizeAxis(classEmbeddings, 2), new[] { b * n, c.ProjectionDim }),
+            _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(text, 1))), new[] { b, n, c.Classes + 1 });  // [B, N, K + 1]
+        var scale = _engine.TensorExp(Value(LogitScale));
+        var classLogits = _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1, 1 }), similarity.Shape.ToArray()));
+        var embedding = Rows(MaskEmbed[2], _engine.ReLU(Rows(MaskEmbed[1], _engine.ReLU(Rows(MaskEmbed[0], normed)))));  // [B, N, M]
+        var masks = _engine.TensorMatMul(embedding, _engine.Reshape(maskFeatures, new[] { b, maskFeatures.Shape[1], h * w }));
+        return new Prediction(classLogits, _engine.Reshape(masks, new[] { b, n, h, w }), embedding);
+    }
+
+    private Tensor<T> FeedForward(FeedForwardUnit unit, Tensor<T> x)
+        => Rows(unit.Norm, _engine.TensorAdd(x, Rows(unit.Fc2, _engine.ReLU(Rows(unit.Fc1, x)))));
+
+    private Tensor<T> Attend(AttentionUnit unit, Tensor<T> query, Tensor<T> key, Tensor<T> value, Tensor<T>? blocked)
+    {
+        if (blocked is not null && blocked.Shape[0] != query.Shape[0])
+            blocked = _engine.TensorBroadcastTo(blocked, new[] { query.Shape[0], blocked.Shape[1], blocked.Shape[2] });
+        var context = Mask2FormerTransformerDecoder.Attend(Rows(unit.Query, query), Rows(unit.Key, key), Rows(unit.Value, value), Configuration.Heads, blocked);
+        return Rows(unit.Output, context);
+    }
+
+    private Tensor<T> Relu(ConvNorm unit, Tensor<T> x) => _engine.ReLU(unit.Norm.Forward(unit.Conv.Forward(x)));
+
+    private Tensor<T> Sequence(Tensor<T> x)
+        => _engine.TensorPermute(_engine.Reshape(x, new[] { x.Shape[0], x.Shape[1], x.Shape[2] * x.Shape[3] }), new[] { 0, 2, 1 });
+
+    private Tensor<T> Grid(Tensor<T> tokens, int h, int w)
+        => _engine.Reshape(_engine.TensorPermute(tokens, new[] { 0, 2, 1 }), new[] { tokens.Shape[0], tokens.Shape[2], h, w });
+
+    private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
+    {
+        var shape = x.Shape.ToArray();
+        int last = shape[^1], rows = x.Length / last;
+        var y = layer.Forward(_engine.Reshape(x, new[] { rows, last }));
+        shape[^1] = y.Shape[1];
+        return _engine.Reshape(y, shape);
+    }
+
+    private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
+        => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+
+    /// <summary>DETR's sine positions (<c>PositionEmbeddingSine(normalize=True)</c>: <c>(y + 1) / (H + 1e-6) · 2π</c>,
+    /// temperature 10000; the first half encodes the row, interleaving sin and cos) as <c>[B, h·w, d]</c>.</summary>
+    private Tensor<T> Positions(int d, int h, int w, int batch)
+    {
+        int features = d / 2;
+        const double eps = 1e-6, scale = 2 * Math.PI, temperature = 10000.0;
+        var table = new double[h * w * d];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                double yEmbed = (y + 1) / (h + eps) * scale, xEmbed = (x + 1) / (w + eps) * scale;
+                int row = (y * w + x) * d;
+                for (int ch = 0; ch < d; ch++)
+                {
+                    int axisChannel = ch < features ? ch : ch - features;
+                    double phase = (ch < features ? yEmbed : xEmbed) / Math.Pow(temperature, 2.0 * (axisChannel / 2) / features);
+                    table[row + ch] = axisChannel % 2 == 0 ? Math.Sin(phase) : Math.Cos(phase);
+                }
+            }
+        var positions = new Tensor<double>(table, new[] { 1, h * w, d }).Cast<T>();
+        return _engine.TensorBroadcastTo(positions, new[] { batch, h * w, d });
+    }
+}

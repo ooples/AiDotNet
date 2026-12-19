@@ -35,16 +35,18 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
 /// <b>Reference:</b> Zou et al., "Segment Everything Everywhere All at Once", NeurIPS 2023.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Architecture</b> (UX-Decoder/Segment-Everything-Everywhere-All-At-Once, <c>seem_focalt_v1</c> / <c>seem_focall_v1</c>):
+/// a FocalNet backbone (Focal-T: <c>focal_dw</c>, width 96, depths 2-2-6-2, 3 focal levels; Focal-L: width 192, depths
+/// 2-2-18-2, 4 levels), X-Decoder's transformer-encoder FPN pixel decoder (512 wide, 6 encoder layers) and the SEEM
+/// decoder (101 queries, 9 masked-attention layers, 512 wide, joint visual-semantic space with spatial-prompt queries).
+/// Focal-T's network has 101,191,152 parameters as the reference builds it without its language encoder. Without a
+/// prompt, <see cref="SegmentationModelBase{T}.Predict"/> runs X-Decoder's semantic inference: per class
+/// <c>log Σ_q softmax(class_q)·sigmoid(mask_q)</c> at the input size. Points, boxes and masks are SEEM's visual
+/// prompts: positive (and negative) points sample point tokens that SEEM's spatial queries attend to. The UniCL language
+/// encoder is not built; the class names' cached text embeddings are a learned table, so text and referring prompts are
+/// not supported (see <see cref="SupportsTextPrompts"/>).
 /// </para>
+/// </remarks>
 /// </remarks>
 /// <example>
 /// <code>
@@ -75,15 +77,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     private readonly SEEMOptions _options;
 
     #region Fields
-    // Only SEEM's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from PromptableSegmentationBase -> SegmentationModelBase, as do _imageEmbedding and
-    // _imageSet.
     private SEEMModelSize _modelSize;
-    private int[] _channelDims;
-    private int _decoderDim;
-    private int[] _depths;
-    private double _dropRate;
+    private Common.SeemNetwork<T>? _network;
     #endregion
 
     #region Properties
@@ -91,6 +86,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
     internal SEEMModelSize ModelSize => _modelSize;
+    internal Common.SeemNetwork<T>? NativeNetwork => _network;
     #endregion
 
     /// <summary>
@@ -138,12 +134,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, optimizer, lossFunction, (options ??= new SEEMOptions()).NumClasses)
     {
         _options = options; Options = _options;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        var config = GetModelConfig(_options.ModelSize);
-        _channelDims = _options.ChannelDimensions?.ToArray() ?? config.ChannelDims;
-        _depths = _options.StageDepths?.ToArray() ?? config.Depths;
-        _decoderDim = _options.DecoderDimension ?? config.DecoderDim;
-        ValidateTopology(options);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
 
@@ -169,47 +160,33 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, onnxModelPath, (options ??= new SEEMOptions()).NumClasses)
     {
         _options = options; Options = _options;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        var config = GetModelConfig(_options.ModelSize);
-        _channelDims = _options.ChannelDimensions?.ToArray() ?? config.ChannelDims;
-        _depths = _options.StageDepths?.ToArray() ?? config.Depths;
-        _decoderDim = _options.DecoderDimension ?? config.DecoderDim;
-        ValidateTopology(options);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
     #endregion
-
-    #region Public Methods
-    // PredictCore is inherited from SegmentationModelBase and dispatches to Forward / PredictOnnx
-    // exactly as the deleted override did.
-
     #endregion
 
     #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(SEEMModelSize modelSize) => modelSize switch
+    /// <summary>The network's configuration, as the options select it.</summary>
+    internal Common.SeemConfiguration BuildConfiguration()
     {
-        SEEMModelSize.Tiny => ([96, 192, 384, 768], [2, 2, 6, 2], 512),
-        SEEMModelSize.Large => ([192, 384, 768, 1536], [2, 2, 18, 2], 512),
-        _ => ([96, 192, 384, 768], [2, 2, 6, 2], 512)
-    };
-
-    private void ValidateTopology(SEEMOptions? options)
-    {
-        if (_channelDims.Length != 4 || _depths.Length != 4)
-            throw new ArgumentException("SEEM requires four channel dimensions and four stage depths.", nameof(options));
-        if (_channelDims.Any(d => d <= 0) || _depths.Any(d => d <= 0) || _decoderDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "SEEM dimensions and stage depths must be positive.");
+        var preset = _modelSize == SEEMModelSize.Large ? Common.FocalNetConfiguration.Large() : Common.FocalNetConfiguration.SeemTiny();
+        return Common.SeemConfiguration.ForOptions(preset, _height, _width, _channels, _numClasses,
+            _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
+            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension);
     }
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        bool hasBatch = input.Rank == 4;
+        var x = hasBatch ? input : AddBatchDimension(input);
+        var scores = Network.SemanticLogScores(Network.Run(x), x.Shape[2], x.Shape[3]);
+        return hasBatch ? scores : RemoveBatchDimension(scores);
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -225,47 +202,41 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         if (!hasBatch) result = RemoveBatchDimension(result); return result;
     }
 
-    // AddBatchDimension and RemoveBatchDimension are inherited from SegmentationModelBase.
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    protected override bool SupportsFusedCompiledTraining => false;
     #endregion
 
     #region Abstract Implementation
     /// <summary>
-    /// Initializes the encoder and decoder layers.
+    /// Builds SEEM's network: the FocalNet backbone, the pixel decoder and the SEEM decoder.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = _options.EncoderLayerCount ?? Architecture.Layers.Count / 2;
-        }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateSEEMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateSEEMDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("SEEM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new Common.SeemNetwork<T>(Engine, layers, BuildConfiguration(),
+            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
 
-    // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
     /// <summary>
     /// Collects metadata describing this model's configuration.
     /// </summary>
     /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
         AdditionalInfo = new Dictionary<string, object> { { "ModelName", "SEEM" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
@@ -273,41 +244,47 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     };
 
     // Dispose is inherited from SegmentationModelBase, which already disposes the ONNX session.
-    // SEEM owns no further unmanaged resources.
     #endregion
 
     #region IPromptableSegmentation Implementation
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode and Segment come from SegmentationModelBase.
-    // _imageEmbedding, _imageSet, SetImage and SupportsPoint/Box/MaskPrompts (all true) come from
-    // PromptableSegmentationBase; only the text-prompt capability and SEEM's cached class
-    // probabilities are model-specific.
     [Scratch]
     private Tensor<T>? _imageProbabilities;
 
+    [Scratch]
+    private Common.SeemNetwork<T>.Features? _imageFeatures;
+
     /// <inheritdoc/>
-    public override bool SupportsTextPrompts => true;
+    /// <remarks>False: the language encoder that embeds a text or referring prompt is not built (the class names'
+    /// embeddings are a learned table).</remarks>
+    public override bool SupportsTextPrompts => false;
+
+    /// <inheritdoc/>
+    public override bool SupportsPointPrompts => _useNativeMode;
+
+    /// <inheritdoc/>
+    public override bool SupportsBoxPrompts => _useNativeMode;
+
+    /// <inheritdoc/>
+    public override bool SupportsMaskPrompts => _useNativeMode;
 
     /// <summary>
-    /// Encodes an image with SEEM's encoder stack, caching features for subsequent prompts.
+    /// Runs the backbone and pixel decoder once, caching the multi-scale features the visual prompts decode from, and
+    /// returns the image's semantic scores <c>[K, H, W]</c>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This is the body the explicit SetImage used to run inline. The base's SetImage stores the
-    /// return value in <c>_imageEmbedding</c> and marks the image set, so the observable behaviour
-    /// is unchanged; SetImage below only adds SEEM's extra probability cache.
-    /// </para>
-    /// </remarks>
     protected override Tensor<T> EncodeImage(Tensor<T> image)
     {
-        var features = image;
-        if (_useNativeMode && _encoderLayerEnd > 0)
+        if (!_useNativeMode) return Predict(image);
+        var x = image.Rank == 4 ? image : AddBatchDimension(image);
+        if (x.Shape[0] != 1) throw new ArgumentException("SEEM is prompted on one image [C,H,W] or [1,C,H,W].", nameof(image));
+        var c = Network.Configuration;
+        var resized = x.Shape[2] == c.ImageHeight && x.Shape[3] == c.ImageWidth
+            ? x : Engine.Interpolate(x, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
-                features = Layers[i].Forward(features);
-            return features;
+            _imageFeatures = Network.Encode(resized);
+            var predictions = Network.Decode(_imageFeatures);
+            return RemoveBatchDimension(Network.SemanticLogScores(predictions[predictions.Count - 1], _height, _width));
         }
-
-        return Predict(image);
     }
 
     /// <inheritdoc/>
@@ -316,55 +293,89 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         base.SetImage(image);
         var embedding = _imageEmbedding;
         if (embedding is not null)
-        {
             _imageProbabilities = Common.SegmentationTensorOps.SoftmaxAlongClassDim(embedding);
-        }
     }
 
-    private Tensor<T> DecodeFromFeatures(Tensor<T> features)
+    private Common.SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("SEEM loaded from ONNX has no native network to prompt.");
+
+    private Common.SeemNetwork<T>.Features PromptFeatures()
     {
-        var output = features;
-        if (_useNativeMode)
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                output = Layers[i].Forward(output);
-        return output;
+        if (!_useNativeMode)
+            throw new NotSupportedException("SEEM loaded from ONNX runs the exported model's prompt-free forward only.");
+        EnsureImageSet();
+        return _imageFeatures ?? throw new InvalidOperationException("Call SetImage before prompting.");
+    }
+
+    /// <summary>Decodes a visual prompt given as positive and negative points <c>(y, x)</c> normalized to [0, 1].</summary>
+    private PromptedSegmentationResult<T> DecodePrompt(List<(double Y, double X)> positive, List<(double Y, double X)> negative)
+    {
+        var features = PromptFeatures();
+        if (positive.Count == 0) throw new ArgumentException("The prompt marks no positive region.");
+        Tensor<T> logits;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            logits = Network.Upsampled(Network.DecodeSpatial(features, positive, negative), _height, _width);
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(Engine.Reshape(logits, new[] { _height, _width }), _height, _width);
+    }
+
+    /// <summary>Pixel coordinates normalized as <c>point_sample</c> reads them (align corners).</summary>
+    private (double Y, double X) Normalized(double x, double y)
+        => (Math.Min(Math.Max(y / Math.Max(_height - 1, 1), 0), 1), Math.Min(Math.Max(x / Math.Max(_width - 1, 1), 0), 1));
+
+    /// <summary>The cells of a <paramref name="h"/>×<paramref name="w"/> grid a predicate selects, as normalized points.</summary>
+    private static List<(double Y, double X)> Cells(int h, int w, Func<int, int, bool> selected)
+    {
+        var points = new List<(double, double)>();
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (selected(y, x)) points.Add((h > 1 ? (double)y / (h - 1) : 0, w > 1 ? (double)x / (w - 1) : 0));
+        return points;
     }
 
     /// <inheritdoc/>
+    /// <remarks>Points are <c>[N, 2]</c> pixel <c>(x, y)</c> pairs; a label ≥ 0.5 marks a positive click, others negative.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
-        var encoderFeatures = _imageEmbedding ?? throw new InvalidOperationException("Call SetImage before SegmentFromPoints.");
-        int numC = encoderFeatures.Shape[0], h = encoderFeatures.Shape[1], w = encoderFeatures.Shape[2];
-        var attention = Common.SegmentationPostProcessing.PointAttention(
-            points, labels, h, w, sigma: Math.Max(h, w) / 10.0, positiveAtOrAbove: 0.5);
-        var sigAtt = Common.SegmentationTensorOps.Sigmoid(attention);
-        var modulated = ModulateFeatures(encoderFeatures, sigAtt, numC, h, w);
-        var decoded = DecodeFromFeatures(modulated);
-        return BuildPromptMaskResult(ReduceChannelsToScoreMap(decoded), decoded.Shape[^2], decoded.Shape[^1]);
+        if (points is null) throw new ArgumentNullException(nameof(points));
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        int n = points.Length / 2;
+        if (n == 0 || labels.Length != n) throw new ArgumentException("Expected points [N, 2] and labels [N].", nameof(points));
+        var positive = new List<(double Y, double X)>();
+        var negative = new List<(double Y, double X)>();
+        for (int i = 0; i < n; i++)
+        {
+            var point = Normalized(NumOps.ToDouble(points[2 * i]), NumOps.ToDouble(points[2 * i + 1]));
+            (NumOps.ToDouble(labels[i]) >= 0.5 ? positive : negative).Add(point);
+        }
+        return DecodePrompt(positive, negative);
     }
 
     /// <inheritdoc/>
+    /// <remarks>SEEM turns a box into a mask prompt: every mask-feature cell inside the box is a positive point.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
-        var encoderFeatures = _imageEmbedding ?? throw new InvalidOperationException("Call SetImage before SegmentFromBox.");
-        int numC = encoderFeatures.Shape[0], h = encoderFeatures.Shape[1], w = encoderFeatures.Shape[2];
-        int bx1 = (int)NumOps.ToDouble(box[0]), by1 = (int)NumOps.ToDouble(box[1]);
-        int bx2 = (int)NumOps.ToDouble(box[2]), by2 = (int)NumOps.ToDouble(box[3]);
-        var boxMask = Common.SegmentationTensorOps.BoxMask<T>(h, w, bx1, by1, bx2, by2);
-        var modulated = ModulateFeatures(encoderFeatures, boxMask, numC, h, w);
-        var decoded = DecodeFromFeatures(modulated);
-        return BuildPromptMaskResult(ReduceChannelsToScoreMap(decoded), decoded.Shape[^2], decoded.Shape[^1]);
+        if (box is null) throw new ArgumentNullException(nameof(box));
+        if (box.Length != 4) throw new ArgumentException("A box is four values: x0, y0, x1, y1.", nameof(box));
+        var features = PromptFeatures();
+        int h = features.MaskFeatures.Shape[2], w = features.MaskFeatures.Shape[3];
+        double sx = (double)w / _width, sy = (double)h / _height;
+        double x0 = NumOps.ToDouble(box[0]) * sx, y0 = NumOps.ToDouble(box[1]) * sy, x1 = NumOps.ToDouble(box[2]) * sx, y1 = NumOps.ToDouble(box[3]) * sy;
+        var positive = Cells(h, w, (y, x) => x + 0.5 >= x0 && x + 0.5 <= x1 && y + 0.5 >= y0 && y + 0.5 <= y1);
+        if (positive.Count == 0) positive.Add(Normalized((NumOps.ToDouble(box[0]) + NumOps.ToDouble(box[2])) / 2, (NumOps.ToDouble(box[1]) + NumOps.ToDouble(box[3])) / 2));
+        return DecodePrompt(positive, new List<(double Y, double X)>());
     }
 
     /// <inheritdoc/>
+    /// <remarks>The mask <c>[H, W]</c> (any size) is resized to the mask features; every cell it marks positive
+    /// (value &gt; 0) is a positive point.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
-        var encoderFeatures = _imageEmbedding ?? throw new InvalidOperationException("Call SetImage before SegmentFromMask.");
-        int numC = encoderFeatures.Shape[0], h = encoderFeatures.Shape[1], w = encoderFeatures.Shape[2];
-        var normalizedMask = Common.SegmentationTensorOps.Sigmoid(mask);
-        var modulated = ModulateFeatures(encoderFeatures, normalizedMask, numC, h, w);
-        var decoded = DecodeFromFeatures(modulated);
-        return BuildPromptMaskResult(ReduceChannelsToScoreMap(decoded), decoded.Shape[^2], decoded.Shape[^1]);
+        if (mask is null) throw new ArgumentNullException(nameof(mask));
+        var features = PromptFeatures();
+        int h = features.MaskFeatures.Shape[2], w = features.MaskFeatures.Shape[3];
+        int mh = mask.Shape[^2], mw = mask.Shape[^1];
+        var resized = Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { h, w }, InterpolateMode.Nearest, false);
+        var values = resized.Contiguous().Cast<double>().ToArray();
+        return DecodePrompt(Cells(h, w, (y, x) => values[y * w + x] > 0), new List<(double Y, double X)>());
     }
 
     /// <inheritdoc/>
@@ -375,14 +386,5 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         var probs = _imageProbabilities ?? Common.SegmentationTensorOps.SoftmaxAlongClassDim(features);
         return Common.SegmentationPostProcessing.SegmentEveryClass(features, probs);
     }
-
-    private Tensor<T> ModulateFeatures(Tensor<T> features, Tensor<T> spatialMask, int numC, int h, int w)
-        => Common.SegmentationTensorOps.ModulateBySpatialMask(features, spatialMask, h, w);
-
-    private Tensor<T> ReduceChannelsToScoreMap(Tensor<T> output)
-        => Common.SegmentationTensorOps.ChannelMean(output);
-
-    private PromptedSegmentationResult<T> BuildPromptMaskResult(Tensor<T> scoreMap, int h, int w)
-        => Common.SegmentationPostProcessing.PromptMasksFromScores(scoreMap, h, w);
     #endregion
 }
