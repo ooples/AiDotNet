@@ -596,6 +596,34 @@ public class BaseClassWave18HotpathTests
             {
                 AssertClose(refF[i].AsSpan(), fastF[i].AsSpan(), 1e-6f);
             }
+
+            // 30 -> 44 on both axes: y * (30.0 / 44) rounds to 14.999... at y = 22, so the direct
+            // path must use exact integer floor(y * in / out) to pick the same source pixel (15).
+            var b0 = new Tensor<double>(MakeRandomDoubles(1 * 2 * 44 * 44, 406), new[] { 1, 2, 44, 44 });
+            var b1 = new Tensor<double>(MakeRandomDoubles(1 * 2 * 30 * 30, 407), new[] { 1, 2, 30, 30 });
+            List<Tensor<double>> refB;
+            using (new GradientTape<double>())
+            {
+                refB = FeaturePyramidOps.TopDown(new[] { b0, b1 }, new[] { id, id }, new[] { id, id });
+            }
+            var fastB = FeaturePyramidOps.TopDown(new[] { b0, b1 }, new[] { id, id }, new[] { id, id });
+            for (int i = 0; i < refB.Count; i++)
+            {
+                AssertClose(refB[i].AsSpan(), fastB[i].AsSpan(), 1e-14);
+            }
+
+            var bf0 = new Tensor<float>(MakeRandomFloats(1 * 2 * 44 * 44, 408), new[] { 1, 2, 44, 44 });
+            var bf1 = new Tensor<float>(MakeRandomFloats(1 * 2 * 30 * 30, 409), new[] { 1, 2, 30, 30 });
+            List<Tensor<float>> refBf;
+            using (new GradientTape<float>())
+            {
+                refBf = FeaturePyramidOps.TopDown(new[] { bf0, bf1 }, new[] { idf, idf }, new[] { idf, idf });
+            }
+            var fastBf = FeaturePyramidOps.TopDown(new[] { bf0, bf1 }, new[] { idf, idf }, new[] { idf, idf });
+            for (int i = 0; i < refBf.Count; i++)
+            {
+                AssertClose(refBf[i].AsSpan(), fastBf[i].AsSpan(), 1e-6f);
+            }
         }
         finally
         {

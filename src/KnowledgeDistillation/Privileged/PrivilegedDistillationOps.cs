@@ -21,6 +21,22 @@ internal static class PrivilegedDistillationOps<T>
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
 
+    /// <summary>
+    /// <c>(value - pivot) * invT</c>, falling back to <c>value * invT - pivot * invT</c> when the unscaled
+    /// difference overflows but both operands are finite (logits <c>[-1e308, 1e308]</c>), matching the engine
+    /// path, which scales before centering.
+    /// </summary>
+    private static double CenterThenScale(double value, double pivot, double invT)
+    {
+        double diff = value - pivot;
+        if (double.IsInfinity(diff) && !double.IsInfinity(value) && !double.IsInfinity(pivot))
+        {
+            return value * invT - pivot * invT;
+        }
+
+        return diff * invT;
+    }
+
     private static bool IsDense(Tensor<T> tensor)
         => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
@@ -98,11 +114,13 @@ internal static class PrivilegedDistillationOps<T>
                         sumExp += Math.Exp(Unsafe.Add(ref lRef, off + c) - max);
                     }
 
-                    double logSumExp = max + Math.Log(sumExp);
+                    // (logit - max) - log(sumExp): adding the log correction to max first rounds it away
+                    // for large common offsets (logits [1e20, 1e20] would lose log 2).
+                    double logDenominator = Math.Log(sumExp);
                     double acc = 0.0;
                     for (int c = 0; c < cols; c++)
                     {
-                        acc += Unsafe.Add(ref tRef, off + c) * (Unsafe.Add(ref lRef, off + c) - logSumExp);
+                        acc += Unsafe.Add(ref tRef, off + c) * ((Unsafe.Add(ref lRef, off + c) - max) - logDenominator);
                     }
 
                     Unsafe.Add(ref rRef, r) = -acc;
@@ -129,11 +147,13 @@ internal static class PrivilegedDistillationOps<T>
                         sumExp += Math.Exp(Unsafe.Add(ref lRef, off + c) - max);
                     }
 
-                    double logSumExp = max + Math.Log(sumExp);
+                    // (logit - max) - log(sumExp): adding the log correction to max first rounds it away
+                    // for large common offsets (logits [1e20, 1e20] would lose log 2).
+                    double logDenominator = Math.Log(sumExp);
                     double acc = 0.0;
                     for (int c = 0; c < cols; c++)
                     {
-                        acc += Unsafe.Add(ref tRef, off + c) * (Unsafe.Add(ref lRef, off + c) - logSumExp);
+                        acc += Unsafe.Add(ref tRef, off + c) * ((Unsafe.Add(ref lRef, off + c) - max) - logDenominator);
                     }
 
                     Unsafe.Add(ref rRef, r) = (float)(-acc);
@@ -199,8 +219,8 @@ internal static class PrivilegedDistillationOps<T>
                         double weightedDiff = 0.0;
                         for (int c = 0; c < cols; c++)
                         {
-                            double dp = (Unsafe.Add(ref pRef, off + c) - maxP) * invT;
-                            double dq = (Unsafe.Add(ref qRef, off + c) - maxQ) * invT;
+                            double dp = CenterThenScale(Unsafe.Add(ref pRef, off + c), maxP, invT);
+                            double dq = CenterThenScale(Unsafe.Add(ref qRef, off + c), maxQ, invT);
                             double ep = Math.Exp(dp);
                             sumExpP += ep;
                             sumExpQ += Math.Exp(dq);
@@ -247,8 +267,8 @@ internal static class PrivilegedDistillationOps<T>
                         double weightedDiff = 0.0;
                         for (int c = 0; c < cols; c++)
                         {
-                            double dp = (Unsafe.Add(ref pRef, off + c) - maxP) * invT;
-                            double dq = (Unsafe.Add(ref qRef, off + c) - maxQ) * invT;
+                            double dp = CenterThenScale(Unsafe.Add(ref pRef, off + c), maxP, invT);
+                            double dq = CenterThenScale(Unsafe.Add(ref qRef, off + c), maxQ, invT);
                             double ep = Math.Exp(dp);
                             sumExpP += ep;
                             sumExpQ += Math.Exp(dq);

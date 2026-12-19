@@ -214,7 +214,6 @@ internal static class VideoTrackingOps
             double scaleD = Math.Pow(ck, -0.25);
             double scale2D = 2.0 * scaleD * scaleD;
             var result = new Tensor<T>(new[] { o, hw });
-            var keysTransScaled = new Tensor<T>(new[] { m, ck });
             int blockSize = (int)Math.Max(1, Math.Min(hw, AffinityBlockElements / Math.Max(1, m)));
             bool singleBlock = blockSize >= hw;
 
@@ -226,6 +225,7 @@ internal static class VideoTrackingOps
                 Array.Clear(kNorm, 0, m);
                 if (typeof(T) == typeof(double))
                 {
+                    var keysTransScaled = new Tensor<T>(new[] { m, ck });
                     ref double mkRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(memoryKeys.AsSpan()));
                     ref double ktRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(keysTransScaled.AsWritableSpan()));
                     for (int c = 0; c < ck; c++)
@@ -305,17 +305,20 @@ internal static class VideoTrackingOps
                 }
                 else
                 {
+                    // Float inputs: the dot products are formed in double, like the squared key norms. A float
+                    // matmul rounds 2*k.q while the double norm does not, so an exact query/key match can lose
+                    // its rank to a near-tied key (keys [1 + 2^-23, 1], query 1 + 2^-23 ranks key 1 first).
+                    var keysTransScaled = new Tensor<double>(new[] { m, ck });
                     ref float mkRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(memoryKeys.AsSpan()));
-                    ref float ktRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(keysTransScaled.AsWritableSpan()));
-                    float scale2F = (float)scale2D;
+                    ref double ktRef = ref MemoryMarshal.GetReference(keysTransScaled.AsWritableSpan());
                     for (int c = 0; c < ck; c++)
                     {
                         int cOff = c * m;
                         for (int i = 0; i < m; i++)
                         {
-                            float raw = Unsafe.Add(ref mkRef, cOff + i);
+                            double raw = Unsafe.Add(ref mkRef, cOff + i);
                             double kv = raw * scaleD;
-                            Unsafe.Add(ref ktRef, i * ck + c) = raw * scale2F;
+                            Unsafe.Add(ref ktRef, i * ck + c) = raw * scale2D;
                             kNorm[i] += kv * kv;
                         }
                     }
@@ -327,25 +330,17 @@ internal static class VideoTrackingOps
                     for (int start = 0; start < hw; start += blockSize)
                     {
                         int width = Math.Min(blockSize, hw - start);
-                        Tensor<T> qBlock;
-                        if (singleBlock)
+                        var qBlock = new Tensor<double>(new[] { ck, width });
+                        ref double qbRef = ref MemoryMarshal.GetReference(qBlock.AsWritableSpan());
+                        for (int c = 0; c < ck; c++)
                         {
-                            qBlock = queryKey;
-                        }
-                        else
-                        {
-                            qBlock = new Tensor<T>(new[] { ck, width });
-                            ref float qbRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(qBlock.AsWritableSpan()));
-                            for (int c = 0; c < ck; c++)
-                            {
-                                int srcOff = c * hw + start;
-                                int dstOff = c * width;
-                                for (int j = 0; j < width; j++) Unsafe.Add(ref qbRef, dstOff + j) = Unsafe.Add(ref qkRef, srcOff + j);
-                            }
+                            int srcOff = c * hw + start;
+                            int dstOff = c * width;
+                            for (int j = 0; j < width; j++) Unsafe.Add(ref qbRef, dstOff + j) = Unsafe.Add(ref qkRef, srcOff + j);
                         }
 
                         var dotMat = directEngine.TensorMatMul(keysTransScaled, qBlock); // [m, width]
-                        ref float dotRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dotMat.AsSpan()));
+                        ref double dotRef = ref MemoryMarshal.GetReference(dotMat.AsSpan());
                         for (int j = 0; j < width; j++)
                         {
                             for (int i = 0; i < m; i++)

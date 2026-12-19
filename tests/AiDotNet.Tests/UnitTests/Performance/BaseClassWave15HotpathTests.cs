@@ -108,9 +108,10 @@ public class BaseClassWave15HotpathTests
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++)
         {
-            if (double.IsInfinity(expected[i]) && double.IsInfinity(actual[i]))
+            if (double.IsInfinity(expected[i]) || double.IsInfinity(actual[i]))
             {
-                Assert.Equal(Math.Sign(expected[i]), Math.Sign(actual[i]));
+                // Any infinity must match exactly; a finite/infinite or +inf/-inf mismatch fails.
+                Assert.Equal(expected[i], actual[i]);
                 continue;
             }
 
@@ -130,9 +131,10 @@ public class BaseClassWave15HotpathTests
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++)
         {
-            if (float.IsInfinity(expected[i]) && float.IsInfinity(actual[i]))
+            if (float.IsInfinity(expected[i]) || float.IsInfinity(actual[i]))
             {
-                Assert.Equal(Math.Sign(expected[i]), Math.Sign(actual[i]));
+                // Any infinity must match exactly; a finite/infinite or +inf/-inf mismatch fails.
+                Assert.Equal(expected[i], actual[i]);
                 continue;
             }
 
@@ -279,6 +281,24 @@ public class BaseClassWave15HotpathTests
             AssertPanopticEqual(expFpnF, MaskClassificationOps.MergePanopticFpn(semLab, semProbF, instMasks, instClasses, instScoresF, flags, h, w, fpnSettings, 1.0));
             AssertClose(expNormF.ToArray(), MaskClassificationOps.NormalizeAxis(normInF, 2).ToArray(), 1e-4f);
             AssertClose(expSemF.ToArray(), MaskClassificationOps.SemanticLogScores(clsF, mskF, h, w).ToArray(), 1e-4f);
+
+            // A NaN mask probability (below-threshold comparison is false for NaN) must be rejected by
+            // both the engine path and the direct path, not silently dropped by the direct one.
+            var nanMskD = new Tensor<double>(kpMskD.ToArray(), new[] { n, h, w });
+            nanMskD.AsWritableSpan()[3 * hw + 5] = double.NaN;
+            var nanMskF = nanMskD.Cast<float>();
+            using (new GradientTape<double>())
+            {
+                Assert.Throws<ArgumentException>(() => MaskClassificationOps.MergeKMaX(kpClsD, nanMskD, flags, kmaxSettings));
+            }
+
+            Assert.Throws<ArgumentException>(() => MaskClassificationOps.MergeKMaX(kpClsD, nanMskD, flags, kmaxSettings));
+            using (new GradientTape<float>())
+            {
+                Assert.Throws<ArgumentException>(() => MaskClassificationOps.MergeKMaX(kpClsF, nanMskF, flags, kmaxSettings));
+            }
+
+            Assert.Throws<ArgumentException>(() => MaskClassificationOps.MergeKMaX(kpClsF, nanMskF, flags, kmaxSettings));
         }
         finally
         {
@@ -386,6 +406,25 @@ public class BaseClassWave15HotpathTests
                 expConcF = SurvivalNetworkOps.ConcordanceCounts(tf, ef, sf, true);
             }
             Assert.Equal(expConcF, SurvivalNetworkOps.ConcordanceCounts(tf, ef, sf, true));
+
+            // Ten copies of 0.1f: the float sum is off by an ulp, which must not become a tiny deviation
+            // that standardizes the constant column to about -1. Both paths store mean 0.1f, std 1.
+            var constF = new Matrix<float>(10, 2);
+            for (int i = 0; i < 10; i++) { constF[i, 0] = 0.1f; constF[i, 1] = i; }
+            Vector<float> cMeanRef, cStdRef;
+            using (new GradientTape<float>())
+            {
+                (cMeanRef, cStdRef) = SurvivalNetworkOps.ColumnMeanAndStd(constF);
+            }
+            var (cMean, cStd) = SurvivalNetworkOps.ColumnMeanAndStd(constF);
+            foreach (var (m, s) in new[] { (cMeanRef, cStdRef), (cMean, cStd) })
+            {
+                Assert.Equal(0.1f, m[0]);
+                Assert.Equal(1.0f, s[0]);
+            }
+            var standardized = SurvivalNetworkOps.StandardizedRows(constF, new[] { 0, 9 }, 2, cMean, cStd);
+            Assert.Equal(0.0f, standardized.AsSpan()[0]);
+            Assert.Equal(0.0f, standardized.AsSpan()[2]);
         }
         finally
         {

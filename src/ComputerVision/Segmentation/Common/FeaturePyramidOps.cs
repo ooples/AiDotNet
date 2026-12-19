@@ -116,18 +116,19 @@ internal static class FeaturePyramidOps
         {
             ref int xMapRef = ref MemoryMarshal.GetReference(xMap.AsSpan());
             ref int yMapRef = ref MemoryMarshal.GetReference(yMap.AsSpan());
-            double scaleY = (double)inH / outH;
-            double scaleX = (double)inW / outW;
+            // floor(y * inH / outH) in exact integer arithmetic: matches the engine's nearest kernel
+            // ((double)y * in / out, floored), whereas y * (in / out) rounds below integral
+            // boundaries (30 -> 44 at y = 22 gives 14.999... instead of 15).
             for (int y = 0; y < outH; y++)
             {
-                int sy = (int)(y * scaleY);
+                int sy = (int)((long)y * inH / outH);
                 if (sy >= inH) sy = inH - 1;
                 Unsafe.Add(ref yMapRef, y) = sy * inW;
             }
 
             for (int x = 0; x < outW; x++)
             {
-                int sx = (int)(x * scaleX);
+                int sx = (int)((long)x * inW / outW);
                 if (sx >= inW) sx = inW - 1;
                 Unsafe.Add(ref xMapRef, x) = sx;
             }

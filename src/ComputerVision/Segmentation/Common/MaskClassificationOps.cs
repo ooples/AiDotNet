@@ -646,14 +646,18 @@ internal static class MaskClassificationOps
                     int mOff = q * hw;
                     int cnt = 0;
                     double sum = 0.0;
+                    bool sawNaN = false;
                     for (int p = 0; p < hw; p++)
                     {
                         double mv = Unsafe.Add(ref mRef, mOff + p);
                         if (mv > objThresh) { cnt++; sum += mv; }
+                        else if (double.IsNaN(mv)) sawNaN = true;
                     }
 
                     originalCount[q] = cnt;
-                    double maskScore = cnt > 0 ? sum / cnt : 0.0;
+                    // A NaN mask entry poisons the engine path's masked sum (NaN * 0 = NaN); mirror it
+                    // so both paths reject corrupted masks instead of the direct path dropping them.
+                    double maskScore = sawNaN ? double.NaN : cnt > 0 ? sum / cnt : 0.0;
                     double ro = Math.Pow(bestVal, rcw) * Math.Pow(maskScore, rmw);
                     if (double.IsNaN(ro)) throw new ArgumentException("Scores must not be NaN.", nameof(reorder));
                     reorder[q] = ro;
@@ -719,14 +723,16 @@ internal static class MaskClassificationOps
                     int mOff = q * hw;
                     int cnt = 0;
                     double sum = 0.0;
+                    bool sawNaN = false;
                     for (int p = 0; p < hw; p++)
                     {
                         float mv = Unsafe.Add(ref mRef, mOff + p);
                         if (mv > objThreshF) { cnt++; sum += mv; }
+                        else if (float.IsNaN(mv)) sawNaN = true;
                     }
 
                     originalCount[q] = cnt;
-                    float maskScore = cnt > 0 ? (float)(sum / cnt) : 0.0f;
+                    float maskScore = sawNaN ? float.NaN : cnt > 0 ? (float)(sum / cnt) : 0.0f;
                     float ro = (float)Math.Pow(bestVal, rcwF) * (float)Math.Pow(maskScore, rmwF);
                     if (float.IsNaN(ro)) throw new ArgumentException("Scores must not be NaN.", nameof(reorder));
                     reorder[q] = ro;
