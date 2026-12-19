@@ -73,6 +73,9 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     private AttentiveTransformerLayer<T>[]? _attentiveTransformers;
     private FeatureTransformerLayer<T>[]? _stepFeatureTransformers;
 
+    // The mask-sparsity term of the training forward that just ran, taken by the owning model's objective.
+    private Tensor<T>? _pendingSparsityLoss;
+
     /// <summary>
     /// Initializes a new <see cref="TabNetEncoderLayer{T}"/>. Sub-layers are built eagerly for the
     /// given feature count so the optimizer collects their parameters on the first training step;
@@ -172,6 +175,13 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             numFeatures, ftOut, null, null, _numSharedLayers, _numStepSpecificLayers,
             _virtualBatchSize, _momentum, _epsilon);
 
+        // The shared part of the feature transformer is ONE set of layers used by every decision step (Arik and
+        // Pfister 2021, sec. 3 and Fig. 4: "shared across decision steps"; the authors' tabnet_model.py builds the
+        // first transform blocks once and reuses them for every step). The initial transformer creates and owns them;
+        // each step's transformer reuses them and adds only its own step-specific layers. Each step used to build its
+        // own copy, which multiplied the shared weights by the step count and trained them separately.
+        var sharedFC = _initialFeatureTransformer.SharedFCLayers;
+        var sharedBN = _initialFeatureTransformer.SharedBNLayers;
         _attentiveTransformers = new AttentiveTransformerLayer<T>[_numSteps];
         _stepFeatureTransformers = new FeatureTransformerLayer<T>[_numSteps];
         for (int i = 0; i < _numSteps; i++)
@@ -179,7 +189,7 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             _attentiveTransformers[i] = new AttentiveTransformerLayer<T>(
                 _attentionDim, numFeatures, _relaxationFactor, _virtualBatchSize, _momentum, _epsilon);
             _stepFeatureTransformers[i] = new FeatureTransformerLayer<T>(
-                numFeatures, ftOut, null, null, _numSharedLayers, _numStepSpecificLayers,
+                numFeatures, ftOut, sharedFC, sharedBN, _numSharedLayers, _numStepSpecificLayers,
                 _virtualBatchSize, _momentum, _epsilon);
         }
 
@@ -240,10 +250,21 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
 
         var prior = Tensor<T>.CreateDefault(new[] { batch, _numFeatures }, NumOps.One);
         Tensor<T>? aggregated = null;
+        Tensor<T>? sparsity = null;
+        bool training = IsTrainingMode;
 
         for (int step = 0; step < _numSteps; step++)
         {
             var mask = (_attentiveTransformers ?? throw new InvalidOperationException("_attentiveTransformers is null where it is required."))[step].Forward(att, prior);      // [batch, D]
+            if (training)
+            {
+                // Sum over features of -M log(M + eps), the mask's entropy (Arik and Pfister 2021, eq. for L_sparse).
+                var entropy = Engine.ReduceSum(
+                    Engine.TensorNegate(Engine.TensorMultiply(mask, Engine.TensorLog(Engine.TensorAddScalar(mask, NumOps.FromDouble(_epsilon))))),
+                    new[] { 0, 1 }, keepDims: false);
+                sparsity = sparsity is null ? entropy : Engine.TensorAdd(sparsity, entropy);
+            }
+
             prior = _attentiveTransformers[step].UpdatePriorScales(prior, mask);
             var masked = Engine.TensorMultiply(mask, xbn);                     // [batch, D]
             var ft = (_stepFeatureTransformers ?? throw new InvalidOperationException("_stepFeatureTransformers is null where it is required."))[step].Forward(masked);          // [batch, ftOut]
@@ -252,7 +273,24 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             att = AttentionPart(ft);                                           // [batch, n_a]
         }
 
+        // L_sparse is the entropy averaged over the batch and the decision steps (pytorch-tabnet's M_loss / n_steps;
+        // tabnet_model.py's entropy / (num_decision_steps - 1), whose step count includes the initial split).
+        _pendingSparsityLoss = sparsity is null
+            ? null
+            : Engine.TensorDivideScalar(sparsity, NumOps.FromDouble((double)batch * _numSteps));
+
         return aggregated ?? DecisionPart(ft0);
+    }
+
+    /// <summary>
+    /// Takes the mask-sparsity term L_sparse of the training forward that just ran (null after an inference forward),
+    /// so the owning model can add <c>lambda_sparse * L_sparse</c> to its objective (Arik and Pfister 2021, sec. 3).
+    /// </summary>
+    internal Tensor<T>? TakeSparsityLoss()
+    {
+        var term = _pendingSparsityLoss;
+        _pendingSparsityLoss = null;
+        return term;
     }
 
     /// <summary>The first n_d columns of a feature-transformer output: the decision part.</summary>
@@ -270,6 +308,7 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc/>
     public override void ResetState()
     {
+        _pendingSparsityLoss = null;
         foreach (var sub in GetSubLayers()) sub.ResetState();
     }
 

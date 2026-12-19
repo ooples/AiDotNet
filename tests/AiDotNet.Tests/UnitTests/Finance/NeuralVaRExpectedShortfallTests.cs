@@ -27,18 +27,30 @@ public class NeuralVaRExpectedShortfallTests
         return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
     }
 
-    [Fact(Timeout = 180000)]
-    public async Task ShortfallHeadTracksTheAnalyticGaussianExpectedShortfall()
+    // Every assertion is checked over several seeds, each seeding both the data and the network. Unseeded, the initial
+    // weights came from the thread's shared generator, so the result depended on which tests ran first (it passed
+    // alone and missed by about 4x inside the Finance suite).
+    [Theory(Timeout = 180000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task ShortfallHeadTracksTheAnalyticGaussianExpectedShortfall(int seed)
     {
         await Task.Yield();
-        var random = new Random(2978);
+        var random = new Random(seed);
         var x = new double[Rows * Features];
         var y = new double[Rows];
         for (int i = 0; i < x.Length; i++) x[i] = Gaussian(random);
         for (int i = 0; i < y.Length; i++) y[i] = Gaussian(random);
 
+        // The features carry no information about the loss, so the held-out best-iterate selection is turned on: it
+        // keeps the network from fitting individual tail rows of this 512-row sample (the default 0 trains on every
+        // row, as the paper does).
         var model = new NeuralVaR<double>(new NeuralNetworkArchitecture<double>(
-            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: 1));
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: 1),
+            new AiDotNet.Models.Options.NeuralVaROptions<double> { NumFeatures = Features, Seed = seed, ValidationFraction = 0.2 });
         var input = new Tensor<double>(x, new[] { Rows, Features });
         var target = new Tensor<double>(y, new[] { Rows, 1 });
         for (int step = 0; step < 300; step++) model.Train(input, target);

@@ -103,9 +103,9 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     private ILayer<T>? _decoderTokenEmbedding;
     private DeStationaryProjectorLayer<T>? _tauLearner;
     private DeStationaryProjectorLayer<T>? _deltaLearner;
-    private readonly List<(DeStationaryAttentionLayer<T> Attention, ILayer<T> Norm1, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm2)> _encoderBlocks = [];
+    private List<(DeStationaryAttentionLayer<T> Attention, ILayer<T> Norm1, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm2)> _encoderBlocks = [];
     private ILayer<T>? _encoderNorm;
-    private readonly List<(DeStationaryAttentionLayer<T> SelfAttention, ILayer<T> Norm1, DeStationaryAttentionLayer<T> CrossAttention, ILayer<T> Norm2, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm3)> _decoderBlocks = [];
+    private List<(DeStationaryAttentionLayer<T> SelfAttention, ILayer<T> Norm1, DeStationaryAttentionLayer<T> CrossAttention, ILayer<T> Norm2, ILayer<T> FeedForward1, ILayer<T> FeedForward2, ILayer<T> Norm3)> _decoderBlocks = [];
     private ILayer<T>? _decoderNorm;
     private ILayer<T>? _outputProjection;
 
@@ -429,8 +429,9 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </summary>
     private void ExtractLayerReferences()
     {
-        _encoderBlocks.Clear();
-        _decoderBlocks.Clear();
+        // Fresh lists: a member-wise clone shares the list instances, and clearing a shared list rewired the source.
+        _encoderBlocks = [];
+        _decoderBlocks = [];
         _encoderTokenEmbedding = _positionalEncoding = _embeddingDropout = _decoderTokenEmbedding = null;
         _encoderNorm = _decoderNorm = _outputProjection = null;
         _tauLearner = _deltaLearner = null;
@@ -467,6 +468,69 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         _decoderBlocks.AddRange(decoder);
         _decoderNorm = Layers[i++];
         _outputProjection = Layers[i];
+    }
+
+    /// <summary>
+    /// Re-resolves the encoder and decoder blocks when a clone or deserialization has replaced <see cref="Layers"/>.
+    /// </summary>
+    /// <remarks>
+    /// The generated alias rebinding follows layer-typed fields to the replacement graph, but the encoder and decoder
+    /// blocks are tuples in lists, which it does not walk. A clone therefore ran
+    /// its attention through the constructor's layers, which the replacement had disposed ("A disposed layer cannot
+    /// execute a forward pass"); a clone can replace some layers and keep others, so every reference is checked.
+    /// When one is not the current layer at its index, every reference is rebuilt
+    /// from <see cref="Layers"/>.
+    /// </remarks>
+    private void RebindStaleBlockReferences()
+    {
+        if (_tauLearner is not null && !ReferencesMatchLayers()) ExtractLayerReferences();
+    }
+
+    // Whether every reference ExtractLayerReferences resolved is still the layer at its index in Layers.
+    private bool ReferencesMatchLayers()
+    {
+        int expected = 6 + _encoderBlocks.Count * 5 + 1 + _decoderBlocks.Count * 7 + 2;
+        if (Layers.Count != expected) return false;
+        bool At(int index, ILayer<T>? layer) => ReferenceEquals(Layers[index], layer);
+        if (!At(0, _encoderTokenEmbedding) || !At(1, _positionalEncoding) || !At(2, _embeddingDropout)
+            || !At(3, _decoderTokenEmbedding) || !At(4, _tauLearner) || !At(5, _deltaLearner))
+            return false;
+
+        int i = 6;
+        foreach (var (attention, norm1, feedForward1, feedForward2, norm2) in _encoderBlocks)
+        {
+            if (!At(i, attention) || !At(i + 1, norm1) || !At(i + 2, feedForward1) || !At(i + 3, feedForward2) || !At(i + 4, norm2))
+                return false;
+            i += 5;
+        }
+
+        if (!At(i++, _encoderNorm)) return false;
+        foreach (var (self, norm1, cross, norm2, feedForward1, feedForward2, norm3) in _decoderBlocks)
+        {
+            if (!At(i, self) || !At(i + 1, norm1) || !At(i + 2, cross) || !At(i + 3, norm2)
+                || !At(i + 4, feedForward1) || !At(i + 5, feedForward2) || !At(i + 6, norm3))
+                return false;
+            i += 7;
+        }
+
+        return At(i, _decoderNorm) && At(i + 1, _outputProjection);
+    }
+
+    /// <summary>
+    /// The activations of the layers the forward actually calls.
+    /// </summary>
+    /// <remarks>
+    /// The default topology is not a chain: the de-stationary projectors read the raw window plus a statistics row
+    /// ([batch, SequenceLength + 1, features]) and feed the attention, and the decoder reads the encoder's output.
+    /// The forecasting base folds <see cref="Layers"/> in order, which handed the projector the token embedding's
+    /// output ("The projector expects [batch, 97, 7]"). A custom layer list does run as a chain, so it keeps the fold.
+    /// </remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    {
+        RebindStaleBlockReferences();
+        return UseNativeMode && _tauLearner is not null && _deltaLearner is not null
+            ? ObservedLayerActivations(input)
+            : base.GetNamedLayerActivations(input);
     }
 
     /// <summary>
@@ -777,6 +841,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
+        RebindStaleBlockReferences();
         if (_tauLearner is null || _deltaLearner is null)
             return ForwardChain(input);
 

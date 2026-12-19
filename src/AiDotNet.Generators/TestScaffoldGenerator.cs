@@ -5488,7 +5488,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // sequence dimension, which the generic GraphNN [nodes, features] test input
         // can't supply. Let those fall through to the Forecasting family; only pure
         // (non-forecasting) graph networks are classified as GraphNN here.
-        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase)
+        //
+        // A portfolio optimizer that attends over an asset graph (GraphAttentionPortfolio) is likewise a portfolio
+        // optimizer first: it reads the [lookback, assets] return panel its architecture declares, builds the graph
+        // from that panel's volatilities and correlations, and returns one weight per asset. The [8, 128] GraphNN
+        // input has no such panel, so all 38 generated GraphAttentionPortfolio tests failed with "Need at least 30
+        // steps for a volatility estimate". It falls through to the PortfolioOptimizer family, whose fixture takes
+        // the panel from the model's declared architecture, as SignatureInformedTransformer's does.
+        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase
+            && !model.ExtendsPortfolioOptimizerBase)
             return TestFamily.GraphNN;
 
         // === TIER 2: Mid-level NN hierarchy (base class chain detection) ===
@@ -9059,14 +9067,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     $"NumClasses = 4, InputChannels = {inputChannels}, GridSize = 0.05, Strides = new[] {{ 2 }}, " +
                     "EncoderDepths = new[] { 1, 1 }, EncoderChannels = new[] { 8, 16 }, EncoderNumHeads = new[] { 2, 2 }, " +
                     $"EncoderPatchSizes = new[] {{ 16, 16 }}, {tail}, Seed = 7 }})";
-            }
-            else if (model.ClassName == "OnlinePassiveAggressiveRegressor" && model.TypeParameterCount == 1)
-            {
-                // Keep the paper's one-pass default for online PartialFit and the default
-                // offline Train wrapper. The generated batch invariants use the public epoch
-                // control to let the bounded PA-I updates converge even when targets are
-                // deliberately scaled by 100x.
-                constructorExpr = $"new {typeName}<double>(batchEpochs: 5)";
             }
             else if (model.ClassName == "Oscar" && model.TypeParameterCount == 1)
             {
@@ -19296,6 +19296,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("        if (value == 0.0) return tensor;");
             sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
             sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}System.Math.Sin((i + 1) * (value + 0.5) * 2.0);");
+            sb.AppendLine("        return tensor;");
+            sb.AppendLine("    }");
+        }
+
+        if (model.ClassName is "SignatureInformedTransformer" or "GraphAttentionPortfolio")
+        {
+            // GraphAttentionPortfolio (Korangi et al. 2024) is in the same position: it divides the return panel by its
+            // root mean square and builds the asset graph from volatilities and correlations, so a constant panel is
+            // one scale-free, uncorrelated, zero-volatility market whatever its value.
+            //
+            // SIT (Hwang and Zohren 2025) reads a price window only through the truncated signatures of its paths and
+            // their pairwise signed areas. A signature depends on a path's increments alone (it is invariant to
+            // translation), and the paths are scaled by their mean price, so every constant window is the same flat
+            // path and the model necessarily scores 0.1-everywhere and 0.9-everywhere alike. Give each probe value its
+            // own price PATTERN, as VideoLISA does for its normalizing encoder, so the input-sensitivity invariants
+            // still catch a model that ignores its prices.
+            sb.AppendLine();
+            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+            sb.AppendLine("        if (value == 0.0) return tensor;");
+            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
+            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}(1.0 + value + 0.25 * System.Math.Sin((i + 1) * (value + 0.5) * 2.0));");
             sb.AppendLine("        return tensor;");
             sb.AppendLine("    }");
         }

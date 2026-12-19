@@ -49,10 +49,14 @@ public class NeuralCVaRObjectiveTests
         double sampleCVaR = sampleVaR + (tail / (Rows * 0.05));
 
         // The default architecture, seeded: unseeded, the initialisation came from the shared generator, so the fit
-        // (and this test's verdict) depended on which tests had run before it.
-        var model = new NeuralCVaR<double>(new NeuralNetworkArchitecture<double>(
-            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-            inputSize: Features, outputSize: 1) { RandomSeed = 2978 });
+        // (and this test's verdict) depended on which tests had run before it. The default ValidationFraction of 0
+        // trains on every row, as the paper does; this fixture needs the held-out best-iterate selection (see the
+        // remarks above).
+        var model = new NeuralCVaR<double>(
+            new NeuralNetworkArchitecture<double>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                inputSize: Features, outputSize: 1) { RandomSeed = 2978 },
+            new AiDotNet.Models.Options.NeuralCVaROptions<double> { NumFeatures = Features, ValidationFraction = 0.2 });
         var input = new Tensor<double>(x, new[] { Rows, Features });
         var target = new Tensor<double>(y, new[] { Rows, 1 });
         for (int step = 0; step < 300; step++) model.Train(input, target);

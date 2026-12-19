@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.Finance.Interfaces;
 using AiDotNet.Helpers;
@@ -212,7 +213,17 @@ internal static class FinanceModelTestFactory
                 bool is2DModel = model is IRiskModel<T> || model is IFactorModel<T>;
                 Tensor<T> input;
 
-                if (is2DModel || financialModel.SequenceLength <= 1)
+                if (model is IPortfolioOptimizer<T>
+                    && model is NeuralNetworkBase<T> { Architecture: { InputType: InputType.TwoDimensional, InputHeight: > 1 } panel })
+                {
+                    // A portfolio optimizer that allocates from a [window, assets] return panel declares that panel as
+                    // its two-dimensional architecture: SignatureInformedTransformer's lookback window (the path whose
+                    // signature it reads) and GraphAttentionPortfolio's correlation window (the volatility history its
+                    // TMFG graph is built from, and the node features of its GAT layer). A single row has no increments,
+                    // no volatility history and no graph, so it is not an input either paper's model accepts.
+                    input = FinanceTestHelpers.CreateReturnsMatrix<T>(panel.InputHeight, panel.InputWidth);
+                }
+                else if (is2DModel || financialModel.SequenceLength <= 1)
                 {
                     // Create 2D input for risk/factor models
                     input = FinanceTestHelpers.CreateRandomTensor<T>(

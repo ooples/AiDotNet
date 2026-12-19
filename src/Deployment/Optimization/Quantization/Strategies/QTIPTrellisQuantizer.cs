@@ -1,7 +1,14 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -118,6 +125,15 @@ public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TIn
     internal Vector<T> QuantizeParameters(Vector<T> parameters, int k)
     {
         int length = parameters.Length;
+        if (length > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return QuantizeParametersDirectCpu(parameters, k);
+        }
+
         // Cap before rounding: rounding a vector longer than 2^30 up to a power of two overflows int.
         int group = length >= _groupSize ? _groupSize : Math.Min(_groupSize, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length)));
         var data = TransformQuantizationHelper.ToPaddedRows(parameters, group, out int groupCount);
@@ -266,6 +282,194 @@ public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TIn
         var signs = new double[n];
         for (int i = 0; i < n; i++) signs[i] = rng.Next(2) == 0 ? -1.0 : 1.0;
         return signs;
+    }
+
+    private Vector<T> QuantizeParametersDirectCpu(Vector<T> parameters, int k)
+    {
+        int length = parameters.Length;
+        int group = length >= _groupSize ? _groupSize : Math.Min(_groupSize, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length)));
+        int groupCount = (length + group - 1) / group;
+        int stateBits = StateBits(k);
+        var table = CodeTable(stateBits);
+        int numStates = 1 << stateBits;
+        double norm = 1.0 / Math.Sqrt(group);
+
+        var dPool = ArrayPool<double>.Shared;
+        var iPool = ArrayPool<int>.Shared;
+        double[] signs = dPool.Rent(group);
+        double[] buffer = dPool.Rent(group);
+        double[] cost = dPool.Rent(numStates);
+        double[] next = dPool.Rent(numStates);
+        // The backpointer table (group x numStates) is only needed once a group actually runs the trellis; an
+        // all-zero model skips Encode like the fallback and must not size (or overflow) this rental.
+        int[]? backPointer = null;
+        var result = new T[length];
+        try
+        {
+            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SignSeed);
+            ref double signsRef = ref MemoryMarshal.GetReference(signs.AsSpan());
+            for (int i = 0; i < group; i++)
+            {
+                Unsafe.Add(ref signsRef, i) = rng.Next(2) == 0 ? -1.0 : 1.0;
+            }
+
+            bool isDouble = typeof(T) == typeof(double);
+            var srcSpan = parameters.AsSpan();
+            ref double bufRef = ref MemoryMarshal.GetReference(buffer.AsSpan());
+            double scaleSum = 0.0;
+
+            for (int g = 0; g < groupCount; g++)
+            {
+                int offset = g * group;
+                int copyLen = Math.Min(group, length - offset);
+                if (isDouble)
+                {
+                    ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < copyLen; i++)
+                    {
+                        Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref srcRef, offset + i) * Unsafe.Add(ref signsRef, i);
+                    }
+                }
+                else
+                {
+                    ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < copyLen; i++)
+                    {
+                        Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref srcRef, offset + i) * Unsafe.Add(ref signsRef, i);
+                    }
+                }
+
+                for (int i = copyLen; i < group; i++) Unsafe.Add(ref bufRef, i) = 0.0;
+
+                TransformQuantizationHelper.FastWalshHadamard(buffer, 0, group);
+                double sumSq = 0.0;
+                for (int i = 0; i < group; i++)
+                {
+                    double v = Unsafe.Add(ref bufRef, i) * norm;
+                    Unsafe.Add(ref bufRef, i) = v;
+                    sumSq += v * v;
+                }
+
+                double rms = Math.Sqrt(sumSq / group);
+                if (rms <= 0.0)
+                {
+                    continue;
+                }
+
+                // Divide like the fallback: the reciprocal of a subnormal rms overflows to infinity.
+                for (int i = 0; i < group; i++) Unsafe.Add(ref bufRef, i) /= rms;
+
+                backPointer ??= iPool.Rent(checked(group * numStates));
+                ViterbiRoundTripInPlace(buffer, group, k, stateBits, table, numStates, cost, next, backPointer);
+
+                for (int i = 0; i < group; i++) Unsafe.Add(ref bufRef, i) *= rms;
+                TransformQuantizationHelper.FastWalshHadamard(buffer, 0, group);
+
+                if (isDouble)
+                {
+                    ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                    for (int i = 0; i < copyLen; i++)
+                    {
+                        Unsafe.Add(ref dstRef, offset + i) = Unsafe.Add(ref bufRef, i) * norm * Unsafe.Add(ref signsRef, i);
+                    }
+                }
+                else
+                {
+                    ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                    for (int i = 0; i < copyLen; i++)
+                    {
+                        Unsafe.Add(ref dstRef, offset + i) = (float)(Unsafe.Add(ref bufRef, i) * norm * Unsafe.Add(ref signsRef, i));
+                    }
+                }
+
+                scaleSum += rms;
+            }
+
+            _scaleFactors["global"] = groupCount > 0 ? scaleSum / groupCount : 1.0;
+            return new Vector<T>(result);
+        }
+        finally
+        {
+            dPool.Return(signs);
+            dPool.Return(buffer);
+            dPool.Return(cost);
+            dPool.Return(next);
+            if (backPointer is not null)
+            {
+                iPool.Return(backPointer);
+            }
+        }
+    }
+
+    private static void ViterbiRoundTripInPlace(
+        double[] values, int t, int k, int stateBits, double[] table, int numStates,
+        double[] cost, double[] next, int[] backPointer)
+    {
+        int symbolMask = (1 << k) - 1;
+        int predShift = stateBits - k;
+        ref double valRef = ref MemoryMarshal.GetReference(values.AsSpan());
+        ref double tabRef = ref MemoryMarshal.GetReference(table.AsSpan());
+        ref int bpRef = ref MemoryMarshal.GetReference(backPointer.AsSpan());
+        ref double costRef = ref MemoryMarshal.GetReference(cost.AsSpan());
+        ref double nextRef = ref MemoryMarshal.GetReference(next.AsSpan());
+
+        double v0 = valRef;
+        for (int s = 0; s < numStates; s++)
+        {
+            double d = v0 - Unsafe.Add(ref tabRef, s);
+            Unsafe.Add(ref costRef, s) = d * d;
+        }
+
+        for (int step = 1; step < t; step++)
+        {
+            double x = Unsafe.Add(ref valRef, step);
+            int bpBase = step * numStates;
+            for (int s = 0; s < numStates; s++)
+            {
+                int low = s >> k;
+                double best = Unsafe.Add(ref costRef, low);
+                int bestPred = low;
+                for (int u = 1; u <= symbolMask; u++)
+                {
+                    int pred = low | (u << predShift);
+                    double c = Unsafe.Add(ref costRef, pred);
+                    if (c < best)
+                    {
+                        best = c;
+                        bestPred = pred;
+                    }
+                }
+
+                double d = x - Unsafe.Add(ref tabRef, s);
+                Unsafe.Add(ref nextRef, s) = best + d * d;
+                Unsafe.Add(ref bpRef, bpBase + s) = bestPred;
+            }
+
+            (cost, next) = (next, cost);
+            costRef = ref MemoryMarshal.GetReference(cost.AsSpan());
+            nextRef = ref MemoryMarshal.GetReference(next.AsSpan());
+        }
+
+        int finalState = 0;
+        double bestFinal = costRef;
+        for (int s = 1; s < numStates; s++)
+        {
+            double c = Unsafe.Add(ref costRef, s);
+            if (c < bestFinal)
+            {
+                bestFinal = c;
+                finalState = s;
+            }
+        }
+
+        int state = finalState;
+        for (int step = t - 1; step > 0; step--)
+        {
+            Unsafe.Add(ref valRef, step) = Unsafe.Add(ref tabRef, state);
+            state = Unsafe.Add(ref bpRef, step * numStates + state);
+        }
+
+        valRef = Unsafe.Add(ref tabRef, state);
     }
 }
 
