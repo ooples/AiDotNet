@@ -82,8 +82,11 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     // GetOrCreateBaseOptimizer below relies on.
     private readonly UniVSModelSize _modelSize;
     // The paper's backbone, deformable pixel decoder and Mask2Former decoder, held in Layers in that order.
-    private readonly Common.MaskQueryArchitecture<T> _architecture;
-    private bool _ownBackbone = true;
+    // UniVS's segmentation network: backbone, MSDeformAttn pixel decoder and Mask2Former's masked-attention decoder.
+    private readonly Common.Mask2FormerNetworkConfiguration _configuration;
+    private Common.Mask2FormerNetwork<T>? _network;
+    // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
+    private readonly bool _usesSetPredictionLoss;
     private readonly bool _hasUserSuppliedOptimizer;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTapeOptimizer;
     private bool _lazyShapesWarmed;
@@ -124,7 +127,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
         _hasUserSuppliedOptimizer = optimizer is not null;
-        _architecture = CreateArchitecture(_options, _height, _width);
+        _usesSetPredictionLoss = lossFunction is null;
+        _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
         // Materialize every lazy conv/BN layer up front (one real eval-mode forward). DeepCopy /
         // Clone serialize the trained weights then rebuild a fresh instance and apply them via
@@ -155,7 +159,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
-        _architecture = CreateArchitecture(_options, _height, _width);
+        _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
     }
 
@@ -233,43 +237,48 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
 
     #region Private Methods
     /// <summary>
-    /// UniVS's architecture for <paramref name="options"/> (configs/univs/Base.yaml): the R50 or Swin-L backbone,
+    /// UniVS's segmentation network for <paramref name="options"/> (configs/univs/Base.yaml): the R50 or Swin-L backbone,
     /// Mask2Former's MSDeformAttnPixelDecoder (6 layers over res3-res5, 1024-wide FFNs) and Mask2Former's masked-attention
     /// decoder with 200 queries and 9 layers.
     /// </summary>
-    internal static Common.MaskQueryArchitecture<T> CreateArchitecture(UniVSOptions options, int height, int width)
+    internal static Common.Mask2FormerNetworkConfiguration CreateConfiguration(UniVSOptions options, int height, int width, int channels = 3)
     {
-        var settings = options.Architecture ?? throw new ArgumentException("Architecture must be set.", nameof(options));
         if (options.NumQueries < 1) throw new ArgumentException("NumQueries must be positive.", nameof(options));
-        var backbone = settings.BackboneShape(options.ModelSize == UniVSModelSize.SwinLarge
-            ? Common.QueryBackboneShape.SwinLarge(height, width)
-            : Common.QueryBackboneShape.ResNet50());
-        var decoder = new Common.MaskQueryDecoderShape(settings.HiddenDimension, settings.DecoderFeedForwardDimension,
-            settings.NumHeads, settings.DecoderLayers, options.NumClasses + 1, settings.MaskDimension,
-            learnableQueries: options.NumQueries);
-        return new Common.MaskQueryArchitecture<T>(backbone, settings.PixelDecoderShape(), decoder,
-            Common.MaskQueryDecoderKind.MaskedAttention, options.NumClasses);
+        var backbone = options.ModelSize == UniVSModelSize.SwinLarge
+            ? Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, 0.3, channels)
+            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
+        var configuration = options.ArchitectureOverride
+            ?? new Common.Mask2FormerNetworkConfiguration { Backbone = backbone, Queries = options.NumQueries };
+        return configuration with { Classes = options.NumClasses };
     }
 
     /// <inheritdoc />
     /// <remarks>
-    /// Backbone, deformable pixel decoder and query decoder, then MaskFormer semantic inference on the last decoder
-    /// layer's prediction: per-class log scores <c>[B, K, H, W]</c> at the input size.
+    /// Backbone, pixel decoder and masked-attention decoder, then Mask2Former's semantic inference on the last decoder
+    /// layer's prediction <c>[B, K, H, W]</c> at the input size. Layers supplied through <c>Architecture.Layers</c> run
+    /// as a sequential chain instead.
     /// </remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var (predictions, _) = _architecture.Decode(Layers, _encoderLayerEnd, _ownBackbone, input);
-        var scores = _architecture.SemanticScores(predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
-        if (!hasBatch) scores = RemoveBatchDimension(scores);
-        return scores;
+        Tensor<T> output;
+        if (_network is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _network.Forward(input);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
     }
 
-    /// <summary>
-    /// The training forward: the same semantic scores <see cref="Forward"/> returns (the layers are not a sequential
-    /// chain, so the base layer walk would train a different tensor). The layer seeds are wired first, as the base does.
-    /// </summary>
+    /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -277,42 +286,53 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         return Forward(input);
     }
 
+    /// <summary>Trains with Mask2Former's set-prediction loss (UniVS's segmentation loss) when no loss function was given.</summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, GetOrCreateBaseOptimizer());
+        return true;
+    }
+
+    /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
+    }
+
     /// <summary>
-    /// Resolves the lazy layers through the real multi-scale forward: the pixel and query decoders read backbone
-    /// stages and each other, not their sequential predecessors, so the base's sequential shape walk would size them
-    /// wrongly. Every layer here sizes its weights by channel count, so a ResNet backbone is probed at 64x64.
+    /// Resolves the lazy layers through one real forward: the network is not a sequential layer chain. A ResNet backbone
+    /// sizes every weight by channel count, so it is probed at 64x64; a Swin backbone's token grid is fixed at construction.
     /// </summary>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_lazyShapesWarmed || Layers is null || Layers.Count == 0) return;
-        if (!_useNativeMode) { _lazyShapesWarmed = true; return; }
+        if (_lazyShapesWarmed) return;
+        if (_network is null) { if (_useNativeMode) base.ResolveLazyLayerShapes(); _lazyShapesWarmed = true; return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool restoreTraining = IsTrainingMode;
-        if (restoreTraining)
+        bool resnet = _configuration.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
+        using (InferenceMode.Enter())
         {
-            foreach (var layer in Layers) layer.SetTrainingMode(false);
-        }
-
-        try
-        {
-            using (InferenceMode.Enter())
-            {
-                bool fixedSize = !_ownBackbone || _architecture.Backbone.Kind == Common.QueryBackboneKind.Swin;
-                int probeHeight = fixedSize || _height <= 64 ? _height : 64;
-                int probeWidth = fixedSize || _width <= 64 ? _width : 64;
-                Forward(new Tensor<T>([1, _channels, probeHeight, probeWidth]));
-            }
-        }
-        finally
-        {
-            if (restoreTraining)
-            {
-                foreach (var layer in Layers) layer.SetTrainingMode(true);
-            }
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }));
         }
 
         _lazyShapesWarmed = true;
     }
+
+    /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("univs-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -346,22 +366,20 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        _ownBackbone = Architecture.Layers is not { Count: > 0 };
-        if (!_ownBackbone)
+        if (Architecture.Layers is { Count: > 0 })
         {
-            // Caller-supplied layers act as the backbone; they must produce the four stride-4..32 stages.
-            Layers.AddRange(Architecture.Layers!);
-            _encoderLayerEnd = Architecture.Layers!.Count;
-        }
-        else
-        {
-            var backbone = _architecture.CreateBackboneLayers(_channels).ToList();
-            _encoderLayerEnd = backbone.Count;
-            Layers.AddRange(backbone);
+            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
+            _encoderLayerEnd = Architecture.Layers.Count;
+            return;
         }
 
-        Layers.AddRange(_architecture.CreateHeadLayers());
+        var layers = new List<LayerBase<T>>();
+        _network = new Common.Mask2FormerNetwork<T>(Engine, layers, _configuration,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -413,8 +431,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         }
 
         SetTrainingMode(false);
-        var (_, pixels) = _architecture.Decode(Layers, _encoderLayerEnd, _ownBackbone, batched);
-        var features = pixels.MaskFeatures;                                                             // [1, D, h, w]
+        if (_network is null)
+        {
+            var chained = Predict(batched);
+            int cd = chained.Shape[1], ch = chained.Shape[2], cw = chained.Shape[3];
+            return (Engine.Reshape(chained, new[] { cd, ch * cw }), ch, cw);
+        }
+
+        var (features, _) = _network.Encode(batched);                                                             // [1, D, h, w]
         int d = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
         return (Engine.Reshape(features, new[] { d, h * w }), h, w);
     }

@@ -824,6 +824,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = instanceDiscriminationWeight, SemanticLossWeight = semanticWeight,
         SemanticAsppDimension = 4, SemanticAtrousRates = [1, 2], SemanticDecoderDimension = 4,
         SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose stride-4 output keeps the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 2, 1],
     };
 
     /// <summary>
@@ -1215,6 +1217,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = 1.0, SemanticLossWeight = 1.0,
         SemanticAsppDimension = 4, SemanticAtrousRates = atrousRates, SemanticAsppDropRate = 0.0,
         SemanticDecoderDimension = 4, SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose stride-4 output keeps the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 2, 1],
     };
 
     private static Tensor<double> ReferenceSemanticDecoder(

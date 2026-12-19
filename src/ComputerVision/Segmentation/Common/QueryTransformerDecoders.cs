@@ -257,7 +257,11 @@ internal static class KMaXTransformerDecoder
     internal static int LayerCount(int stages) => 1 + stages * StageLayerCount + FinalLayerCount;
 
     /// <summary>Creates the decoder's layers, in the order <see cref="Run"/> reads them.</summary>
-    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages)
+    /// <param name="shape">The decoder widths.</param>
+    /// <param name="stages">Number of decoder stages.</param>
+    /// <param name="finalPixelChannels">Width of the finest pixel features the final predictor reads (kMaX-DeepLab's
+    /// stride-4 pixel-decoder output, 256); <see cref="KMaXDecoderShape.PixelDim"/> when omitted.</param>
+    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages, int? finalPixelChannels = null)
     {
         // The learnable initial cluster centers, read on the identity (an embedding table).
         yield return new DenseLayer<T>(shape.QueryDim, biasMode: BiasMode.Never);
@@ -279,7 +283,7 @@ internal static class KMaXTransformerDecoder
 
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // class embedding projection
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // mask embedding projection
-        foreach (var layer in CreatePredictorLayers<T>(shape, shape.PixelDim)) yield return layer;
+        foreach (var layer in CreatePredictorLayers<T>(shape, finalPixelChannels ?? shape.PixelDim)) yield return layer;
     }
 
     /// <param name="shape">The decoder widths.</param>

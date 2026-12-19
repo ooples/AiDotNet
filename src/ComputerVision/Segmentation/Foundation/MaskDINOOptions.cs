@@ -38,7 +38,7 @@ public class MaskDINOOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
-        Architecture = new Common.MaskTransformerArchitectureOptions(other.Architecture);
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -59,7 +59,8 @@ public class MaskDINOOptions : PanopticSegmentationOptions
     public void Validate() => ValidateCore();
 
     /// <summary>
-    /// The pixel decoder's and the query decoder's widths and depths. Defaults to Mask DINO's R50 configuration (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml): 256-wide, a 6-layer deformable encoder with 2048-wide FFNs over res3-res5 plus one extra stride-64 level (four levels), 9 decoder layers with 2048-wide FFNs, 8 heads and 4 sampling points.
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
     /// </summary>
-    public Common.MaskTransformerArchitectureOptions Architecture { get; set; } = new Common.MaskTransformerArchitectureOptions { PixelDecoderFeedForwardDimension = 2048, ExtraFeatureLevels = 1 };
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 }

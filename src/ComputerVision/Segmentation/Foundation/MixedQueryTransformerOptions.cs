@@ -39,7 +39,7 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         NumLearnableQueries = other.NumLearnableQueries;
-        Architecture = new Common.MaskTransformerArchitectureOptions(other.Architecture);
+        ArchitectureOverride = other.ArchitectureOverride;
         LearningRate = other.LearningRate;
     }
 
@@ -79,9 +79,10 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     public void Validate() => ValidateCore();
 
     /// <summary>
-    /// The pixel decoder's and the query decoder's widths and depths. Defaults to MQ-Former's configuration, which follows Mask DINO's (Wang et al. 2024, Sec. 4.1): 256-wide, a 6-layer deformable encoder with 2048-wide FFNs over four levels, 9 decoder layers, 8 heads and 4 sampling points.
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
     /// </summary>
-    public Common.MaskTransformerArchitectureOptions Architecture { get; set; } = new Common.MaskTransformerArchitectureOptions { PixelDecoderFeedForwardDimension = 2048, ExtraFeatureLevels = 1 };
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>
     /// Learnable queries mixed with the <see cref="PanopticSegmentationOptions.NumQueries"/> conditional queries the

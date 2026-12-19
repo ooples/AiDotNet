@@ -24899,6 +24899,10 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAsppDim
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAsppDimension.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAtrousRates.get -> int[]!
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAtrousRates.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderChannels.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderLayers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderLayers.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAsppDropRate.get -> double
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticAsppDropRate.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticDecoderDimension.get -> int
@@ -29280,38 +29284,9 @@ override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.Forward
 static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskTransformerArchitectureOptions() -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskTransformerArchitectureOptions(AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions! other) -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneChannels.get -> int[]?
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneChannels.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneDepths.get -> int[]?
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneDepths.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderFeedForwardDimension.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderFeedForwardDimension.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderLayers.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderLayers.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.ExtraFeatureLevels.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.ExtraFeatureLevels.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.HiddenDimension.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.HiddenDimension.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskDimension.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskDimension.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumHeads.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumHeads.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumSamplingPoints.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumSamplingPoints.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderFeedForwardDimension.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderFeedForwardDimension.set -> void
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderLayers.get -> int
-AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderLayers.set -> void
-AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
 AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions.Architecture.set -> void
-AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
 AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.Architecture.set -> void
-AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
 AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.Architecture.set -> void
-AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
 AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.Architecture.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.NumLearnableQueries.get -> int
 AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.NumLearnableQueries.set -> void
