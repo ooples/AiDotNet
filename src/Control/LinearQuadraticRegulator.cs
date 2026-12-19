@@ -168,10 +168,8 @@ public sealed class LinearQuadraticRegulator<T>
 
         var product = ControlMath<T>.Multiply(Gain, state);
 
-        var control = new Vector<T>(product.Length);
-        for (int i = 0; i < product.Length; i++) control[i] = NumOps.Negate(product[i]);
-
-        return control;
+        // u = −Kx: negating is multiplying by −1, exactly.
+        return ControlMath<T>.Scale(product, -1.0);
     }
 
     /// <summary>

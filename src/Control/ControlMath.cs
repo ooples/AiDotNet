@@ -45,13 +45,9 @@ internal static class ControlMath<T>
         if (Engine.TensorCountNonzero(info) > 0) return null;
         var inverse = solution.ToMatrix();
 
-        for (int r = 0; r < inverse.Rows; r++)
+        foreach (double value in ConversionsHelper.ToDoubles<T>(inverse.AsSpan()))
         {
-            for (int c = 0; c < inverse.Columns; c++)
-            {
-                double value = NumOps.ToDouble(inverse[r, c]);
-                if (double.IsNaN(value) || double.IsInfinity(value)) return null;
-            }
+            if (double.IsNaN(value) || double.IsInfinity(value)) return null;
         }
 
         return inverse;
@@ -70,19 +66,9 @@ internal static class ControlMath<T>
     /// </remarks>
     public static Matrix<T> Symmetrize(Matrix<T> matrix)
     {
-        int n = matrix.Rows;
-        var result = new Matrix<T>(n, n);
+        // ½ (A + Aᵀ) entry by entry, as one add and one scale.
         T half = NumOps.FromDouble(0.5);
-
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                result[i, j] = NumOps.Multiply(half, NumOps.Add(matrix[i, j], matrix[j, i]));
-            }
-        }
-
-        return result;
+        return Engine.MatrixMultiplyScalar(Engine.MatrixAdd(matrix, Engine.MatrixTranspose(matrix)), half);
     }
 
     /// <summary>
@@ -91,13 +77,9 @@ internal static class ControlMath<T>
     public static double FrobeniusNorm(Matrix<T> matrix)
     {
         double total = 0.0;
-        for (int r = 0; r < matrix.Rows; r++)
+        foreach (double value in ConversionsHelper.ToDoubles<T>(matrix.AsSpan()))
         {
-            for (int c = 0; c < matrix.Columns; c++)
-            {
-                double value = NumOps.ToDouble(matrix[r, c]);
-                total += value * value;
-            }
+            total += value * value;
         }
 
         return Math.Sqrt(total);
@@ -109,12 +91,14 @@ internal static class ControlMath<T>
     public static double Distance(Matrix<T> left, Matrix<T> right)
     {
         double total = 0.0;
+        var leftValues = ConversionsHelper.ToDoubles<T>(left.AsSpan());
+        var rightValues = ConversionsHelper.ToDoubles<T>(right.AsSpan());
+        int columns = right.Columns;
         for (int r = 0; r < left.Rows; r++)
         {
             for (int c = 0; c < left.Columns; c++)
             {
-                double difference =
-                    NumOps.ToDouble(left[r, c]) - NumOps.ToDouble(right[r, c]);
+                double difference = leftValues[r * left.Columns + c] - rightValues[r * columns + c];
                 total += difference * difference;
             }
         }
@@ -177,17 +161,51 @@ internal static class ControlMath<T>
         => Engine.MatrixVectorMultiply(matrix, vector);
 
     /// <summary>
+    /// Returns a vector's entries repeated <c>times</c> times, end to end.
+    /// </summary>
+    internal static T[] Repeat(Vector<T> block, int times)
+    {
+        var values = new T[block.Length * times];
+        var source = block.AsSpan();
+        for (int k = 0; k < times; k++) source.CopyTo(values.AsSpan(k * block.Length, block.Length));
+        return values;
+    }
+
+    /// <summary>
+    /// Copies a <c>rows</c>-by-<c>columns</c> block of one matrix into another, row by row.
+    /// </summary>
+    internal static void CopyBlock(
+        Matrix<T> source, int sourceRow, int sourceColumn,
+        Matrix<T> destination, int destinationRow, int destinationColumn, int rows, int columns)
+    {
+        if (rows < 0 || columns < 0
+            || sourceRow < 0 || sourceColumn < 0 || sourceRow + rows > source.Rows || sourceColumn + columns > source.Columns
+            || destinationRow < 0 || destinationColumn < 0
+            || destinationRow + rows > destination.Rows || destinationColumn + columns > destination.Columns)
+            throw new ArgumentOutOfRangeException(nameof(rows), "Both blocks must lie inside their matrices.");
+        var from = source.AsSpan();
+        var to = destination.AsWritableSpan();
+        for (int r = 0; r < rows; r++)
+        {
+            from.Slice((sourceRow + r) * source.Columns + sourceColumn, columns)
+                .CopyTo(to.Slice((destinationRow + r) * destination.Columns + destinationColumn, columns));
+        }
+    }
+
+    /// <summary>
     /// Copies an <c>n</c>-by-<c>n</c> block out of a larger matrix.
     /// </summary>
     public static Matrix<T> Block(Matrix<T> matrix, int rowOffset, int columnOffset, int size)
     {
+        if (rowOffset < 0 || columnOffset < 0 || size < 0
+            || rowOffset + size > matrix.Rows || columnOffset + size > matrix.Columns)
+            throw new ArgumentOutOfRangeException(nameof(size), "The block must lie inside the matrix.");
         var result = new Matrix<T>(size, size);
+        var source = matrix.AsSpan();
+        var destination = result.AsWritableSpan();
         for (int r = 0; r < size; r++)
         {
-            for (int c = 0; c < size; c++)
-            {
-                result[r, c] = matrix[rowOffset + r, columnOffset + c];
-            }
+            source.Slice((rowOffset + r) * matrix.Columns + columnOffset, size).CopyTo(destination.Slice(r * size, size));
         }
 
         return result;

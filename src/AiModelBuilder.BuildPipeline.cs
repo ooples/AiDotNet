@@ -710,12 +710,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
-        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var featureObjective = AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        var promptObjective = AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var rollout = validatedKd.EnableOnPolicyRollouts
             ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
             : null;
         if (rollout is not null && fullStudent is null)
             throw new NotSupportedException("On-policy rollouts need a student that can predict (an IFullModel).");
+        // The multi-token heads are attached last, after every check that can refuse the configuration: attaching them
+        // adds layers and forward taps to the caller's student, which only the training loop's finally removes again.
+        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        KnowledgeDistillation.IDistillationAuxiliaryObjective<T>? auxiliaryObjective;
+        try
+        {
+            auxiliaryObjective = KnowledgeDistillation.CompositeDistillationObjective<T>.Combine(
+                multiTokenObjective, featureObjective, promptObjective);
+        }
+        catch
+        {
+            // The multi-token heads are already on the student; a failed setup must not leave them (and their taps)
+            // attached to the caller's model.
+            multiTokenObjective?.Finish(discard: true);
+            throw;
+        }
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
         T lastStepLoss = numOps.Zero;
@@ -805,11 +822,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
-                            if (multiTokenObjective is not null)
-                            {
-                                multiTokenObjective.BeginStep(inputBatch);
-                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
-                            }
+                            // The student's distillation step binds the auxiliary objective to this batch's input.
+                            lossAdapter.AuxiliaryObjective = auxiliaryObjective;
 
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
@@ -3193,6 +3207,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // exported model no longer carries that QAT.
         bool postTrainingStageRanAfterQat = false;
         List<TInput>? streamingCalibrationSamples = null;
+        AiDotNet.Pruning.NetworkPruningSchedule<T>? streamingPruning = null;
 
         try
         {
@@ -3240,6 +3255,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Func<TInput[], TOutput[], long, (T Loss, int Updates)>? distillationStep = null;
             StreamingDistillationAccumulator? distillationAccumulator = null;
             Action? endStreamingDistillationSession = null;
+            // A configured PruningCompressionStrategy prunes the network as it trains, on every streaming step.
+            streamingPruning = AttachConfiguredPruning(_model);
 
             // Per-epoch callback + abort-tracking state for the streaming loop.
             var streamingStart = DateTime.UtcNow;
@@ -3269,6 +3286,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 (globalStep, startEpoch, resumeSkipBatches, resumeSkipSamples, savedFitSeed, savedFitBatchSize) =
                     ResumeStreamingFromLatestCheckpoint(streamingOptions, rawLoader, distBackend, distCoordinator);
+                // A checkpoint records no pruning progress (prunings done, step counts, the channel groups' zeroed
+                // channels), so a fresh schedule would let pruned channels regrow and restart the pruning timing (and,
+                // on a slimmed checkpoint, prune the already-reduced width again). Resuming would not continue the run.
+                if (streamingPruning is not null
+                    && (globalStep > 0 || startEpoch > 0 || resumeSkipBatches > 0 || resumeSkipSamples > 0))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot resume streaming training at step {globalStep} with a {nameof(ModelCompression.PruningCompressionStrategy<T>)} "
+                        + "configured: checkpoints do not record structured-pruning progress, so the resumed run would not "
+                        + "continue the pruning schedule. Restart the run without ResumeFromLatestCheckpoint.");
+                }
+
                 activeFitSeed = savedFitSeed ?? activeFitSeed;
                 activeFitBatchSize = savedFitBatchSize;
                 lastCheckpointStep = globalStep;
@@ -4194,6 +4223,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            // Structured pruning ends with training, before any post-training stage.
+            CompleteConfiguredPruning(streamingPruning, _model);
+            streamingPruning = null;
+
             // Fine-tuning, the training pipeline and the curriculum pass train on data of their own, so they run on
             // the stream-trained model exactly as they run after the in-memory fit.
             if (HasConfiguredPostTrainingStage)
@@ -4207,6 +4240,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            streamingPruning?.Detach();
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
@@ -5990,8 +6024,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
         // dispatch throws we never reach that, so track completion and close the session in the finally.
         bool trainingDispatchCompleted = false;
+        // A configured PruningCompressionStrategy prunes the network as it trains, on every in-memory training path.
+        // Attached inside the try, so the cleanup below detaches it on every failure; it stays attached only past a
+        // completed dispatch and OnTrainEnd, for the pruning completion after the label below (which detaches it).
+        AiDotNet.Pruning.NetworkPruningSchedule<T>? pruningSchedule = null;
+        bool trainEndCallbacksCompleted = false;
         try
         {
+            pruningSchedule = AttachConfiguredPruning(model, finalOptimizer);
             // A distillation strategy configured without ConfigureKnowledgeDistillation still expresses
             // intent to distill; engage the KD path (which fails clearly if no teacher was supplied) rather
             // than silently training as if the strategy were never configured.
@@ -6550,9 +6590,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     stopReason = epochBridge.StopReason;
                     InvokeTrainingCallbacksEnd(epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed);
                 }
+                trainEndCallbacksCompleted = true;
             }
             finally
             {
+                // A failed dispatch or a throwing OnTrainEnd never reaches the pruning completion below: the schedule
+                // must not stay attached to the caller's network.
+                if (!trainingDispatchCompleted || !trainEndCallbacksCompleted) pruningSchedule?.Detach();
                 // On a failed dispatch the normal LogMetrics + EndSession path far below is never reached, so
                 // close the monitor session here to avoid leaking it. On success, leave it for that path
                 // (which also logs the final metrics).
@@ -6566,6 +6610,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Knowledge distillation trains the student in place above and jumps here, skipping the
         // optimizer dispatch and its epoch-bridge handling (distillation runs its own gradient loop).
     knowledgeDistillationHandled:
+
+        // Structured pruning ends with training; the best snapshot after the last pruning (best-epoch tracking restarted
+        // there) is the pruned network built.
+        if (pruningSchedule is not null)
+            optimizationResult.BestSolution = FinishConfiguredPruning(pruningSchedule, model, optimizationResult.BestSolution, finalOptimizer);
 
         // Post-training stages, each on its own data: one-shot fine-tuning (#1357 / #1361), the staged training
         // pipeline (#1361 #2) and the curriculum-scheduled refinement pass (#1361 #3). The streaming path runs

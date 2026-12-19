@@ -37,6 +37,13 @@ namespace AiDotNet.AutoML.NAS
         public Architecture<T>? BestArchitecture { get; protected set; }
 
         /// <summary>
+        /// The trained model a search selected, when it has one: an elastic one-shot search sets it to the winning
+        /// sub-network with the supernet's weights. Null makes <see cref="SearchAsync"/> materialize the architecture
+        /// in a <see cref="SuperNet{T}"/>.
+        /// </summary>
+        private protected IFullModel<T, Tensor<T>, Tensor<T>>? SearchedModel { get; set; }
+
+        /// <summary>
         /// Runs the NAS search and returns the best model found.
         /// </summary>
         public override async Task<IFullModel<T, Tensor<T>, Tensor<T>>> SearchAsync(
@@ -54,6 +61,7 @@ namespace AiDotNet.AutoML.NAS
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var searchStopwatch = System.Diagnostics.Stopwatch.StartNew();
+                SearchedModel = null;
                 var architecture = await Task.Run(
                     () => SearchArchitecture(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken),
                     cancellationToken).ConfigureAwait(false);
@@ -61,17 +69,28 @@ namespace AiDotNet.AutoML.NAS
 
                 BestArchitecture = architecture;
 
-                var model = new SuperNet<T>(NasSearchSpace, numNodes: NasNumNodes);
-                ApplyArchitectureToModel(model, architecture);
+                // A search that trained the model it selected (the elastic one-shot searches) hands that model over,
+                // weights and all; otherwise the architecture is materialized in a supernet cell.
+                IFullModel<T, Tensor<T>, Tensor<T>> model;
+                if (SearchedModel is { } trained)
+                {
+                    model = trained;
+                }
+                else
+                {
+                    var supernet = new SuperNet<T>(NasSearchSpace, numNodes: NasNumNodes);
+                    ApplyArchitectureToModel(supernet, architecture);
 
-                // Initialize model weights deterministically for downstream training/evaluation.
-                // Slice to a single sample — one forward pass materialises lazy weight
-                // shapes; pushing the full inputs tensor was the NAS sibling of #1296
-                // and OOM-prone for Transformer-class supernet cells.
-                var warmupSample = inputs.Rank >= 1 && inputs.Shape[0] > 1
-                    ? inputs.Slice(axis: 0, start: 0, end: 1).Contiguous()
-                    : inputs;
-                _ = model.Predict(warmupSample);
+                    // Initialize model weights deterministically for downstream training/evaluation.
+                    // Slice to a single sample — one forward pass materialises lazy weight
+                    // shapes; pushing the full inputs tensor was the NAS sibling of #1296
+                    // and OOM-prone for Transformer-class supernet cells.
+                    var warmupSample = inputs.Rank >= 1 && inputs.Shape[0] > 1
+                        ? inputs.Slice(axis: 0, start: 0, end: 1).Contiguous()
+                        : inputs;
+                    _ = supernet.Predict(warmupSample);
+                    model = supernet;
+                }
 
                 BestModel = model;
 
@@ -102,7 +121,9 @@ namespace AiDotNet.AutoML.NAS
         /// own: restoring into a freshly constructed NAS model failed for want of a supernet to load into.
         /// </remarks>
         protected override IFullModel<T, Tensor<T>, Tensor<T>>? CreateBestModelForRestore(Type recordedType)
-            => recordedType == typeof(SuperNet<T>) ? new SuperNet<T>(NasSearchSpace, numNodes: NasNumNodes) : null;
+            => recordedType == typeof(SuperNet<T>) ? new SuperNet<T>(NasSearchSpace, numNodes: NasNumNodes)
+                : recordedType == typeof(ElasticSubnetModel<T>) ? new ElasticSubnetModel<T>()
+                : null;
 
         /// <summary>
         /// NAS does not use traditional trial suggestion; architecture search is handled by

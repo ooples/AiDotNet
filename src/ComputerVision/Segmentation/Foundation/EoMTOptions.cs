@@ -40,6 +40,7 @@ public class EoMTOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
     }
 

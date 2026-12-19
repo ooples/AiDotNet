@@ -139,7 +139,7 @@ public partial class HyperSDModel<T> : LatentDiffusionModelBase<T>
             contextDim: contextDim, architecture: Architecture, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8,
             transformerLayersPerBlock: _isXLVariant ? UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock : null,
-            addEmbeddingInputDim: _isXLVariant ? UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim : 0);
+            addEmbeddingInputDim: _isXLVariant ? UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320) : 0);
 
         double latentScale = _isXLVariant ? 0.13025 : 0.18215;
         _vae = vae ?? new StandardVAE<T>(

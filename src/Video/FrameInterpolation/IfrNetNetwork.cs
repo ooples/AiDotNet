@@ -136,8 +136,10 @@ internal static class IfrOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        var identity = new Tensor<T>(new[] { 9, 1, 3, 3 });
-        for (int k = 0; k < 9; k++) identity[k * 9 + k] = ops.One;
+        var identityValues = new T[81];
+        T one = ops.One;
+        for (int k = 0; k < 9; k++) identityValues[k * 9 + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { 9, 1, 3, 3 });
         Tensor<T> Census(Tensor<T> f)
         {
             var flat = engine.Reshape(f, new[] { b * c, 1, h, w });
@@ -148,11 +150,11 @@ internal static class IfrOps
         }
         var squared = engine.TensorSquare(engine.TensorSubtract(Census(x), Census(y)));
         var dist = engine.ReduceMean(engine.TensorDivide(squared, engine.TensorAddScalar(squared, ops.FromDouble(0.1))), new[] { 1 }, true);
-        var mask = new Tensor<T>(dist._shape);
+        var maskValues = new T[dist.Length];
         for (int n = 0; n < b; n++)
             for (int yy = 1; yy < h - 1; yy++)
-                for (int xx = 1; xx < w - 1; xx++)
-                    mask[(n * h + yy) * w + xx] = ops.One;
+                if (w > 2) maskValues.AsSpan((n * h + yy) * w + 1, w - 2).Fill(one);
+        var mask = new Tensor<T>(maskValues, dist._shape);
         return engine.ReduceMean(engine.TensorMultiply(dist, mask), new[] { 0, 1, 2, 3 }, false);
     }
 }

@@ -119,7 +119,7 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         DiffSegOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new DiffSegOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction, Validated(options ??= new DiffSegOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -149,7 +149,7 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     public DiffSeg(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         DiffSegOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new DiffSegOptions()).NumClasses)
+        : base(architecture, onnxModelPath, Validated(options ??= new DiffSegOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -160,6 +160,14 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
         _decoderDim = 256;
 
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static DiffSegOptions Validated(DiffSegOptions options)
+    {
+        options.Validate();
+        return options;
     }
 
     #endregion

@@ -1210,7 +1210,12 @@ public class DiffusionModelContractTests : DiffusionUnitTestBase
     [Fact(Timeout = 120000)]
     public async Task InstructPix2PixModel_GetParameters_ReturnsNonEmptyVector()
     {
-        var model = new InstructPix2PixModel<float>();
+        // The default is the paper's network (about 943M parameters, a 3.8 GB parameter vector), which ran a CI runner
+        // out of memory; the test-scale options build the same architecture small enough to read every parameter.
+        var options = Assert.IsType<AiDotNet.Models.Options.DiffusionModelOptions<float>>(
+            AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(typeof(AiDotNet.Models.Options.DiffusionModelOptions<float>)));
+        using var model = AiDotNet.Tests.UnitTests.Diffusion.SizeOptions.DiffusionModelCatalog.Build(
+            typeof(InstructPix2PixModel<>), options, boundOtherOptions: true);
 
         var parameters = model.GetParameters();
 

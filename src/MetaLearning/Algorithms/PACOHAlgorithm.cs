@@ -362,18 +362,22 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     }
 
     /// <summary>
-    /// ∂KL(N(μ_Q, σ²_Q) || N(μ_P, σ²_P)) / ∂(ln σ²_P) = 0.5 (1 − ((μ_Q − μ_P)² + σ²_Q) / σ²_P), with the posterior
-    /// moments held fixed.
+    /// ∂KL(N(μ_Q, σ²_Q) || N(μ_P, σ²_P)) / ∂(ln σ²_P) = 0.5 (e^s / σ²_P) (1 − ((μ_Q − μ_P)² + σ²_Q) / σ²_P), with the
+    /// posterior moments held fixed. σ²_P = e^s + 1e-10, so dσ²_P/ds is e^s and not σ²_P: at a small prior variance
+    /// (ln σ²_P = −18) the floor is 0.7% of σ²_P.
     /// </summary>
     private Vector<T> KLLogVarianceGradient(List<Vector<T>> adaptedParams)
     {
         if (adaptedParams.Count == 0) return new Vector<T>(_paramDim);
 
         var (posteriorMean, posteriorVar) = EmpiricalMoments(adaptedParams, _paramDim);
-        var priorVar = Engine.Exp(_priorLogVar) + NumOps.FromDouble(1e-10);
+        posteriorVar = posteriorVar + NumOps.FromDouble(1e-10);
+        var exp = Engine.Exp(_priorLogVar);
+        var priorVar = exp + NumOps.FromDouble(1e-10);
         var diff = Engine.Subtract(posteriorMean, _priorMean);
         var ratio = Engine.Divide(Engine.Add(Engine.Multiply(diff, diff), posteriorVar), priorVar);
-        return ScaleVector(Engine.Subtract(Engine.Fill(_paramDim, NumOps.One), ratio), 0.5);
+        return ScaleVector(
+            Engine.Multiply(Engine.Divide(exp, priorVar), Engine.Subtract(Engine.Fill(_paramDim, NumOps.One), ratio)), 0.5);
     }
 
     /// <summary>

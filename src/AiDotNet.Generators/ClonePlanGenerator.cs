@@ -887,6 +887,18 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
                 case ParenthesizedExpressionSyntax parenthesized:
                     carried = parenthesized.Expression;
                     continue;
+                // A null-preserving copy, `p is null ? null : new List<X>(p)`: the member holds the argument (or
+                // its copy) exactly, null included. Without this the parameter fell through to a same-named
+                // member that holds something else -- UNetNoisePredictor's built _encoderBlocks instead of the
+                // caller's _suppliedEncoderBlocks -- and every clone replayed the wrong value.
+                case ConditionalExpressionSyntax conditional
+                    when conditional.WhenTrue.IsKind(SyntaxKind.NullLiteralExpression):
+                    carried = conditional.WhenFalse;
+                    continue;
+                case ConditionalExpressionSyntax conditional
+                    when conditional.WhenFalse.IsKind(SyntaxKind.NullLiteralExpression):
+                    carried = conditional.WhenTrue;
+                    continue;
             }
 
             break;

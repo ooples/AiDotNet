@@ -122,7 +122,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         // get a defaulted AdamW, because GetOrCreateBaseOptimizer below installs its own tuned
         // warmup Adam whenever the caller supplied nothing. The base stores the argument verbatim
         // and only ever defaults it lazily through the Optimizer property, which UniVS never reads.
-        : base(architecture, optimizer, lossFunction, (options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
+        : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
@@ -154,12 +154,20 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     public UniVS(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         UniVSOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
+        : base(architecture, onnxModelPath, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static UniVSOptions Validated(UniVSOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 

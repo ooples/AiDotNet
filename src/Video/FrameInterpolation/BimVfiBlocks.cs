@@ -155,8 +155,7 @@ internal static class BimOps
     // aten's _upsample_bilinear2d_aa weights: output o's center scale·(o + 0.5), support = scale, triangle filter.
     internal static Tensor<T> AntialiasWeights<T>(int input, int output, int factor)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var m = new Tensor<T>(new[] { output, input });
+        var m = new double[output * input];
         double scale = (double)input / output, support = scale;
         for (int o = 0; o < output; o++)
         {
@@ -172,18 +171,20 @@ internal static class BimOps
                 total += v;
             }
             for (int j = lo; j < hi; j++)
-                if (total > 0) m[o, j] = ops.FromDouble(weights[j - lo] / total);
+                if (total > 0) m[o * input + j] = weights[j - lo] / total;
         }
-        return m;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(m), new[] { output, input });
     }
 
     private static Tensor<T> Transpose<T>(Tensor<T> m)
     {
-        var t = new Tensor<T>(new[] { m.Shape[1], m.Shape[0] });
-        for (int i = 0; i < m.Shape[0]; i++)
-            for (int j = 0; j < m.Shape[1]; j++)
-                t[j, i] = m[i, j];
-        return t;
+        int rows = m.Shape[0], columns = m.Shape[1];
+        var source = m.ToArray();
+        var t = new T[columns * rows];
+        for (int i = 0; i < rows; i++)
+            for (int j = 0; j < columns; j++)
+                t[j * rows + i] = source[i * columns + j];
+        return new Tensor<T>(t, new[] { columns, rows });
     }
 
     /// <summary>
@@ -227,8 +228,10 @@ internal static class BimOps
             engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, 0, 1), ops.FromDouble(0.2989)),
             engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, 1, 1), ops.FromDouble(0.5870))),
             engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, 2, 1), ops.FromDouble(0.1140)));
-        var identity = new Tensor<T>(new[] { 49, 1, 7, 7 });
-        for (int k = 0; k < 49; k++) identity[k * 49 + k] = ops.One;
+        var identityValues = new T[49 * 49];
+        T one = ops.One;
+        for (int k = 0; k < 49; k++) identityValues[k * 49 + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { 49, 1, 7, 7 });
         var difference = engine.TensorSubtract(engine.Conv2D(gray, identity, new[] { 1, 1 }, new[] { 3, 3 }, new[] { 1, 1 }),
             engine.TensorBroadcastTo(gray, new[] { gray.Shape[0], 49, gray.Shape[2], gray.Shape[3] }));
         return engine.TensorDivide(difference, engine.TensorSqrt(engine.TensorAddScalar(engine.TensorSquare(difference), ops.FromDouble(0.81))));
@@ -244,11 +247,12 @@ internal static class BimOps
         var squared = engine.TensorSquare(engine.TensorSubtract(Census(engine, target), Census(engine, prediction)));
         var dist = engine.ReduceMean(engine.TensorDivide(squared, engine.TensorAddScalar(squared, ops.FromDouble(0.1))), new[] { 1 }, true);
         int n = dist.Shape[0], h = dist.Shape[2], w = dist.Shape[3];
-        var mask = new Tensor<T>(dist._shape);
+        var maskValues = new T[dist.Length];
+        T one = ops.One;
         for (int b = 0; b < n; b++)
             for (int y = 1; y < h - 1; y++)
-                for (int x = 1; x < w - 1; x++)
-                    mask[(b * h + y) * w + x] = ops.One;
+                if (w > 2) maskValues.AsSpan((b * h + y) * w + 1, w - 2).Fill(one);
+        var mask = new Tensor<T>(maskValues, dist._shape);
         return MeanAll(engine, engine.TensorMultiply(dist, mask));
     }
 }

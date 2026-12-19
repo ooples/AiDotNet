@@ -321,11 +321,21 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
 
     /// <summary>
     /// Gets or sets layer pairs for feature-based distillation.
-    /// Format: "teacher_layer:student_layer"
+    /// Format: "teacher_feature:student_feature"
     /// </summary>
     /// <remarks>
-    /// <para><b>For Feature-Based Distillation:</b> Specify which layers to match.
-    /// Example: ["conv3:conv2", "conv4:conv3"]</para>
+    /// <para><b>For Feature-Based Distillation:</b> Specify which intermediate features of the student should match which
+    /// features of the teacher (FitNets, Romero et al. 2015). Each step adds the mean squared error of every pair,
+    /// averaged over the pairs, to the distillation loss; the student's features come from its own training forward, so
+    /// the error trains the layers that produce them. Both models' features must have the same number of values.</para>
+    /// <para>A feature is named either as <c>GetNamedLayerActivations</c> keys a layer's output (<c>"Layer_3_DenseLayer`1"</c>: the type's CLR name, with its generic arity;
+    /// a layer's later calls in one forward are <c>"#1"</c>, <c>"#2"</c>, ... after it; not under the student's gradient checkpointing),
+    /// or by a name the model reports it under: every SAM-family model (SAM, MobileSAM, EdgeSAM, SlimSAM, EfficientSAM,
+    /// MedSAM) reports its image embedding as <c>"image_encoder"</c>, so <c>["image_encoder:image_encoder"]</c> with
+    /// <see cref="FeatureWeight"/> 1 is MobileSAM's encoder distillation from a SAM teacher.</para>
+    /// <para>Needs a neural-network student trained by a gradient-based optimizer and one teacher
+    /// (<see cref="TeacherModel"/>, <see cref="Teacher"/> or <see cref="TeacherForward"/>). Applies to in-memory and
+    /// streaming training alike.</para>
     /// </remarks>
     public Vector<string>? FeatureLayerPairs { get; set; }
 
@@ -333,8 +343,9 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets weight for feature loss (if using feature-based distillation).
     /// </summary>
     /// <remarks>
-    /// <para>Controls how much to weight feature matching vs output matching.
-    /// Typical values: 0.3-0.7</para>
+    /// <para>Controls how much to weight feature matching vs output matching: the step's loss is
+    /// <c>(1 − FeatureWeight) · strategy loss + FeatureWeight · feature loss</c>, so 1 trains on the features alone.
+    /// Must be in [0, 1]. Typical values: 0.3-0.7</para>
     /// </remarks>
     public double FeatureWeight { get; set; } = 0.5;
 

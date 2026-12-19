@@ -1,7 +1,13 @@
 ﻿
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -71,6 +77,14 @@ public class LogSoftmaxActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
+        if (GetType() == typeof(LogSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ComputeLogSoftmaxVectorDirectCpu(input);
+        }
+
         // Use SIMD-optimized Max (8-12Ã— speedup for float)
         T maxInput = TensorPrimitivesHelper<T>.Max(input);
 
@@ -138,6 +152,64 @@ public class LogSoftmaxActivation<T> : ActivationFunctionBase<T>
         var negated = engine.TensorNegate(Tensor<T>.FromVector(softmax));
         // Every row is -softmax: ones (x) -softmax, with 1 - softmax on the diagonal
         return OuterWithDiagonal(engine.TensorOnesLike(negated), negated, engine.TensorAddScalar(negated, NumOps.One));
+    }
+
+    private static Vector<T> ComputeLogSoftmaxVectorDirectCpu(Vector<T> input)
+    {
+        int n = input.Length;
+        var result = new Vector<T>(n);
+        var inSpan = input.AsSpan();
+        var outSpan = result.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            double maxVal = inRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref inRef, i);
+                if (v > maxVal) maxVal = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                sumExp += Math.Exp(Unsafe.Add(ref inRef, i) - maxVal);
+            }
+
+            double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
+            double logSumExp = Math.Log(safeSum) + maxVal;
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref outRef, i) = Unsafe.Add(ref inRef, i) - logSumExp;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            double maxVal = inRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref inRef, i);
+                if (v > maxVal) maxVal = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                sumExp += Math.Exp(Unsafe.Add(ref inRef, i) - maxVal);
+            }
+
+            double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
+            double logSumExp = Math.Log(safeSum) + maxVal;
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref outRef, i) = (float)(Unsafe.Add(ref inRef, i) - logSumExp);
+            }
+        }
+
+        return result;
     }
 
 }

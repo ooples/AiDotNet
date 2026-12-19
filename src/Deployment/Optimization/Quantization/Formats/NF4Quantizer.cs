@@ -1,8 +1,14 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Formats;
 
@@ -174,8 +180,20 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private Vector<T> QuantizeWithNF4(Vector<T> parameters)
     {
-        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
+
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new T[n];
+            QuantizeWithNF4DirectCpu(parameters.AsSpan(), result);
+            return new Vector<T>(result);
+        }
+
+        var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         var resultValues = new double[n];
         int numBlocks = (n + _blockSize - 1) / _blockSize;
 
@@ -254,6 +272,95 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         if (index < 0 || index >= 16)
             throw new ArgumentOutOfRangeException(nameof(index), "Index must be 0-15");
         return NF4Codebook[index];
+    }
+
+    private void QuantizeWithNF4DirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr)
+    {
+        int n = srcSpan.Length;
+        int numBlocks = (n + _blockSize - 1) / _blockSize;
+        bool isDouble = typeof(T) == typeof(double);
+        bool isCalibrated = IsCalibrated;
+
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * _blockSize;
+            int end = Math.Min(start + _blockSize, n);
+            double scale;
+            string blockKey = $"block_{b}";
+            if (isCalibrated && _scaleFactors.TryGetValue(blockKey, out var calibratedScale))
+            {
+                scale = calibratedScale;
+            }
+            else
+            {
+                double maxAbs = 0.0;
+                if (isDouble)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = start; i < end; i++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref src, i));
+                        maxAbs = Math.Max(maxAbs, a);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = start; i < end; i++)
+                    {
+                        double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                        maxAbs = Math.Max(maxAbs, a);
+                    }
+                }
+
+                scale = maxAbs > 0.0 ? maxAbs : 1.0;
+                _scaleFactors[blockKey] = scale;
+            }
+
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    Unsafe.Add(ref dst, i) = FindNearestNF4Fast(Unsafe.Add(ref src, i) / scale) * scale;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    Unsafe.Add(ref dst, i) = (float)(FindNearestNF4Fast(Unsafe.Add(ref src, i) / scale) * scale);
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double FindNearestNF4Fast(double v)
+    {
+        // Mirrors FindNearestNF4Value exactly: NaN fails every distance comparison there and keeps the first code,
+        // and values outside [-1, 1] clamp to the end codes.
+        if (double.IsNaN(v)) return NF4Codebook[0];
+        if (v <= NF4Codebook[0]) return NF4Codebook[0];
+        if (v >= NF4Codebook[15]) return NF4Codebook[15];
+
+        // Bracket v between adjacent codes, then decide with the same rounded distance comparison as the scan
+        // (a tie keeps the lower code), so values at and around each midpoint resolve identically.
+        int lo = 0;
+        int hi = 15;
+        while (hi - lo > 1)
+        {
+            int mid = (lo + hi) >> 1;
+            if (NF4Codebook[mid] <= v) lo = mid;
+            else hi = mid;
+        }
+
+        double cLo = NF4Codebook[lo];
+        double cHi = NF4Codebook[hi];
+        return Math.Abs(v - cHi) < Math.Abs(v - cLo) ? cHi : cLo;
     }
 
     /// <summary>

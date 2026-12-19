@@ -242,7 +242,7 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
                 seed: seed,
                 numHeads: PredictorSize.NumHeads ?? 8,
             transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
-            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320));
         }
         else
         {

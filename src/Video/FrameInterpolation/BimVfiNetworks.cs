@@ -287,16 +287,15 @@ internal sealed class BimVfiNetwork<T> : LazyWeightModule<T>
     // torch.rand angles as (cos, sin) [N, 2, h, w].
     private Tensor<T> RandomAngle(int n, int h, int w, Random random)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var t = new Tensor<T>(new[] { n, 2, h, w });
+        var t = new double[n * 2 * h * w];
         for (int b = 0; b < n; b++)
             for (int i = 0; i < h * w; i++)
             {
                 double angle = random.NextDouble() * Math.PI * 2;
-                t[(b * 2) * h * w + i] = ops.FromDouble(Math.Cos(angle));
-                t[(b * 2 + 1) * h * w + i] = ops.FromDouble(Math.Sin(angle));
+                t[(b * 2) * h * w + i] = Math.Cos(angle);
+                t[(b * 2 + 1) * h * w + i] = Math.Sin(angle);
             }
-        return t;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(t), new[] { n, 2, h, w });
     }
 
     private Tensor<T> Halve(Tensor<T> x, double scale)

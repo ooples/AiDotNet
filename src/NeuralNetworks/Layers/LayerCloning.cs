@@ -129,7 +129,13 @@ public static class LayerCloning
 
     private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)
     {
-        if (source is TransformerEncoderBlock<T> sourceEncoder && clone is TransformerEncoderBlock<T> cloneEncoder)
+        // A rebuilt attention layer has only its constructor's settings: the causal mask, the positional encoding and
+        // the rotary pairs structured pruning kept are set afterwards, so they are copied here.
+        if (source is MultiHeadAttentionLayer<T> && clone is LayerBase<T> rebuilt)
+        {
+            CopyCausalMask(source, rebuilt);
+        }
+        else if (source is TransformerEncoderBlock<T> sourceEncoder && clone is TransformerEncoderBlock<T> cloneEncoder)
         {
             CopyCausalMask(sourceEncoder.AttentionLayer, cloneEncoder.AttentionLayer);
         }
@@ -145,6 +151,7 @@ public static class LayerCloning
         if (source is MultiHeadAttentionLayer<T> sourceAttention && clone is MultiHeadAttentionLayer<T> cloneAttention)
         {
             cloneAttention.UseCausalMask = sourceAttention.UseCausalMask;
+            sourceAttention.CopyPositionalEncodingTo(cloneAttention);
         }
     }
 

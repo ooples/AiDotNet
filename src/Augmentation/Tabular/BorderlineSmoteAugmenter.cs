@@ -208,7 +208,7 @@ public class BorderlineSmoteAugmenter<T> : TabularAugmenterBase<T>
         int numSynthetic = (int)Math.Ceiling(dangerIndices.Count * SamplingRatio);
         var sources = new int[numSynthetic];
         var targets = new int[numSynthetic];
-        var gaps = new Vector<T>(numSynthetic);
+        var gapValues = new double[numSynthetic];
 
         // Borderline-SMOTE2 can target a majority neighbor, so its candidates are the minority rows
         // followed by the majority rows: a majority neighbor index (minorityCount + majority row)
@@ -256,11 +256,12 @@ public class BorderlineSmoteAugmenter<T> : TabularAugmenterBase<T>
 
             sources[syntheticIndex] = dangerIdx;
             targets[syntheticIndex] = neighborIdx;
-            gaps[syntheticIndex] = NumOps.FromDouble(gap);
+            gapValues[syntheticIndex] = gap;
 
             syntheticIndex++;
         }
 
+        var gaps = new Vector<T>(ConversionsHelper.FromDoubles<T>(gapValues));
         return TabularEngineOps<T>.InterpolateRows(candidates, sources, targets, gaps, numSynthetic);
     }
 

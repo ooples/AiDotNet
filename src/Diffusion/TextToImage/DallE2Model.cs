@@ -250,9 +250,12 @@ public partial class DallE2Model<T> : LatentDiffusionModelBase<T>
             inputChannels: DALLE2_PIXEL_CHANNELS,
             outputChannels: DALLE2_PIXEL_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320,
+            // unCLIP decoder (diffusers kakaobrain/karlo-v1-alpha decoder/config.json): block_out_channels
+            // [320, 640, 960, 1280], layers_per_block 3, a plain ResNet block at full resolution and cross-attention
+            // at the three lower levels, i.e. downsampling factors [8, 4, 2].
             channelMultipliers: [1, 2, 3, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 3,
-            attentionResolutions: [4, 2, 1],
+            attentionResolutions: [8, 4, 2],
             contextDim: DALLE2_CLIP_DIM,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);

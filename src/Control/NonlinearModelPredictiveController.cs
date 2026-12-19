@@ -212,10 +212,7 @@ public sealed class NonlinearModelPredictiveController<T>
     {
         var plan = ComputePlan(state);
 
-        var first = new Vector<T>(_inputCount);
-        for (int i = 0; i < _inputCount; i++) first[i] = plan[0, i];
-
-        return first;
+        return new Vector<T>(plan.AsSpan().Slice(0, _inputCount).ToArray());
     }
 
     /// <summary>
@@ -262,9 +259,10 @@ public sealed class NonlinearModelPredictiveController<T>
         if (_options.WarmStart) _previousPlan = inputs;
 
         var plan = new Matrix<T>(_horizon, _inputCount);
+        var planValues = plan.AsWritableSpan();
         for (int k = 0; k < _horizon; k++)
         {
-            for (int i = 0; i < _inputCount; i++) plan[k, i] = inputs[k][i];
+            inputs[k].AsSpan().Slice(0, _inputCount).CopyTo(planValues.Slice(k * _inputCount, _inputCount));
         }
 
         return plan;
@@ -288,9 +286,7 @@ public sealed class NonlinearModelPredictiveController<T>
             for (int k = 0; k < _horizon; k++)
             {
                 int source = Math.Min(k + 1, _horizon - 1);
-                var copy = new Vector<T>(_inputCount);
-                for (int i = 0; i < _inputCount; i++) copy[i] = _previousPlan[source][i];
-                inputs[k] = copy;
+                inputs[k] = new Vector<T>(_previousPlan[source].AsSpan().Slice(0, _inputCount).ToArray());
             }
 
             return inputs;
@@ -381,92 +377,51 @@ public sealed class NonlinearModelPredictiveController<T>
         for (int k = 0; k < _horizon; k++)
         {
             var block = k == _horizon - 1 ? _terminalCost : _stateCost;
-            for (int r = 0; r < _stateCount; r++)
-            {
-                for (int c = 0; c < _stateCount; c++)
-                {
-                    stackedStateCost[k * _stateCount + r, k * _stateCount + c] = block[r, c];
-                }
-            }
+            ControlMath<T>.CopyBlock(block, 0, 0, stackedStateCost, k * _stateCount, k * _stateCount, _stateCount, _stateCount);
         }
 
         var responseTransposed = ControlMath<T>.Transpose(response);
         var weightedResponse = ControlMath<T>.Multiply(responseTransposed, stackedStateCost);
 
         var hessian = ControlMath<T>.Multiply(weightedResponse, response);
+        // R̄ = blockdiag(R, ..., R): only the diagonal blocks change, each by one block add.
+        var diagonalBlock = new Matrix<T>(_inputCount, _inputCount);
         for (int k = 0; k < _horizon; k++)
         {
-            for (int r = 0; r < _inputCount; r++)
-            {
-                for (int c = 0; c < _inputCount; c++)
-                {
-                    int row = k * _inputCount + r;
-                    int column = k * _inputCount + c;
-                    hessian[row, column] = NumOps.Add(hessian[row, column], _inputCost[r, c]);
-                }
-            }
+            int offset = k * _inputCount;
+            ControlMath<T>.CopyBlock(hessian, offset, offset, diagonalBlock, 0, 0, _inputCount, _inputCount);
+            var sum = ControlMath<T>.Add(diagonalBlock, _inputCost);
+            ControlMath<T>.CopyBlock(sum, 0, 0, hessian, offset, offset, _inputCount, _inputCount);
         }
 
         hessian = ControlMath<T>.Symmetrize(ControlMath<T>.Scale(hessian, 2.0));
 
         // Linear term: 2*(Gamma' Q̄ X̄ + R̄ Ū), the pull toward the origin from where the nominal
         // plan currently sits.
-        var stackedStates = new Vector<T>(stateRows);
+        var stackedStateValues = new T[stateRows];
+        var stackedInputValues = new T[variableCount];
+        var weightedInputValues = new T[variableCount];
         for (int k = 0; k < _horizon; k++)
         {
-            for (int i = 0; i < _stateCount; i++)
-            {
-                stackedStates[k * _stateCount + i] = trajectory[k + 1][i];
-            }
+            trajectory[k + 1].AsSpan().Slice(0, _stateCount).CopyTo(stackedStateValues.AsSpan(k * _stateCount, _stateCount));
+            inputs[k].AsSpan().Slice(0, _inputCount).CopyTo(stackedInputValues.AsSpan(k * _inputCount, _inputCount));
+            // R·u_k for this step's block of the linear term.
+            ControlMath<T>.Multiply(_inputCost, inputs[k]).AsSpan().Slice(0, _inputCount)
+                .CopyTo(weightedInputValues.AsSpan(k * _inputCount, _inputCount));
         }
 
-        var linear = ControlMath<T>.Scale(
-            ControlMath<T>.Multiply(weightedResponse, stackedStates), 2.0);
-
-        for (int k = 0; k < _horizon; k++)
-        {
-            for (int r = 0; r < _inputCount; r++)
-            {
-                T accumulator = NumOps.Zero;
-                for (int c = 0; c < _inputCount; c++)
-                {
-                    accumulator = NumOps.Add(
-                        accumulator, NumOps.Multiply(_inputCost[r, c], inputs[k][c]));
-                }
-
-                int index = k * _inputCount + r;
-                linear[index] = NumOps.Add(
-                    linear[index], NumOps.Multiply(NumOps.FromDouble(2.0), accumulator));
-            }
-        }
+        var linear = ControlMath<T>.Add(
+            ControlMath<T>.Scale(ControlMath<T>.Multiply(weightedResponse, new Vector<T>(stackedStateValues)), 2.0),
+            ControlMath<T>.Scale(new Vector<T>(weightedInputValues), 2.0));
 
         // Bounds move with the nominal plan: the correction must land the total input in range.
-        Vector<T>? lowerBounds = _options.InputLowerBounds is null
-            ? null
-            : new Vector<T>(variableCount);
-        Vector<T>? upperBounds = _options.InputUpperBounds is null
-            ? null
-            : new Vector<T>(variableCount);
-
-        for (int k = 0; k < _horizon; k++)
-        {
-            for (int i = 0; i < _inputCount; i++)
-            {
-                int index = k * _inputCount + i;
-
-                if (lowerBounds is not null)
-                {
-                    lowerBounds[index] = NumOps.Subtract(
-                        (_options.InputLowerBounds ?? throw new InvalidOperationException("_options.InputLowerBounds is null where it is required."))[i], inputs[k][i]);
-                }
-
-                if (upperBounds is not null)
-                {
-                    upperBounds[index] = NumOps.Subtract(
-                        (_options.InputUpperBounds ?? throw new InvalidOperationException("_options.InputUpperBounds is null where it is required."))[i], inputs[k][i]);
-                }
-            }
-        }
+        var stackedInputs = new Vector<T>(stackedInputValues);
+        Vector<T>? lowerBounds = _options.InputLowerBounds is { } inputLower
+            ? ControlMath<T>.Subtract(new Vector<T>(ControlMath<T>.Repeat(inputLower, _horizon)), stackedInputs)
+            : null;
+        Vector<T>? upperBounds = _options.InputUpperBounds is { } inputUpper
+            ? ControlMath<T>.Subtract(new Vector<T>(ControlMath<T>.Repeat(inputUpper, _horizon)), stackedInputs)
+            : null;
 
         var program = new QuadraticProgram<T>(
             quadratic: hessian,
@@ -512,14 +467,7 @@ public sealed class NonlinearModelPredictiveController<T>
             for (int j = k; j >= 0; j--)
             {
                 var block = ControlMath<T>.Multiply(carry, inputJacobians[j]);
-
-                for (int r = 0; r < _stateCount; r++)
-                {
-                    for (int c = 0; c < _inputCount; c++)
-                    {
-                        response[k * _stateCount + r, j * _inputCount + c] = block[r, c];
-                    }
-                }
+                ControlMath<T>.CopyBlock(block, 0, 0, response, k * _stateCount, j * _inputCount, _stateCount, _inputCount);
 
                 if (j > 0) carry = ControlMath<T>.Multiply(carry, stateJacobians[j]);
             }
@@ -533,17 +481,19 @@ public sealed class NonlinearModelPredictiveController<T>
     /// </summary>
     private double ApplyCorrection(Vector<T>[] inputs, Vector<T> correction)
     {
-        T step = NumOps.FromDouble(_options.StepSize);
+        // δ = step · correction, added to each step's inputs; the movement is |δ|.
+        var deltas = ControlMath<T>.Scale(correction, _options.StepSize);
+        var deltaValues = deltas.AsSpan();
         double movement = 0.0;
 
         for (int k = 0; k < _horizon; k++)
         {
-            for (int i = 0; i < _inputCount; i++)
-            {
-                T delta = NumOps.Multiply(step, correction[k * _inputCount + i]);
-                inputs[k][i] = NumOps.Add(inputs[k][i], delta);
+            var delta = new Vector<T>(deltaValues.Slice(k * _inputCount, _inputCount).ToArray());
+            var updated = ControlMath<T>.Add(inputs[k], delta);
+            updated.AsSpan().CopyTo(inputs[k].AsWritableSpan());
 
-                double magnitude = NumOps.ToDouble(delta);
+            foreach (double magnitude in ConversionsHelper.ToDoubles<T>(delta.AsSpan()))
+            {
                 movement += magnitude * magnitude;
             }
         }

@@ -154,13 +154,16 @@ public class NeuralGenerator<T> : IGenerator<T>
         var random = RandomHelper.CreateSeededRandom(42);
         double initScale = Math.Sqrt(2.0 / (vocabularySize + embeddingDimension));
 
+        var row = new double[embeddingDimension];
+        var converted = new T[embeddingDimension];
         for (int i = 0; i < vocabularySize; i++)
         {
             for (int j = 0; j < embeddingDimension; j++)
             {
-                double value = (random.NextDouble() * 2.0 - 1.0) * initScale;
-                _embeddingMatrix[i, j] = NumOps.FromDouble(value);
+                row[j] = (random.NextDouble() * 2.0 - 1.0) * initScale;
             }
+            ConversionsHelper.FromDoubles<T>(row, converted);
+            for (int j = 0; j < embeddingDimension; j++) _embeddingMatrix[i, j] = converted[j];
         }
 
         // Initialize bidirectional vocabulary mapping
