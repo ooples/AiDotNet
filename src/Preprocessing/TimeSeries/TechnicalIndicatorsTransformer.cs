@@ -1,6 +1,11 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -160,6 +165,22 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         // Pre-compute all indicators for efficiency (avoid redundant window calculations)
         var indicators = ComputeAllIndicators(data, inputTimeSteps, inputFeatures);
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FillOutputDouble(output, indicators, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+                return output;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FillOutputFloat(output, indicators, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+                return output;
+            }
+        }
+
         // Track first valid index for forward fill
         int firstValidIndex = -1;
         int maxWindow = GetMaxWindowSize();
@@ -213,6 +234,108 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private void FillOutputDouble(
+        Tensor<T> output, List<IndicatorResult> indicators, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int firstValidIndex = -1;
+        int maxWindow = GetMaxWindowSize();
+        var edgeHandling = Options.EdgeHandling;
+        int indicatorCount = CountEnabledIndicators() * inputFeatures;
+        int[] windows = WindowSizes;
+        int indCount = indicators.Count;
+
+        for (int outT = 0; outT < outputTimeSteps; outT++)
+        {
+            int t = outT + startIndex;
+            int rowOff = outT * outputFeatures;
+            int outCol = 0;
+
+            for (int wi = 0; wi < windows.Length; wi++)
+            {
+                int windowSize = windows[wi];
+                bool isEdge = IsEdgeRegion(t, windowSize);
+                if (isEdge && edgeHandling == EdgeHandling.NaN)
+                {
+                    for (int i = 0; i < indicatorCount; i++)
+                        Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+                    continue;
+                }
+
+                if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                    firstValidIndex = outT;
+
+                for (int ii = 0; ii < indCount; ii++)
+                {
+                    var ind = indicators[ii];
+                    if (ind.WindowSize == windowSize)
+                    {
+                        var vals = ind.Values;
+                        for (int f = 0; f < inputFeatures; f++)
+                        {
+                            var arr = vals[f];
+                            Unsafe.Add(ref dst, rowOff + outCol++) = t < arr.Length ? arr[t] : double.NaN;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+            ApplyForwardFill(output, firstValidIndex);
+    }
+
+    private void FillOutputFloat(
+        Tensor<T> output, List<IndicatorResult> indicators, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int firstValidIndex = -1;
+        int maxWindow = GetMaxWindowSize();
+        var edgeHandling = Options.EdgeHandling;
+        int indicatorCount = CountEnabledIndicators() * inputFeatures;
+        int[] windows = WindowSizes;
+        int indCount = indicators.Count;
+
+        for (int outT = 0; outT < outputTimeSteps; outT++)
+        {
+            int t = outT + startIndex;
+            int rowOff = outT * outputFeatures;
+            int outCol = 0;
+
+            for (int wi = 0; wi < windows.Length; wi++)
+            {
+                int windowSize = windows[wi];
+                bool isEdge = IsEdgeRegion(t, windowSize);
+                if (isEdge && edgeHandling == EdgeHandling.NaN)
+                {
+                    for (int i = 0; i < indicatorCount; i++)
+                        Unsafe.Add(ref dst, rowOff + outCol++) = float.NaN;
+                    continue;
+                }
+
+                if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                    firstValidIndex = outT;
+
+                for (int ii = 0; ii < indCount; ii++)
+                {
+                    var ind = indicators[ii];
+                    if (ind.WindowSize == windowSize)
+                    {
+                        var vals = ind.Values;
+                        for (int f = 0; f < inputFeatures; f++)
+                        {
+                            var arr = vals[f];
+                            Unsafe.Add(ref dst, rowOff + outCol++) = t < arr.Length ? (float)arr[t] : float.NaN;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+            ApplyForwardFill(output, firstValidIndex);
     }
 
     /// <inheritdoc />
@@ -382,12 +505,37 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
 
         // Extract price data for each feature
         var priceData = new double[features][];
-        for (int f = 0; f < features; f++)
+        if (data.Rank <= 2 && typeof(T) == typeof(double))
         {
-            priceData[f] = new double[timeSteps];
-            for (int t = 0; t < timeSteps; t++)
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int f = 0; f < features; f++)
             {
-                priceData[f][t] = NumOps.ToDouble(GetValue(data, t, f));
+                var arr = new double[timeSteps];
+                for (int t = 0; t < timeSteps; t++)
+                    arr[t] = Unsafe.Add(ref src, t * features + f);
+                priceData[f] = arr;
+            }
+        }
+        else if (data.Rank <= 2 && typeof(T) == typeof(float))
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int f = 0; f < features; f++)
+            {
+                var arr = new double[timeSteps];
+                for (int t = 0; t < timeSteps; t++)
+                    arr[t] = Unsafe.Add(ref src, t * features + f);
+                priceData[f] = arr;
+            }
+        }
+        else
+        {
+            for (int f = 0; f < features; f++)
+            {
+                priceData[f] = new double[timeSteps];
+                for (int t = 0; t < timeSteps; t++)
+                {
+                    priceData[f][t] = NumOps.ToDouble(GetValue(data, t, f));
+                }
             }
         }
 

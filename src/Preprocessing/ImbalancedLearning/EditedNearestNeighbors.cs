@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -157,6 +163,16 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         int effectiveK = Math.Min(_kNeighbors, x.Rows - 1);
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return ResampleFastDouble(x, y, minorityClass, majorityClass, effectiveK);
+            if (typeof(T) == typeof(float))
+                return ResampleFastFloat(x, y, minorityClass, majorityClass, effectiveK);
+        }
+
         // Find samples to remove (imbalanced-learn EditedNearestNeighbours, Wilson 1972)
         var samplesToRemove = new HashSet<int>();
         var allIndices = Enumerable.Range(0, x.Rows).ToArray();
@@ -214,6 +230,297 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
         _lastStatistics.TotalResampledSamples = resampledX.Rows;
 
         return (resampledX, resampledY);
+    }
+
+    private (Matrix<T> resampledX, Vector<T> resampledY) ResampleFastDouble(
+        Matrix<T> x, Vector<T> y, T minorityClass, T majorityClass, int effectiveK)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double srcY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+
+        T minT = minorityClass;
+        T majT = majorityClass;
+        double minVal = Unsafe.As<T, double>(ref minT);
+        double majVal = Unsafe.As<T, double>(ref majT);
+
+        bool[] isRemoved = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(isRemoved, 0, nRows);
+        double[] topDists = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        double[] topLabels = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        try
+        {
+            int minCount = 0;
+            int majCount = 0;
+            int removedCount = 0;
+            bool isAll = _kind == ENNKind.All;
+
+            for (int i = 0; i < nRows; i++)
+            {
+                double yi = Unsafe.Add(ref srcY, i);
+                if (yi == minVal) { minCount++; continue; }
+                if (yi != majVal) continue;
+                majCount++;
+                if (effectiveK <= 0) continue;
+
+                int offA = i * nCols;
+                int found = 0;
+                for (int j = 0; j < nRows; j++)
+                {
+                    if (j == i) continue;
+                    int offB = j * nCols;
+                    double distSq = 0.0;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        double d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
+                        distSq += d * d;
+                    }
+
+                    if (found < effectiveK)
+                    {
+                        int pos = found;
+                        while (pos > 0 && distSq < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topLabels[pos] = topLabels[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = distSq;
+                        topLabels[pos] = Unsafe.Add(ref srcY, j);
+                        found++;
+                    }
+                    else if (distSq < topDists[effectiveK - 1])
+                    {
+                        int pos = effectiveK - 1;
+                        while (pos > 0 && distSq < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topLabels[pos] = topLabels[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = distSq;
+                        topLabels[pos] = Unsafe.Add(ref srcY, j);
+                    }
+                }
+
+                bool shouldRemove = false;
+                if (isAll)
+                {
+                    for (int k = 0; k < found; k++)
+                    {
+                        if (topLabels[k] != majVal) { shouldRemove = true; break; }
+                    }
+                }
+                else
+                {
+                    double modeLabel = ComputeModeDouble(topLabels, found);
+                    shouldRemove = modeLabel != majVal;
+                }
+
+                if (shouldRemove)
+                {
+                    isRemoved[i] = true;
+                    removedCount++;
+                }
+            }
+
+            int keepCount = nRows - removedCount;
+            var resX = new Matrix<T>(keepCount, nCols);
+            var resY = new Vector<T>(keepCount);
+            ref double dstX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resX.AsWritableSpan()));
+            ref double dstY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resY.AsWritableSpan()));
+
+            int outRow = 0;
+            for (int i = 0; i < nRows; i++)
+            {
+                if (isRemoved[i]) continue;
+                int sOff = i * nCols;
+                int dOff = outRow * nCols;
+                for (int c = 0; c < nCols; c++)
+                    Unsafe.Add(ref dstX, dOff + c) = Unsafe.Add(ref srcX, sOff + c);
+                Unsafe.Add(ref dstY, outRow) = Unsafe.Add(ref srcY, i);
+                outRow++;
+            }
+
+            if (_lastStatistics is not null)
+            {
+                _lastStatistics.TotalResampledSamples = keepCount;
+                _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[majorityClass] = removedCount;
+                _lastStatistics.ResampledClassCounts[minorityClass] = minCount;
+                _lastStatistics.ResampledClassCounts[majorityClass] = majCount - removedCount;
+            }
+
+            return (resX, resY);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isRemoved);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<double>.Shared.Return(topLabels);
+        }
+    }
+
+    private (Matrix<T> resampledX, Vector<T> resampledY) ResampleFastFloat(
+        Matrix<T> x, Vector<T> y, T minorityClass, T majorityClass, int effectiveK)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        ref float srcX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref float srcY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+
+        T minT = minorityClass;
+        T majT = majorityClass;
+        float minVal = Unsafe.As<T, float>(ref minT);
+        float majVal = Unsafe.As<T, float>(ref majT);
+
+        bool[] isRemoved = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(isRemoved, 0, nRows);
+        double[] topDists = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        double[] topLabels = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        try
+        {
+            int minCount = 0;
+            int majCount = 0;
+            int removedCount = 0;
+            bool isAll = _kind == ENNKind.All;
+
+            for (int i = 0; i < nRows; i++)
+            {
+                float yi = Unsafe.Add(ref srcY, i);
+                if (yi == minVal) { minCount++; continue; }
+                if (yi != majVal) continue;
+                majCount++;
+                if (effectiveK <= 0) continue;
+
+                int offA = i * nCols;
+                int found = 0;
+                for (int j = 0; j < nRows; j++)
+                {
+                    if (j == i) continue;
+                    int offB = j * nCols;
+                    double distSq = 0.0;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        double d = (double)Unsafe.Add(ref srcX, offA + c) - (double)Unsafe.Add(ref srcX, offB + c);
+                        distSq += d * d;
+                    }
+
+                    if (found < effectiveK)
+                    {
+                        int pos = found;
+                        while (pos > 0 && distSq < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topLabels[pos] = topLabels[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = distSq;
+                        topLabels[pos] = Unsafe.Add(ref srcY, j);
+                        found++;
+                    }
+                    else if (distSq < topDists[effectiveK - 1])
+                    {
+                        int pos = effectiveK - 1;
+                        while (pos > 0 && distSq < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topLabels[pos] = topLabels[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = distSq;
+                        topLabels[pos] = Unsafe.Add(ref srcY, j);
+                    }
+                }
+
+                bool shouldRemove = false;
+                if (isAll)
+                {
+                    for (int k = 0; k < found; k++)
+                    {
+                        if (topLabels[k] != majVal) { shouldRemove = true; break; }
+                    }
+                }
+                else
+                {
+                    double modeLabel = ComputeModeDouble(topLabels, found);
+                    shouldRemove = modeLabel != majVal;
+                }
+
+                if (shouldRemove)
+                {
+                    isRemoved[i] = true;
+                    removedCount++;
+                }
+            }
+
+            int keepCount = nRows - removedCount;
+            var resX = new Matrix<T>(keepCount, nCols);
+            var resY = new Vector<T>(keepCount);
+            ref float dstX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(resX.AsWritableSpan()));
+            ref float dstY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(resY.AsWritableSpan()));
+
+            int outRow = 0;
+            for (int i = 0; i < nRows; i++)
+            {
+                if (isRemoved[i]) continue;
+                int sOff = i * nCols;
+                int dOff = outRow * nCols;
+                for (int c = 0; c < nCols; c++)
+                    Unsafe.Add(ref dstX, dOff + c) = Unsafe.Add(ref srcX, sOff + c);
+                Unsafe.Add(ref dstY, outRow) = Unsafe.Add(ref srcY, i);
+                outRow++;
+            }
+
+            if (_lastStatistics is not null)
+            {
+                _lastStatistics.TotalResampledSamples = keepCount;
+                _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[majorityClass] = removedCount;
+                _lastStatistics.ResampledClassCounts[minorityClass] = minCount;
+                _lastStatistics.ResampledClassCounts[majorityClass] = majCount - removedCount;
+            }
+
+            return (resX, resY);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isRemoved);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<double>.Shared.Return(topLabels);
+        }
+    }
+
+    private static double ComputeModeDouble(double[] labels, int count)
+    {
+        Array.Sort(labels, 0, count);
+        double bestVal = labels[0];
+        int bestCnt = 1;
+        double curVal = labels[0];
+        int curCnt = 1;
+        for (int i = 1; i < count; i++)
+        {
+            if (labels[i] == curVal)
+            {
+                curCnt++;
+                if (curCnt > bestCnt)
+                {
+                    bestCnt = curCnt;
+                    bestVal = curVal;
+                }
+            }
+            else
+            {
+                curVal = labels[i];
+                curCnt = 1;
+            }
+        }
+        return bestVal;
     }
 
 

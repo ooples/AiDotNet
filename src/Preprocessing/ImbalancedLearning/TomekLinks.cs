@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -139,6 +145,30 @@ public class TomekLinks<T> : IResamplingStrategy<T>
         // neighbor has a different label (any class) and has it as its own nearest neighbor. sampling_strategy="auto"
         // cleans every class except the minority class (balanced input included); SMOTETomek uses "all".
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
+        var comparer = EqualityComparer<T>.Default;
+        bool binary = classCounts.Count == 2;
+        if (binary
+            && !CleanAllClasses
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            T majorityClass = minorityClass;
+            foreach (var kvp in classCounts)
+            {
+                if (!comparer.Equals(kvp.Key, minorityClass))
+                {
+                    majorityClass = kvp.Key;
+                    break;
+                }
+            }
+
+            if (typeof(T) == typeof(double))
+                return ResampleFastDouble(x, y, minorityClass, majorityClass);
+            if (typeof(T) == typeof(float))
+                return ResampleFastFloat(x, y, minorityClass, majorityClass);
+        }
+
         var data = Tensor<T>.FromMatrix(x);
         var labels = y.ToArray();
         // Nearest neighbours are computed on demand (ties to the lowest index, as NearestOther breaks them).
@@ -150,9 +180,7 @@ public class TomekLinks<T> : IResamplingStrategy<T>
             return nearest[i];
         }
 
-        var comparer = EqualityComparer<T>.Default;
         var tomekLinksToRemove = new HashSet<int>();
-        bool binary = classCounts.Count == 2;
         if (binary)
         {
             // Two classes: every link joins a minority row to a majority row, so only the minority rows and their
@@ -203,6 +231,214 @@ public class TomekLinks<T> : IResamplingStrategy<T>
         _lastStatistics.TotalResampledSamples = resampledX.Rows;
 
         return (resampledX, resampledY);
+    }
+
+    private (Matrix<T> resampledX, Vector<T> resampledY) ResampleFastDouble(Matrix<T> x, Vector<T> y, T minorityClass, T majorityClass)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double srcY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+
+        T minT = minorityClass;
+        T majT = majorityClass;
+        double minVal = Unsafe.As<T, double>(ref minT);
+        double majVal = Unsafe.As<T, double>(ref majT);
+
+        bool[] isRemoved = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(isRemoved, 0, nRows);
+        try
+        {
+            int minCount = 0;
+            int majCount = 0;
+            int removedCount = 0;
+
+            for (int i = 0; i < nRows; i++)
+            {
+                double yi = Unsafe.Add(ref srcY, i);
+                if (yi == minVal)
+                {
+                    minCount++;
+                    int nn = FindNearestOtherDouble(ref srcX, nRows, nCols, i);
+                    if (nn >= 0 && Unsafe.Add(ref srcY, nn) == majVal && !isRemoved[nn])
+                    {
+                        int majNn = FindNearestOtherDouble(ref srcX, nRows, nCols, nn);
+                        if (majNn == i)
+                        {
+                            isRemoved[nn] = true;
+                            removedCount++;
+                        }
+                    }
+                }
+                else if (yi == majVal)
+                {
+                    majCount++;
+                }
+            }
+
+            int keepCount = nRows - removedCount;
+            var resX = new Matrix<T>(keepCount, nCols);
+            var resY = new Vector<T>(keepCount);
+            ref double dstX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resX.AsWritableSpan()));
+            ref double dstY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resY.AsWritableSpan()));
+
+            int outRow = 0;
+            for (int i = 0; i < nRows; i++)
+            {
+                if (isRemoved[i]) continue;
+                int sOff = i * nCols;
+                int dOff = outRow * nCols;
+                for (int c = 0; c < nCols; c++)
+                    Unsafe.Add(ref dstX, dOff + c) = Unsafe.Add(ref srcX, sOff + c);
+                Unsafe.Add(ref dstY, outRow) = Unsafe.Add(ref srcY, i);
+                outRow++;
+            }
+
+            if (_lastStatistics is not null)
+            {
+                _lastStatistics.TotalResampledSamples = keepCount;
+                _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[majorityClass] = removedCount;
+                _lastStatistics.ResampledClassCounts[minorityClass] = minCount;
+                _lastStatistics.ResampledClassCounts[majorityClass] = majCount - removedCount;
+            }
+
+            return (resX, resY);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isRemoved);
+        }
+    }
+
+    private (Matrix<T> resampledX, Vector<T> resampledY) ResampleFastFloat(Matrix<T> x, Vector<T> y, T minorityClass, T majorityClass)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        ref float srcX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref float srcY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+
+        T minT = minorityClass;
+        T majT = majorityClass;
+        float minVal = Unsafe.As<T, float>(ref minT);
+        float majVal = Unsafe.As<T, float>(ref majT);
+
+        bool[] isRemoved = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(isRemoved, 0, nRows);
+        try
+        {
+            int minCount = 0;
+            int majCount = 0;
+            int removedCount = 0;
+
+            for (int i = 0; i < nRows; i++)
+            {
+                float yi = Unsafe.Add(ref srcY, i);
+                if (yi == minVal)
+                {
+                    minCount++;
+                    int nn = FindNearestOtherFloat(ref srcX, nRows, nCols, i);
+                    if (nn >= 0 && Unsafe.Add(ref srcY, nn) == majVal && !isRemoved[nn])
+                    {
+                        int majNn = FindNearestOtherFloat(ref srcX, nRows, nCols, nn);
+                        if (majNn == i)
+                        {
+                            isRemoved[nn] = true;
+                            removedCount++;
+                        }
+                    }
+                }
+                else if (yi == majVal)
+                {
+                    majCount++;
+                }
+            }
+
+            int keepCount = nRows - removedCount;
+            var resX = new Matrix<T>(keepCount, nCols);
+            var resY = new Vector<T>(keepCount);
+            ref float dstX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(resX.AsWritableSpan()));
+            ref float dstY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(resY.AsWritableSpan()));
+
+            int outRow = 0;
+            for (int i = 0; i < nRows; i++)
+            {
+                if (isRemoved[i]) continue;
+                int sOff = i * nCols;
+                int dOff = outRow * nCols;
+                for (int c = 0; c < nCols; c++)
+                    Unsafe.Add(ref dstX, dOff + c) = Unsafe.Add(ref srcX, sOff + c);
+                Unsafe.Add(ref dstY, outRow) = Unsafe.Add(ref srcY, i);
+                outRow++;
+            }
+
+            if (_lastStatistics is not null)
+            {
+                _lastStatistics.TotalResampledSamples = keepCount;
+                _lastStatistics.SamplesAddedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesAddedPerClass[majorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[minorityClass] = 0;
+                _lastStatistics.SamplesRemovedPerClass[majorityClass] = removedCount;
+                _lastStatistics.ResampledClassCounts[minorityClass] = minCount;
+                _lastStatistics.ResampledClassCounts[majorityClass] = majCount - removedCount;
+            }
+
+            return (resX, resY);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isRemoved);
+        }
+    }
+
+    private static int FindNearestOtherDouble(ref double srcX, int nRows, int nCols, int targetRow)
+    {
+        int bestIdx = -1;
+        double bestDist = double.PositiveInfinity;
+        int offA = targetRow * nCols;
+        for (int j = 0; j < nRows; j++)
+        {
+            if (j == targetRow) continue;
+            int offB = j * nCols;
+            double distSq = 0.0;
+            for (int c = 0; c < nCols; c++)
+            {
+                double d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
+                distSq += d * d;
+            }
+            if (distSq < bestDist)
+            {
+                bestDist = distSq;
+                bestIdx = j;
+            }
+        }
+        return bestIdx;
+    }
+
+    private static int FindNearestOtherFloat(ref float srcX, int nRows, int nCols, int targetRow)
+    {
+        int bestIdx = -1;
+        double bestDist = double.PositiveInfinity;
+        int offA = targetRow * nCols;
+        for (int j = 0; j < nRows; j++)
+        {
+            if (j == targetRow) continue;
+            int offB = j * nCols;
+            double distSq = 0.0;
+            for (int c = 0; c < nCols; c++)
+            {
+                double d = (double)Unsafe.Add(ref srcX, offA + c) - (double)Unsafe.Add(ref srcX, offB + c);
+                distSq += d * d;
+            }
+            if (distSq < bestDist)
+            {
+                bestDist = distSq;
+                bestIdx = j;
+            }
+        }
+        return bestIdx;
     }
 
 

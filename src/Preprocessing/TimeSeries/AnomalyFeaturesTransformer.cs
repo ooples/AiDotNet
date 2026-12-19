@@ -1,7 +1,13 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -123,6 +129,17 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
             return new Tensor<T>(new[] { 0, outputFeatures });
         }
 
+        if (data.Rank <= 2
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+        }
+
         var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
 
         int maxWindow = GetMaxWindowSize();
@@ -171,6 +188,321 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(1, GetMaxWindowSize());
+        double[] validBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] sortBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] devBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int featuresPerCell = CountEnabledFeatures();
+            int[] windows = WindowSizes;
+
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = featuresPerCell * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        int n = 0;
+                        double sum = 0.0;
+                        double minVal = double.PositiveInfinity;
+                        double maxVal = double.NegativeInfinity;
+                        double currentValue = double.NaN;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            double v = srcT < 0 ? double.NaN : Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            currentValue = v;
+                            if (!double.IsNaN(v))
+                            {
+                                validBuf[n++] = v;
+                                sum += v;
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+
+                        WriteAnomalyFeaturesDouble(validBuf, sortBuf, devBuf, n, sum, minVal, maxVal, currentValue, featuresPerCell, ref dst, rowOff, ref outCol);
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(validBuf);
+            ArrayPool<double>.Shared.Return(sortBuf);
+            ArrayPool<double>.Shared.Return(devBuf);
+        }
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastFloat(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(1, GetMaxWindowSize());
+        int featuresPerCell = CountEnabledFeatures();
+        double[] validBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] sortBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] devBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] outBuf = ArrayPool<double>.Shared.Rent(Math.Max(1, featuresPerCell));
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int[] windows = WindowSizes;
+            ref double outBufRef = ref MemoryMarshal.GetReference(outBuf.AsSpan());
+
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = featuresPerCell * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = float.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        int n = 0;
+                        double sum = 0.0;
+                        double minVal = double.PositiveInfinity;
+                        double maxVal = double.NegativeInfinity;
+                        double currentValue = double.NaN;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            double v = srcT < 0 ? double.NaN : (double)Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            currentValue = v;
+                            if (!double.IsNaN(v))
+                            {
+                                validBuf[n++] = v;
+                                sum += v;
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+
+                        int tmpCol = 0;
+                        WriteAnomalyFeaturesDouble(validBuf, sortBuf, devBuf, n, sum, minVal, maxVal, currentValue, featuresPerCell, ref outBufRef, 0, ref tmpCol);
+                        for (int k = 0; k < tmpCol; k++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)outBuf[k];
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(validBuf);
+            ArrayPool<double>.Shared.Return(sortBuf);
+            ArrayPool<double>.Shared.Return(devBuf);
+            ArrayPool<double>.Shared.Return(outBuf);
+        }
+        return output;
+    }
+
+    private void WriteAnomalyFeaturesDouble(
+        double[] validBuf, double[] sortBuf, double[] devBuf, int n,
+        double sum, double minVal, double maxVal, double currentValue, int featuresPerCell,
+        ref double dst, int rowOff, ref int outCol)
+    {
+        if (n < 2)
+        {
+            for (int i = 0; i < featuresPerCell; i++)
+                Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+            return;
+        }
+
+        var enabled = _enabledFeatures;
+        double mean = sum / n;
+        double sumSq = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double d = validBuf[i] - mean;
+            sumSq += d * d;
+        }
+        double std = Math.Sqrt(sumSq / (n - 1));
+
+        double median = 0.0;
+        double mad = 0.0;
+        double q1 = 0.0;
+        double q3 = 0.0;
+        double iqr = 0.0;
+        bool needsSort = (enabled & (AnomalyFeatures.ModifiedZScore | AnomalyFeatures.IqrOutlierScore | AnomalyFeatures.IqrOutlierFlag)) != 0;
+        if (needsSort)
+        {
+            Array.Copy(validBuf, 0, sortBuf, 0, n);
+            Array.Sort(sortBuf, 0, n);
+            median = (n & 1) == 0 ? (sortBuf[(n >> 1) - 1] + sortBuf[n >> 1]) * 0.5 : sortBuf[n >> 1];
+            if ((enabled & AnomalyFeatures.ModifiedZScore) != 0)
+            {
+                for (int i = 0; i < n; i++) devBuf[i] = Math.Abs(validBuf[i] - median);
+                Array.Sort(devBuf, 0, n);
+                mad = (n & 1) == 0 ? (devBuf[(n >> 1) - 1] + devBuf[n >> 1]) * 0.5 : devBuf[n >> 1];
+            }
+            if ((enabled & (AnomalyFeatures.IqrOutlierScore | AnomalyFeatures.IqrOutlierFlag)) != 0)
+            {
+                q1 = SortedPercentileSpan(sortBuf, n, 0.25);
+                q3 = SortedPercentileSpan(sortBuf, n, 0.75);
+                iqr = q3 - q1;
+            }
+        }
+
+        double zScore = std > 1e-10 ? (currentValue - mean) / std : 0.0;
+        if ((enabled & AnomalyFeatures.ZScore) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = zScore;
+
+        if ((enabled & AnomalyFeatures.ZScoreFlag) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = Math.Abs(zScore) > _zScoreThreshold ? 1.0 : 0.0;
+
+        if ((enabled & AnomalyFeatures.ModifiedZScore) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = mad > 1e-10 ? 0.6745 * (currentValue - median) / mad : 0.0;
+
+        if ((enabled & AnomalyFeatures.IqrOutlierScore) != 0)
+        {
+            double lowerBound = q1 - _iqrMultiplier * iqr;
+            double upperBound = q3 + _iqrMultiplier * iqr;
+            double iqrScore = 0.0;
+            if (currentValue < lowerBound)
+                iqrScore = (lowerBound - currentValue) / (iqr > 1e-10 ? iqr : 1.0);
+            else if (currentValue > upperBound)
+                iqrScore = (currentValue - upperBound) / (iqr > 1e-10 ? iqr : 1.0);
+            Unsafe.Add(ref dst, rowOff + outCol++) = iqrScore;
+        }
+
+        if ((enabled & AnomalyFeatures.IqrOutlierFlag) != 0)
+        {
+            double lowerBound = q1 - _iqrMultiplier * iqr;
+            double upperBound = q3 + _iqrMultiplier * iqr;
+            Unsafe.Add(ref dst, rowOff + outCol++) = (currentValue < lowerBound || currentValue > upperBound) ? 1.0 : 0.0;
+        }
+
+        double cusum = 0.0;
+        bool needCusum = (enabled & (AnomalyFeatures.CusumStatistic | AnomalyFeatures.CusumFlag)) != 0;
+        if (needCusum && std >= 1e-10)
+        {
+            double cHigh = 0.0;
+            double cLow = 0.0;
+            double invStd = 1.0 / std;
+            double ck = _cusumK;
+            for (int i = 0; i < n; i++)
+            {
+                double z = (validBuf[i] - mean) * invStd;
+                double nh = cHigh + z - ck;
+                cHigh = nh > 0.0 ? nh : 0.0;
+                double nl = cLow - z - ck;
+                cLow = nl > 0.0 ? nl : 0.0;
+            }
+            cusum = cHigh > cLow ? cHigh : cLow;
+        }
+
+        if ((enabled & AnomalyFeatures.CusumStatistic) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = cusum;
+
+        if ((enabled & AnomalyFeatures.CusumFlag) != 0)
+        {
+            double threshold = _cusumH * (std > 1e-10 ? std : 1.0);
+            Unsafe.Add(ref dst, rowOff + outCol++) = cusum > threshold ? 1.0 : 0.0;
+        }
+
+        if ((enabled & AnomalyFeatures.IsolationScore) != 0)
+        {
+            double isoScore = 0.5;
+            double range = maxVal - minVal;
+            if (Math.Abs(range) >= 1e-10)
+            {
+                double normalized = (currentValue - minVal) / range;
+                double distFromCenter = Math.Abs(normalized - 0.5) * 2.0;
+                bool curAboveMean = currentValue > mean;
+                int sameDir = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if ((validBuf[i] > mean) == curAboveMean) sameDir++;
+                }
+                double prop = (double)sameDir / n;
+                isoScore = 0.5 + 0.5 * distFromCenter * (1.0 - prop);
+                if (isoScore > 1.0) isoScore = 1.0;
+                else if (isoScore < 0.0) isoScore = 0.0;
+            }
+            Unsafe.Add(ref dst, rowOff + outCol++) = isoScore;
+        }
+
+        if ((enabled & AnomalyFeatures.PercentileRank) != 0)
+        {
+            int countBelow = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (validBuf[i] < currentValue) countBelow++;
+            }
+            Unsafe.Add(ref dst, rowOff + outCol++) = (double)countBelow / n;
+        }
+    }
+
+    private static double SortedPercentileSpan(double[] sorted, int n, double percentile)
+    {
+        if (n == 1) return sorted[0];
+        double index = percentile * (n - 1);
+        int lower = (int)Math.Floor(index);
+        int upper = (int)Math.Ceiling(index);
+        if (lower == upper) return sorted[lower];
+        return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
     }
 
     /// <inheritdoc />
