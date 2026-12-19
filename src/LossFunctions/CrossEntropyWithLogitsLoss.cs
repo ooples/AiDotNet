@@ -149,6 +149,13 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         {
             int classes = predicted.Shape[classAxis];
             int rows = predicted.Length / Math.Max(1, classes);
+            if (target.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"Class-index targets must contain one label per logits row: expected {rows}, got {target.Length}.",
+                    nameof(target));
+            }
+
             if (CanUseDirectCpu()
                 && rows > 0 && classes > 0
                 && predicted is not SparseTensor<T>

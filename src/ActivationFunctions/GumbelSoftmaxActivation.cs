@@ -141,7 +141,7 @@ public class GumbelSoftmaxActivation<T> : ActivationFunctionBase<T>
 
         int lastAxis = input.Shape.Length - 1;
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(GumbelSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous && input.Length > 0)
         {
             int cols = input._shape[lastAxis];

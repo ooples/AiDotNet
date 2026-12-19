@@ -80,7 +80,7 @@ public class BentIdentityActivation<T> : ActivationFunctionBase<T>, Fused.IFused
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(BentIdentityActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))

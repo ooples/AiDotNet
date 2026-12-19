@@ -152,7 +152,7 @@ public class TaylorSoftmaxActivation<T> : ActivationFunctionBase<T>
 
     private bool CanUseDirectCpu()
     {
-        return Engine.GetType() == typeof(CpuEngine)
+        return GetType() == typeof(TaylorSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
@@ -175,7 +175,7 @@ public class TaylorSoftmaxActivation<T> : ActivationFunctionBase<T>
                     double f = 1.0;
                     for (int k = 1; k <= order; k++)
                     {
-                        term = term * x / k;
+                        term *= x * (1.0 / k); // scale x first, as the engine path does, so term * x cannot overflow
                         f += term;
                     }
 
@@ -205,7 +205,7 @@ public class TaylorSoftmaxActivation<T> : ActivationFunctionBase<T>
                     double f = 1.0;
                     for (int k = 1; k <= order; k++)
                     {
-                        term = term * x / k;
+                        term *= x * (1.0 / k); // scale x first, as the engine path does, so term * x cannot overflow
                         f += term;
                     }
 

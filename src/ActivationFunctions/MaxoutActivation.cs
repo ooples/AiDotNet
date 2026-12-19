@@ -106,7 +106,7 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (GetType() == typeof(MaxoutActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
             int outputSize = input.Length / _numPieces;
             if (typeof(T) == typeof(double))
@@ -210,7 +210,7 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
 
         int outputSize = lastDim / _numPieces;
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(MaxoutActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous && input.Length > 0)
         {
             int[] outShape = new int[rank];

@@ -293,8 +293,6 @@ public class EfficientQATOptimizer<T>
             return weights;
         }
 
-        var result = new double[n];
-        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         int effectiveBitWidth = blockState.BitWidth;
         double oneMinusAlpha = 1.0 - alpha;
 
@@ -308,9 +306,12 @@ public class EfficientQATOptimizer<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             var direct = new T[weights.Length];
-            ApplyBlockWiseQuantizationDirectCpu(weights.AsSpan(), direct, blockState.BlockScales, blockState.BlockZeroPoints, blockSize, numBlocks, qMin, qMax);
+            ApplyBlockWiseQuantizationDirectCpu(weights.AsSpan(), direct, blockState.BlockScales, blockState.BlockZeroPoints, blockSize, numBlocks, qMin, qMax, alpha);
             return new Vector<T>(direct);
         }
+
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
 
         // Process each block independently
         for (int b = 0; b < numBlocks; b++)
@@ -460,9 +461,12 @@ public class EfficientQATOptimizer<T>
     }
 
     private static void ApplyBlockWiseQuantizationDirectCpu(
-        ReadOnlySpan<T> srcSpan, T[] dstArr, double[] scales, int[] zeroPoints, int blockSize, int numBlocks, double qMin, double qMax)
+        ReadOnlySpan<T> srcSpan, T[] dstArr, double[] scales, int[] zeroPoints, int blockSize, int numBlocks, double qMin, double qMax, double alpha)
     {
         int n = srcSpan.Length;
+        // Soft-to-hard annealing: below full hardness the output blends the weight with its dequantized value.
+        bool blend = alpha < 1.0;
+        double oneMinusAlpha = 1.0 - alpha;
         bool isDouble = typeof(T) == typeof(double);
         for (int b = 0; b < numBlocks; b++)
         {
@@ -476,10 +480,12 @@ public class EfficientQATOptimizer<T>
                 ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
                 for (int i = start; i < end; i++)
                 {
-                    double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zp;
+                    double val = Unsafe.Add(ref src, i);
+                    double q = Math.Round(val / scale) + zp;
                     if (q < qMin) q = qMin;
                     else if (q > qMax) q = qMax;
-                    Unsafe.Add(ref dst, i) = (q - zp) * scale;
+                    double dq = (q - zp) * scale;
+                    Unsafe.Add(ref dst, i) = blend ? oneMinusAlpha * val + alpha * dq : dq;
                 }
             }
             else
@@ -488,10 +494,12 @@ public class EfficientQATOptimizer<T>
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
                 for (int i = start; i < end; i++)
                 {
-                    double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zp;
+                    double val = Unsafe.Add(ref src, i);
+                    double q = Math.Round(val / scale) + zp;
                     if (q < qMin) q = qMin;
                     else if (q > qMax) q = qMax;
-                    Unsafe.Add(ref dst, i) = (float)((q - zp) * scale);
+                    double dq = (q - zp) * scale;
+                    Unsafe.Add(ref dst, i) = (float)(blend ? oneMinusAlpha * val + alpha * dq : dq);
                 }
             }
         }

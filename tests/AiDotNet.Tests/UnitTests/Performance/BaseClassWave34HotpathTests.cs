@@ -368,6 +368,17 @@ public class BaseClassWave34HotpathTests
         AssertTensorsClose(tapeTF, fastTF, 1e-4f);
     }
 
+    // GC.GetAllocatedBytesForCurrentThread is absent from the net471 reference assembly; there the
+    // allocation column reads 0 (unavailable) while timings and the parity tests still run.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private void Bench(string name, Action action)
     {
         const int warmups = 2;
@@ -381,11 +392,11 @@ public class BaseClassWave34HotpathTests
         long[] allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
-            long beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            long beforeAlloc = GetThreadAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
-            long afterAlloc = GC.GetAllocatedBytesForCurrentThread();
+            long afterAlloc = GetThreadAllocatedBytes();
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = afterAlloc - beforeAlloc;
         }

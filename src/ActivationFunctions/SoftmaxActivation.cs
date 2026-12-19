@@ -63,7 +63,7 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
     public override Vector<T> Activate(Vector<T> input)
     {
         int n = input.Length;
-        if (n > 0 && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (n > 0 && GetType() == typeof(SoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
             if (typeof(T) == typeof(double))
             {
@@ -188,7 +188,7 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Tensor<T> Activate(Tensor<T> input)
     {
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(SoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous && input.Rank >= 1 && input.Length > 0)
         {
             int cols = input._shape[input.Rank - 1];

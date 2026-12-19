@@ -122,7 +122,7 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(SELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))

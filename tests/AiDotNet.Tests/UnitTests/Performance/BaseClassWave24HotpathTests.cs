@@ -20,6 +20,17 @@ public class BaseClassWave24HotpathTests
         _output = output;
     }
 
+    // GC.GetAllocatedBytesForCurrentThread is absent from the net471 reference assembly; there the
+    // allocation column reads 0 (unavailable) while timings and the parity tests still run.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -32,11 +43,11 @@ public class BaseClassWave24HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }

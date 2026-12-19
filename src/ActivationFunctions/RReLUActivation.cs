@@ -142,7 +142,7 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
             alpha = NumOps.Divide(NumOps.Add(_lowerBound, _upperBound), NumOps.FromDouble(2.0));
         }
 
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(RReLUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))

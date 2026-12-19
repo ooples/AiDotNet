@@ -77,7 +77,7 @@ public class LogSoftmaxActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(LogSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))

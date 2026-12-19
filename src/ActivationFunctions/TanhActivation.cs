@@ -230,7 +230,7 @@ public class TanhActivation<T> : ActivationFunctionBase<T>, IOutputDerivative<T>
 
     private bool CanUseDirectCpu()
     {
-        return Engine.GetType() == typeof(CpuEngine)
+        return GetType() == typeof(TanhActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));

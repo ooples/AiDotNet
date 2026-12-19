@@ -166,7 +166,7 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
 
     private bool CanUseDirectCpu()
     {
-        return Engine.GetType() == typeof(CpuEngine)
+        return GetType() == typeof(LogSoftminActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
@@ -195,10 +195,10 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
                 }
 
                 double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
-                double logSumExp = Math.Log(safeSum) - minVal;
+                double logSumExp = Math.Log(safeSum);
                 for (int c = 0; c < cols; c++)
                 {
-                    Unsafe.Add(ref outRef, off + c) = -Unsafe.Add(ref inRef, off + c) - logSumExp;
+                    Unsafe.Add(ref outRef, off + c) = (minVal - Unsafe.Add(ref inRef, off + c)) - logSumExp;
                 }
             }
         }
@@ -223,10 +223,10 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
                 }
 
                 double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
-                double logSumExp = Math.Log(safeSum) - minVal;
+                double logSumExp = Math.Log(safeSum);
                 for (int c = 0; c < cols; c++)
                 {
-                    Unsafe.Add(ref outRef, off + c) = (float)(-Unsafe.Add(ref inRef, off + c) - logSumExp);
+                    Unsafe.Add(ref outRef, off + c) = (float)((minVal - Unsafe.Add(ref inRef, off + c)) - logSumExp);
                 }
             }
         }

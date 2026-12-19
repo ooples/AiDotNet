@@ -20,6 +20,17 @@ public class BaseClassWave27HotpathTests
         _output = output;
     }
 
+    // GC.GetAllocatedBytesForCurrentThread is absent from the net471 reference assembly; there the
+    // allocation column reads 0 (unavailable) while timings and the parity tests still run.
+    private static long GetThreadAllocatedBytes()
+    {
+#if NET5_0_OR_GREATER
+        return GC.GetAllocatedBytesForCurrentThread();
+#else
+        return 0;
+#endif
+    }
+
     private static (double MedianMs, long AllocBytes) Measure(Action action, int warmup = 2, int runs = 7)
     {
         for (int i = 0; i < warmup; i++)
@@ -32,11 +43,11 @@ public class BaseClassWave27HotpathTests
         double tickToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = GetThreadAllocatedBytes();
             long start = Stopwatch.GetTimestamp();
             action();
             long elapsed = Stopwatch.GetTimestamp() - start;
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = GetThreadAllocatedBytes();
             times[i] = elapsed * tickToMs;
             allocs[i] = allocAfter - allocBefore;
         }
@@ -253,7 +264,7 @@ public class BaseClassWave27HotpathTests
             }
 
             double fast = loss.CalculateLoss(pV, yV);
-            Assert.True(double.IsFinite(reference));
+            Assert.True(!double.IsNaN(reference) && !double.IsInfinity(reference));
             Assert.Equal(reference, fast, 9);
 
             var lossF = new ScaleInvariantDepthLoss<float>(lambda: 0.5);

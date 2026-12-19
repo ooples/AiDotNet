@@ -163,8 +163,12 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
                 double p = Unsafe.Add(ref pRef, i);
                 if (p < eps) p = eps;
                 else if (p > oneMinusEps) p = oneMinusEps;
+                // 1 - p is clamped too, as the engine path does: 1 - (1 - eps) rounds below eps.
+                double q = 1.0 - p;
+                if (q < eps) q = eps;
+                else if (q > oneMinusEps) q = oneMinusEps;
                 double y = Unsafe.Add(ref yRef, i);
-                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p);
+                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(q);
             }
 
             double res = -(sum / n);
@@ -174,13 +178,20 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            // The engine path clamps with the bounds rounded to float: eps as a float and 1 - eps computed in float.
+            float epsF = (float)eps;
+            double lo = epsF;
+            double hi = 1f - epsF;
             for (int i = 0; i < n; i++)
             {
-                double p = Unsafe.Add(ref pRef, i);
-                if (p < eps) p = eps;
-                else if (p > oneMinusEps) p = oneMinusEps;
+                float pf = Unsafe.Add(ref pRef, i);
+                if (pf < epsF) pf = epsF;
+                else if (pf > hi) pf = (float)hi;
+                float qf = 1f - pf;
+                double p = pf;
+                double q = qf < lo ? lo : (qf > hi ? hi : qf);
                 double y = Unsafe.Add(ref yRef, i);
-                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p);
+                sum += y * Math.Log(p) + (1.0 - y) * Math.Log(q);
             }
 
             float res = (float)(-(sum / n));

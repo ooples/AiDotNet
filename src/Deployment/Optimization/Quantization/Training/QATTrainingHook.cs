@@ -1480,9 +1480,6 @@ public class QATTrainingHook<T>
         }
 
         int n = input.Length;
-        var result = new double[n];
-        var source = ConversionsHelper.ToDoubles<T>(input.AsSpan());
-
         double scale = state.Scale;
         int zeroPoint = state.ZeroPoint;
         double qMin = state.QuantMin;
@@ -1496,9 +1493,12 @@ public class QATTrainingHook<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             var direct = new T[input.Length];
-            FakeQuantizeDirectCpu(input.AsSpan(), direct, scale, zeroPoint, qMin, qMax);
+            FakeQuantizeDirectCpu(input.AsSpan(), direct, scale, zeroPoint, qMin, qMax, alpha);
             return new Vector<T>(direct);
         }
+
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(input.AsSpan());
 
         for (int i = 0; i < n; i++)
         {
@@ -1607,19 +1607,24 @@ public class QATTrainingHook<T>
         }
     }
 
-    private static void FakeQuantizeDirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr, double scale, int zeroPoint, double qMin, double qMax)
+    private static void FakeQuantizeDirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr, double scale, int zeroPoint, double qMin, double qMax, double alpha)
     {
         int n = srcSpan.Length;
+        // Soft-to-hard annealing: below full hardness the output blends the input with its dequantized value.
+        bool blend = alpha < 1.0;
+        double oneMinusAlpha = 1.0 - alpha;
         if (typeof(T) == typeof(double))
         {
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
             for (int i = 0; i < n; i++)
             {
-                double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zeroPoint;
+                double val = Unsafe.Add(ref src, i);
+                double q = Math.Round(val / scale) + zeroPoint;
                 if (q < qMin) q = qMin;
                 else if (q > qMax) q = qMax;
-                Unsafe.Add(ref dst, i) = (q - zeroPoint) * scale;
+                double dq = (q - zeroPoint) * scale;
+                Unsafe.Add(ref dst, i) = blend ? oneMinusAlpha * val + alpha * dq : dq;
             }
         }
         else
@@ -1628,10 +1633,12 @@ public class QATTrainingHook<T>
             ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
             for (int i = 0; i < n; i++)
             {
-                double q = Math.Round(Unsafe.Add(ref src, i) / scale) + zeroPoint;
+                double val = Unsafe.Add(ref src, i);
+                double q = Math.Round(val / scale) + zeroPoint;
                 if (q < qMin) q = qMin;
                 else if (q > qMax) q = qMax;
-                Unsafe.Add(ref dst, i) = (float)((q - zeroPoint) * scale);
+                double dq = (q - zeroPoint) * scale;
+                Unsafe.Add(ref dst, i) = (float)(blend ? oneMinusAlpha * val + alpha * dq : dq);
             }
         }
     }

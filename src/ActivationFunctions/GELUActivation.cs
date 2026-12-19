@@ -181,7 +181,7 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(GELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
@@ -240,15 +240,21 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            // In float, as the scalar Derivative(T) evaluates it: x^3 overflows past |x| ~ 7e12, and the
+            // resulting infinity times a zero sech^2 is NaN there too.
+            float innerCubic = (float)InnerCubicCoefficient;
+            float sqrtTwoOverPi = (float)SqrtTwoOverPi;
+            float slopeCubic = (float)SlopeCubicCoefficient;
+            float halfSqrtTwoOverPi = (float)HalfSqrtTwoOverPi;
             for (int i = 0; i < n; i++)
             {
-                double x = Unsafe.Add(ref inRef, i);
-                double x3 = x * x * x;
-                double term1 = InnerCubicCoefficient * x3 + SqrtTwoOverPi * x;
-                double term2 = SlopeCubicCoefficient * x3 + HalfSqrtTwoOverPi * x;
-                double tanhTerm = Math.Tanh(term1);
-                double sech2 = 1.0 - tanhTerm * tanhTerm;
-                Unsafe.Add(ref outRef, i) = (float)(0.5 * tanhTerm + term2 * sech2 + 0.5);
+                float x = Unsafe.Add(ref inRef, i);
+                float x3 = x * x * x;
+                float term1 = innerCubic * x3 + sqrtTwoOverPi * x;
+                float term2 = slopeCubic * x3 + halfSqrtTwoOverPi * x;
+                float tanhTerm = (float)Math.Tanh(term1);
+                float sech2 = 1f - tanhTerm * tanhTerm;
+                Unsafe.Add(ref outRef, i) = 0.5f * tanhTerm + term2 * sech2 + 0.5f;
             }
         }
 

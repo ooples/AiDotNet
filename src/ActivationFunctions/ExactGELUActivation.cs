@@ -54,7 +54,7 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(ExactGELUActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous && input.Length > 0)
         {
             if (typeof(T) == typeof(double))
@@ -80,7 +80,7 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
         if (input.Length == 0)
             return new Tensor<T>(input._shape);
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(ExactGELUActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous)
         {
             if (typeof(T) == typeof(double))
@@ -197,7 +197,9 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
             double twoZ2 = 2.0 * z2;
             double term = 1.0;
             double sum = 1.0;
-            for (int k = 1; k <= 40; k++)
+            // Terms peak near k = az^2 and then shrink geometrically, so the relative test always ends the loop;
+            // a fixed term cap would stop short of it near az = 3.5.
+            for (int k = 1; ; k++)
             {
                 term *= twoZ2 / (2 * k + 1);
                 sum += term;

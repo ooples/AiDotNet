@@ -91,7 +91,7 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (GetType() == typeof(SparsemaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
             if (typeof(T) == typeof(double))
             {
@@ -171,7 +171,7 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
             return engine.Sparsemax(input, axis: -1);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+        if (GetType() == typeof(SparsemaxActivation<T>) && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
             && input.IsContiguous)
         {
             int cols = input._shape[input.Rank - 1];

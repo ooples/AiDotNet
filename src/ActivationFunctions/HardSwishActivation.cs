@@ -220,7 +220,7 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
 
     private bool CanUseDirectCpu()
     {
-        return Engine.GetType() == typeof(CpuEngine)
+        return GetType() == typeof(HardSwishActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));

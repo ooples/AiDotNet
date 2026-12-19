@@ -103,7 +103,7 @@ public class SoftSignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
-        if (Engine.GetType() == typeof(CpuEngine)
+        if (GetType() == typeof(SoftSignActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))

@@ -113,7 +113,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
     {
         double alpha = NumOps.ToDouble(_alpha);
         if (alpha > 0.0
-            && Engine.GetType() == typeof(CpuEngine)
+            && GetType() == typeof(CELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float))

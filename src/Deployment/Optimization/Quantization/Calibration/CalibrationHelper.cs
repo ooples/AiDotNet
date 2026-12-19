@@ -810,8 +810,8 @@ public class CalibrationHelper<T, TInput, TOutput>
 
         if (maxMagnitude > 0.0)
         {
-            double inv = 1.0 / maxMagnitude;
-            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) *= inv;
+            // Divide rather than multiply by 1/max: the reciprocal of a subnormal maximum is infinite.
+            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) /= maxMagnitude;
         }
     }
 
@@ -848,8 +848,8 @@ public class CalibrationHelper<T, TInput, TOutput>
 
         if (maxMag > 0.0)
         {
-            double inv = 1.0 / maxMag;
-            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) *= inv;
+            // Divide rather than multiply by 1/max: the reciprocal of a subnormal maximum is infinite.
+            for (int i = 0; i < n; i++) Unsafe.Add(ref mRef, i) /= maxMag;
         }
     }
 }
