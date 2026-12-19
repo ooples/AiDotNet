@@ -310,10 +310,11 @@ public class OfflineLicenseHardeningTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task OutageReceipt_InTheEarlierTwoFieldFormat_IsValidButGrantsNothing()
+    public async Task OutageReceipt_InTheEarlierTwoFieldFormat_IsRejected()
     {
         // A receipt written by an earlier SDK: "<key hash>|<unix time>" and its machine-keyed HMAC, built here
-        // byte for byte the way that SDK wrote it.
+        // byte for byte the way that SDK wrote it. Serialized formats are internal until v1, so only the
+        // current layout is read and this receipt is refused outright, even where no capability is required.
         await Task.Yield();
         string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet-att-" + Guid.NewGuid().ToString("N"));
         const string key = "AIDN-TEST-LEGACY-RECEIPT";
@@ -342,10 +343,10 @@ public class OfflineLicenseHardeningTests
             System.IO.File.WriteAllText(path, data + "\n" + signature);
             using (OnlineValidationAttestation.OverridePathForTesting(path))
             {
-                Assert.True(OnlineValidationAttestation.HasValidWithin(key, OnlineValidationAttestation.AttestationValidity));
+                Assert.False(OnlineValidationAttestation.HasValidWithin(key, OnlineValidationAttestation.AttestationValidity));
                 Assert.False(ModelPersistenceGuard.IsLicensedFor(
                     new LicenseValidationResult(LicenseKeyStatus.ValidationPending), key, LicenseCapabilities.ModelSave));
-                Assert.True(ModelPersistenceGuard.IsLicensedFor(
+                Assert.False(ModelPersistenceGuard.IsLicensedFor(
                     new LicenseValidationResult(LicenseKeyStatus.ValidationPending), key, LicenseCapabilities.None));
             }
         }
