@@ -170,7 +170,7 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
             throw new ArgumentOutOfRangeException(nameof(Epsilon), Epsilon, "Epsilon must be finite and positive.");
         // The update runs in T: an epsilon that rounds to zero there (1e-100 as float) lets a row with zero moments
         // divide 0 by 0 and write NaN into the weight.
-        var numOps = AiDotNet.Helpers.MathHelper.GetNumericOperations<T>();
+        var numOps = MathHelper.GetNumericOperations<T>();
         if (!(numOps.ToDouble(numOps.FromDouble(Epsilon)) > 0.0))
             throw new ArgumentOutOfRangeException(nameof(Epsilon), Epsilon,
                 $"Epsilon rounds to zero in {typeof(T).Name}, the precision the update runs in; use a value it can represent.");
