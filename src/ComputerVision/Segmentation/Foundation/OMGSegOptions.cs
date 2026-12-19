@@ -18,7 +18,7 @@ public class OMGSegOptions : PanopticSegmentationOptions
     public OMGSegOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 200;
+        NumQueries = 300;   // omg_convl_*.py num_queries
         DropRate = 0.1;
         ModelSize = OMGSegModelSize.Base;
     }
@@ -38,6 +38,8 @@ public class OMGSegOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
+        TextDimOverride = other.TextDimOverride;
     }
 
     /// <summary>
@@ -55,5 +57,11 @@ public class OMGSegOptions : PanopticSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
+    /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>A text-space width that replaces the CLIP one (reduced widths for tests).</summary>
+    internal int? TextDimOverride { get; set; }
+
     public void Validate() => ValidateCore();
 }
