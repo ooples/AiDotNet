@@ -425,6 +425,20 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
+            // The default stack is PatchTST's channel-independent backbone (Nie et al. 2023): its patch embedding reads
+            // patchSize-wide patch tokens and its flatten head is sized for numPatches * modelDimension values. The
+            // channel-mixing path feeds the raw [batch, sequenceLength, numFeatures] window instead, which the default
+            // embedding and head would silently re-size to on the first forward (keeping their rows and drawing the
+            // new ones at random). Channel mixing therefore needs layers built for it.
+            if (!_channelIndependent)
+            {
+                throw new ArgumentException(
+                    "PatchTST's default layers implement the channel-independent model (ChannelIndependent = true): " +
+                    "they patch each channel's series. With ChannelIndependent = false the layers receive the raw " +
+                    $"[batch, {SequenceLength}, {NumFeatures}] window, which they are not sized for; supply layers " +
+                    "built for that input through the architecture, or keep ChannelIndependent = true.");
+            }
+
             // Use default layer configuration
             Layers.AddRange(LayerHelper<T>.CreateDefaultPatchTSTLayers(
                 Architecture, SequenceLength, PredictionHorizon, NumFeatures,
@@ -458,9 +472,15 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
             // The position encoding keeps the token grid, and the flatten head joins it into one row; both declare
             // dynamic shapes, so the walk carries the concrete per-sample shape across them.
+            // A dense layer maps the last axis only and reports its output as that axis alone, which would drop the
+            // patch axis and size the flatten head for one patch (it then widened on the first forecast, drawing the
+            // new weight rows at random). Every other default layer keeps the token grid.
             currentShape = layer switch
             {
-                LearnedPositionalEmbeddingLayer<T> => currentShape,
+                DenseLayer<T> => currentShape.Take(currentShape.Length - 1)
+                    .Concat(new[] { layer.GetOutputShape()[^1] }).ToArray(),
+                LearnedPositionalEmbeddingLayer<T> or TransformerEncoderLayer<T> or LayerNormalizationLayer<T>
+                    => currentShape,
                 FlattenLayer<T> => new[] { currentShape.Aggregate(1, (a, b) => a * b) },
                 _ => layer.GetOutputShape(),
             };

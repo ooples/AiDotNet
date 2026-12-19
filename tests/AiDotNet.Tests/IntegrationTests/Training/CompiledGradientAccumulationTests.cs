@@ -310,6 +310,42 @@ public class CompiledGradientAccumulationTests
         Assert.Contains("matmul autocast", miss);
     }
 
+    /// <summary>
+    /// A fresh sparse loss learns its class count only on its first forward, so the preflight cannot check any label;
+    /// a later micro-batch replaying the first one's plan must still refuse an out-of-range class index instead of
+    /// turning it into an all-zero one-hot row that contributes no loss.
+    /// </summary>
+    [Fact]
+    public void CompiledAccumulation_RefusesAnOutOfRangeLabelInALaterMicroBatch_OfAFreshSparseLoss()
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(4),
+            new DenseLayer<float>(2, activationFunction: new IdentityActivation<float>()),
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 4, outputSize: 2, layers: layers);
+        var model = new FeedForwardNeuralNetwork<float>(arch,
+            lossFunction: new SparseCategoricalCrossEntropyLoss<float>(),
+            options: new FeedForwardNeuralNetworkOptions { Seed = 17 });
+        var before = model.GetParameters().ToArray();
+
+        (Tensor<float>, Tensor<float>) Batch(float label)
+        {
+            var x = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(new[] { 0.1f, -0.2f, 0.3f, 0.4f }));
+            return (x, new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { label })));
+        }
+
+        Assert.ThrowsAny<ArgumentException>(() => model.TrainWithTapeAccumulated(new List<(Tensor<float>, Tensor<float>)>
+        {
+            Batch(0f),
+            Batch(2f),
+        }));
+        _output.WriteLine($"route '{model.LastTrainingRoute}', miss '{model.LastCompiledAccumulationMiss}'");
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
     private static int[][] Repeat(int[] rows, int steps)
     {
         var s = new int[steps][];

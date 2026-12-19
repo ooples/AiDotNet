@@ -60,6 +60,60 @@ public class GraphTrainingIssue3091Tests
     }
 
     [Fact]
+    public void GraphSAGE_MaskedTraining_WrapsTheActiveLoss()
+    {
+        // After SetLossFunction, an all-true mask must train the same objective as no mask. The mask used to wrap the
+        // constructor's MSE instead of the configured loss.
+        var x = Features();
+        var y = Labels();
+        var a = Adjacency();
+        var unmasked = new GraphSAGENetwork<double>(Arch());
+        var masked = new GraphSAGENetwork<double>(Arch());
+        masked.SetParameters(unmasked.GetParameters());
+        unmasked.SetLossFunction(new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<double>());
+        masked.SetLossFunction(new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<double>());
+
+        unmasked.TrainOnGraph(x, a, y, epochs: 1);
+        masked.TrainOnGraph(x, a, y, trainMask: Enumerable.Repeat(true, 6).ToArray(), epochs: 1);
+
+        var p1 = unmasked.GetParameters().ToArray();
+        var p2 = masked.GetParameters().ToArray();
+        for (int i = 0; i < p1.Length; i++) Assert.Equal(p1[i], p2[i], 12);
+    }
+
+    [Fact]
+    public void GraphSAGE_MiniBatch_ScoresOnlyTheTargetRowsOfTheSampledSubgraph()
+    {
+        // Targets 0 and 4 sample neighbours 1, 3 and 5, so the subgraph forward predicts five rows for two labels; the
+        // loss used to compare all five prediction rows with the two target label rows.
+        var x = Features();
+        var y = Labels();
+        var a = Adjacency();
+        var model = new GraphSAGENetwork<double>(Arch());
+        model.SetLossFunction(new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
+        double TargetLoss()
+        {
+            model.SetAdjacencyMatrix(a);
+            var prediction = model.Predict(x);
+            double total = 0;
+            foreach (int node in new[] { 0, 4 })
+                for (int c = 0; c < 3; c++)
+                {
+                    double d = prediction[node, c] - y[node, c];
+                    total += d * d;
+                }
+            return total;
+        }
+
+        double before = TargetLoss();
+        model.TrainMiniBatch(x, a, y, new[] { 0, 4 }, batchSize: 2, epochs: 30, learningRate: 0.05, numSamples: 25);
+        double after = TargetLoss();
+
+        Assert.All(model.GetParameters().ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        Assert.True(after < before, $"target-node loss {before} -> {after}");
+    }
+
+    [Fact]
     public void GIN_LearnedEpsilon_IsATrainableParameterAndTrains()
     {
         var gin = new GraphIsomorphismNetwork<double>(Arch());

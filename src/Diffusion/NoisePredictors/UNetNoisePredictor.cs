@@ -351,9 +351,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _encoderBlocks = new List<UNetBlock>();
         _middleBlocks = new List<UNetBlock>();
         _decoderBlocks = new List<UNetBlock>();
-        _suppliedEncoderBlocks = encoderBlocks;
-        _suppliedMiddleBlocks = middleBlocks;
-        _suppliedDecoderBlocks = decoderBlocks;
+        // Private copies: a caller that later clears its list must not change what a clone replays.
+        _suppliedEncoderBlocks = encoderBlocks is null ? null : new List<UNetBlock>(encoderBlocks);
+        _suppliedMiddleBlocks = middleBlocks is null ? null : new List<UNetBlock>(middleBlocks);
+        _suppliedDecoderBlocks = decoderBlocks is null ? null : new List<UNetBlock>(decoderBlocks);
 
         bool hasCustomBlocks =
             encoderBlocks is { Count: > 0 } &&

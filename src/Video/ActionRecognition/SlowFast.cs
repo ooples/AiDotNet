@@ -389,9 +389,24 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
             throw new InvalidOperationException("Fusion layers not initialized. Fusion layers collection is empty.");
 
         // A real forward sizes every lazy layer, so ParameterCount must not probe afterwards: its probe would re-size
-        // the stems for its own clip and lock the real clips out (#3092).
-        _shapesProbed = true;
+        // the stems for its own clip and lock the real clips out (#3092). That is recorded only once the forward has
+        // succeeded (a clip rejected before any layer ran sizes nothing); while it runs, _forwardDepth keeps a
+        // parameter query from starting a probe inside it.
+        _forwardDepth++;
+        try
+        {
+            var fused = ForwardPathways(input);
+            _shapesProbed = true;
+            return fused;
+        }
+        finally
+        {
+            _forwardDepth--;
+        }
+    }
 
+    private Tensor<T> ForwardPathways(Tensor<T> input)
+    {
         // SlowFast dual-pathway architecture:
         // Input is [batch, frames, channels, height, width] (the declared layout), [batch, channels, frames, height,
         // width], or frame-stacked [batch, frames * channels, height, width]; see ToFrameStackedLayout.
@@ -582,6 +597,9 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
 
     private bool _shapesProbed;
 
+    /// <summary>How many forwards are running; a probe never starts inside one.</summary>
+    private int _forwardDepth;
+
     /// <inheritdoc/>
     /// <remarks>
     /// SlowFast's forward is a parallel dual-pathway DAG (slow + fast pathways, then a channel-concat
@@ -593,11 +611,11 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
     /// </remarks>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_shapesProbed || _slowLayerCount == 0) return;
-        _shapesProbed = true;
+        if (_shapesProbed || _forwardDepth > 0 || _slowLayerCount == 0) return;
         int c = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
         // One clip of the configured length (SlowFrames * Alpha frames, [batch, frames, channels, H, W]). The old
         // [4, c, 32, 32] probe read as four one-frame clips and sized the frame-stacked stems for a single frame.
+        // The probe's forward sets _shapesProbed when it succeeds, and _forwardDepth stops it from probing again.
         _ = PredictCore(new Tensor<T>([1, _fastFrames, c, 32, 32]));
     }
 

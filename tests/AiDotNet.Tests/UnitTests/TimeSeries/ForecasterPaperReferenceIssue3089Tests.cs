@@ -48,6 +48,37 @@ public class ForecasterPaperReferenceIssue3089Tests
     }
 
     [Fact]
+    public void PatchTST_HeadIsSizedForEveryPatchAtConstruction()
+    {
+        // The construction-time shape walk used to drop the patch axis at the patch embedding, so the head exposed
+        // Linear(4, 2) = 10 parameters until the first forecast widened it to 26 with randomly drawn rows.
+        var model = CreatePatchTst();
+        Assert.Equal(26, model.Layers[^1].ParameterCount);
+        long total = model.ParameterCount;
+        var parameters = model.GetParameters().ToArray();
+        model.SetTrainingMode(false);
+        model.Predict(Series());
+        Assert.Equal(total, model.ParameterCount);
+        Assert.Equal(parameters, model.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void PatchTST_DefaultLayersRefuseTheChannelMixingInput()
+    {
+        // The default stack patches each channel; with ChannelIndependent = false it would get the raw
+        // [batch, 8, 12] window and silently re-size its embedding and head on the first forward.
+        var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            NetworkComplexity.Simple, inputSize: 12, outputSize: 2);
+        var error = Assert.Throws<ArgumentException>(() => new PatchTST<double>(arch, options: new PatchTSTOptions<double>
+        {
+            SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 12, PatchSize = 4, Stride = 2,
+            NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
+            ChannelIndependent = false,
+        }));
+        Assert.Contains("ChannelIndependent", error.Message);
+    }
+
+    [Fact]
     public void PatchTST_PositionEncodingReachesTheForecast()
     {
         var model = CreatePatchTst();

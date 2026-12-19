@@ -463,12 +463,26 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
         // of Depth Anything V2 bilinearly interpolates (align_corners = True) to patch grid * patch size before its
         // output convolution, and the prediction is interpolated to the image size, so resize to the input here
         // (#3092: PatchSize 8 gave a 2x map, DINOv2's 14 a 16/14 one).
-        int h = decoded.Shape[decoded.Rank - 2];
-        int w = decoded.Shape[decoded.Rank - 1];
-        if (h != inputH || w != inputW)
-            decoded = Engine.Interpolate(decoded, new[] { inputH, inputW }, InterpolateMode.Bilinear, true);
+        // The resize goes ahead of the head only when the head is known to keep the spatial size (the default
+        // stride-1, same-padded output convolution); a caller-supplied head that resamples (an upsampling last layer,
+        // say) would otherwise scale the already-resized map past the input size, so any other head runs first and
+        // its output is resized.
+        if (headIdx < decoderStartIdx)
+            return ResizeTo(decoded, inputH, inputW);
+        var head = Layers[headIdx];
+        if (head is ConvolutionalLayer<T> conv && conv.Stride == 1 && 2 * conv.Padding == conv.KernelSize - 1)
+            return head.Forward(ResizeTo(decoded, inputH, inputW));
+        return ResizeTo(head.Forward(decoded), inputH, inputW);
+    }
 
-        return headIdx >= decoderStartIdx ? Layers[headIdx].Forward(decoded) : decoded;
+    /// <summary>Bilinearly resizes (align_corners = True) a feature map to the input size when it differs.</summary>
+    private Tensor<T> ResizeTo(Tensor<T> map, int inputH, int inputW)
+    {
+        int h = map.Shape[map.Rank - 2];
+        int w = map.Shape[map.Rank - 1];
+        return h != inputH || w != inputW
+            ? Engine.Interpolate(map, new[] { inputH, inputW }, InterpolateMode.Bilinear, true)
+            : map;
     }
 
     // Tape-aware batch add/remove. These MUST go through Engine.Reshape (not a raw

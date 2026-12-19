@@ -458,14 +458,15 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
         // ExtractLayerReferences consumes, in order: the input projection, NumFactorLayers RNN layers (each followed
         // by a dropout layer when DropoutRate > 0), factor generation, factor loading, the local input projection,
         // NumLocalLayers dense layers (each with its dropout), and the local noise-scale layer last. Fewer layers
-        // would bind a later role to an earlier one's layer.
+        // would bind a later role to an earlier one's layer; more would leave the extra layers bound to no role, so
+        // they would silently never run.
         int perLayer = _dropout > 0 ? 2 : 1;
         int required = 5 + perLayer * (_numFactorLayers + _numLocalLayers);
-        if (layers.Count < required)
+        if (layers.Count != required)
         {
             throw new ArgumentException(
                 $"DeepFactor with {_numFactorLayers} factor layer(s), {_numLocalLayers} local layer(s) and " +
-                $"dropout {(_dropout > 0 ? "on" : "off")} requires at least {required} layers: input projection, " +
+                $"dropout {(_dropout > 0 ? "on" : "off")} requires exactly {required} layers: input projection, " +
                 "factor RNN layers, factor generation, factor loading, local input projection, local dense layers " +
                 $"and the local noise-scale layer; got {layers.Count}.",
                 nameof(layers));

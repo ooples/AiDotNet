@@ -30,18 +30,23 @@ internal static class AudioPromptConditioning
     internal static void Validate<T>(IConditioningModule<T>? conditioner, int promptWidth, string widthSetting, string model)
     {
         if (conditioner is null) return;
-        // A dual conditioner encodes the prompt with T5 but pools with CLIP. Even when the two widths agree (CLIP
-        // ViT-L/14 and T5-Base are both 768 wide) the pooled vector would be CLIP's projection of T5's last state, which
-        // is neither encoder's prompt embedding, and no width check can tell. Only a single text encoder is accepted.
-        if (conditioner is DualTextConditioner<T>)
+        // A composite conditioner encodes the prompt with one encoder and pools with another (DualTextConditioner: T5
+        // then CLIP; TripleTextConditioner: T5 then CLIP-L). Even when the widths agree (CLIP ViT-L/14 and T5-Base are
+        // both 768 wide) the pooled vector would be CLIP's projection of T5's last state, which is neither encoder's
+        // prompt embedding, and no width check can tell. A conditioner outside TextConditioningBase is refused too: only
+        // TextConditioningBase can tokenize a prompt without its padding (TokenizeContent), and IConditioningModule's
+        // Tokenize pads to the maximum length with no attention mask, so pooling would read padding.
+        if (conditioner is not TextConditioningBase<T>)
         {
             throw new ArgumentException(
-                $"{model} cannot pool a DualTextConditioner: it encodes with T5 and pools with CLIP, so its pooled " +
-                "embedding belongs to neither encoder. Pass the single text encoder you intend instead.",
+                $"{model} needs a single text encoder (a TextConditioningBase such as CLIPTextConditioner or " +
+                $"T5TextConditioner), but was given {conditioner.GetType().Name}. A DualTextConditioner or " +
+                "TripleTextConditioner encodes with T5 and pools with CLIP, so its pooled embedding belongs to neither " +
+                "encoder; pass the single text encoder you intend instead.",
                 nameof(conditioner));
         }
 
-        if (conditioner.ConditioningType != ConditioningType.Text && conditioner.ConditioningType != ConditioningType.MultiModal)
+        if (conditioner.ConditioningType != ConditioningType.Text)
         {
             throw new ArgumentException(
                 $"{model} needs a text conditioner for its prompt, but the one given encodes {conditioner.ConditioningType}.",
@@ -80,7 +85,14 @@ internal static class AudioPromptConditioning
 
         // Only the prompt's real tokens are encoded, which is what masking the padding computes: last-token pooling
         // then reads the last prompt token instead of padding, and mean pooling averages the prompt tokens only.
-        var tokenIds = (conditioner as TextConditioningBase<T>)?.TokenizeContent(prompt) ?? conditioner.Tokenize(prompt);
+        if (conditioner is not TextConditioningBase<T> text)
+        {
+            throw new InvalidOperationException(
+                $"{model}'s conditioner {conditioner.GetType().Name} is not a single text encoder (TextConditioningBase), " +
+                "so the prompt cannot be tokenized without its padding.");
+        }
+
+        var tokenIds = text.TokenizeContent(prompt) ?? text.Tokenize(prompt);
         var hidden = conditioner.EncodeText(tokenIds);
         if (hidden.Shape.Length == 2)
         {

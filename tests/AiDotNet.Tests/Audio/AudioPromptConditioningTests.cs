@@ -185,6 +185,39 @@ namespace AiDotNet.Tests.Audio
         }
 
         [Fact(Timeout = 120000)]
+        public async Task TripleConditioner_IsRejectedEvenWhenItsWidthsAgree()
+        {
+            await Task.Yield();
+            // The triple conditioner encodes with T5 and pools through CLIP-L: with T5-Base both are 768 wide.
+            var triple = new TripleTextConditioner<double>(
+                new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(),
+                    options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
+                new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(),
+                    options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTBigG14 }),
+                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5),
+                    options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
+
+            var error = Assert.Throws<ArgumentException>(
+                () => AudioPromptConditioning.Validate(triple, 768, "TestOptions.Width", "TestModel"));
+            Assert.Contains("TripleTextConditioner", error.Message);
+        }
+
+        [Fact(Timeout = 120000)]
+        public async Task ConditionerWithoutUnpaddedTokenization_IsRejected()
+        {
+            await Task.Yield();
+            // IConditioningModule.Tokenize pads to the maximum length and EncodeText gets no attention mask, so pooling
+            // would read padding; only TextConditioningBase can tokenize the prompt's real tokens.
+            var plain = new AiDotNet.AutoML.SimpleConditioner<double>(Width);
+            Assert.Equal(ConditioningType.Text, plain.ConditioningType);
+            var error = Assert.Throws<ArgumentException>(
+                () => AudioPromptConditioning.Validate(plain, Width, "TestOptions.Width", "TestModel"));
+            Assert.Contains("SimpleConditioner", error.Message);
+            Assert.Throws<InvalidOperationException>(
+                () => AudioPromptConditioning.Encode(AiDotNetEngine.Current, plain, "a calm piano melody", Width, "TestModel", "T5"));
+        }
+
+        [Fact(Timeout = 120000)]
         public async Task QwenTextTokenizer_DecodeKeepsAddedTokensWhenAskedTo()
         {
             await Task.Yield();

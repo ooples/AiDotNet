@@ -181,6 +181,28 @@ public sealed class ControlNetEncoderParameterLayoutTests
 
         Assert.Equal(source.ControlNet.GetParameters().ToArray(), target.ControlNet.GetParameters().ToArray());
         Assert.Equal(sourceConv.GetParameters().ToArray(), target.ControlNet.ControlInputEmbedding.GetParameters().ToArray());
+
+        // A checkpoint written before the ControlNet streamed per layer holds it as ONE flat chunk; it still loads.
+        var stream = source.GetParameterChunks().ToList();
+        int start = -1;
+        for (int k = 0; k + controlChunks.Count <= stream.Count && start < 0; k++)
+        {
+            bool match = true;
+            for (int j = 0; j < controlChunks.Count && match; j++)
+                match = stream[k + j].Length == controlChunks[j].Length
+                    && stream[k + j].ToVector().ToArray().SequenceEqual(controlChunks[j].ToVector().ToArray());
+            if (match) start = k;
+        }
+        Assert.True(start >= 0, "The control chunks must appear contiguously in the model's stream.");
+        var flatControl = source.ControlNet.GetParameters();
+        var legacy = stream.Take(start)
+            .Append(new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { flatControl.Length }, flatControl))
+            .Concat(stream.Skip(start + controlChunks.Count))
+            .ToList();
+        var legacyTarget = Build(3);
+        legacyTarget.SetParameterChunks(legacy);
+        Assert.Equal(source.ControlNet.GetParameters().ToArray(), legacyTarget.ControlNet.GetParameters().ToArray());
+        Assert.Equal(source.GetParameters().ToArray(), legacyTarget.GetParameters().ToArray());
     }
 
     private static AiDotNet.Tensors.LinearAlgebra.Vector<float> Ramp(int length, float offset)

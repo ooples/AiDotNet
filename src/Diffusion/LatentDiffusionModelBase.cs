@@ -155,7 +155,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             long width = component.ParameterCount;
             if (component is IStreamingParameterSource<T> streaming)
             {
-                if (width > 0) streaming.SetParameterChunks(TakeFrom(e, width));
+                if (width <= 0) continue;
+                if (!e.MoveNext() || e.Current is null)
+                    throw new ArgumentException(
+                        "SetParameterChunks ran out of chunks before every registered component was "
+                        + "restored.", nameof(chunks));
+                var first = e.Current;
+                // Checkpoints written before the control component streamed per layer carry it as ONE flat chunk
+                // (the read side's flat fallback). A chunk that already spans the whole component is restored through
+                // SetParameters; anything shorter is the first of its per-layer chunks.
+                if (first.Length == width)
+                    component.SetParameters(first.ToVector());
+                else
+                    streaming.SetParameterChunks(TakeFrom(e, width, first));
                 continue;
             }
 
@@ -192,16 +204,26 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     private static IEnumerable<Tensor<T>> TakeFrom(
         IEnumerator<Tensor<T>> source,
-        long expectedScalarCount)
+        long expectedScalarCount,
+        Tensor<T>? alreadyTaken = null)
     {
         long actualScalarCount = 0;
         while (actualScalarCount < expectedScalarCount)
         {
-            if (!source.MoveNext())
-                throw new ArgumentException(
-                    "SetParameterChunks received fewer chunks than the model's sub-models expect.",
-                    nameof(source));
-            var chunk = source.Current;
+            Tensor<T> chunk;
+            if (alreadyTaken is not null)
+            {
+                chunk = alreadyTaken;
+                alreadyTaken = null;
+            }
+            else
+            {
+                if (!source.MoveNext())
+                    throw new ArgumentException(
+                        "SetParameterChunks received fewer chunks than the model's sub-models expect.",
+                        nameof(source));
+                chunk = source.Current;
+            }
             if (chunk is null || chunk.Length == 0)
                 throw new ArgumentException(
                     "SetParameterChunks received a null or empty chunk.", nameof(source));

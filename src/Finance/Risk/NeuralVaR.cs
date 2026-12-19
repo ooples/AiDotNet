@@ -317,8 +317,14 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         // on the quantile loss alone, every step that improved the shortfall head at a small cost to the VaR head was
         // rolled back, and the shortfall head froze wherever the VaR head stopped improving.
         var parametersBefore = GetParameters();
-        bool joint = HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
-        double lossBefore = NumOps.ToDouble(SelectionLoss(input, target, joint));
+        var headsBefore = InInferenceMode(() => ForwardHeads(input));
+        bool joint = HasShortfallHead(headsBefore);
+        // The Rockafellar-Uryasev target of the shortfall head is formed from the VaR head, and its gradient treats it
+        // as a constant. It is fixed at the pre-step VaR for the step AND for judging the candidates: recomputed from
+        // each candidate's VaR it is a moving target the gradient never saw, and a step that improved both heads
+        // against the fixed target could raise the recomputed loss at every scale, so backtracking undid every update.
+        Tensor<T>? shortfallTarget = joint ? ShortfallTarget(headsBefore, target) : null;
+        double lossBefore = NumOps.ToDouble(SelectionLoss(input, target, shortfallTarget));
 
         if (joint)
         {
@@ -326,8 +332,10 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
             // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
             SetTrainingMode(true);
             TrainDeclaredObjective(new Training.TrainingObjective<T>(
-                new[] { input, target },
-                data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
+                // The fixed shortfall target travels as an input, not a captured constant, so a compiled objective
+                // replays it per call.
+                new[] { input, target, shortfallTarget! },
+                data => JointLossAgainst(ForwardHeads(data[0]), data[1], data[2]))
             { Optimizer = _optimizer });
         }
         else
@@ -335,7 +343,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
             TrainStandardStep(input, target);
         }
 
-        double lossAfter = NumOps.ToDouble(SelectionLoss(input, target, joint));
+        double lossAfter = NumOps.ToDouble(SelectionLoss(input, target, shortfallTarget));
         if (double.IsNaN(lossAfter) || double.IsInfinity(lossAfter) || lossAfter > lossBefore)
         {
             var candidateParameters = GetParameters();
@@ -354,7 +362,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
                 // before + direction * scale, with the step halved each round.
                 step = Engine.Multiply(step, half);
                 UpdateParameters(Engine.Add(parametersBefore, step));
-                if (ImprovesOn(SelectionLoss(input, target, joint), lossBefore))
+                if (ImprovesOn(SelectionLoss(input, target, shortfallTarget), lossBefore))
                 {
                     accepted = true;
                     break;
@@ -372,16 +380,48 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
     /// The loss a step is accepted on: the joint quantile and expected-shortfall objective the step descended when the
     /// network has a shortfall head, otherwise the quantile loss of the VaR prediction.
     /// </summary>
-    private T SelectionLoss(Tensor<T> input, Tensor<T> target, bool joint)
+    private T SelectionLoss(Tensor<T> input, Tensor<T> target, Tensor<T>? shortfallTarget)
     {
-        if (!joint)
+        if (shortfallTarget is null)
             return _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector());
 
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var heads = InInferenceMode(() => ForwardHeads(input));
-            return JointQuantileShortfallLoss(heads, target, _lossFunction, _shortfallLoss).GetFlat(0);
+            return JointLossAgainst(heads, target, shortfallTarget).GetFlat(0);
         }
+    }
+
+    /// <summary>
+    /// The Rockafellar-Uryasev regression target of the shortfall head at the VaR of <paramref name="heads"/>:
+    /// VaR + (L - VaR)+ / (1 - alpha) (RiskModelBase.JointQuantileShortfallLoss), detached.
+    /// </summary>
+    private Tensor<T> ShortfallTarget(Tensor<T> heads, Tensor<T> target)
+    {
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var valueAtRisk = Engine.StopGradient(RiskHead(heads, 0));
+            if (target.Length != valueAtRisk.Length)
+                throw new ArgumentException(
+                    $"{GetType().Name} trains on one loss per input row: {valueAtRisk.Length} rows, {target.Length} targets.",
+                    nameof(target));
+            var loss = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
+            var excess = Engine.TensorReLU(Engine.TensorSubtract(loss, valueAtRisk));
+            return Engine.TensorAdd(valueAtRisk,
+                Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel)))).Contiguous();
+        }
+    }
+
+    /// <summary>
+    /// The joint objective with the shortfall head regressed on a fixed <paramref name="shortfallTarget"/>: the
+    /// configured quantile loss of the VaR head plus the shortfall loss.
+    /// </summary>
+    private Tensor<T> JointLossAgainst(Tensor<T> heads, Tensor<T> target, Tensor<T> shortfallTarget)
+    {
+        var valueAtRisk = RiskHead(heads, 0);
+        var quantileTerm = _lossFunction.ComputeTapeLoss(valueAtRisk, Engine.Reshape(target, valueAtRisk.Shape.ToArray()));
+        var shortfallTerm = _shortfallLoss.ComputeTapeLoss(RiskHead(heads, 1), shortfallTarget);
+        return Engine.TensorAdd(quantileTerm, shortfallTerm);
     }
 
     /// <summary>True when a trial loss is finite and strictly below the loss before the step.</summary>

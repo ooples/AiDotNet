@@ -297,7 +297,11 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// <param name="labels">Label tensor for supervised learning.</param>
     /// <param name="trainMask">Optional boolean mask indicating which nodes to train on.</param>
     /// <param name="epochs">Number of training epochs (default: 200).</param>
-    /// <param name="learningRate">Learning rate for optimization (default: 0.01).</param>
+    /// <param name="learningRate">
+    /// The default (0.01) trains with the model's configured optimizer as it stands: the one passed to the
+    /// constructor, or the paper's Adam at 0.001 with its exponential schedule. Any other value trains this call with
+    /// a fresh Adam at exactly that rate and no schedule (the GraphAttentionNetwork convention).
+    /// </param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Training GraphSAGE on graph data:
     ///
@@ -338,14 +342,9 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         {
             if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
                 throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
-            if (_lossFunction is not LossFunctionBase<T> maskableLoss)
-            {
-                throw new InvalidOperationException(
-                    "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out rows can be " +
-                    $"excluded from the tape; '{_lossFunction.GetType().Name}' does not derive from it.");
-            }
-
-            maskedLoss = new MaskedRowLoss<T>(maskableLoss, trainMask);
+            // The active loss (LossFunction), not the constructor's: SetLossFunction may have replaced it, and
+            // wrapping the constructor's loss would train a different objective even under an all-true mask.
+            maskedLoss = MaskRows(LossFunction, trainMask);
         }
 
         var trainingOptimizer = ResolveGraphTrainingOptimizer(learningRate);
@@ -375,6 +374,21 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     }
 
     /// <summary>
+    /// Wraps <paramref name="loss"/> so only the rows <paramref name="mask"/> selects reach the tape.
+    /// </summary>
+    private static LossFunctionBase<T> MaskRows(ILossFunction<T> loss, bool[] mask)
+    {
+        if (loss is not LossFunctionBase<T> maskableLoss)
+        {
+            throw new InvalidOperationException(
+                "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out rows can be " +
+                $"excluded from the tape; '{loss.GetType().Name}' does not derive from it.");
+        }
+
+        return new MaskedRowLoss<T>(maskableLoss, mask);
+    }
+
+    /// <summary>
     /// The optimizer a graph training call steps with: the configured optimizer at the methods' default learning
     /// rate, otherwise Adam at the requested rate (the GraphAttentionNetwork convention).
     /// </summary>
@@ -394,7 +408,11 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// <param name="trainIndices">Indices of training nodes.</param>
     /// <param name="batchSize">Number of nodes per batch (default: 512).</param>
     /// <param name="epochs">Number of training epochs (default: 200).</param>
-    /// <param name="learningRate">Learning rate (default: 0.01).</param>
+    /// <param name="learningRate">
+    /// The default (0.01) trains with the model's configured optimizer as it stands: the one passed to the
+    /// constructor, or the paper's Adam at 0.001 with its exponential schedule. Any other value trains this call with
+    /// a fresh Adam at exactly that rate and no schedule (the GraphAttentionNetwork convention).
+    /// </param>
     /// <param name="numSamples">Number of neighbors to sample per layer (default: 25).</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Mini-batch training for large graphs:
@@ -440,11 +458,15 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
                 var batchIndices = shuffled.Skip(batchStart).Take(actualBatchSize).ToArray();
 
                 // Sample subgraph for this batch
-                var (sampledFeatures, sampledAdj, sampledLabels) = SampleSubgraph(
+                var (sampledFeatures, sampledAdj, sampledLabels, targetRows) = SampleSubgraph(
                     nodeFeatures, adjacencyMatrix, labels, batchIndices, numSamples, random);
 
                 // One tape step on the sampled subgraph (forward, loss, backward, optimizer); it had no backward pass.
+                // The forward predicts every sampled node, targets and their neighbours, so the loss is masked to the
+                // target rows: the sampled neighbours carry no label of their own here.
                 SetAdjacencyMatrix(sampledAdj);
+                var originalLoss = LossFunction;
+                LossFunction = MaskRows(originalLoss, targetRows);
                 SetTrainingMode(true);
                 try
                 {
@@ -453,6 +475,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
                 finally
                 {
                     SetTrainingMode(false);
+                    LossFunction = originalLoss;
                 }
             }
         }
@@ -467,7 +490,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     /// <summary>
     /// Samples a subgraph around target nodes for mini-batch training.
     /// </summary>
-    private (Tensor<T> features, Tensor<T> adj, Tensor<T> labels) SampleSubgraph(
+    private (Tensor<T> features, Tensor<T> adj, Tensor<T> labels, bool[] targetRows) SampleSubgraph(
         Tensor<T> nodeFeatures,
         Tensor<T> adjacencyMatrix,
         Tensor<T> labels,
@@ -534,18 +557,21 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             }
         }
 
-        // Extract labels (only for target nodes at the beginning of the list)
-        var sampledLabels = new Tensor<T>([targetIndices.Length, numClasses]);
-        for (int i = 0; i < targetIndices.Length; i++)
+        // One label row per sampled node, in the subgraph's row order, so row i of the forward's predictions is
+        // compared with node i's label. Only the target rows are marked for the loss; a neighbour's row stays zero.
+        var sampledLabels = new Tensor<T>([subgraphSize, numClasses]);
+        var targetRows = new bool[subgraphSize];
+        foreach (int target in targetIndices)
         {
-            int mappedIdx = nodeMap[targetIndices[i]];
+            int mappedIdx = nodeMap[target];
+            targetRows[mappedIdx] = true;
             for (int c = 0; c < numClasses; c++)
             {
-                sampledLabels[i, c] = labels[targetIndices[i], c];
+                sampledLabels[mappedIdx, c] = labels[target, c];
             }
         }
 
-        return (sampledFeatures, sampledAdj, sampledLabels);
+        return (sampledFeatures, sampledAdj, sampledLabels, targetRows);
     }
 
     /// <summary>

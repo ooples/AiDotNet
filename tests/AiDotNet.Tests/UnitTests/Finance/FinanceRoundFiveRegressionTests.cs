@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Foundation;
@@ -267,8 +268,54 @@ public sealed class FinanceRoundFiveRegressionTests
         }
 
         var error = Assert.Throws<ArgumentException>(() => Build(7));
-        Assert.Contains("at least 8 layers", error.Message);
+        Assert.Contains("exactly 8 layers", error.Message);
         Assert.NotNull(Build(8));
+        // A ninth layer would be bound to no role (the noise-scale role takes the eighth) and never run.
+        error = Assert.Throws<ArgumentException>(() => Build(9));
+        Assert.Contains("exactly 8 layers", error.Message);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void NeuralVaR_shortfall_step_is_judged_against_the_target_it_descended()
+    {
+        // At zero input with every weight and hidden bias zero, the two heads are the output biases (VaR 0, ES 20.1),
+        // and only those biases receive a gradient; loss 1, alpha 0.95. The Rockafellar-Uryasev target is
+        // 0 + (1 - 0) / 0.05 = 20, joint loss 0.95 + 0.1^2 = 0.96. A step raising the VaR by s and lowering the ES by s
+        // improves both heads against that target, but recomputing the target from the candidate VaR (20 - 19 s)
+        // raises the joint loss at every s, so every step used to be rolled back.
+        var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1);
+        var model = new AiDotNet.Finance.Risk.NeuralVaR<double>(arch,
+            new NeuralVaROptions<double> { NumFeatures = 1, ConfidenceLevel = 0.95, HiddenLayers = 1, HiddenDimension = 4, Seed = 3 });
+        var input = new Tensor<double>(new[] { 1, 1 });
+        model.Predict(input);
+        int count = (int)model.ParameterCount;
+
+        var heads = typeof(AiDotNet.Finance.Risk.NeuralVaR<double>).GetMethod("ForwardHeads",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new MissingMethodException("ForwardHeads");
+        double[] Heads()
+        {
+            model.SetTrainingMode(false);
+            return ((Tensor<double>)heads.Invoke(model, new object[] { input })!).ToArray();
+        }
+
+        var start = new double[count];
+        start[count - 1] = 20.1;
+        model.SetParameters(new Vector<double>(start));
+        Assert.Equal(new[] { 0.0, 20.1 }, Heads());
+
+        var target = new Tensor<double>(new[] { 1, 1 }, new Vector<double>(new[] { 1.0 }));
+        model.Train(input, target);
+        var after = Heads();
+
+        // Judged on the fixed target 20, the step is kept: the VaR rises toward the loss and the ES falls toward 20.
+        Assert.True(after[0] > 0.0, $"VaR head {after[0]} did not move.");
+        Assert.True(after[1] < 20.1, $"ES head {after[1]} did not move.");
+        double jointAgainstFixedTarget = (0.95 * Math.Max(1.0 - after[0], 0) + 0.05 * Math.Max(after[0] - 1.0, 0))
+            + ((after[1] - 20.0) * (after[1] - 20.0));
+        Assert.True(jointAgainstFixedTarget < 0.96, $"joint loss {jointAgainstFixedTarget} did not improve on 0.96.");
     }
 
     private static NBEATSFinance<double> SmallNBeats(int architectureInputSize) =>
@@ -287,7 +334,17 @@ public sealed class FinanceRoundFiveRegressionTests
         var constraint = SmallNBeats(10).GetInputShapeConstraint();
         Assert.Equal(new[] { 1, 10, 1 }, InputContractShapeResolver.Conform(new[] { 1, 10, 2 }, constraint));
         Assert.Equal(new[] { 1, 10, 1 }, InputContractShapeResolver.Conform(new[] { 1, 10, 1 }, constraint));
-        Assert.Equal(new[] { 4, 10 }, InputContractShapeResolver.Conform(new[] { 4, 10 }, constraint));
+        // Conform builds a probe at the rules' full rank (it rewrites axis sizes freely, e.g. [3, 2] -> [1, 4, 20] in
+        // InputContractTests), so it is not what says a [batch, lookback] window is accepted. The contract's validator
+        // is: a rank-2 window is checked on its two axes and keeps its batch.
+        var reasons = new List<string>();
+        InputContractManifest.ValidateModelShape(new[] { 4, 10 }, constraint, reasons);
+        Assert.Empty(reasons);
+        InputContractManifest.ValidateModelShape(new[] { 4, 9 }, constraint, reasons);
+        Assert.NotEmpty(reasons);
+        reasons.Clear();
+        InputContractManifest.ValidateModelShape(new[] { 4, 10, 2 }, constraint, reasons);
+        Assert.NotEmpty(reasons);
     }
 
     [Theory]

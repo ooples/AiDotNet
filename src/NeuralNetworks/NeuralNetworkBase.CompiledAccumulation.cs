@@ -103,6 +103,11 @@ public abstract partial class NeuralNetworkBase<T>
         {
             foreach (var (input, target) in microBatches)
             {
+                // Again per micro-batch: a fresh sparse loss learns its class count only on its first forward, so the
+                // preflight above could not check any label then. The first micro-batch's trace initializes the loss;
+                // without this check a later micro-batch replaying the cached plan turned an out-of-range label into
+                // an all-zero one-hot row that contributed no loss.
+                loss.ValidateIndexTargetOutsidePlan(target);
                 var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters, planFamily, scaled: mpCtx is not null,
                     out bool tracedNow);
                 // The trace captured each stochastic layer's draw (a dropout mask) by reference. The micro-batch the
