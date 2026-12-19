@@ -15,9 +15,9 @@ public partial class CSM<T>
 {
     // ---------------------------------------------------------------- the codec
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
 
     /// <inheritdoc />
     /// <remarks>Mimi's codes of a 24 kHz recording, <c>[frames, 32]</c> (12.5 frames a second).</remarks>
@@ -43,10 +43,11 @@ public partial class CSM<T>
         int books = _options.AudioCodebooks;
         if (tokens.Rank != 2 || tokens.Shape[1] != books) throw new ArgumentException($"CSM's codes are [frames, {books}].", nameof(tokens));
         var codes = new int[tokens.Shape[0], books];
+        var values = ConversionsHelper.ToDoubles<T>(tokens.ToArray());
         for (int f = 0; f < tokens.Shape[0]; f++)
             for (int k = 0; k < books; k++)
             {
-                codes[f, k] = (int)Math.Round(Ops.ToDouble(tokens[f, k]));
+                codes[f, k] = (int)Math.Round(values[f * books + k]);
                 if (codes[f, k] < 0 || codes[f, k] >= size) throw new ArgumentException($"Codes lie in [0, {size}).", nameof(tokens));
             }
         return codes;
@@ -62,8 +63,10 @@ public partial class CSM<T>
             if (string.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("CSM watermarks its output as the release does: set CSMOptions.WatermarkModelPath to SilentCipher's "
                     + "44_1_khz/73999_iteration directory (sony/silentcipher), or set CSMOptions.Watermark to false.");
-            var network = new SilentCipherNetwork<T>(Engine, new SilentCipherConfiguration(), new List<LayerBase<T>>());
-            network.LoadCheckpointDirectory(path!);
+            SilentCipherNetwork<T>? network = null;
+            // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+            BuildFromConstructionSequence(() => network = new SilentCipherNetwork<T>(Engine, new SilentCipherConfiguration(), new List<LayerBase<T>>()));
+            network!.LoadCheckpointDirectory(path!);
             return _watermarker = network;
         }
     }
@@ -77,11 +80,11 @@ public partial class CSM<T>
         if (!HasPaperLayers) return base.PreprocessText(text);
         var ids = Tokenizer.Encode(text);
         if (ids.Length == 0) throw new ArgumentException("The text has no tokens.", nameof(text));
-        return new Tensor<T>(new[] { ids.Length }, new Vector<T>(ids.Select(i => NumOps.FromDouble(i)).ToArray()));
+        return TtsIdTensors.From<T>(ids);
     }
 
     private string TextOf(Tensor<T> ids) =>
-        Tokenizer.Decode(ids.ToArray().Select(v => (int)Math.Round(NumOps.ToDouble(v))), skipSpecial: true);
+        Tokenizer.Decode(ConversionsHelper.ToDoubles<T>(ids.ToArray()).Select(v => (int)Math.Round(v)), skipSpecial: true);
 
     /// <inheritdoc />
     /// <remarks>Speaks <paramref name="text"/> as <see cref="TtsModelBase{T}.Voice"/>'s speaker (0 without a voice). A voice
@@ -199,10 +202,10 @@ public partial class CSM<T>
     internal int Sample(Tensor<T> logits, Random random)
     {
         var o = _options;
-        var values = logits.ToArray();
-        SampledLogits?.Invoke(values.Select(v => Ops.ToDouble(v)).ToArray());
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        SampledLogits?.Invoke((double[])values.Clone());
         var scores = new double[values.Length];
-        for (int i = 0; i < scores.Length; i++) scores[i] = Ops.ToDouble(values[i]) / o.Temperature;
+        for (int i = 0; i < scores.Length; i++) scores[i] = values[i] / o.Temperature;
         if (o.ConstrainToCodebook)
             for (int i = o.MimiCodebookSize; i < scores.Length; i++) scores[i] = double.NegativeInfinity;
         double kth = scores.OrderByDescending(v => v).ElementAt(Math.Min(o.TopK, scores.Length) - 1);
@@ -238,7 +241,7 @@ public partial class CSM<T>
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (!HasPaperLayers) return base.PredictCore(input);
         if (input.Length == 0) throw new ArgumentException("There is no text.", nameof(input));
-        if (input.ToArray().Any(v => NumOps.ToDouble(v) < 0 || NumOps.ToDouble(v) >= _options.VocabSize))
+        if (ConversionsHelper.ToDoubles<T>(input.ToArray()).Any(v => v < 0 || v >= _options.VocabSize))
             throw new ArgumentOutOfRangeException(nameof(input), $"Token ids lie in [0, {_options.VocabSize}).");
         return Synthesize(TextOf(input));
     }
@@ -353,8 +356,10 @@ public partial class CSM<T>
             long count = read.ReadChunks(Tied, Array.Empty<int>(), (start, values) =>
             {
                 ReadOnlySpan<T> loaded = copy is null ? table.AsSpan() : copy;
-                for (int i = 0; i < values.Length && !differs; i++)
-                    differs = start + i >= loaded.Length || !EqualityComparer<T>.Default.Equals(loaded[start + i], NumOps.FromDouble(values[i]));
+                var converted = new T[values.Length];
+                ConversionsHelper.FromDoubles<T>(values, converted);
+                for (int i = 0; i < converted.Length && !differs; i++)
+                    differs = start + i >= loaded.Length || !EqualityComparer<T>.Default.Equals(loaded[start + i], converted[i]);
             });
             if (differs || count != audioCount)
                 throw new InvalidDataException("The checkpoint's decoder code table differs from the backbone's; CSM ties them.");
@@ -371,8 +376,7 @@ public partial class CSM<T>
                 for (int i = 0; i < values.Length;)
                 {
                     int at = start + i, k = at / per, offset = at % per, n = Math.Min(per - offset, values.Length - i);
-                    var span = heads[k].AsWritableSpan();
-                    for (int j = 0; j < n; j++) span[offset + j] = NumOps.FromDouble(values[i + j]);
+                    ConversionsHelper.FromDoubles<T>(values.Slice(i, n), heads[k].AsWritableSpan().Slice(offset, n));
                     i += n;
                 }
             });
@@ -387,9 +391,8 @@ public partial class CSM<T>
         var weights = TorchParameters.WeightsToWrite(layer, inputs, outputs);
         if (!ReferenceEquals(weights, layer.Weights))
         {
-            var current = layer.GetParameters();
             var span = weights.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++) span[i] = current[i];
+            layer.GetParameters().AsSpan().Slice(0, span.Length).CopyTo(span);
         }
         var all = weights.AsWritableSpan();
         var row = new T[outputs];

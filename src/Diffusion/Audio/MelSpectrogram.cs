@@ -100,6 +100,14 @@ public partial class MelSpectrogram<T>
     private readonly ShortTimeFourierTransform<T> _stft;
 
     /// <summary>
+    /// Whether frames are centered (reflect-padded by nFft/2); the fused engine kernel only implements centered frames.
+    /// </summary>
+    private readonly bool _center;
+
+    // How each mel triangle is scaled.
+    private readonly MelFilterNormalization _normalization;
+
+    /// <summary>
     /// Mel filterbank matrix [nMels, nFreqs].
     /// </summary>
     [AiDotNet.Attributes.Buffer]
@@ -154,6 +162,13 @@ public partial class MelSpectrogram<T>
     /// <param name="logMel">Whether to apply log compression (default: true).</param>
     /// <param name="refDb">Reference value for dB conversion (default: 1.0).</param>
     /// <param name="minDb">Minimum dB value floor (default: -80).</param>
+    /// <param name="logOffset">When set, compresses with ln(mel + logOffset) instead of dB (default: null, dB).</param>
+    /// <param name="windowLength">Analysis window length in samples, zero-padded (centered) to nFft
+    /// (default: nFft), as librosa's and torchaudio's <c>win_length</c>.</param>
+    /// <param name="normalization">How each mel triangle is scaled: Slaney area normalization (librosa's and
+    /// torchaudio's norm="slaney", the default), unit sum over its FFT bins, or none (peak 1, librosa norm=None).</param>
+    /// <param name="center">Whether frames are centered by reflect-padding the signal by nFft/2 on both
+    /// sides (default: true), as librosa's and torchaudio's <c>center</c>.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b>
@@ -176,7 +191,10 @@ public partial class MelSpectrogram<T>
         bool logMel = true,
         double refDb = 1.0,
         double minDb = -80.0,
-        double? logOffset = null)
+        double? logOffset = null,
+        int? windowLength = null,
+        bool center = true,
+        MelFilterNormalization normalization = MelFilterNormalization.Slaney)
     {
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), "Sample rate must be positive.");
@@ -214,7 +232,10 @@ public partial class MelSpectrogram<T>
         _stft = new ShortTimeFourierTransform<T>(
             nFft: nFft,
             hopLength: hopLength,
-            windowFunction: windowFunction);
+            windowLength: windowLength,
+            windowFunction: windowFunction,
+            center: center);
+        _center = center;
 
         // Store FFT parameters for direct GPU operations
         _nFft = _stft.NFft;
@@ -225,13 +246,12 @@ public partial class MelSpectrogram<T>
         // persistent front-end buffers are never recycled across arena resets.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        _melFilterbank = CreateMelFilterbank(nMels, _nFft, sampleRate, _fMin, _fMax);
+        _normalization = normalization;
+        _melFilterbank = CreateMelFilterbank(nMels, _nFft, sampleRate, _fMin, _fMax, normalization);
 
-        // Create window tensor for direct IEngine operations
-        var window = windowFunction ?? new HanningWindow<T>();
-        var windowVector = window.Create(_nFft);
-        var windowData = windowVector.AsSpan().Slice(0, _nFft).ToArray();
-        _windowTensor = new Tensor<T>(windowData, new[] { _nFft });
+        // The fused engine path takes the STFT's own window (the periodic Hann by default), so both paths window the
+        // frames identically.
+        _windowTensor = _stft.WindowTensor ?? throw new InvalidOperationException("The STFT has no window.");
     }
 
     /// <summary>
@@ -247,8 +267,17 @@ public partial class MelSpectrogram<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> signal)
     {
-        // Try GPU-accelerated path using IEngine.MelSpectrogram
-        if (Engine.SupportsGpu)
+        Guard.NotNull(signal);
+        // Uncentered framing needs one whole nFft frame (librosa stft(center=False) raises otherwise); the STFT would
+        // otherwise reflect-fill the missing samples and return coefficients for a frame that does not exist.
+        if (!_center && signal.Shape[signal.Rank - 1] < _nFft)
+            throw new ArgumentException(
+                $"An uncentered spectrogram needs at least nFft = {_nFft} samples; got {signal.Shape[signal.Rank - 1]}.", nameof(signal));
+        // Try GPU-accelerated path using IEngine.MelSpectrogram. The fused kernel always centers its frames, so
+        // uncentered framing (center = false) takes the STFT path, which honors it.
+        // The fused kernel builds its own unit-sum filterbank (the normalization this class used before Slaney became
+        // the default), so it serves only that normalization; the others take the STFT path with this filterbank.
+        if (Engine.SupportsGpu && _center && _normalization == MelFilterNormalization.UnitSum)
         {
             try
             {
@@ -439,8 +468,10 @@ public partial class MelSpectrogram<T>
     /// <param name="sampleRate">Sample rate in Hz.</param>
     /// <param name="fMin">Minimum frequency in Hz.</param>
     /// <param name="fMax">Maximum frequency in Hz.</param>
+    /// <param name="normalization">How each triangle is scaled.</param>
     /// <returns>Filterbank matrix [nMels, nFreqs].</returns>
-    private static Tensor<T> CreateMelFilterbank(int nMels, int nFft, int sampleRate, double fMin, double fMax)
+    private static Tensor<T> CreateMelFilterbank(int nMels, int nFft, int sampleRate, double fMin, double fMax,
+        MelFilterNormalization normalization)
     {
         // Suspend any active caller TensorArena: CreateMelFilterbank is also reachable directly
         // and builds a long-lived filterbank matrix whose storage and shape must survive step-arena resets.
@@ -461,11 +492,14 @@ public partial class MelSpectrogram<T>
         // Convert Mel points back to Hz
         var hzPoints = melPoints.Select(MelToHz).ToArray();
 
-        // Convert Hz to FFT bin indices
-        var binPoints = hzPoints.Select(hz => (int)Math.Floor((nFft + 1) * hz / sampleRate)).ToArray();
-
-        // The triangles are built in double over one flat buffer and cast to T once: bin indices are integers, and
-        // Half cannot represent the ones above 2048 (nFft >= 4096). This runs once per model, at construction. As
+        // The triangles are evaluated at each FFT bin's own frequency f_k = k * sampleRate / nFft (librosa
+        // filters.mel, torchaudio melscale_fbanks; MelFilterbanks.Htk/Slaney): w = max(0, min((f - lo) / (c - lo),
+        // (hi - f) / (hi - c))). Rounding the edges down to integer bins first (floor((nFft + 1) * hz / sr)) collapsed
+        // every filter narrower than a bin onto one index, so 4 of Whisper's 80 and 21 of its 128 bands at nFft = 400
+        // were all zero (a constant -80 dB channel for any input). Now a band is empty only when no bin frequency lies
+        // strictly inside it, exactly as in librosa (which warns then): none of 80 HTK bands over 0-8 kHz at nFft = 400,
+        // 4 of 128 (their low bands are about 14 Hz apart, finer than the 40 Hz bins).
+        // Built in double over one flat buffer and cast to T once: this runs once per model, at construction. As
         // engine ops it took about a dozen [nMels, numFreqs] double temporaries (~30 MB for a census audio model) and
         // JIT-compiled double broadcast/compare/where kernels that nothing else in a float model uses, which cost
         // ~60 ms of first construction (Tempogram, PANNs, ConformerFP, SpeakerEmbeddingExtractor, PeakNetFP: 2.6-3x
@@ -474,22 +508,34 @@ public partial class MelSpectrogram<T>
         var span = weights.AsSpan();
         for (int mel = 0; mel < nMels; mel++)
         {
-            int left = binPoints[mel], center = binPoints[mel + 1], right = binPoints[mel + 2];
+            double left = hzPoints[mel], center = hzPoints[mel + 1], right = hzPoints[mel + 2];
+            double lowWidth = center - left, highWidth = right - center;
             var row = span.Slice(mel * numFreqs, numFreqs);
+            if (!(lowWidth > 0) || !(highWidth > 0)) continue; // a degenerate (fMin == fMax) band stays zero
 
-            // Rising edge (f - left) / (center - left) on [left, center), falling edge (right - f) / (right - center)
-            // on [center, right), zero elsewhere. A non-empty edge range implies a non-zero denominator.
-            for (int f = Math.Max(left, 0); f < Math.Min(center, numFreqs); f++)
-                row[f] = (double)(f - left) / (center - left);
-            for (int f = Math.Max(center, 0); f < Math.Min(right, numFreqs); f++)
-                row[f] = (double)(right - f) / (right - center);
-
-            // Normalize each filter to unit area (Slaney-style); filters summing to at most 1e-8 stay unnormalized.
-            double sum = 0;
-            for (int f = 0; f < numFreqs; f++) sum += row[f];
-            if (sum > 1e-8)
+            for (int f = 0; f < numFreqs; f++)
             {
-                for (int f = 0; f < numFreqs; f++) row[f] /= sum;
+                double hz = (double)f * sampleRate / nFft;
+                double rising = (hz - left) / lowWidth;
+                double falling = (right - hz) / highWidth;
+                row[f] = Math.Max(0.0, Math.Min(rising, falling));
+            }
+
+            if (normalization == MelFilterNormalization.Slaney)
+            {
+                // librosa filters.mel(norm="slaney"): 2 / (right - left) in Hz, so each triangle has unit area.
+                double scale = 2.0 / (right - left);
+                for (int f = 0; f < numFreqs; f++) row[f] *= scale;
+            }
+            else if (normalization == MelFilterNormalization.UnitSum)
+            {
+                // Each filter sums to 1 over its FFT bins; filters summing to at most 1e-8 stay unnormalized.
+                double sum = 0;
+                for (int f = 0; f < numFreqs; f++) sum += row[f];
+                if (sum > 1e-8)
+                {
+                    for (int f = 0; f < numFreqs; f++) row[f] /= sum;
+                }
             }
         }
 
@@ -551,4 +597,17 @@ public partial class MelSpectrogram<T>
 
         return centerFreqs;
     }
+}
+
+/// <summary>How the triangles of a mel filterbank are scaled.</summary>
+public enum MelFilterNormalization
+{
+    /// <summary>Slaney area normalization, 2 / (right edge - left edge) in Hz: librosa and torchaudio norm="slaney".</summary>
+    Slaney,
+
+    /// <summary>Each filter sums to 1 over its FFT bins.</summary>
+    UnitSum,
+
+    /// <summary>No scaling: each triangle peaks at 1 (librosa norm=None, torchaudio norm=None).</summary>
+    None,
 }

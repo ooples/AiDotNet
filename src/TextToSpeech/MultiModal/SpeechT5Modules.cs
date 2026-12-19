@@ -56,32 +56,31 @@ internal static class SpeechT5Ops
     /// frequencies <c>exp(−2k ln(10⁴)/d)</c>, positions from 0.</summary>
     public static Tensor<T> EspnetTable<T>(int length, int d, int start = 0)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var table = new Tensor<T>(new[] { length, d });
+        var table = new double[length * d];
         for (int p = 0; p < length; p++)
             for (int k = 0; k < d; k += 2)
             {
                 double f = Math.Exp(k * -(Log10000 / d));
-                table[p, k] = ops.FromDouble(Math.Sin((start + p) * f));
-                if (k + 1 < d) table[p, k + 1] = ops.FromDouble(Math.Cos((start + p) * f));
+                table[p * d + k] = Math.Sin((start + p) * f);
+                if (k + 1 < d) table[p * d + k + 1] = Math.Cos((start + p) * f);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { length, d });
     }
 
     /// <summary>fairseq's <c>SinusoidalPositionalEmbedding</c> rows <c>[T, d]</c> of positions <paramref name="start"/> …
     /// (tensor2tensor's halves: <c>[sin(p·f), cos(p·f)]</c> with <c>f_k = exp(−k ln(10⁴)/(d/2 − 1))</c>).</summary>
     public static Tensor<T> FairseqTable<T>(int length, int d, int start)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = d / 2;
-        var table = new Tensor<T>(new[] { length, d });
+        var values = new double[length * d];
         for (int p = 0; p < length; p++)
             for (int k = 0; k < half; k++)
             {
                 double angle = (start + p) * Math.Exp(k * -(Log10000 / (half - 1)));
-                table[p, k] = ops.FromDouble(Math.Sin(angle));
-                table[p, half + k] = ops.FromDouble(Math.Cos(angle));
+                values[p * d + k] = Math.Sin(angle);
+                values[p * d + half + k] = Math.Cos(angle);
             }
+        var table = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { length, d });
         return table;
     }
 
@@ -180,10 +179,14 @@ internal sealed class SpeechT5Attention<T>
         }
         if (causal && lq > 1)
         {
-            var mask = new Tensor<T>(new[] { lq, lk });
+            var maskValues = new T[lq * lk];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < lq; i++)
-                for (int j = lk - lq + i + 1; j < lk; j++) mask[i, j] = blocked;
+            {
+                int first = Math.Max(0, lk - lq + i + 1);
+                maskValues.AsSpan(i * lk + first, lk - first).Fill(blocked);
+            }
+            var mask = new Tensor<T>(maskValues, new[] { lq, lk });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(_engine.Reshape(mask, new[] { 1, lq, lk }), new[] { _heads, lq, lk }));
         }
         var weights = _engine.Softmax(scores, axis: 2);

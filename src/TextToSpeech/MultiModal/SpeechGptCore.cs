@@ -108,8 +108,7 @@ internal sealed class SpeechGptCore<T>
     /// <summary>A recording's units, repeats merged (§3.1), as the release's <c>Speech2Unit(merged=True)</c>.</summary>
     public int[] UnitsOf(Tensor<T> recording, bool merged = true)
     {
-        var audio = new double[recording.Length];
-        for (int i = 0; i < audio.Length; i++) audio[i] = Ops.ToDouble(recording.GetFlat(i));
+        var audio = ConversionsHelper.ToDoubles<T>(recording.ToArray());
         using var _ = new NoGradScope<T>();
         return Units.Units(audio, merged);
     }

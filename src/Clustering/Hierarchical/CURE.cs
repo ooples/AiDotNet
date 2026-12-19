@@ -108,6 +108,7 @@ public partial class CURE<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        RetainLabelledTrainingRows(x);
 
         // Sample data if needed
         Matrix<T> data;
@@ -207,9 +208,7 @@ public partial class CURE<T> : ClusteringBase<T>
         // Compute cluster centers
         ComputeClusterCenters(x);
 
-        MergeDegenerateClusters(x);
-        // Rebuild _clusters to match post-merge state (Labels/NumClusters/ClusterCenters updated by merge)
-        RebuildClustersFromLabels(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 
@@ -240,10 +239,6 @@ public partial class CURE<T> : ClusteringBase<T>
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        // Return stored labels for in-sample prediction (preserves merge results)
-        if (Labels is not null && ReferenceEquals(x, TrainingDataRef))
-            return new Vector<T>(Labels);
-
         int n = x.Rows;
 
         if (_clusters is null || _clusters.Count == 0)
@@ -252,7 +247,9 @@ public partial class CURE<T> : ClusteringBase<T>
             return n == 0 ? unassigned : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
         }
 
-        return ClusteringTensorOps.FromIntArray<T>(FindNearestClusters(x));
+        // Training rows keep the clusters the agglomeration put them in; any other row joins the cluster of its
+        // nearest representative point
+        return PredictKeepingTrainingLabels(x, FindNearestClusters);
     }
 
     private (int, int) FindClosestClusters(Matrix<T> clusterDist)
@@ -393,49 +390,6 @@ public partial class CURE<T> : ClusteringBase<T>
 
     /// <summary>True when the selected entry is a real candidate (non-representatives are marked by a distance above -1).</summary>
     private bool IsCandidate(Vector<T> candidates, int index) => NumOps.GreaterThan(candidates[index], NumOps.Negate(NumOps.One));
-
-    /// <summary>
-    /// Rebuilds the internal _clusters list from the current Labels after degenerate merge.
-    /// </summary>
-    private void RebuildClustersFromLabels(Matrix<T> x)
-    {
-        if (Labels is null || _clusters is null) return;
-
-        int d = x.Columns;
-        var labelIds = ClusteringTensorOps.ToIntArray(Labels);
-        var centroids = NumClusters > 0
-            ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
-            : new Matrix<T>(0, d);
-        var newClusters = new List<CureCluster>();
-
-        for (int c = 0; c < NumClusters; c++)
-        {
-            var cluster = new CureCluster
-            {
-                Points = new List<int>(),
-                Representatives = new Matrix<T>(0, d)
-            };
-
-            for (int i = 0; i < labelIds.Length; i++)
-            {
-                if (labelIds[i] == c)
-                {
-                    cluster.Points.Add(i);
-                }
-            }
-
-            if (cluster.Points.Count > 0)
-            {
-                // Centroid as representative point
-                cluster.Center = centroids.GetRow(c);
-                cluster.Representatives = centroids.GetSubMatrix(c, 0, 1, d);
-            }
-
-            newClusters.Add(cluster);
-        }
-
-        _clusters = newClusters;
-    }
 
     private int[] FindNearestClusters(Matrix<T> points)
     {

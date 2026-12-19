@@ -456,7 +456,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         // Step 2: Fit the VGM transformer on copula-transformed data
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(copulaData, _columns);
+        _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
         _dataWidth = _transformer.TransformedWidth;
 
         // Step 3: Fit the data sampler
@@ -523,7 +523,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var copulaData = ApplyCopulaTransform(data);
 
             _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(copulaData, _columns);
+            _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
             _dataWidth = _transformer.TransformedWidth;
 
             _sampler = new CTGANDataSampler<T>(_random);
@@ -621,8 +621,13 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // intermediates are alive at a time.
         TabularDataTransformer<T> transformer = _transformer;
         int columnCount = _columns.Count;
-        return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => ApplyInverseCopulaTransform(transformer.InverseTransform(
-            SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix())));
+        // Discrete columns are rounded and clipped to the training range only after the inverse copula, back in
+        // data units (the transformer sees them as continuous copula scores; see CopulaSpaceColumns).
+        var columns = _columns;
+        return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
+            ApplyInverseCopulaTransform(transformer.InverseTransform(
+                SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix())),
+            columns));
     }
 
     #endregion
@@ -808,18 +813,8 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        var h = input;
-        int numHidden = Layers.Count - 1;
-        for (int i = 0; i < numHidden; i++)
-        {
-            if (i > 0) h = Engine.TensorConcatenate([h, input], axis: 1);
-            h = Layers[i].Forward(h);
-            if (i < _genBNLayers.Count) h = _genBNLayers[i].Forward(h);
-            h = Engine.ReLU(h);
-        }
-        h = Engine.TensorConcatenate([h, input], axis: 1);
-        h = Layers[^1].Forward(h);
-        return h;
+
+        return SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input);
     }
 
     /// <summary>
@@ -868,36 +863,11 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     /// <summary>
     /// Generator forward pass with CTGAN-style residual connections:
-    /// Each hidden layer receives [previous_output, original_input].
+    /// Each hidden layer receives the input concatenated with every earlier hidden output (ctgan Residual).
     /// </summary>
     private Tensor<T> GeneratorForwardWithResidual(Tensor<T> input)
     {
-        var inputTensor = input;
-        var current = input;
-
-        // Hidden layers with residual connections + BN + ReLU
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0)
-            {
-                current = ConcatTensors(current, inputTensor);
-            }
-
-            current = Layers[i].Forward(current);
-
-            if (i < _genBNLayers.Count)
-            {
-                current = _genBNLayers[i].Forward(current);
-            }
-
-            current = ApplyReLU(current);
-        }
-
-        // Output layer with residual connection
-        current = ConcatTensors(current, inputTensor);
-        current = Layers[^1].Forward(current);
-
-        return ApplyOutputActivations(current);
+        return ApplyOutputActivations(SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input));
     }
 
     #endregion
@@ -916,6 +886,24 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var (z, sorted) = SyntheticTensorOps<T>.GaussianCopulaForward(Tensor<T>.FromVector(data.GetColumn(col)));
             _sortedValues.Add(sorted.ToArray());
             result.SetColumn(col, z.ToVector());
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The column schema the VGM transformer is fitted with: numerical columns hold Gaussian copula scores there, so a
+    /// Discrete column is declared Continuous (rounding a copula score to an integer would destroy it). The data-unit
+    /// rounding and clipping happen after <see cref="ApplyInverseCopulaTransform"/>.
+    /// </summary>
+    private static List<ColumnMetadata> CopulaSpaceColumns(IReadOnlyList<ColumnMetadata> columns)
+    {
+        var result = new List<ColumnMetadata>(columns.Count);
+        foreach (var column in columns)
+        {
+            var copy = column.Clone();
+            if (copy.DataType == ColumnDataType.Discrete) copy.DataType = ColumnDataType.Continuous;
+            result.Add(copy);
         }
 
         return result;

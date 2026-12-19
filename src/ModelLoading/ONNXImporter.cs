@@ -366,39 +366,58 @@ public class ONNXImporter<T>
             {
                 case 1: // FLOAT
                     var floats = MemoryMarshal.Cast<byte, float>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(floats.Length, tensor.Length); i++)
-                    {
-                        tensor.Data.Span[i] = NumOps.FromDouble(floats[i]);
-                    }
+                    int floatCount = Math.Min(floats.Length, tensor.Length);
+                    NumOps.FromFloatSpan(floats.Slice(0, floatCount), tensor.Data.Span.Slice(0, floatCount));
                     break;
 
                 case 11: // DOUBLE
                     var doubles = MemoryMarshal.Cast<byte, double>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(doubles.Length, tensor.Length); i++)
-                    {
-                        tensor.Data.Span[i] = NumOps.FromDouble(doubles[i]);
-                    }
+                    int doubleCount = Math.Min(doubles.Length, tensor.Length);
+                    ConversionsHelper.FromDoubles<T>(doubles.Slice(0, doubleCount), tensor.Data.Span.Slice(0, doubleCount));
                     break;
 
                 case 10: // FLOAT16
                     var fp16 = MemoryMarshal.Cast<byte, Half>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(fp16.Length, tensor.Length); i++)
+                    int halfCount = Math.Min(fp16.Length, tensor.Length);
+                    var halfDestination = tensor.Data.Span;
+                    // Decode through a bounded staging buffer rather than a tensor-sized one.
+                    var halfValues = new double[Math.Min(halfCount, ConversionsHelper.ConversionChunkSize)];
+                    for (int offset = 0; offset < halfCount; offset += halfValues.Length)
                     {
-                        tensor.Data.Span[i] = NumOps.FromDouble((double)fp16[i]);
+                        int chunk = Math.Min(halfValues.Length, halfCount - offset);
+                        for (int i = 0; i < chunk; i++)
+                        {
+                            halfValues[i] = (double)fp16[offset + i];
+                        }
+
+                        ConversionsHelper.FromDoubles<T>(
+                            new ReadOnlySpan<double>(halfValues, 0, chunk), halfDestination.Slice(offset, chunk));
                     }
+
                     break;
 
                 case 16: // BFLOAT16
                     // BFloat16 is stored as uint16, need manual conversion
                     var bf16 = MemoryMarshal.Cast<byte, ushort>(initializer.RawData);
-                    for (int i = 0; i < Math.Min(bf16.Length, tensor.Length); i++)
+                    int bf16Count = Math.Min(bf16.Length, tensor.Length);
+                    var bf16Destination = tensor.Data.Span;
+                    var bf16Values = new double[Math.Min(bf16Count, ConversionsHelper.ConversionChunkSize)];
+                    for (int offset = 0; offset < bf16Count; offset += bf16Values.Length)
                     {
-                        // BFloat16 to float: shift left by 16 bits
-                        var floatBits = (uint)bf16[i] << 16;
-                        // Note: BitConverter.Int32BitsToSingle not available in .NET Framework 4.7.1
-                        var value = BitConverter.ToSingle(BitConverter.GetBytes((int)floatBits), 0);
-                        tensor.Data.Span[i] = NumOps.FromDouble(value);
+                        int chunk = Math.Min(bf16Values.Length, bf16Count - offset);
+                        for (int i = 0; i < chunk; i++)
+                        {
+                            // BFloat16 to float: shift left by 16 bits
+                            var floatBits = (uint)bf16[offset + i] << 16;
+                            // Note: BitConverter.Int32BitsToSingle not available in .NET Framework 4.7.1
+                            var value = BitConverter.ToSingle(BitConverter.GetBytes((int)floatBits), 0);
+                            bf16Values[i] = value;
+                        }
+
+                        ConversionsHelper.FromDoubles<T>(
+                            new ReadOnlySpan<double>(bf16Values, 0, chunk), bf16Destination.Slice(offset, chunk));
                     }
+
                     break;
 
                 default:
@@ -407,10 +426,8 @@ public class ONNXImporter<T>
         }
         else if (initializer.FloatData != null && initializer.FloatData.Length > 0)
         {
-            for (int i = 0; i < Math.Min(initializer.FloatData.Length, tensor.Length); i++)
-            {
-                tensor.Data.Span[i] = NumOps.FromDouble(initializer.FloatData[i]);
-            }
+            int count = Math.Min(initializer.FloatData.Length, tensor.Length);
+            NumOps.FromFloatSpan(initializer.FloatData.AsSpan(0, count), tensor.Data.Span.Slice(0, count));
         }
 
         return tensor;

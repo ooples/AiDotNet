@@ -201,7 +201,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
         var (alphas, intercepts) = FitMachines(y, (machineRows, targets) =>
         {
             int size = machineRows.Length;
-            T upperBound = NumOps.Divide(NumOps.One, NumOps.FromDouble(size));
+            // LIBSVM's scaling (see TrainNuSMO): bounds [0, 1], total mass nu * size.
+            T upperBound = NumOps.One;
             var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
                 new SequentialMinimalOptimizationOptions
                 {
@@ -209,6 +210,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
                         ? 1000000
                         : (int)Math.Min(int.MaxValue, (long)Options.MaxIterations * size),
                     Tolerance = Options.Tolerance,
+                    KernelCacheMegabytes = Options.CacheSize,
+                    Shrinking = Options.Shrinking,
                     RestrictPairsToSameLabel = true,
                 });
             var (solved, bias, _) = solver.Solve(
@@ -258,8 +261,14 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
         // This replaces an inlined loop that described itself as "simplified optimization -
         // gradient descent on alphas", picked its partner multiplier at RANDOM, and applied a
         // "simplified KKT check" that ignored the second constraint entirely.
+        //
+        // Solved in LIBSVM's scaling (solve_nu_svc): bounds [0, 1] and sum(alpha) = nu * n, i.e. the problem above
+        // multiplied by n. The solver divides the result by the margin r, which undoes any scaling, but the
+        // stopping rule does not: in the 1/n scaling every gradient, and so the violation compared with the
+        // tolerance, is n times smaller, so the solve stopped n times further from the optimum than LIBSVM's and
+        // a held-out wine row landed on the other side of a pairwise boundary from scikit-learn's NuSVC.
         var linear = new Vector<T>(n);            // nu-SVC has no linear term
-        T upperBound = NumOps.Divide(NumOps.One, NumOps.FromDouble(n));
+        T upperBound = NumOps.One;
         var upperBounds = FilledVector(n, upperBound);
 
         var initialAlphas = BuildFeasibleNuStart(_yTrain, upperBound);
@@ -271,6 +280,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
                     ? 1000000
                     : (int)Math.Min(int.MaxValue, (long)Options.MaxIterations * n),
                 Tolerance = Options.Tolerance,
+                KernelCacheMegabytes = Options.CacheSize,
+                Shrinking = Options.Shrinking,
                 RestrictPairsToSameLabel = true,
             });
 
@@ -293,12 +304,13 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
     private T SupportVectorThreshold => NumOps.FromDouble(1e-10);
 
     /// <summary>
-    /// Builds a starting point satisfying both nu-SVC equality constraints.
+    /// Builds a starting point satisfying both nu-SVC equality constraints, as LIBSVM's solve_nu_svc does.
     /// </summary>
     /// <remarks>
-    /// Each class receives half of the total mass nu, spread evenly across its members and capped
-    /// at the per-multiplier bound, so that sum(alpha) = nu and yᵀalpha = 0 both hold before the
-    /// first step. Any leftover mass from the cap is redistributed to members still below it.
+    /// Each class receives half of the total mass nu * n, given to its members in order: each takes
+    /// min(upper bound, what is left of its class's half), so the first members sit at the bound, one carries
+    /// the remainder and the rest start at zero. sum(alpha) = nu * n and yᵀalpha = 0 both hold before the first
+    /// step, and the solve follows LIBSVM's iterates from the same point.
     /// </remarks>
     private Vector<T> BuildFeasibleNuStart(Vector<T> targets, T upperBound)
     {
@@ -320,15 +332,26 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
             return new Vector<T>(0);
         }
 
-        // Every member of a class shares the same cap, so the even water-fill settles in one pass:
-        // each member receives min(cap, (nu / 2) / classCount).
-        double half = _nu / 2.0;
-        T positiveShare = positiveCount == 0 ? NumOps.Zero : Min(upperBound, NumOps.FromDouble(half / positiveCount));
-        T negativeShare = negativeCount == 0 ? NumOps.Zero : Min(upperBound, NumOps.FromDouble(half / negativeCount));
-        var isPositive = Engine.TensorGreaterThan(targets.AsTensor(), NumOps.Zero);
-        return Engine.TensorWhere(isPositive,
-            FilledVector(n, positiveShare).AsTensor(),
-            FilledVector(n, negativeShare).AsTensor()).ToVector();
+        double[] signs = targets.AsTensor().Contiguous().Cast<double>().ToArray();
+        double bound = NumOps.ToDouble(upperBound);
+        double positiveLeft = _nu * n / 2.0;
+        double negativeLeft = positiveLeft;
+        var start = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (signs[i] > 0.0)
+            {
+                start[i] = Math.Min(bound, positiveLeft);
+                positiveLeft -= start[i];
+            }
+            else
+            {
+                start[i] = Math.Min(bound, negativeLeft);
+                negativeLeft -= start[i];
+            }
+        }
+
+        return new Vector<double>(start).AsTensor().Cast<T>().ToVector();
     }
 
     /// <summary>

@@ -183,49 +183,26 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         double x2 = NumOps.ToDouble(region.Box.X2);
         double y2 = NumOps.ToDouble(region.Box.Y2);
 
-        // Clamp to image bounds
-        int cropX1 = Math.Max(0, (int)x1);
-        int cropY1 = Math.Max(0, (int)y1);
-        int cropX2 = Math.Min(width, (int)x2);
-        int cropY2 = Math.Min(height, (int)y2);
+        // Clamp to image bounds. The box end is rounded UP: a detector's box ends on the last text pixel's
+        // coordinate, and truncating it dropped that column/row from the crop.
+        int cropX1 = Math.Min(width - 1, Math.Max(0, (int)Math.Floor(x1)));
+        int cropY1 = Math.Min(height - 1, Math.Max(0, (int)Math.Floor(y1)));
+        int cropX2 = Math.Min(width, (int)Math.Ceiling(x2));
+        int cropY2 = Math.Min(height, (int)Math.Ceiling(y2));
 
         int cropW = Math.Max(1, cropX2 - cropX1);
         int cropH = Math.Max(1, cropY2 - cropY1);
 
-        var crop = new Tensor<T>(new[] { batch, channels, cropH, cropW });
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                for (int h = 0; h < cropH; h++)
-                {
-                    for (int w = 0; w < cropW; w++)
-                    {
-                        int srcH = cropY1 + h;
-                        int srcW = cropX1 + w;
-
-                        if (srcH < height && srcW < width)
-                        {
-                            crop[b, c, h, w] = image[b, c, srcH, srcW];
-                        }
-                    }
-                }
-            }
-        }
-
-        // If polygon available and text is rotated, apply perspective correction.
-        // Pass the crop's origin in full-image coordinates so the warp can
-        // translate the polygon's source corners into crop-local space —
-        // without this, `sx`/`sy` would reference positions outside the
-        // crop's bounds and the bilinear sampler would return black for
-        // every region whose box doesn't start at (0, 0).
+        // If polygon available and text is rotated, apply perspective correction. The warp samples the FULL
+        // image in its own coordinates: a quadrilateral whose corners sit exactly on its box extent maps its
+        // last output column and row onto the box edge, which an axis-aligned crop does not contain.
         if (region.Polygon.Count >= 4 && Math.Abs(region.RotationAngle) > 5)
         {
-            crop = CorrectPerspective(crop, region, cropX1, cropY1);
+            return CorrectPerspective(image, region, Engine.TensorSlice(image,
+                new[] { 0, 0, cropY1, cropX1 }, new[] { batch, channels, cropH, cropW }));
         }
 
-        return crop;
+        return Engine.TensorSlice(image, new[] { 0, 0, cropY1, cropX1 }, new[] { batch, channels, cropH, cropW });
     }
 
     /// <summary>
@@ -237,14 +214,14 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     /// dominated by the corner correspondence; for the typical 5°-45°
     /// regime this is the implementation that actually undoes the warp.
     /// </summary>
-    private Tensor<T> CorrectPerspective(Tensor<T> crop, TextRegion<T> region, int cropX, int cropY)
+    private Tensor<T> CorrectPerspective(Tensor<T> image, TextRegion<T> region, Tensor<T> crop)
     {
         if (region.Polygon.Count < 4) return crop;
 
-        int batch = crop.Shape[0];
-        int channels = crop.Shape[1];
-        int srcH = crop.Shape[2];
-        int srcW = crop.Shape[3];
+        int batch = image.Shape[0];
+        int channels = image.Shape[1];
+        int srcH = image.Shape[2];
+        int srcW = image.Shape[3];
 
         // Reduce arbitrary N-gon contours (N >= 4) to 4 quad corners using the
         // OpenCV-canonical extreme-points approach: tl = argmin(x+y),
@@ -268,15 +245,11 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         var (dx, dy) = (
             new[] { 0.0, dstW - 1.0, dstW - 1.0, 0.0 },
             new[] { 0.0, 0.0, dstH - 1.0, dstH - 1.0 });
-        // Translate the polygon's source corners into CROP-LOCAL coordinates
-        // (subtract the crop origin) because `crop` is indexed from (0, 0).
-        // Using region.Polygon's full-image coordinates directly would make
-        // the bilinear sampler read mostly out-of-bounds and return a
-        // black/garbled rectified crop for any region whose box doesn't
-        // start at the image origin.
+        // Source corners in full-image coordinates: the warp samples the whole image, so every point of the
+        // quadrilateral (including its right and bottom edges) is inside the sampled tensor.
         var (sx, sy) = (
-            new[] { tl.X - cropX, tr.X - cropX, br.X - cropX, bl.X - cropX },
-            new[] { tl.Y - cropY, tr.Y - cropY, br.Y - cropY, bl.Y - cropY });
+            new[] { tl.X, tr.X, br.X, bl.X },
+            new[] { tl.Y, tr.Y, br.Y, bl.Y });
         if (!SolveHomographyDLT(dx, dy, sx, sy, out double[] h))
         {
             // Degenerate corners (collinear / coincident) — fall back to crop.
@@ -304,7 +277,7 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                         if (Math.Abs(w) < 1e-12) continue;
                         double xs = (h[0] * x + h[1] * y + h[2]) / w;
                         double ys = (h[3] * x + h[4] * y + h[5]) / w;
-                        output[b, c, y, x] = BilinearSample(crop, b, c, xs, ys, srcW, srcH);
+                        output[b, c, y, x] = BilinearSample(image, b, c, xs, ys, srcW, srcH);
                     }
                 }
             }
@@ -494,11 +467,14 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     /// <summary>
     /// Bilinear-interpolated sample from a [batch, channel, H, W] tensor at
-    /// a fractional position. Returns 0 for out-of-bounds reads.
+    /// a fractional position. A position outside the image is clamped to the border (OpenCV's
+    /// BORDER_REPLICATE), so a corner on the image edge reads the edge pixel instead of zero.
     /// </summary>
     private T BilinearSample(Tensor<T> src, int b, int c, double xs, double ys, int srcW, int srcH)
     {
-        if (xs < 0 || xs > srcW - 1 || ys < 0 || ys > srcH - 1) return NumOps.Zero;
+        if (double.IsNaN(xs) || double.IsNaN(ys)) return NumOps.Zero;
+        xs = Math.Min(Math.Max(xs, 0.0), srcW - 1);
+        ys = Math.Min(Math.Max(ys, 0.0), srcH - 1);
         int x0 = (int)Math.Floor(xs);
         int y0 = (int)Math.Floor(ys);
         int x1 = Math.Min(x0 + 1, srcW - 1);
@@ -624,8 +600,15 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         return output;
     }
 
-    /// <inheritdoc />
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) { }
+    /// <summary>
+    /// Not supported: the detector and the recognizer need different targets (text maps and character
+    /// sequences), which a single expected-output tensor cannot carry. Train each component on its own data.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
+        => throw new NotSupportedException(
+            "SceneTextReader is an inference pipeline: train its text detector and recognizer separately (they need "
+            + "text-map and character-sequence targets), then compose them.");
 
     /// <inheritdoc />
     public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();

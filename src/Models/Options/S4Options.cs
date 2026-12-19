@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using System;
 
 namespace AiDotNet.Models.Options;
@@ -88,15 +89,15 @@ public class S4Options<T> : TimeSeriesRegressionOptions<T>
     }
 
     /// <summary>
-    /// Gets or sets the peak learning rate for the model's default Adam optimizer.
+    /// Gets or sets the peak learning rate of the model's default optimizer (the paper's LAMB recipe).
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.001 — the value used throughout the S4 paper.</value>
+    /// <value>The learning rate, defaulting to 0.005 — Gu et al. 2022, Sec. 4 (LAMB at 0.005).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big a step the optimizer takes each update. Larger is faster
-    /// but less stable; the paper's 0.001 is a good starting point.
+    /// but less stable; the paper's 0.005 is the default.
     /// </para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 0.005;
 
     /// <summary>
     /// Gets or sets the number of optimizer steps over which the learning rate ramps linearly from
@@ -200,29 +201,29 @@ public class S4Options<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the HiPPO method for state matrix initialization.
     /// </summary>
-    /// <value>The HiPPO method, defaulting to "legs" (Legendre).</value>
+    /// <value>The HiPPO method, defaulting to <see cref="S4HippoMethod.LegS"/> as in the paper.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> HiPPO defines how the state matrix A is initialized:
-    /// - "legs": Legendre polynomials - good general purpose (recommended)
-    /// - "legt": Translated Legendre - for fixed-length context
-    /// - "lagt": Laguerre - for infinite context with exponential decay
-    /// - "fourier": Fourier basis - for periodic signals
+    /// - LegS: scaled Legendre - uniform weight on the whole history (recommended)
+    /// - LegT: translated Legendre - for a fixed-length window
+    /// - LagT: Laguerre - exponentially decaying weight on the past
+    /// - Fourier: Fourier basis - for periodic signals
     /// </para>
     /// </remarks>
-    public string HippoMethod { get; set; } = "legs";
+    public S4HippoMethod HippoMethod { get; set; } = S4HippoMethod.LegS;
 
     /// <summary>
     /// Gets or sets the discretization method for converting continuous to discrete SSM.
     /// </summary>
-    /// <value>The discretization method, defaulting to "bilinear".</value>
+    /// <value>The discretization method, defaulting to <see cref="S4Discretization.Bilinear"/> as in the paper.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> S4 is defined in continuous time but processes
     /// discrete sequences. This controls how to convert:
-    /// - "bilinear": Tustin/trapezoidal method (most accurate, default)
-    /// - "zoh": Zero-order hold (faster but less accurate)
+    /// - Bilinear: Tustin/trapezoidal method (default)
+    /// - ZOH: zero-order hold, through the matrix exponential
     /// </para>
     /// </remarks>
-    public string DiscretizationMethod { get; set; } = "bilinear";
+    public S4Discretization DiscretizationMethod { get; set; } = S4Discretization.Bilinear;
 
     /// <summary>
     /// Gets or sets whether to use low-rank correction in the DPLR decomposition.

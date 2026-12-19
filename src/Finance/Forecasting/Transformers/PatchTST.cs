@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
@@ -83,11 +84,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </summary>
     private ILayer<T>? _outputProjection;
 
-    /// <summary>
-    /// Positional encoding for patches.
-    /// </summary>
-    [Buffer]
-    private Tensor<T>? _positionalEncoding;
 
     /// <summary>
     /// Instance normalization mean (for RevIN).
@@ -429,6 +425,20 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
+            // The default stack is PatchTST's channel-independent backbone (Nie et al. 2023): its patch embedding reads
+            // patchSize-wide patch tokens and its flatten head is sized for numPatches * modelDimension values. The
+            // channel-mixing path feeds the raw [batch, sequenceLength, numFeatures] window instead, which the default
+            // embedding and head would silently re-size to on the first forward (keeping their rows and drawing the
+            // new ones at random). Channel mixing therefore needs layers built for it.
+            if (!_channelIndependent)
+            {
+                throw new ArgumentException(
+                    "PatchTST's default layers implement the channel-independent model (ChannelIndependent = true): " +
+                    "they patch each channel's series. With ChannelIndependent = false the layers receive the raw " +
+                    $"[batch, {SequenceLength}, {NumFeatures}] window, which they are not sized for; supply layers " +
+                    "built for that input through the architecture, or keep ChannelIndependent = true.");
+            }
+
             // Use default layer configuration
             Layers.AddRange(LayerHelper<T>.CreateDefaultPatchTSTLayers(
                 Architecture, SequenceLength, PredictionHorizon, NumFeatures,
@@ -437,9 +447,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             // Store references to specific layers for direct access
             ExtractLayerReferences();
 
-            // Initialize positional encoding
+            // The learnable position encoding W_pos is the layer after the patch embedding.
             int numPatches = CalculateNumPatches();
-            _positionalEncoding = CreatePositionalEncoding(numPatches, _modelDimension);
 
             // PatchTST knows every native layer shape at construction time. Resolve the
             // otherwise-lazy Dense/Transformer chain now so the first user forecast runs
@@ -461,7 +470,20 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
                 layerBase.ResolveFromShape(currentShape);
             }
 
-            currentShape = layer.GetOutputShape();
+            // The position encoding keeps the token grid, and the flatten head joins it into one row; both declare
+            // dynamic shapes, so the walk carries the concrete per-sample shape across them.
+            // A dense layer maps the last axis only and reports its output as that axis alone, which would drop the
+            // patch axis and size the flatten head for one patch (it then widened on the first forecast, drawing the
+            // new weight rows at random). Every other default layer keeps the token grid.
+            currentShape = layer switch
+            {
+                DenseLayer<T> => currentShape.Take(currentShape.Length - 1)
+                    .Concat(new[] { layer.GetOutputShape()[^1] }).ToArray(),
+                LearnedPositionalEmbeddingLayer<T> or TransformerEncoderLayer<T> or LayerNormalizationLayer<T>
+                    => currentShape,
+                FlattenLayer<T> => new[] { currentShape.Aggregate(1, (a, b) => a * b) },
+                _ => layer.GetOutputShape(),
+            };
         }
     }
 
@@ -500,6 +522,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         int idx = 0;
         if (Layers.Count > idx)
             _patchEmbedding = Layers[idx++];
+        if (Layers.Count > idx && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
+            idx++;
 
         // Skip encoder layers - they're in the Layers collection
         for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
@@ -509,6 +533,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
         if (Layers.Count > idx)
             _finalNorm = Layers[idx++];
+        if (Layers.Count > idx && Layers[idx] is FlattenLayer<T>)
+            idx++;
 
         if (Layers.Count > idx)
             _outputProjection = Layers[idx];
@@ -1107,11 +1133,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ProcessSingleChannel(Tensor<T> channelSeq)
     {
-        // Create patches
+        // Create patches as one batch row [1, numPatches, patchSize], so the flatten head maps the whole
+        // [numPatches, modelDimension] encoding (not each patch on its own) to the horizon.
         var patches = CreatePatches(channelSeq);
-
-        // Pass through layers
-        var output = patches;
+        var output = Engine.Reshape(patches, new[] { 1, patches.Shape[0], patches.Shape[1] });
         foreach (var layer in Layers)
         {
             output = layer.Forward(output);
@@ -1221,52 +1246,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Creates sinusoidal positional encodings for the patches.
-    /// </summary>
-    /// <param name="numPatches">Number of patches in the sequence.</param>
-    /// <param name="modelDim">Dimension of the model embeddings.</param>
-    /// <returns>Positional encoding tensor of shape [num_patches, model_dim].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Transformers don't inherently understand the order of their inputs.
-    /// Positional encoding solves this by adding unique patterns to each position that tell
-    /// the model "this is the 1st patch," "this is the 2nd patch," etc.
-    /// </para>
-    /// <para>
-    /// PatchTST uses sinusoidal positional encoding (from the original "Attention Is All You Need"
-    /// paper). Each position gets a unique pattern of sine and cosine waves at different frequencies:
-    /// <list type="bullet">
-    /// <item>Even dimensions use sin(position / 10000^(2i/d))</item>
-    /// <item>Odd dimensions use cos(position / 10000^(2i/d))</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// These patterns allow the model to:
-    /// <list type="bullet">
-    /// <item>Distinguish between patches at different positions</item>
-    /// <item>Learn relative positions (patch 5 vs patch 3 has the same pattern as patch 7 vs patch 5)</item>
-    /// <item>Generalize to longer sequences than seen during training</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CreatePositionalEncoding(int numPatches, int modelDim)
-    {
-        var pe = new T[numPatches * modelDim];
-
-        for (int pos = 0; pos < numPatches; pos++)
-        {
-            for (int i = 0; i < modelDim; i++)
-            {
-                double angle = pos / Math.Pow(10000, (double)(i - i % 2) / modelDim);  // even/odd dimensions share a frequency
-                double value = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
-                pe[pos * modelDim + i] = NumOps.FromDouble(value);
-            }
-        }
-
-        return new Tensor<T>(new[] { numPatches, modelDim }, new Vector<T>(pe));
-    }
-
-    /// <summary>
     /// Extracts a single feature channel from the input tensor.
     /// </summary>
     /// <param name="input">Input tensor with all features.</param>
@@ -1344,191 +1323,28 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ApplyRevIN(Tensor<T> input, bool normalize)
     {
-        var result = new Tensor<T>(input._shape);
-
         if (normalize)
         {
-            _instanceMean = CalculateInstanceMean(input);
-            _instanceStd = CalculateInstanceStd(input, _instanceMean);
-
-            // (x - mean[i % F]) / stdev[i % F] over the full feature rows and the partial tail row, where
-            // stdev = sqrt(var + eps) as in the RevIN reference, so denormalizing by stdev is its exact inverse.
+            // Per (instance, feature) over the time axis only, as in the RevIN reference: each batch row keeps its own
+            // statistics, so no row's forecast depends on the rest of its batch (#2915). The statistics are constants
+            // for the reverse step (paper-faithful affine reverse).
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var (rows, tail) = FeatureRows(input);
-            var denominator = _instanceStd;
-            var rowShape = rows._shape;
-            var normalizedRows = Engine.TensorDivide(
-                Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(_instanceMean, new[] { 1, NumFeatures }), rowShape)),
-                Engine.TensorBroadcastTo(Engine.Reshape(denominator, new[] { 1, NumFeatures }), rowShape));
-            var flatResult = Engine.Reshape(normalizedRows, new[] { normalizedRows.Length });
-            if (tail is not null)
-            {
-                int tailLength = tail.Length;
-                var normalizedTail = Engine.TensorDivide(
-                    Engine.TensorSubtract(tail, Engine.TensorNarrow(_instanceMean, 0, 0, tailLength).Contiguous()),
-                    Engine.TensorNarrow(denominator, 0, 0, tailLength).Contiguous());
-                flatResult = Engine.TensorConcatenate(new[] { flatResult, normalizedTail }, 0);
-            }
-
-            result = Engine.Reshape(flatResult, input._shape);
-        }
-        else
-        {
-            if (_instanceMean is null || _instanceStd is null)
-                return input;
-
-            // Tape-connected denormalization: output * std + mean, broadcasting the
-            // per-feature stats [NumFeatures] across the trailing feature axis.
-            // Manual per-element indexing detached the graph before the loss,
-            // zeroing gradients. Stats are constants (paper-faithful affine reverse).
-            var scaled = Engine.TensorMultiply(input, _instanceStd);
-            return Engine.TensorAdd(scaled, _instanceMean);
+            var normalized = NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out var mean, out var std);
+            _instanceMean = mean;
+            _instanceStd = std;
+            return normalized;
         }
 
-        return result;
-    }
+        if (_instanceMean is null || _instanceStd is null)
+            return input;
 
-    /// <summary>
-    /// Calculates the mean value for each feature across the time dimension.
-    /// </summary>
-    /// <param name="input">Input tensor to calculate mean from.</param>
-    /// <returns>Tensor of shape [num_features] containing the mean of each feature.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This calculates the average value of each feature in your time series.
-    /// For example, if you have 7 features tracked over 96 time steps, this returns 7 values -
-    /// one average for each feature.
-    /// </para>
-    /// <para>
-    /// This is used by RevIN to center the data (subtract the mean so values are centered around 0).
-    /// Centering helps neural networks learn more effectively because the data is in a consistent range.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceMean(Tensor<T> input)
-    {
-        // Element i belongs to feature i % F: sum the full rows and the partial tail row, then divide by
-        // the number of values each feature actually has (one more for the features the tail reaches).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var sum = AddFeatureTail(Engine.ReduceSum(rows, new[] { 0 }, false), tail);
-        var mean = Engine.TensorDivide(sum, counts);
-        if (TensorReductionHelper.AllFinite(Engine, mean) || !TensorReductionHelper.AllFinite(Engine, input))
-            return mean;
-
-        // In Half a feature's sum passes 65504 long before its mean does: sum in units of c = max |x| + 1 instead,
-        // where a sum of n values is at most n.
-        T scale = InstanceScale(input);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitSum = AddFeatureTail(Engine.ReduceSum(unitRows, new[] { 0 }, false), unitTail);
-        return Engine.TensorMultiplyScalar(Engine.TensorDivide(unitSum, counts), scale);
-    }
-
-    /// <summary>The unit, max |x| + 1, the instance statistics fall back to when their direct sums overflow.</summary>
-    private T InstanceScale(Tensor<T> input)
-        => NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(input)), NumOps.One);
-
-    /// <summary>
-    /// Calculates the standard deviation for each feature across the time dimension.
-    /// </summary>
-    /// <param name="input">Input tensor to calculate standard deviation from.</param>
-    /// <param name="mean">Pre-calculated mean values for each feature.</param>
-    /// <returns>Tensor of shape [num_features] containing the standard deviation of each feature.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Standard deviation measures how "spread out" values are from the mean.
-    /// A high standard deviation means values vary a lot; a low standard deviation means values
-    /// are clustered near the average.
-    /// </para>
-    /// <para>
-    /// This is used by RevIN to scale the data (divide by std so values have a spread of roughly 1).
-    /// Combined with mean subtraction, this makes all input sequences "look similar" to the model:
-    /// centered at 0 with values mostly between -2 and +2.
-    /// </para>
-    /// <para>
-    /// The formula is: std = sqrt(sum((x - mean)²) / n + eps), with n the feature's own sample count
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceStd(Tensor<T> input, Tensor<T> mean)
-    {
-        // RevIN (Kim et al. 2022) and the PatchTST reference: stdev = sqrt(population variance + eps) per
-        // feature, where element i belongs to feature i % F and each feature divides by its own count.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var centered = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(mean, new[] { 1, NumFeatures }), rows._shape));
-        Tensor<T>? centeredTail = tail is null
-            ? null
-            : Engine.TensorSubtract(tail, Engine.TensorNarrow(mean, 0, 0, tail.Length).Contiguous());
-        var sumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, false),
-            centeredTail is null ? null : Engine.TensorMultiply(centeredTail, centeredTail));
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(sumSq, counts), NumOps.FromDouble(RevINEpsilon)));
-        if (TensorReductionHelper.AllFinite(Engine, std)
-            || !TensorReductionHelper.AllFinite(Engine, input) || !TensorReductionHelper.AllFinite(Engine, mean))
-            return std;
-
-        // In Half the sum of squared deviations passes 65504 long before the std does (40 values near 200 give 9e5),
-        // so the std was infinite and every normalized value 0. In units of c = max |x| + 1 every squared deviation
-        // is at most 4, and std = c * sqrt(sum (u - mean(u))^2 / n + eps / c^2).
-        T scale = InstanceScale(input);
-        var unitMean = Engine.TensorDivideScalar(mean, scale);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitCentered = Engine.TensorSubtract(
-            unitRows, Engine.TensorBroadcastTo(Engine.Reshape(unitMean, new[] { 1, NumFeatures }), unitRows._shape));
-        Tensor<T>? unitCenteredTail = unitTail is null
-            ? null
-            : Engine.TensorSubtract(unitTail, Engine.TensorNarrow(unitMean, 0, 0, unitTail.Length).Contiguous());
-        var unitSumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(unitCentered, unitCentered), new[] { 0 }, false),
-            unitCenteredTail is null ? null : Engine.TensorMultiply(unitCenteredTail, unitCenteredTail));
-        T unitEpsilon = NumOps.Divide(NumOps.FromDouble(RevINEpsilon), NumOps.Multiply(scale, scale));
-        return Engine.TensorMultiplyScalar(
-            Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(unitSumSq, counts), unitEpsilon)), scale);
+        // Tape-connected denormalization: output * std + mean, each batch row and feature restored by its own
+        // statistics. Manual per-element indexing here detached the graph right before the loss.
+        return DenormalizePerInstanceFeature(input, _instanceMean, _instanceStd);
     }
 
     /// <summary>Added to each feature's variance before the square root (the RevIN reference's eps).</summary>
     private const double RevINEpsilon = 1e-5;
-
-    /// <summary>
-    /// How many values each feature has in a flat input of the given length: the full rows, plus one for
-    /// the features 0..tail-1 that the trailing partial row reaches.
-    /// </summary>
-    private Tensor<T> FeatureSampleCounts(int length)
-    {
-        int rowCount = length / NumFeatures;
-        if (rowCount == 0)
-            throw new ArgumentException(
-                $"RevIN needs at least one time step for every feature: the input has {length} values for {NumFeatures} features.");
-        var counts = Engine.TensorFullLike(new Tensor<T>(new[] { NumFeatures }), NumOps.FromDouble(rowCount));
-        int tailLength = length - rowCount * NumFeatures;
-        if (tailLength == 0)
-            return counts;
-        var ones = Engine.TensorFullLike(new Tensor<T>(new[] { tailLength }), NumOps.One);
-        return AddFeatureTail(counts, ones);
-    }
-
-    /// <summary>The flat input as full [rows, F] feature rows plus the trailing partial row, if any.</summary>
-    private (Tensor<T> Rows, Tensor<T>? Tail) FeatureRows(Tensor<T> input)
-    {
-        int rowCount = input.Length / NumFeatures;
-        int tailLength = input.Length - rowCount * NumFeatures;
-        var flat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
-        var rows = rowCount > 0
-            ? Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, rowCount * NumFeatures), new[] { rowCount, NumFeatures })
-            : new Tensor<T>(new[] { 0, NumFeatures });
-        return (rows, tailLength > 0 ? Engine.TensorNarrow(flat, 0, rowCount * NumFeatures, tailLength).Contiguous() : null);
-    }
-
-    /// <summary>Adds a partial tail row (features 0..tail-1) to per-feature totals.</summary>
-    private Tensor<T> AddFeatureTail(Tensor<T> totals, Tensor<T>? tail)
-    {
-        if (tail is null) return totals;
-        var padded = tail.Length == NumFeatures
-            ? tail
-            : Engine.TensorConcatenate(new[] { tail, new Tensor<T>(new[] { NumFeatures - tail.Length }) }, 0);
-        return Engine.TensorAdd(totals, padded);
-    }
 
     /// <summary>
     /// Shifts the input window forward in time by incorporating new predictions.

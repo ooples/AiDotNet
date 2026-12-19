@@ -977,6 +977,20 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal bool RandomSeedCameFromConstructionScope { get; private set; }
 
+    /// <summary>
+    /// Snapshots this layer's own random progress (its seeded stream and per-step draw counter) so a diagnostic that
+    /// runs forwards can put it back afterwards. The thread-shared stream of an unseeded layer is not captured.
+    /// </summary>
+    internal (Random? SeededRandom, long? DrawCounter) CaptureRandomState()
+        => (_seededRandom is null ? null : LayerCloning.CloneRandom(_seededRandom), StochasticDrawCounter);
+
+    /// <summary>Restores a snapshot taken by <see cref="CaptureRandomState"/>.</summary>
+    internal void RestoreRandomState((Random? SeededRandom, long? DrawCounter) state)
+    {
+        _seededRandom = state.SeededRandom is null ? null : LayerCloning.CloneRandom(state.SeededRandom);
+        if (state.DrawCounter is long counter) StochasticDrawCounter = counter;
+    }
+
     /// <summary>Copies base-owned stochastic progress into a reconstructed clone.</summary>
     internal void CopyBaseRandomStateTo(LayerBase<T> clone, bool shareRandomState)
     {
@@ -2824,8 +2838,18 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
     }
 
+    /// <summary>
+    /// Allocates weights the layer defers by a mechanism of its own (not shape-lazy initialization), so every walk of
+    /// the layer's own parameter state sees them. Without it the read walk of a fresh layer skipped them while a walk
+    /// that had gone through <see cref="EnsureParametersMaterialized"/> held them, and the two no longer lined up.
+    /// </summary>
+    private protected virtual void MaterializeDeferredOwnWeights()
+    {
+    }
+
     private void EnsureOwnParametersMaterialized()
     {
+        MaterializeDeferredOwnWeights();
         // NOT gated on IsInitialized. The base declares `public virtual bool IsInitialized => true;`
         // and only 6 of ~201 layers override it, so `!IsInitialized` was false for almost every
         // layer in the library and this hook did nothing: measured 0 of VideoCLIP's 80 layers
@@ -3539,6 +3563,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private static Dictionary<string, Tensor<T>>? s_residentUpcastScratch;
 
     /// <summary>
+    /// Rounds every value just written to an fp16-resident master to the binary16 value it stands for. On
+    /// net471/net462/netstandard2.0 <c>System.Half</c> is a polyfill that keeps the full float, so the bulk
+    /// <c>ToHalfSpan</c> stores unrounded values there, while a scalar write (which rounds through
+    /// <see cref="AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip"/>) does not: without this, the same
+    /// weight read back differed with the write path, and a parameter round trip changed resident weights. A
+    /// no-op where the framework's own Half exists, so the vectorized path is unchanged there.
+    /// </summary>
+    internal static void RoundLegacyHalfSpan(Span<Half> values)
+    {
+#if AIDN_LEGACY_TFM
+        for (int i = 0; i < values.Length; i++)
+            values[i] = (Half)AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip((float)values[i]);
+#endif
+    }
+
+    /// <summary>
     /// Returns the full-precision (T) form of an fp16-resident weight for use in one matmul, without
     /// keeping a full-precision copy resident. On the first call it SIMD-downcasts <paramref name="full"/>
     /// into the resident fp16 master <paramref name="half"/> (via <see cref="IVectorizedOperations{T}.ToHalfSpan"/>)
@@ -3558,6 +3598,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < frank; i++) hdims[i] = full.Shape[i];
             var master = new Tensor<Half>(hdims);
             NumOps.ToHalfSpan(full.AsSpan(), master.AsWritableSpan());
+            RoundLegacyHalfSpan(master.AsWritableSpan());
             half = master;
             // Drop the trainable-parameter registry's reference to the fp32 tensor BEFORE replacing it:
             // _registeredTensors (and the engine's persistent-tensor list) pin the original array, so
@@ -4074,6 +4115,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// requires a batch even though their published shape omits it.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Moves an already-resolved layer to a different concrete input shape whose parameters it can keep,
+    /// updating the output shape with it.
+    /// </summary>
+    /// <param name="inputShape">The concrete input shape the restored payload was resolved at.</param>
+    /// <returns><see langword="true"/> when both shapes now describe <paramref name="inputShape"/>;
+    /// <see langword="false"/> when the layer cannot rebind, in which case only the input shape is updated.</returns>
+    /// <remarks>
+    /// Deserialize uses this when a payload was resolved at a different shape than the layer it is read
+    /// into. Updating only the input shape leaves the output shape at the old resolution, so a layer whose
+    /// output geometry follows its input (a convolution's spatial extent) restores as a mixed-shape node.
+    /// A clone is the common case: the fresh copy resolves against a small shape probe, the source against
+    /// the real input, and the copy-on-write clone rejected the mismatch and fell back to an eager copy.
+    /// </remarks>
+    internal virtual bool TryRebindResolvedInputShape(int[] inputShape) => false;
+
     internal void ResolveFromPublishedShape(int[] publishedShape)
     {
         if (publishedShape is null) throw new ArgumentNullException(nameof(publishedShape));
@@ -5502,6 +5559,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         return activation switch
         {
+            // A parametric activation whose parameter the fused kernel cannot reproduce (LeakyReLU with a slope other
+            // than the kernel's 0.01, ELU with another alpha) declines fusion, so the layer applies it unfused instead
+            // of silently getting the kernel's default parameter (#3096).
+            AiDotNet.ActivationFunctions.Fused.IFusedActivation declined when !declined.TryGetFusedActivation(out _)
+                => FusedActivationType.None,
             ReLUActivation<T> => FusedActivationType.ReLU,
             GELUActivation<T> => FusedActivationType.GELU,
             SigmoidActivation<T> => FusedActivationType.Sigmoid,
@@ -6841,6 +6903,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
+        if (TryWriteNumericValuesInBulk(writer, values)) return;
+
         // Preserve the double wire format without requiring T to implement IConvertible.
         // Bound conversion memory even when a model owns a very large parameter tensor.
         using var noGradSource = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -6853,6 +6917,107 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 .Cast<double>().ToArray();
             for (int i = 0; i < converted.Length; i++) writer.Write(converted[i]);
         }
+    }
+
+    /// <summary>Doubles converted per block by the bulk value readers and writers.</summary>
+    private const int NumericValueBlock = 4096;
+
+    /// <summary>
+    /// Writes float or double <paramref name="values"/> in the double wire format a block at a time: widen into a
+    /// pooled double block, copy its bytes, one stream write per block. The bytes are the ones the per-element
+    /// <see cref="BinaryWriter.Write(double)"/> loop wrote (little-endian IEEE 754), so the format is unchanged.
+    /// </summary>
+    /// <returns><see langword="false"/> for any other element type or on a big-endian host, where the caller keeps
+    /// its per-element path.</returns>
+    /// <remarks>
+    /// #1622: a CI CPU-sampling trace of one kMaX-DeepLab clone spent about 2.9 s of a 10.2 s DeepCopy in the
+    /// per-element write (a vector, a tensor, a cast tensor and an array allocated per 4096 values, then one stream
+    /// call per value); the matching per-element read sat inside 2.4 s of layer Deserialize. Clone, save and load all
+    /// go through these methods.
+    /// </remarks>
+    private static bool TryWriteNumericValuesInBulk(BinaryWriter writer, ReadOnlySpan<T> values)
+    {
+        if (!BitConverter.IsLittleEndian || (typeof(T) != typeof(float) && typeof(T) != typeof(double))) return false;
+        var block = System.Buffers.ArrayPool<T>.Shared.Rent(NumericValueBlock);
+        var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
+        try
+        {
+            for (int offset = 0; offset < values.Length; offset += NumericValueBlock)
+            {
+                int count = Math.Min(NumericValueBlock, values.Length - offset);
+                values.Slice(offset, count).CopyTo(block);
+                // float -> double widening and double -> double are exact, as Cast<double> was.
+                if ((object)block is float[] floats)
+                {
+                    for (int i = 0; i < count; i++) doubles[i] = floats[i];
+                    Buffer.BlockCopy(doubles, 0, bytes, 0, count * sizeof(double));
+                }
+                else
+                {
+                    Buffer.BlockCopy(block, 0, bytes, 0, count * sizeof(double));
+                }
+
+                writer.Write(bytes, 0, count * sizeof(double));
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+            System.Buffers.ArrayPool<T>.Shared.Return(block);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Fills float or double <paramref name="destination"/> from the double wire format written by
+    /// <see cref="WriteNumericValues"/>, a block of bytes per stream read. Each value is the double read, narrowed for
+    /// float exactly as <c>FromDouble</c> does.
+    /// </summary>
+    /// <returns><see langword="false"/> for any other element type or on a big-endian host, where the caller reads one
+    /// value at a time.</returns>
+    private static bool TryReadNumericValuesInBulk(BinaryReader reader, T[] destination)
+    {
+        if (!BitConverter.IsLittleEndian) return false;
+        var floats = (object)destination as float[];
+        var doublesOut = (object)destination as double[];
+        if (floats is null && doublesOut is null) return false;
+
+        var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(NumericValueBlock);
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(NumericValueBlock * sizeof(double));
+        try
+        {
+            for (int offset = 0; offset < destination.Length; offset += NumericValueBlock)
+            {
+                int count = Math.Min(NumericValueBlock, destination.Length - offset);
+                int byteCount = count * sizeof(double);
+                for (int read = 0; read < byteCount;)
+                {
+                    int got = reader.Read(bytes, read, byteCount - read);
+                    if (got <= 0) throw new EndOfStreamException("The layer payload ended inside its parameter values.");
+                    read += got;
+                }
+
+                if (doublesOut is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doublesOut, offset * sizeof(double), byteCount);
+                }
+                else if (floats is not null)
+                {
+                    Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
+                    for (int i = 0; i < count; i++) floats[offset + i] = (float)doubles[i];
+                }
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -6932,7 +7097,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 // path (ActivationLayer after a runtime-rank change is the minimal reproducer).
                 ResolveShapes((int[])savedShape.Clone(), (int[])savedShape.Clone());
             }
-            else
+            else if (!TryRebindResolvedInputShape((int[])savedShape.Clone()))
             {
                 UpdateInputShape((int[])savedShape.Clone());
             }
@@ -6952,12 +7117,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         ReadRegisteredBuffers(reader);
 
         int count = reader.ReadInt32();
-        var parameters = new Vector<T>(count);
-        for (int i = 0; i < count; i++)
+        if (count < 0) throw new InvalidDataException($"Negative parameter count {count} in a layer payload.");
+        var values = new T[count];
+        if (!TryReadNumericValuesInBulk(reader, values))
         {
-            parameters[i] = NumOps.FromDouble(reader.ReadDouble());
+            for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
-        SetParameters(parameters);
+        SetParameters(Vector<T>.FromArray(values));
     }
 
     // Bumped 0xA1D07E01 -> 0xA1D07E02 when the resolved input shape joined the payload. A reader
@@ -7282,7 +7448,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             {
                 _lowPrecisionTensor.SetFlat(
                     index,
-                    (Half)(float)MathHelper.GetNumericOperations<T>().ToDouble(value));
+                    (Half)AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip((float)MathHelper.GetNumericOperations<T>().ToDouble(value)));
                 return;
             }
 
@@ -7328,7 +7494,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 return;
             }
 
-            _tensor.Contiguous().AsSpan().CopyTo(destination);
+            (_tensor.IsContiguous ? _tensor : _tensor.Contiguous()).AsSpan().CopyTo(destination);
         }
 
         /// <summary>
@@ -7346,7 +7512,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
             if (_lowPrecisionTensor is not null)
             {
-                MathHelper.GetNumericOperations<T>().ToHalfSpan(source, _lowPrecisionTensor.AsWritableSpan());
+                var destination = _lowPrecisionTensor.AsWritableSpan();
+                MathHelper.GetNumericOperations<T>().ToHalfSpan(source, destination);
+                RoundLegacyHalfSpan(destination);
                 _lowPrecisionTensor.IncrementVersion();
                 return;
             }
@@ -7377,8 +7545,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // or checkpoint load kept computing with whatever weights were packed before it.
             if (_lowPrecisionTensor is not null)
             {
-                MathHelper.GetNumericOperations<T>().ToHalfSpan(
-                    source.AsSpan(), _lowPrecisionTensor.AsWritableSpan());
+                var destination = _lowPrecisionTensor.AsWritableSpan();
+                MathHelper.GetNumericOperations<T>().ToHalfSpan(source.AsSpan(), destination);
+                RoundLegacyHalfSpan(destination);
                 _lowPrecisionTensor.IncrementVersion();
                 return;
             }
@@ -7811,6 +7980,33 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     internal int ParameterVectorLength => FillParameters(null, 0);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_usesBaseGetParameters = new();
+
+    internal bool UsesBaseGetParametersMethod()
+    {
+        return s_usesBaseGetParameters.GetOrAdd(GetType(), static runtimeType =>
+        {
+            var method = runtimeType.GetMethod(
+                nameof(GetParameters),
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            return method?.DeclaringType == typeof(LayerBase<T>);
+        });
+    }
+
+    internal int MeasureParametersForDirectCopy()
+    {
+        EnsureParametersMaterialized();
+        return FillParameters(null, 0);
+    }
+
+    internal int CopyParametersInto(Vector<T> dest, int offset)
+    {
+        return FillParameters(dest, offset);
+    }
+
     /// <summary>
     /// Appends this layer's slice of the flat parameter vector as segments, in exactly the order
     /// <see cref="FillParameters"/> writes them: own trainable tensors and buffers, then sublayers recursively,
@@ -7839,6 +8035,51 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 layerBase.AppendFlatParameterLayout(segments);
             else
                 segments.Add((null, sub.GetParameters().Length, false));
+        }
+    }
+
+    /// <summary>
+    /// The axis of <paramref name="parameter"/>, one of this layer's own weight tensors, that indexes the layer's
+    /// output channels: what per-channel quantization gives one scale each. The default follows the library's dense
+    /// convention, <c>[in, out]</c> for a rank-2 weight (axis 1) and <c>[outC, inC, ...]</c> for a kernel (axis 0).
+    /// Layers that store weights another way (<c>[out, in]</c> linear and recurrent weights, transposed-convolution
+    /// kernels <c>[inC, outC, ...]</c>) override it. Returns -1 for tensors without an output-channel axis.
+    /// </summary>
+    internal virtual int OutputChannelAxis(Tensor<T> parameter)
+        => parameter.Shape.Length switch
+        {
+            < 2 => -1,
+            2 => 1,
+            _ => 0,
+        };
+
+    /// <summary>
+    /// <see cref="AppendFlatParameterLayout"/> with each segment's output-channel axis as its owning layer declares
+    /// it (<see cref="OutputChannelAxis"/>); -1 where the segment has no tensor or no such axis.
+    /// </summary>
+    internal void AppendFlatParameterChannelLayout(List<(Tensor<T>? Tensor, int Length, int ChannelAxis)> segments)
+    {
+        var components = GetOrderedParameterComponents();
+        for (int i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Kind is DeclaredParameterComponentKind.Trainable
+                or DeclaredParameterComponentKind.Buffer)
+            {
+                var tensor = component.LowPrecisionTensor is null ? component.Tensor : null;
+                int axis = tensor is not null && component.Kind == DeclaredParameterComponentKind.Trainable
+                    ? OutputChannelAxis(tensor)
+                    : -1;
+                segments.Add((tensor, ParameterComponentScalarCount(component), axis));
+                continue;
+            }
+
+            var sub = component.Layer;
+            if (sub is null || IsSubLayerParameterFrozen(sub)) continue;
+            if (sub is LayerBase<T> layerBase)
+                layerBase.AppendFlatParameterChannelLayout(segments);
+            else
+                segments.Add((null, sub.GetParameters().Length, -1));
         }
     }
 
@@ -9832,6 +10073,40 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private double? _maxLearningRate;
 
     /// <summary>
+    /// Learning-rate factors for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>), applied on top of <see cref="LearningRateScale"/>; null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of PyTorch's <c>param_groups</c>, for layers whose tensors need different rates
+    /// (LoRA+ trains the B factor at <c>ratio x</c> the rate of A; Hayou et al. 2024). A layer that returns
+    /// segments must call <see cref="NoteLearningRatePolicyChanged"/> whenever they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double Factor)>? OwnParameterLearningRateSegments => null;
+
+    /// <summary>
+    /// Learning-rate caps for slices of this layer's OWN flat parameter vector (offset and length into
+    /// <see cref="GetParameters"/>); null for none.
+    /// </summary>
+    /// <remarks>
+    /// The per-tensor form of <see cref="MaxLearningRate"/>, for layers where only some tensors are capped (S4 caps
+    /// its state space parameters A, B and dt at 0.001 while C, D and the projections train at the model rate; Gu et
+    /// al. 2022, Sec. 4). A layer that returns caps must call <see cref="NoteLearningRatePolicyChanged"/> whenever
+    /// they change.
+    /// </remarks>
+    internal virtual IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates => null;
+
+    /// <summary>
+    /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
+    /// </summary>
+    internal static void NoteLearningRatePolicyChanged() =>
+        System.Threading.Interlocked.Increment(ref s_learningRatePolicyEpoch);
+
+    /// <summary>Whether this layer declares any learning-rate policy of its own (scale, cap, segments or segment caps).</summary>
+    internal bool DeclaresLearningRatePolicy =>
+        _learningRateScale != 1.0 || _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 }
+        || OwnParameterMaxLearningRates is { Count: > 0 };
+
+    /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.
     /// </summary>
     /// <remarks>
@@ -10583,6 +10858,44 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         DerivedTensorCacheGeneration.NoteMutated(tensor);
     }
 
+    /// <summary>
+    /// This layer's OWN trainable tensors (not its sub-layers'), materialized first, in registration order.
+    /// </summary>
+    /// <remarks>
+    /// Named-weight loading (<see cref="AiDotNet.ModelLoading.ParameterRegistry{T}"/>) reads these for layers whose
+    /// <see cref="GetWeights"/> is not overridden: a convolution registers [kernel, bias] and a normalization layer
+    /// [gamma, beta], which is PyTorch's (weight, bias) order for both.
+    /// </remarks>
+    internal IReadOnlyList<Tensor<T>> GetOwnTrainableTensorsForWeightLoading()
+    {
+        EnsureParametersMaterialized();
+        return _registeredTensors;
+    }
+
+    /// <summary>
+    /// Overwrites, in place, the values of the own trainable tensor at <paramref name="index"/> (in the order
+    /// <see cref="GetOwnTrainableTensorsForWeightLoading"/> returns) and tells the engine and the derived caches.
+    /// </summary>
+    /// <param name="index">Position of the tensor among this layer's own registered tensors.</param>
+    /// <param name="values">The new values, in the tensor's row-major order.</param>
+    internal void OverwriteOwnTrainableTensor(int index, ReadOnlySpan<T> values)
+    {
+        EnsureParametersMaterialized();
+        if (index < 0 || index >= _registeredTensors.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), index,
+                $"{GetType().Name} has {_registeredTensors.Count} registered parameter tensors.");
+
+        var target = _registeredTensors[index];
+        if (values.Length != target.Length)
+            throw new ArgumentException(
+                $"{GetType().Name} parameter {index} holds {target.Length} values but {values.Length} were given.",
+                nameof(values));
+
+        values.CopyTo(target.AsWritableSpan());
+        InvalidateTrainableParameter(target);
+        BumpParameterEpoch();
+    }
+
     #region Derived Parameter Caching
 
     private readonly object _derivedParameterCacheLock = new();
@@ -10876,6 +11189,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         return ScalarActivation switch
         {
+            // A parametric activation whose parameter the fused kernel cannot reproduce (LeakyReLU with a slope other
+            // than the kernel's 0.01, ELU with another alpha) declines fusion, so the layer applies it unfused instead
+            // of silently getting the kernel's default parameter (#3096).
+            AiDotNet.ActivationFunctions.Fused.IFusedActivation declined when !declined.TryGetFusedActivation(out _)
+                => FusedActivationType.None,
             ReLUActivation<T> => FusedActivationType.ReLU,
             SigmoidActivation<T> => FusedActivationType.Sigmoid,
             TanhActivation<T> => FusedActivationType.Tanh,
@@ -11644,11 +11962,32 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         AiDotNet.Onnx.OnnxGraphBuilder builder,
         AiDotNet.Onnx.OnnxLayerInputs inputs)
     {
-        throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
-            GetType().Name,
-            "Add a ConvertToOnnx override to this layer type, or use the legacy " +
-            "AiDotNet.Onnx.OnnxExporter for the subset of layers it supports.");
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+
+        return ConvertToOnnxCore(builder, inputs)
+            ?? throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                GetType().Name,
+                "Add a ConvertToOnnx override to this layer type.");
     }
+
+    /// <summary>
+    /// The library's own converters for layer types whose public <see cref="ConvertToOnnx"/> is inherited from this
+    /// class. Returns <see langword="null"/> when the layer has no ONNX mapping, which makes
+    /// <see cref="ConvertToOnnx"/> throw <see cref="AiDotNet.Onnx.OnnxExportUnsupportedException"/>.
+    /// </summary>
+    /// <param name="builder">Graph the layer writes its nodes into.</param>
+    /// <param name="inputs">Named tensors flowing into this layer.</param>
+    internal virtual AiDotNet.Onnx.OnnxLayerOutputs? ConvertToOnnxCore(
+        AiDotNet.Onnx.OnnxGraphBuilder builder,
+        AiDotNet.Onnx.OnnxLayerInputs inputs) => null;
+
+    /// <summary>
+    /// The activation the forward pass applies: the vector activation when the layer has one, otherwise the scalar
+    /// activation (the same precedence as <c>ApplyActivation</c>). ONNX converters export this one, so a layer built
+    /// with a vector activation such as Softmax does not lose it.
+    /// </summary>
+    internal object? ActiveActivationForExport => VectorActivation ?? (object?)ScalarActivation;
 
     #endregion
 

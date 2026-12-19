@@ -145,7 +145,8 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
             {
                 TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 1.0, BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 1.0 (Lumina-Next-SFT scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 1.0),
             architecture)
     {
         _conditioner = conditioner;
@@ -169,16 +170,16 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
         // explicitly-sized FlagDiTPredictor.
         _predictor = predictor ?? new FlagDiTPredictor<T>(
             inputChannels: T2X_LATENT_CHANNELS,
-            hiddenSize: 256,
-            numLayers: 4,
-            numHeads: 4,
-            numKVHeads: 2,
+            hiddenSize: PredictorSize.HiddenSize ?? 256,
+            numLayers: PredictorSize.NumLayers ?? 4,
+            numHeads: PredictorSize.NumHeads ?? 4,
+            numKVHeads: PredictorSize.NumKeyValueHeads ?? 2,
             contextDim: T2X_CONTEXT_DIM,
             latentSize: 32,
             seed: seed);
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: T2X_LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: 2, seed: seed);
+            inputChannels: 3, latentChannels: T2X_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
     }
 
     #endregion

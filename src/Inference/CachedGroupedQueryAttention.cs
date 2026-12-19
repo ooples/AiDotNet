@@ -32,14 +32,14 @@ namespace AiDotNet.Inference;
 //
 // Shape-preserving at that rank. Sharing KV heads across query heads is a MEMORY optimisation, not a
 // shape one - ExpandKVHeads widens the cached keys and values back to _numHeads before the attention,
-// and both paths end `.Reshape(batchSize, seqLen, _embeddingDimension)` followed by a square output
-// projection - so neither the grouping nor the cache is visible in the output shape.
+// and both paths end `.Reshape(batchSize, seqLen, numHeads * headDimension)` followed by the output
+// projection back to the embedding width - so neither the grouping nor the cache is visible in the output shape.
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContract
+public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContract, IRotaryScalingHost
 {
     private readonly int _numHeads;
     private readonly int _numKVHeads;
@@ -60,12 +60,27 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
     private Tensor<T> _outputWeights;
     [TrainableParameter(Role = PersistentTensorRole.Biases)]
     private Tensor<T> _outputBias;
+    // Optional Q/K/V projection biases (Qwen2 / StarCoder2), after the output bias as in GroupedQueryAttentionLayer, so
+    // the two layers share one flat parameter layout. Zero-length and out of the parameter set when unused.
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useProjectionBias))]
+    private Tensor<T> _queryBias;
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useProjectionBias))]
+    private Tensor<T> _keyBias;
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useProjectionBias))]
+    private Tensor<T> _valueBias;
+    private readonly bool _useProjectionBias;
+
+    // Score scale (Gemma-2 query_pre_attn_scalar; otherwise 1/sqrt(headDim)) and attention-logit soft-cap (0 = none),
+    // carried over from the GroupedQueryAttentionLayer this layer replaces.
+    private readonly double _attentionScale;
+    private readonly double _attnLogitSoftcap;
 
     // KV-Cache reference
     private KVCache<T>? _cache;
     private int _layerIndex;
 
     // Positional encoding
+    private int _positionalMaxSequenceLength = 2048;
     private RotaryPositionalEncodingLayer<T>? _ropeLayer;
     private ALiBiPositionalBiasLayer<T>? _alibiLayer;
 
@@ -130,33 +145,70 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         int layerIndex = 0,
         bool useCausalMask = true,
         IActivationFunction<T>? activationFunction = null)
+        : this(sequenceLength, embeddingDimension, numHeads, numKVHeads, useFlashAttention, layerIndex, useCausalMask,
+            activationFunction, DefaultHeadDimension(embeddingDimension, numHeads), useProjectionBias: false,
+            attentionScale: 0.0, attnLogitSoftcap: 0.0)
+    {
+    }
+
+    /// <summary>
+    /// Creates a cached GQA layer with the full geometry of the <see cref="GroupedQueryAttentionLayer{T}"/> it replaces:
+    /// an explicit head dimension (<c>numHeads * headDimension</c> may differ from <paramref name="embeddingDimension"/>,
+    /// e.g. Mistral-Nemo or Gemma-7B), Q/K/V projection biases, the score scale and the attention-logit soft-cap.
+    /// </summary>
+    /// <param name="attentionScale">Multiplier on Q·Kᵀ; 0 for 1/√headDimension.</param>
+    /// <param name="attnLogitSoftcap">Soft-cap magnitude on the scaled scores; 0 for none.</param>
+    internal CachedGroupedQueryAttention(
+        int sequenceLength,
+        int embeddingDimension,
+        int numHeads,
+        int numKVHeads,
+        bool useFlashAttention,
+        int layerIndex,
+        bool useCausalMask,
+        IActivationFunction<T>? activationFunction,
+        int headDimension,
+        bool useProjectionBias,
+        double attentionScale,
+        double attnLogitSoftcap)
         : base(
             [sequenceLength, embeddingDimension],
             [sequenceLength, embeddingDimension],
             activationFunction ?? new IdentityActivation<T>())
     {
         _sequenceLength = sequenceLength;
-        if (embeddingDimension % numHeads != 0)
-            throw new ArgumentException($"Embedding dimension ({embeddingDimension}) must be divisible by numHeads ({numHeads}).");
-        if (numHeads % numKVHeads != 0)
+        if (headDimension <= 0)
+            throw new ArgumentException($"headDimension ({headDimension}) must be positive.", nameof(headDimension));
+        if (numKVHeads <= 0 || numHeads % numKVHeads != 0)
             throw new ArgumentException($"numHeads ({numHeads}) must be divisible by numKVHeads ({numKVHeads}).");
+        if (attentionScale < 0.0)
+            throw new ArgumentException($"attentionScale ({attentionScale}) must be non-negative (0 = 1/sqrt(headDim)).", nameof(attentionScale));
+        if (attnLogitSoftcap < 0.0)
+            throw new ArgumentException($"attnLogitSoftcap ({attnLogitSoftcap}) must be non-negative (0 disables the cap).", nameof(attnLogitSoftcap));
 
         _numHeads = numHeads;
         _numKVHeads = numKVHeads;
-        _headDimension = embeddingDimension / numHeads;
+        _headDimension = headDimension;
         _embeddingDimension = embeddingDimension;
         _headsPerGroup = numHeads / numKVHeads;
         _useFlashAttention = useFlashAttention;
         _layerIndex = layerIndex;
         _useCausalMask = useCausalMask;
+        _useProjectionBias = useProjectionBias;
+        _attentionScale = attentionScale > 0.0 ? attentionScale : 1.0 / Math.Sqrt(headDimension);
+        _attnLogitSoftcap = attnLogitSoftcap;
 
-        int kvDim = numKVHeads * _headDimension;
+        int qDim = numHeads * headDimension;
+        int kvDim = numKVHeads * headDimension;
 
-        _queryWeights = new Tensor<T>([embeddingDimension, embeddingDimension]);
+        _queryWeights = new Tensor<T>([embeddingDimension, qDim]);
         _keyWeights = new Tensor<T>([embeddingDimension, kvDim]);
         _valueWeights = new Tensor<T>([embeddingDimension, kvDim]);
-        _outputWeights = new Tensor<T>([embeddingDimension, embeddingDimension]);
+        _outputWeights = new Tensor<T>([qDim, embeddingDimension]);
         _outputBias = new Tensor<T>([embeddingDimension]);
+        _queryBias = new Tensor<T>([useProjectionBias ? qDim : 0]);
+        _keyBias = new Tensor<T>([useProjectionBias ? kvDim : 0]);
+        _valueBias = new Tensor<T>([useProjectionBias ? kvDim : 0]);
 
         // Register the projections. Without this the layer reported ParameterCount 0 despite owning
         // five weight tensors, so GetParameters returned an empty vector and SetParameters was a
@@ -171,9 +223,49 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
+        if (useProjectionBias)
+        {
+            RegisterTrainableParameter(_queryBias, PersistentTensorRole.Biases);
+            RegisterTrainableParameter(_keyBias, PersistentTensorRole.Biases);
+            RegisterTrainableParameter(_valueBias, PersistentTensorRole.Biases);
+        }
 
         InitializeWeights();
     }
+
+    // The public constructor's head dimension: the embedding split evenly over the heads.
+    private static int DefaultHeadDimension(int embeddingDimension, int numHeads)
+    {
+        if (numHeads <= 0 || embeddingDimension % numHeads != 0)
+            throw new ArgumentException($"Embedding dimension ({embeddingDimension}) must be divisible by numHeads ({numHeads}).");
+        return embeddingDimension / numHeads;
+    }
+
+    /// <summary>Whether the Q/K/V projections carry biases.</summary>
+    internal bool UsesProjectionBias => _useProjectionBias;
+
+    /// <summary>The multiplier on Q·Kᵀ.</summary>
+    internal double AttentionScale => _attentionScale;
+
+    /// <summary>The attention-logit soft-cap (0 = none).</summary>
+    internal double AttnLogitSoftcap => _attnLogitSoftcap;
+
+    /// <summary>The Hugging Face <c>rope_scaling</c> rule on this layer's RoPE, or null.</summary>
+    internal RotaryScaling? RotaryScaling => _ropeLayer?.Scaling;
+
+    /// <summary>Rebuilds the configured RoPE with <paramref name="scaling"/> (null for plain RoPE), keeping its base
+    /// frequency and table length.</summary>
+    internal void ConfigureRotaryScaling(RotaryScaling? scaling)
+    {
+        var rope = _ropeLayer;
+        if (PositionalEncoding != PositionalEncodingType.Rotary || rope is null)
+            throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
+    }
+
+    RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;
+
+    void IRotaryScalingHost.ConfigureRotaryScaling(RotaryScaling? scaling) => ConfigureRotaryScaling(scaling);
 
     /// <summary>
     /// Configures positional encoding.
@@ -184,6 +276,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         int maxSequenceLength = 2048)
     {
         PositionalEncoding = encodingType;
+        _positionalMaxSequenceLength = maxSequenceLength;
         _ropeLayer = null;
         _alibiLayer = null;
 
@@ -220,24 +313,13 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
 
     private void InitializeMatrix(Tensor<T> matrix, T scale)
     {
-        for (int i = 0; i < matrix.Shape[0]; i++)
-        {
-            for (int j = 0; j < matrix.Shape[1]; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
-    }
-
-    private void InitializeMatrix(Matrix<T> matrix, T scale)
-    {
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
+        // Uniform(−0.5, 0.5)·scale, drawn row by row in the same order as before.
+        int count = matrix.Shape[0] * matrix.Shape[1];
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = Random.NextDouble() - 0.5;
+        var scaled = Engine.Multiply(new Vector<T>(ConversionsHelper.FromDoubles<T>(draws)), scale);
+        scaled.AsSpan().CopyTo(matrix.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(matrix);
     }
 
     /// <inheritdoc />
@@ -266,6 +348,12 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         var queries = input.Multiply(_queryWeights);
         var newKeys = input.Multiply(_keyWeights);
         var newValues = input.Multiply(_valueWeights);
+        if (_useProjectionBias)
+        {
+            queries = queries.Add(_queryBias);
+            newKeys = newKeys.Add(_keyBias);
+            newValues = newValues.Add(_valueBias);
+        }
 
         // Reshape Q: [batch, seq, numHeads, headDim] -> [batch, numHeads, seq, headDim]
         queries = queries.Reshape(batchSize, seqLen, _numHeads, _headDimension).Transpose([0, 2, 1, 3]);
@@ -280,7 +368,9 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         // managed rotation, so the whole forward can be captured/fused on GPU; the CPU path is identical.
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.CurrentLength;
+            // The absolute position of the first new token: under a sliding window the stored length stops at
+            // WindowSize after eviction, but positions keep advancing (Mistral-style sliding-window attention).
+            int startPosition = _cache.GetLayerPosition(_layerIndex);
             var (cosCache, sinCache) = _ropeLayer.GetInterleavedCaches(startPosition + seqLen);
             queries = Engine.ApplyRoPEInterleaved(queries, cosCache, sinCache, startPosition);
             newKeys = Engine.ApplyRoPEInterleaved(newKeys, cosCache, sinCache, startPosition);
@@ -308,12 +398,13 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
             // heads broadcast inside the op (or the fused kernel), dropping the managed ExpandKVHeads hotspot.
             attentionOutput = Engine.ScaledDotProductAttentionGqa(
                 queries, keys, values,
-                scale: 1.0 / Math.Sqrt(_headDimension),
-                isCausal: _useCausalMask);
+                scale: _attentionScale,
+                isCausal: _useCausalMask,
+                softcap: _attnLogitSoftcap);
         }
 
         // Reshape and project output
-        attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _embeddingDimension);
+        attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
         var output = attentionOutput.Multiply(_outputWeights).Add(_outputBias);
         return ApplyActivation(output);
     }
@@ -326,6 +417,12 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         var queries = input.Multiply(_queryWeights);
         var keys = input.Multiply(_keyWeights);
         var values = input.Multiply(_valueWeights);
+        if (_useProjectionBias)
+        {
+            queries = queries.Add(_queryBias);
+            keys = keys.Add(_keyBias);
+            values = values.Add(_valueBias);
+        }
 
         queries = queries.Reshape(batchSize, seqLen, _numHeads, _headDimension).Transpose([0, 2, 1, 3]);
         keys = keys.Reshape(batchSize, seqLen, _numKVHeads, _headDimension).Transpose([0, 2, 1, 3]);
@@ -334,6 +431,19 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         if (_ropeLayer != null)
         {
             (queries, keys) = _ropeLayer.ApplyRoPE(queries, keys, startPosition: 0);
+        }
+
+        // A non-default score scale or a soft-cap (Gemma-2) needs the GQA op, which takes both.
+        bool defaultScoring = _attnLogitSoftcap <= 0.0 && Math.Abs(_attentionScale - 1.0 / Math.Sqrt(_headDimension)) <= 1e-15;
+        if (_alibiLayer == null && !defaultScoring)
+        {
+            var scored = Engine.ScaledDotProductAttentionGqa(
+                queries, keys, values,
+                scale: _attentionScale,
+                isCausal: _useCausalMask,
+                softcap: _attnLogitSoftcap);
+            scored = scored.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
+            return ApplyActivation(scored.Multiply(_outputWeights).Add(_outputBias));
         }
 
         var expandedKeys = ExpandKVHeads(keys, batchSize, seqLen);
@@ -345,7 +455,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
                 attentionBias: _alibiLayer?.ComputeBias(seqLen, seqLen, _useCausalMask)).Output
             : StandardAttention(queries, expandedKeys, expandedValues, _useCausalMask);
 
-        attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _embeddingDimension);
+        attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
         var output = attentionOutput.Multiply(_outputWeights).Add(_outputBias);
         return ApplyActivation(output);
     }
@@ -355,95 +465,28 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         if (_numKVHeads == _numHeads)
             return kv;
 
-        var expanded = new Tensor<T>(new[] { batchSize, _numHeads, seqLen, _headDimension });
+        // Each KV head's [seqLen, headDim] block is repeated for the query heads of its group.
+        var source = kv.ToArray();
+        int block = seqLen * _headDimension;
+        int kvStride = kv.Shape[2] * _headDimension;
+        var expanded = new T[batchSize * _numHeads * block];
         for (int b = 0; b < batchSize; b++)
         {
             for (int kvh = 0; kvh < _numKVHeads; kvh++)
             {
+                var kvBlock = source.AsSpan((b * _numKVHeads + kvh) * kvStride, block);
                 for (int g = 0; g < _headsPerGroup; g++)
                 {
                     int qh = kvh * _headsPerGroup + g;
-                    for (int s = 0; s < seqLen; s++)
-                    {
-                        for (int d = 0; d < _headDimension; d++)
-                        {
-                            expanded[new[] { b, qh, s, d }] = kv[new[] { b, kvh, s, d }];
-                        }
-                    }
+                    kvBlock.CopyTo(expanded.AsSpan((b * _numHeads + qh) * block, block));
                 }
             }
         }
-        return expanded;
+        return new Tensor<T>(expanded, new[] { batchSize, _numHeads, seqLen, _headDimension });
     }
 
     private Tensor<T> StandardAttention(Tensor<T> query, Tensor<T> key, Tensor<T> value, bool useCausalMask)
-    {
-        int batchSize = query.Shape[0];
-        int numHeads = query.Shape[1];
-        int seqLenQ = query.Shape[2];
-        int seqLenKV = key.Shape[2];
-        int headDim = query.Shape[3];
-
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(headDim));
-        T negInf = NumOps.FromDouble(double.NegativeInfinity);
-
-        var output = new Tensor<T>(new[] { batchSize, numHeads, seqLenQ, headDim });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int h = 0; h < numHeads; h++)
-            {
-                for (int i = 0; i < seqLenQ; i++)
-                {
-                    int queryPos = seqLenKV - seqLenQ + i;
-
-                    var scores = new T[seqLenKV];
-                    T maxScore = negInf;
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        if (useCausalMask && j > queryPos)
-                        {
-                            scores[j] = negInf;
-                            continue;
-                        }
-
-                        T dot = NumOps.Zero;
-                        for (int d = 0; d < headDim; d++)
-                        {
-                            dot = NumOps.Add(dot, NumOps.Multiply(
-                                query[new[] { b, h, i, d }],
-                                key[new[] { b, h, j, d }]));
-                        }
-                        scores[j] = NumOps.Multiply(dot, scale);
-                        if (NumOps.GreaterThan(scores[j], maxScore))
-                            maxScore = scores[j];
-                    }
-
-                    T sumExp = NumOps.Zero;
-                    var weights = new T[seqLenKV];
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        weights[j] = NumOps.Exp(NumOps.Subtract(scores[j], maxScore));
-                        sumExp = NumOps.Add(sumExp, weights[j]);
-                    }
-
-                    for (int d = 0; d < headDim; d++)
-                    {
-                        T sum = NumOps.Zero;
-                        for (int j = 0; j < seqLenKV; j++)
-                        {
-                            T w = NumericalStabilityHelper.SafeDiv(weights[j], sumExp);
-                            sum = NumOps.Add(sum, NumOps.Multiply(w,
-                                value[new[] { b, h, j, d }]));
-                        }
-                        output[new[] { b, h, i, d }] = sum;
-                    }
-                }
-            }
-        }
-
-        return output;
-    }
+        => StandardAttentionMath.Compute(query, key, value, useCausalMask);
 
     /// <inheritdoc />
     public override void ResetState()
@@ -458,6 +501,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         diagnostics["NumKVHeads"] = _numKVHeads.ToString();
         diagnostics["HeadsPerGroup"] = _headsPerGroup.ToString();
         diagnostics["HeadDimension"] = _headDimension.ToString();
+        diagnostics["EmbeddingDimension"] = _embeddingDimension.ToString();
         diagnostics["InferenceMode"] = InferenceMode.ToString();
         diagnostics["PositionalEncoding"] = PositionalEncoding.ToString();
         diagnostics["CacheAttached"] = (_cache != null).ToString();

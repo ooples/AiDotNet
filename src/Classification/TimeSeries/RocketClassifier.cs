@@ -154,8 +154,10 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     {
         _rocketOptions = options ?? new RocketOptions<T>();
         _kernels = new List<RocketKernel>(_rocketOptions.NumKernels);
-        _random = _rocketOptions.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(_rocketOptions.RandomSeed.Value)
+        // RandomSeed, else the inherited ModelOptions.Seed every other classifier honors.
+        int? seed = _rocketOptions.RandomSeed ?? _rocketOptions.Seed;
+        _random = seed.HasValue
+            ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.CreateSecureRandom();
     }
 
@@ -398,9 +400,6 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         }
     }
 
-    // Elements of convolution output one transform call materializes at a time (128 MB of double).
-    private const long ConvolutionElementBudget = 1L << 24;
-
     /// <summary>
     /// Transforms sequences into feature vectors using ROCKET kernels.
     /// </summary>
@@ -434,68 +433,79 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
             series = engine.TensorDivide(centered, engine.TensorBroadcastTo(denominator, seriesShape));
         }
 
-        // Kernels that share a length, dilation and padding run as one multi-channel convolution. Each kernel
-        // yields max(W * x + b) and the proportion of positive values (PPV) over its output.
-        var features = new Tensor<T>[numKernels];
-        var groups = Enumerable.Range(0, numKernels)
-            .GroupBy(k => (_kernels[k].Length, _kernels[k].Dilation, _kernels[k].Padding));
-        foreach (var group in groups)
-        {
-            var members = group.ToArray();
-            int count = members.Length;
-            var (length, dilation, padding) = group.Key;
-            int outputLength = seqLen + (2 * padding) - ((length - 1) * dilation);
-            Tensor<T> pair;
-            if (outputLength <= 0)
-            {
-                pair = new Tensor<T>(new[] { rows, count, 2 });
-            }
-            else
-            {
-                // The kernel weights and biases are fixed tables drawn at generation; converted to T once here.
-                var kernelWeights = new Tensor<double>(
-                    members.SelectMany(k => _kernels[k].Weights).ToArray(), new[] { count, 1, length }).Cast<T>();
-                var biases = new Tensor<double>(members.Select(k => _kernels[k].Bias).ToArray(), new[] { 1, count, 1 }).Cast<T>();
-                // The convolution output is [rows, count, outputLength] and is reduced straight away, so run it over a
-                // bounded number of rows at a time: one call over every row of a large input materialized gigabytes.
-                int batchRows = (int)Math.Max(1, Math.Min(rows, ConvolutionElementBudget / ((long)count * outputLength)));
-                var batches = new List<Tensor<T>>((rows + batchRows - 1) / batchRows);
-                for (int start = 0; start < rows; start += batchRows)
-                {
-                    int batch = Math.Min(batchRows, rows - start);
-                    var rowSeries = batch == rows ? series : engine.TensorSlice(series, new[] { start, 0, 0 }, new[] { batch, 1, seqLen });
-                    var output = engine.TensorAdd(
-                        engine.Conv1D(rowSeries, kernelWeights, 1, padding, dilation),
-                        engine.TensorBroadcastTo(biases, new[] { batch, count, outputLength }));
-                    var max = engine.ReduceMax(output, new[] { 2 }, true);
-                    var ppv = ProportionOfOnes(engine.TensorGreaterThan(output, NumOps.Zero), 2, outputLength, true);
-                    batches.Add(engine.TensorConcatenate(new[] { max, ppv }, 2));
-                }
+        // Each kernel yields max(W * x + b) and the proportion of positive values (PPV) over its output, taken as
+        // sktime's _apply_kernel takes them: one pass per (series, kernel), the sum started at the bias and the zero
+        // padding skipped by index, in double. As grouped engine convolutions (a Conv1D per length, dilation and
+        // padding, then a tiled bias add, max, compare, cast and sum) a 10,000-kernel transform of a few hundred
+        // series took tens of seconds: every group's output was materialized and copied six times, and the
+        // convolution ran an im2col and a small GEMM per series.
+        var values = ToDoubles(series);
+        var kernels = _kernels.ToArray();
+        var maxima = new double[rows * numKernels];
+        var positives = new int[rows * numKernels];
+        var lengths = new int[rows * numKernels];
+        Parallel.For(0, rows, row => ApplyKernels(values, row, seqLen, kernels, maxima, positives, lengths));
 
-                pair = batches.Count == 1 ? batches[0] : engine.TensorConcatenate(batches.ToArray(), 0);
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                features[members[i]] = engine.TensorSlice(pair, new[] { 0, i, 0 }, new[] { rows, 1, 2 });
-            }
-        }
-
-        // [rows, kernels, 2] -> [samples, channels * kernels * 2]: channel, then kernel, then (max, PPV).
-        var stacked = engine.TensorConcatenate(features, 1);
+        // [rows, kernels, 2] -> [samples, channels * kernels * 2]: channel, then kernel, then (max, PPV). The PPV is
+        // counted in int and divided in T: a running 0/1 sum in a narrow T stops growing at 2048 (Half).
+        var shape = new[] { rows, numKernels, 1 };
+        var max = new Tensor<double>(maxima, shape).Cast<T>();
+        var ppv = engine.TensorDivide(new Tensor<int>(positives, shape).Cast<T>(), new Tensor<int>(lengths, shape).Cast<T>());
+        var stacked = engine.TensorConcatenate(new[] { max, ppv }, 2);
         return engine.Reshape(stacked, new[] { numSamples, numChannels * numKernels * 2 }).ToMatrix();
     }
 
     /// <summary>
-    /// The share of ones along <paramref name="axis"/> (of size <paramref name="length"/>) of a 0/1 tensor: ROCKET's
-    /// and MiniRocket's proportion of positive values. The ones are counted in int: a running 0/1 sum in a narrow T
-    /// stops growing at 2048 (Half), which capped the PPV of every output longer than that.
+    /// The tensor's values as doubles. A double tensor is copied as a block: Cast&lt;double&gt; on one converted
+    /// element by element and took half of the transform.
     /// </summary>
-    internal static Tensor<T> ProportionOfOnes(Tensor<T> indicators, int axis, int length, bool keepDims)
+    internal static double[] ToDoubles(Tensor<T> tensor)
+        => tensor is Tensor<double> values ? values.ToArray() : tensor.Cast<double>().ToArray();
+
+    /// <summary>
+    /// Applies every kernel to series <paramref name="row"/> of the [rows, seqLen] <paramref name="values"/>:
+    /// max(W * x + b) and the count of positive outputs, at [row, kernel] of the tables. A kernel with no output
+    /// position keeps max 0 and PPV 0 (0 of 1).
+    /// </summary>
+    private static void ApplyKernels(
+        double[] values, int row, int seqLen, RocketKernel[] kernels, double[] maxima, int[] positives, int[] lengths)
     {
-        var engine = AiDotNetEngine.Current;
-        var counts = engine.ReduceSum(indicators.Cast<int>(), new[] { axis }, keepDims);
-        return engine.TensorDivideScalar(counts.Cast<T>(), MathHelper.GetNumericOperations<T>().FromDouble(length));
+        int seriesStart = row * seqLen;
+        for (int k = 0; k < kernels.Length; k++)
+        {
+            var kernel = kernels[k];
+            var weights = kernel.Weights;
+            int length = kernel.Length;
+            int dilation = kernel.Dilation;
+            int padding = kernel.Padding;
+            int outputLength = seqLen + (2 * padding) - ((length - 1) * dilation);
+            int slot = (row * kernels.Length) + k;
+            if (outputLength <= 0)
+            {
+                lengths[slot] = 1;
+                continue;
+            }
+
+            double largest = double.NegativeInfinity;
+            int above = 0;
+            for (int i = 0; i < outputLength; i++)
+            {
+                double sum = kernel.Bias;
+                int index = i - padding;
+                for (int j = 0; j < length; j++)
+                {
+                    if (index > -1 && index < seqLen) sum += weights[j] * values[seriesStart + index];
+                    index += dilation;
+                }
+
+                if (sum > largest) largest = sum;
+                if (sum > 0) above++;
+            }
+
+            maxima[slot] = largest;
+            positives[slot] = above;
+            lengths[slot] = outputLength;
+        }
     }
 }
 
@@ -516,7 +526,7 @@ public class RocketOptions<T> : ClassifierOptions<T>
     public int[]? KernelLengths { get; set; } = [7, 9, 11];
 
     /// <summary>
-    /// Gets or sets the random seed for reproducibility.
+    /// Gets or sets the random seed for reproducibility; when null, the inherited <c>Seed</c> is used.
     /// </summary>
     public int? RandomSeed { get; set; }
 

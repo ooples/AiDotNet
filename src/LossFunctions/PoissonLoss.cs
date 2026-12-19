@@ -44,6 +44,7 @@ namespace AiDotNet.LossFunctions;
 [LossTask(LossTask.Regression)]
 [LossTask(LossTask.TimeSeriesForecasting)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = false, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class PoissonLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

@@ -52,6 +52,7 @@ namespace AiDotNet.LossFunctions;
 [LossCategory(LossCategory.Regression)]
 [LossTask(LossTask.Regression)]
 [LossProperty(IsNonNegative = false, ZeroForIdentical = true, ZeroDerivativeForIdentical = false, HasStandardGradientSign = false, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class MeanBiasErrorLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

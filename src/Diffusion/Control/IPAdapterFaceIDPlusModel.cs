@@ -124,12 +124,13 @@ public partial class IPAdapterFaceIDPlusModel<T> : LatentDiffusionModelBase<T>
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
+            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
 
         _faceProjection = new DenseLayer<T>(CROSS_ATTENTION_DIM);
         _imageProjection = new DenseLayer<T>(CROSS_ATTENTION_DIM);
@@ -147,7 +148,7 @@ public partial class IPAdapterFaceIDPlusModel<T> : LatentDiffusionModelBase<T>
 
     private static void AddParams(List<T> allParams, Vector<T> p)
     {
-        for (int i = 0; i < p.Length; i++) allParams.Add(p[i]);
+        allParams.AddRange(p.ToArray());
     }
 
     /// <inheritdoc />

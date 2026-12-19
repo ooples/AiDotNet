@@ -238,6 +238,14 @@ public class TreeBasedRegressionIntegrationTests
     {
         private int _feature = -1;
         private double _threshold;
+
+        // Halfway between the two training values the split separates, the lower value when the midpoint rounds onto
+        // the upper one, and x <= threshold goes left: scikit-learn's rule.
+        private static double Midpoint(double lower, double upper)
+        {
+            double mid = (lower / 2) + (upper / 2);
+            return mid < upper ? mid : lower;
+        }
         private double _value;
         private ReferenceTree? _left;
         private ReferenceTree? _right;
@@ -261,7 +269,7 @@ public class TreeBasedRegressionIntegrationTests
         public double Predict(Matrix<double> x, int row)
         {
             var node = this;
-            while (node._feature >= 0) node = x[row, node._feature] < node._threshold ? node._left! : node._right!;
+            while (node._feature >= 0) node = x[row, node._feature] <= node._threshold ? node._left! : node._right!;
             return node._value;
         }
 
@@ -295,7 +303,7 @@ public class TreeBasedRegressionIntegrationTests
                         double leftVar = (leftSum2 / leftCount) - (leftMean * leftMean);
                         double rightVar = ((totalSum2 - leftSum2) / rightCount) - (rightMean * rightMean);
                         double reduction = totalVar - (((double)leftCount / count * leftVar) + ((double)rightCount / count * rightVar));
-                        if (reduction > bestReduction) { bestReduction = reduction; best = f; bestThreshold = keys[k]; }
+                        if (reduction > bestReduction) { bestReduction = reduction; best = f; bestThreshold = Midpoint(keys[k - 1], keys[k]); }
                     }
 
                     leftSum += y[order[k]];
@@ -305,8 +313,8 @@ public class TreeBasedRegressionIntegrationTests
             }
 
             if (best == -1) return Leaf(y, indices);
-            var left = indices.Where(i => columns[best][i] < bestThreshold).ToArray();
-            var right = indices.Where(i => !(columns[best][i] < bestThreshold)).ToArray();
+            var left = indices.Where(i => columns[best][i] <= bestThreshold).ToArray();
+            var right = indices.Where(i => !(columns[best][i] <= bestThreshold)).ToArray();
             if (left.Length == 0 || right.Length == 0) return Leaf(y, indices);
             return new ReferenceTree
             {
@@ -557,7 +565,10 @@ public class TreeBasedRegressionIntegrationTests
         var options = new AdaBoostR2RegressionOptions
         {
             NumberOfEstimators = 10,
-            MaxDepth = 3
+            MaxDepth = 3,
+            // AdaBoost.R2 grows each regressor on a weighted bootstrap sample; on five rows an unseeded draw can
+            // leave a row out of most samples, so the check is made reproducible with a fixed seed.
+            Seed = 42
         };
         var adaboost = new AdaBoostR2Regression<double>(options);
         var x = CreateMatrix(new double[,]

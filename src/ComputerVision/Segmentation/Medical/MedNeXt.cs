@@ -1,9 +1,11 @@
-﻿using System.IO;
+﻿using AiDotNet.LearningRateSchedulers;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
@@ -35,6 +37,25 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <para>
 /// <b>Reference:</b> Roy et al., "MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation", MICCAI 2023.
 /// </para>
+/// <para>
+/// <b>Architecture:</b> MedNeXt v1 as nnunet_mednext builds it (<c>create_mednext_v1</c>): a 1x1 stem to 32 channels;
+/// four encoder stages of MedNeXt blocks (depthwise k-convolution, group norm with one group per channel, 1x1
+/// expansion by the stage's ratio, exact GELU, 1x1 projection, residual), each followed by a down block (stride-2
+/// depthwise convolution with a strided 1x1 residual) that doubles the channels; a bottleneck; four up blocks
+/// (stride-2 depthwise transposed convolution with a 1x1 transposed residual) whose output is added to the encoder
+/// stage's; and a 1x1 output head, plus deep-supervision heads on the bottleneck and decoder stages 1-3. The sizes
+/// are the paper's: S (ratio 2, 2 blocks per stage), B (ratios 2,3,4,4,4,4,4,3,2), M (B's ratios, 3,4,4,4,4,4,4,4,3
+/// blocks) and L (ratios and blocks 3,4,8,8,8,8,8,4,3), with k = 3 by default.
+/// </para>
+/// <para>
+/// <see cref="MedNeXtOptions.SpatialDimensions"/> selects 3D volumes <c>[C, D, H, W]</c> (the default, the paper's
+/// experiments) or 2D images <c>[C, H, W]</c>. Sides must be multiples of 16. The default optimizer is the MedNeXt
+/// repository's: AdamW with rate 1e-3, eps 1e-4, weight decay 3e-5, gradient norm clipped at 12 and the poly schedule
+/// with power 0.9; pass an optimizer to change it. The default loss is the one MedNeXt's nnU-Net trainer builds: soft Dice
+/// over the foreground classes (batch Dice, smoothing 1e-5) plus cross-entropy on every deep-supervision output, with
+/// weights <c>1 / 2^i</c> (the bottleneck's 0, normalized), against targets downsampled as nnU-Net does; targets are
+/// one-hot or class labels. Not covered: nnU-Net's preprocessing, patch sampling and sliding-window inference.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -58,7 +79,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation", "https://arxiv.org/abs/2303.09975", Year = 2023, Authors = "Roy et al.")]
-public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 3e-5, Epsilon = 1e-4, MaxGradientNorm = 12,
+                Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
+                Source = "Roy et al. 2023, MIC-DKFZ/MedNeXt nnUNetTrainerV2_Optim_and_LR: AdamW with rate 1e-3, eps 1e-4 and nnU-Net's weight decay 3e-5, gradient norm clipped at 12, and nnUNetTrainerV2's poly schedule (1 - epoch / max)^0.9.")]
+public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly MedNeXtOptions _options;
 
@@ -68,10 +92,7 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     // come from MedicalSegmentationBase -> SegmentationModelBase, as do SupportedModalities,
     // Supports2D and Supports3D.
     private readonly MedNeXtModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private MedNeXtNetwork<T>? _network;
 
     /// <summary>
     /// The imaging modalities MedNeXt was trained on, passed to the base constructor.
@@ -84,6 +105,27 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
     internal MedNeXtModelSize ModelSize => _modelSize;
+
+    /// <summary>The native network (none in ONNX mode).</summary>
+    internal MedNeXtNetwork<T> Network
+        => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
+
+    // Fixed at construction: the native graph and its loss are built for it. In ONNX mode the export's input rank
+    // decides it.
+    private readonly int _configuredSpatialDims;
+
+    private int SpatialDims => MedicalUNetIO<T>.SpatialDims(_useNativeMode ? null : _onnxSession, _configuredSpatialDims);
+
+    /// <inheritdoc />
+    /// <remarks>Only a 2D network (or a 2D ONNX export) segments single slices; a 3D one segments volumes.</remarks>
+    public override bool Supports2D => SpatialDims == 2;
+
+    /// <inheritdoc />
+    /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        => _options is not null && SpatialDims == 3
+            ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
+            : base.OutputAxesFor(inputRank);
     #endregion
 
     #region Constructors
@@ -91,8 +133,12 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     /// Initializes MedNeXt in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: the MedNeXt repository's AdamW recipe).</param>
+    /// <param name="lossFunction">
+    /// Loss function (default: nnU-Net's Dice + cross-entropy on every decoder output, deep supervision; binary
+    /// cross-entropy for a single class). With <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/>
+    /// set, a loss passed here sees the prediction and the target masked at the ignored pixels.
+    /// </param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -103,18 +149,20 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MedNeXtOptions? options = null)
-        // The base resolves height/width/channels/numClasses/native-mode from the architecture,
-        // defaults the loss to CrossEntropyWithLogitsLoss and stores the modality list - exactly
-        // what the deleted lines did by hand. `optimizer` is passed straight through INCLUDING
-        // null; the base's lazy CreateDefaultOptimizer() produces the same
-        // `new AdamWOptimizer<...>(this)` default, which could never be written as a
-        // base-constructor argument because `this` is unavailable there.
-        : base(architecture, optimizer, lossFunction, (options ??= new MedNeXtOptions()).NumClasses, MedNeXtModalities)
+        // The base resolves height/width/channels/numClasses/native-mode from the architecture and stores the
+        // modality list. `optimizer` is passed straight through INCLUDING null; the base's lazy
+        // CreateDefaultOptimizer() builds the paper's recipe, which a base-constructor argument cannot do because
+        // `this` is unavailable there.
+        : base(architecture, optimizer,
+            Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new MedNeXtOptions()).IgnoreIndex, options.SpatialDimensions)
+                ?? NnUNetTraining<T>.DefaultLoss(options.SpatialDimensions, options.NumClasses, options.IgnoreIndex),
+            (options ??= new MedNeXtOptions()).NumClasses, MedNeXtModalities)
     {
+        options.Validate();
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         ApplyMedNeXtInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
 
@@ -155,13 +203,20 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
         // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
         // geometry, stores the modality list and opens the InferenceSession - the same lines this
         // used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new MedNeXtOptions()).NumClasses, MedNeXtModalities)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new MedNeXtOptions()), MedNeXtModalities)
     {
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         ApplyMedNeXtInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(MedNeXtOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 
@@ -172,37 +227,51 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(MedNeXtModelSize modelSize) => modelSize switch
+    /// <summary>Loads a <c>MedNeXt.state_dict()</c> (nnunet_mednext names).</summary>
+    /// <summary>
+    /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
+    /// full-resolution logits.
+    /// </summary>
+    /// <remarks>Class-index targets are checked on the host before the objective runs: each must name a class
+    /// (<c>[0, classes)</c>) or be the ignored label, since the loss one-hots them.</remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
+            ? NnUNetTraining<T>.Objectives(loss, input, expectedOutput, x => Network.ForwardDeepSupervision(x))
+            : null;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the deep-supervised nnU-Net loss, or the configured loss.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
-        MedNeXtModelSize.Small => ([32, 64, 128, 256], [2, 2, 2, 2], 256),
-        MedNeXtModelSize.Base => ([32, 64, 128, 256], [2, 2, 2, 2], 256),
-        MedNeXtModelSize.Medium => ([32, 64, 128, 256], [3, 4, 4, 4], 256),
-        MedNeXtModelSize.Large => ([32, 64, 128, 256], [4, 8, 8, 8], 256),
-        _ => ([32, 64, 128, 256], [2, 2, 2, 2], 256)
-    };
+        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
+            return EvaluateTrainingObjective(input, target);
+        return NnUNetTraining<T>.Evaluate(loss, input, target, x => Network.ForwardDeepSupervision(x));
+    }
+
+    internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
-    {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
-    }
+        => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
+
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>The MedNeXt network is a graph (skips, residuals, upsampling), not a chain of its layers, so a training
+    /// forward runs it as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var onnxInput = CvTensorOps<T>.ToOnnxFloat(input);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
     // AddBatchDimension and RemoveBatchDimension are inherited from SegmentationModelBase.
@@ -220,17 +289,17 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateMedNeXtEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateMedNeXtDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("MedNeXt builds the paper's network; custom layers are not supported.");
+        var (expansion, blocks) = MedNeXtNetwork<T>.Configuration(_modelSize);
+        var layers = new List<LayerBase<T>>();
+        _network = new MedNeXtNetwork<T>(SpatialDims, _channels, _numClasses, 32, expansion, blocks, _options.KernelSize, layers);
+        _network.Materialize(_channels);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.EncoderLayerCount;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -263,6 +332,8 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
     {
+        if (SpatialDims == 3)
+            throw new NotSupportedException("The 3D MedNeXt segments volumes; use SegmentVolume.");
         var output = Predict(slice);
         var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
         var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
@@ -283,6 +354,14 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>
     /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
+        if (volume is null) throw new ArgumentNullException(nameof(volume));
+        // One [C, D, H, W] volume through the 3D network at once; a batch of volumes goes through Predict.
+        if (SpatialDims == 3)
+        {
+            if (volume.Rank != 4)
+                throw new ArgumentException($"SegmentVolume takes one volume [C, D, H, W], got rank {volume.Rank}.", nameof(volume));
+            return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        }
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int numC = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

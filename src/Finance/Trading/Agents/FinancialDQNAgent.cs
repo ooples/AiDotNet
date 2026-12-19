@@ -368,12 +368,13 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
             onlineNextQ = onlineNextQTensor.ToVector();
         }
 
-        // Targets = current Q with the taken-action slot overwritten by the TD target.
+        // TD targets at the taken-action slots (the other slots hold the current Q and are not trained on).
         var shape = new[] { n, actionCount };
         var legal = batch
             .SelectMany(exp => ActionMasking.Validate(exp.NextLegalActions, actionCount)
                 ?? Enumerable.Repeat(true, actionCount).ToArray())
             .ToArray();
+        var actionRows = engine.TensorStack(batch.Select(exp => Tensor<T>.FromVector(exp.Action)).ToArray(), 0);
         using var expected = TemporalDifferenceTargets(
             engine.Reshape(currentQTensor, shape),
             engine.Reshape(Tensor<T>.FromVector(onlineNextQ ?? nextQ), shape),
@@ -381,9 +382,16 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
             legal,
             new Tensor<T>(batch.Select(exp => exp.Reward).ToArray(), new[] { n }),
             batch.Select(exp => exp.Done).ToArray(),
-            engine.TensorStack(batch.Select(exp => Tensor<T>.FromVector(exp.Action)).ToArray(), 0),
+            actionRows,
             gamma);
-        _qNetwork.Train(states, expected);
+        // One minibatch step on the loss of Q(s, a) for the action taken, averaged over the batch (Mnih et al. 2015;
+        // van Hasselt et al. 2016). Regressing every action's output averaged the loss over n x actionCount entries,
+        // dividing the reported loss and the gradient by actionCount. The returned value is that TD loss, as the A2C,
+        // SAC and market-making agents return their critics' losses.
+        var takenActions = ActionIndices(actionRows).ToVector().ToArray();
+        var tdTargets = TakenActionValues(expected, TakenActionMask(takenActions, actionCount)).ToVector();
+        T loss = TrainOnTakenActions(_qNetwork, states, takenActions, tdTargets, actionCount,
+            TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
 
         CompleteGradientUpdate();
 
@@ -392,7 +400,7 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
         // replay buffer has not filled a minibatch yet, so nothing was learned and exploration has not
         // earned a reduction. Same schedule and floor as DQNAgent.
 
-        return NumOps.Zero;
+        return loss;
     }
 
     /// <summary>

@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.FeatureSelection.Helpers;
@@ -16,6 +21,14 @@ internal static class FeatureSelectionTensorOps
 {
     /// <summary>The smallest positive normal Half, 2^-14.</summary>
     private const double HalfSmallestNormal = 6.103515625e-05;
+
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
     /// <paramref name="epsilon"/> as a T, raised to the smallest positive normal value of T where it is below
@@ -59,6 +72,31 @@ internal static class FeatureSelectionTensorOps
     /// <summary>Element-wise <c>1 - x</c> (logical not of a 0/1 mask).</summary>
     public static Tensor<T> OneMinus<T>(Tensor<T> x)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Length;
+            var result = new Tensor<T>(x.Shape.ToArray());
+            if (n == 0)
+                return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = 1.0 - Unsafe.Add(ref src, i);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                    Unsafe.Add(ref dst, i) = 1.0f - Unsafe.Add(ref src, i);
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorAddScalar(engine.TensorNegate(x), MathHelper.GetNumericOperations<T>().One);
     }
@@ -66,12 +104,107 @@ internal static class FeatureSelectionTensorOps
     /// <summary>Column-wise minimum of a 2-D tensor ([n, p] to [p]).</summary>
     public static Tensor<T> ColumnMin<T>(Tensor<T> x)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && x.Shape[0] > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int p = x.Shape[1];
+            var result = new Tensor<T>(new[] { p });
+            if (p == 0)
+                return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j);
+                for (int i = 1; i < n; i++)
+                {
+                    int off = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref src, off + j);
+                        ref double d = ref Unsafe.Add(ref dst, j);
+                        if (v < d || double.IsNaN(v)) d = v;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j);
+                for (int i = 1; i < n; i++)
+                {
+                    int off = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        float v = Unsafe.Add(ref src, off + j);
+                        ref float d = ref Unsafe.Add(ref dst, j);
+                        if (v < d || float.IsNaN(v)) d = v;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(x), new[] { 0 }, false));
     }
 
     /// <summary>Column-wise maximum of a 2-D tensor ([n, p] to [p]).</summary>
-    public static Tensor<T> ColumnMax<T>(Tensor<T> x) => AiDotNetEngine.Current.ReduceMax(x, new[] { 0 }, false);
+    public static Tensor<T> ColumnMax<T>(Tensor<T> x)
+    {
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && x.Shape[0] > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int p = x.Shape[1];
+            var result = new Tensor<T>(new[] { p });
+            if (p == 0)
+                return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j);
+                for (int i = 1; i < n; i++)
+                {
+                    int off = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref src, off + j);
+                        ref double d = ref Unsafe.Add(ref dst, j);
+                        if (v > d || double.IsNaN(v)) d = v;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = Unsafe.Add(ref src, j);
+                for (int i = 1; i < n; i++)
+                {
+                    int off = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        float v = Unsafe.Add(ref src, off + j);
+                        ref float d = ref Unsafe.Add(ref dst, j);
+                        if (v > d || float.IsNaN(v)) d = v;
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        return AiDotNetEngine.Current.ReduceMax(x, new[] { 0 }, false);
+    }
 
     /// <summary>
     /// Sliding-window maximum along the last axis of a 2-D tensor ([rows, n]): entry i becomes the maximum over
@@ -81,6 +214,12 @@ internal static class FeatureSelectionTensorOps
     {
         if (halfWindow <= 0 || x.Length == 0)
             return x;
+
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && !ContainsNaN(x))
+        {
+            return SlidingExtremaDirect(x, halfWindow, isMax: true);
+        }
 
         var engine = AiDotNetEngine.Current;
         var padded = engine.PadNd(x, new[] { halfWindow, halfWindow }, PadMode.Replicate, MathHelper.GetNumericOperations<T>().Zero);
@@ -94,8 +233,125 @@ internal static class FeatureSelectionTensorOps
         if (halfWindow <= 0 || x.Length == 0)
             return x;
 
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && !ContainsNaN(x))
+        {
+            return SlidingExtremaDirect(x, halfWindow, isMax: false);
+        }
+
         var engine = AiDotNetEngine.Current;
         return engine.TensorNegate(SlidingMax(engine.TensorNegate(x), halfWindow));
+    }
+
+    /// <summary>
+    /// True when a dense float or double tensor holds a NaN. The monotone deque in <see cref="SlidingExtremaDirect{T}"/>
+    /// orders values with comparisons that are all false for NaN, so NaN inputs take the engine's ReduceMax path.
+    /// </summary>
+    private static bool ContainsNaN<T>(Tensor<T> x)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int i = 0; i < x.Length; i++)
+                if (double.IsNaN(Unsafe.Add(ref src, i))) return true;
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            for (int i = 0; i < x.Length; i++)
+                if (float.IsNaN(Unsafe.Add(ref src, i))) return true;
+        }
+
+        return false;
+    }
+
+    private static Tensor<T> SlidingExtremaDirect<T>(Tensor<T> x, int halfWindow, bool isMax)
+    {
+        int rows = x.Shape[0];
+        int n = x.Shape[1];
+        var result = new Tensor<T>(new[] { rows, n });
+        var deque = ArrayPool<int>.Shared.Rent(n);
+        try
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * n;
+                    int head = 0;
+                    int tail = 0;
+                    int initEnd = Math.Min(n, halfWindow);
+                    for (int j = 0; j < initEnd; j++)
+                    {
+                        double v = Unsafe.Add(ref src, off + j);
+                        while (tail > head && (isMax ? Unsafe.Add(ref src, off + deque[tail - 1]) <= v : Unsafe.Add(ref src, off + deque[tail - 1]) >= v))
+                            tail--;
+                        deque[tail++] = j;
+                    }
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int addIdx = i + halfWindow;
+                        if (addIdx < n)
+                        {
+                            double v = Unsafe.Add(ref src, off + addIdx);
+                            while (tail > head && (isMax ? Unsafe.Add(ref src, off + deque[tail - 1]) <= v : Unsafe.Add(ref src, off + deque[tail - 1]) >= v))
+                                tail--;
+                            deque[tail++] = addIdx;
+                        }
+
+                        int dropIdx = i - halfWindow;
+                        while (head < tail && deque[head] < dropIdx)
+                            head++;
+                        Unsafe.Add(ref dst, off + i) = Unsafe.Add(ref src, off + deque[head]);
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * n;
+                    int head = 0;
+                    int tail = 0;
+                    int initEnd = Math.Min(n, halfWindow);
+                    for (int j = 0; j < initEnd; j++)
+                    {
+                        float v = Unsafe.Add(ref src, off + j);
+                        while (tail > head && (isMax ? Unsafe.Add(ref src, off + deque[tail - 1]) <= v : Unsafe.Add(ref src, off + deque[tail - 1]) >= v))
+                            tail--;
+                        deque[tail++] = j;
+                    }
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int addIdx = i + halfWindow;
+                        if (addIdx < n)
+                        {
+                            float v = Unsafe.Add(ref src, off + addIdx);
+                            while (tail > head && (isMax ? Unsafe.Add(ref src, off + deque[tail - 1]) <= v : Unsafe.Add(ref src, off + deque[tail - 1]) >= v))
+                                tail--;
+                            deque[tail++] = addIdx;
+                        }
+
+                        int dropIdx = i - halfWindow;
+                        while (head < tail && deque[head] < dropIdx)
+                            head++;
+                        Unsafe.Add(ref dst, off + i) = Unsafe.Add(ref src, off + deque[head]);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(deque);
+        }
+
+        return result;
     }
 
     /// <summary>Pairwise Euclidean distances between the rows of a 2-D tensor ([n, p] to [n, n]).</summary>
@@ -139,7 +395,7 @@ internal static class FeatureSelectionTensorOps
             return new Tensor<T>(new[] { n, n });
 
         var order = StableOrder(distances, descending: false);
-        var positions = new int[n * take];
+        var positions = new int[checked(n * take)];
         var taken = new int[n];
         foreach (int position in order)
         {
@@ -174,6 +430,99 @@ internal static class FeatureSelectionTensorOps
     /// </remarks>
     public static Tensor<T> ShortestPaths<T>(Tensor<T> lengths, Tensor<T> edges, out Tensor<T> reachable)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(lengths) && IsDirectTensor(edges)
+            && lengths.Rank == 2 && edges.Rank == 2 && lengths.Shape[0] == lengths.Shape[1]
+            && edges.Shape[0] == lengths.Shape[0] && edges.Shape[1] == lengths.Shape[1]
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int nNodes = lengths.Shape[0];
+            var result = new Tensor<T>(new[] { nNodes, nNodes });
+            reachable = new Tensor<T>(new[] { nNodes, nNodes });
+            if (nNodes == 0)
+                return result;
+
+            int nn = nNodes * nNodes;
+            var dist = ArrayPool<double>.Shared.Rent(nn);
+            try
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double rl = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lengths.AsSpan()));
+                    ref double re = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                    for (int i = 0; i < nNodes; i++)
+                    {
+                        int row = i * nNodes;
+                        for (int j = 0; j < nNodes; j++)
+                            dist[row + j] = i == j ? 0.0 : (Unsafe.Add(ref re, row + j) != 0.0 ? Unsafe.Add(ref rl, row + j) : double.PositiveInfinity);
+                    }
+                }
+                else
+                {
+                    ref float rl = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lengths.AsSpan()));
+                    ref float re = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                    for (int i = 0; i < nNodes; i++)
+                    {
+                        int row = i * nNodes;
+                        for (int j = 0; j < nNodes; j++)
+                            dist[row + j] = i == j ? 0.0 : (Unsafe.Add(ref re, row + j) != 0.0f ? Unsafe.Add(ref rl, row + j) : double.PositiveInfinity);
+                    }
+                }
+
+                for (int via = 0; via < nNodes; via++)
+                {
+                    int vRow = via * nNodes;
+                    for (int i = 0; i < nNodes; i++)
+                    {
+                        int iRow = i * nNodes;
+                        double dik = dist[iRow + via];
+                        if (double.IsPositiveInfinity(dik))
+                            continue;
+                        for (int j = 0; j < nNodes; j++)
+                        {
+                            double cand = dik + dist[vRow + j];
+                            if (cand < dist[iRow + j])
+                                dist[iRow + j] = cand;
+                        }
+                    }
+                }
+
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref double dr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(reachable.AsWritableSpan()));
+                    for (int k = 0; k < nn; k++)
+                    {
+                        double v = dist[k];
+                        if (v < double.PositiveInfinity)
+                        {
+                            Unsafe.Add(ref dr, k) = 1.0;
+                            Unsafe.Add(ref dd, k) = v;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float dd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref float dr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(reachable.AsWritableSpan()));
+                    for (int k = 0; k < nn; k++)
+                    {
+                        double v = dist[k];
+                        if (v < double.PositiveInfinity)
+                        {
+                            Unsafe.Add(ref dr, k) = 1.0f;
+                            Unsafe.Add(ref dd, k) = (float)v;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(dist);
+            }
+
+            return result;
+        }
+
         if (typeof(T) != typeof(double))
         {
             var wide = ShortestPaths(lengths.Cast<double>(), edges.Cast<double>(), out var wideReachable);
@@ -209,11 +558,92 @@ internal static class FeatureSelectionTensorOps
     /// </summary>
     public static Tensor<T> AbsDifferenceSums<T>(Tensor<T> x, params Tensor<T>[] weights)
     {
-        var engine = AiDotNetEngine.Current;
         int n = x.Shape[0];
         int p = x.Shape[1];
         if (p == 0 || weights.Length == 0)
             return new Tensor<T>(new[] { p, weights.Length });
+
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            bool allDirect = true;
+            for (int w = 0; w < weights.Length; w++)
+            {
+                if (!IsDirectTensor(weights[w]) || weights[w].Length != n * n)
+                {
+                    allDirect = false;
+                    break;
+                }
+            }
+
+            if (allDirect)
+            {
+                int wc = weights.Length;
+                var result = new Tensor<T>(new[] { p, wc });
+                if (n == 0)
+                    return result;
+                var col = ArrayPool<double>.Shared.Rent(n);
+                try
+                {
+                    if (typeof(T) == typeof(double))
+                    {
+                        ref double rx = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                        for (int d = 0; d < p; d++)
+                        {
+                            for (int i = 0; i < n; i++)
+                                col[i] = Unsafe.Add(ref rx, i * p + d);
+                            for (int m = 0; m < wc; m++)
+                            {
+                                ref double rw = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weights[m].AsSpan()));
+                                double sum = 0.0;
+                                for (int i = 0; i < n; i++)
+                                {
+                                    double ci = col[i];
+                                    int wRow = i * n;
+                                    for (int j = 0; j < n; j++)
+                                        sum += Unsafe.Add(ref rw, wRow + j) * Math.Abs(ci - col[j]);
+                                }
+
+                                Unsafe.Add(ref dst, d * wc + m) = sum;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ref float rx = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                        for (int d = 0; d < p; d++)
+                        {
+                            for (int i = 0; i < n; i++)
+                                col[i] = Unsafe.Add(ref rx, i * p + d);
+                            for (int m = 0; m < wc; m++)
+                            {
+                                ref float rw = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weights[m].AsSpan()));
+                                double sum = 0.0;
+                                for (int i = 0; i < n; i++)
+                                {
+                                    double ci = col[i];
+                                    int wRow = i * n;
+                                    for (int j = 0; j < n; j++)
+                                        sum += Unsafe.Add(ref rw, wRow + j) * Math.Abs(ci - col[j]);
+                                }
+
+                                Unsafe.Add(ref dst, d * wc + m) = (float)sum;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(col);
+                }
+
+                return result;
+            }
+        }
+
+        var engine = AiDotNetEngine.Current;
 
         var flatWeights = engine.TensorStack(weights.Select(w => engine.Reshape(w, new[] { n * n })).ToArray(), 1);
         var rows = new Tensor<T>[p];
@@ -399,6 +829,56 @@ internal static class FeatureSelectionTensorOps
     /// </summary>
     public static Tensor<T> IntegerPower<T>(Tensor<T> x, int exponent)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Length;
+            var resTensor = new Tensor<T>(x.Shape.ToArray());
+            if (n == 0)
+                return resTensor;
+            int absExp = Math.Abs(exponent);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resTensor.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double acc = 1.0;
+                    double fac = Unsafe.Add(ref src, i);
+                    int rem = absExp;
+                    while (rem > 0)
+                    {
+                        if ((rem & 1) == 1) acc *= fac;
+                        rem >>= 1;
+                        if (rem > 0) fac *= fac;
+                    }
+
+                    Unsafe.Add(ref dst, i) = exponent < 0 ? 1.0 / acc : acc;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(resTensor.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float acc = 1.0f;
+                    float fac = Unsafe.Add(ref src, i);
+                    int rem = absExp;
+                    while (rem > 0)
+                    {
+                        if ((rem & 1) == 1) acc *= fac;
+                        rem >>= 1;
+                        if (rem > 0) fac *= fac;
+                    }
+
+                    Unsafe.Add(ref dst, i) = exponent < 0 ? 1.0f / acc : acc;
+                }
+            }
+
+            return resTensor;
+        }
+
         var engine = AiDotNetEngine.Current;
         var ones = Filled(x.Shape.ToArray(), MathHelper.GetNumericOperations<T>().One);
         var result = ones;
@@ -441,8 +921,87 @@ internal static class FeatureSelectionTensorOps
     /// </summary>
     public static Tensor<T> DoubleCenteredDistances<T>(Tensor<T> column)
     {
-        var engine = AiDotNetEngine.Current;
         int n = column.Shape[0];
+        if (IsDirectCpu<T>() && IsDirectTensor(column) && column.Length == n
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { n, n });
+            if (n == 0)
+                return result;
+            var rowMeans = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                Array.Clear(rowMeans, 0, n);
+                double invN = 1.0 / n;
+                double grandSum = 0.0;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(column.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ci = Unsafe.Add(ref src, i);
+                        int row = i * n;
+                        double rSum = 0.0;
+                        for (int j = 0; j < n; j++)
+                        {
+                            double d = Math.Abs(ci - Unsafe.Add(ref src, j));
+                            Unsafe.Add(ref dst, row + j) = d;
+                            rSum += d;
+                        }
+
+                        rowMeans[i] = rSum * invN;
+                        grandSum += rSum;
+                    }
+
+                    double grandMean = grandSum * invN * invN;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double rm = rowMeans[i];
+                        int row = i * n;
+                        for (int j = 0; j < n; j++)
+                            Unsafe.Add(ref dst, row + j) = Unsafe.Add(ref dst, row + j) - rm - rowMeans[j] + grandMean;
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(column.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ci = Unsafe.Add(ref src, i);
+                        int row = i * n;
+                        double rSum = 0.0;
+                        for (int j = 0; j < n; j++)
+                        {
+                            double d = Math.Abs(ci - Unsafe.Add(ref src, j));
+                            Unsafe.Add(ref dst, row + j) = (float)d;
+                            rSum += d;
+                        }
+
+                        rowMeans[i] = rSum * invN;
+                        grandSum += rSum;
+                    }
+
+                    double grandMean = grandSum * invN * invN;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double rm = rowMeans[i];
+                        int row = i * n;
+                        for (int j = 0; j < n; j++)
+                            Unsafe.Add(ref dst, row + j) = (float)(Unsafe.Add(ref dst, row + j) - rm - rowMeans[j] + grandMean);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(rowMeans);
+            }
+
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
         var distances = engine.TensorAbs(engine.TensorSubtract(
             engine.TensorBroadcastTo(column, new[] { n, n }), engine.TensorBroadcastTo(engine.TensorTranspose(column), new[] { n, n })));
         return engine.TensorAddScalar(
@@ -503,8 +1062,50 @@ internal static class FeatureSelectionTensorOps
     /// </summary>
     public static Tensor<T> RbfColumnKernel<T>(Tensor<T> column, T negativeGamma)
     {
-        var engine = AiDotNetEngine.Current;
         int n = column.Shape[0];
+        if (IsDirectCpu<T>() && IsDirectTensor(column) && column.Length == n
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { n, n });
+            if (n == 0)
+                return result;
+            if (typeof(T) == typeof(double))
+            {
+                double ng = Unsafe.As<T, double>(ref negativeGamma);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(column.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double ci = Unsafe.Add(ref src, i);
+                    int row = i * n;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double d = ci - Unsafe.Add(ref src, j);
+                        Unsafe.Add(ref dst, row + j) = Math.Exp(d * d * ng);
+                    }
+                }
+            }
+            else
+            {
+                float ng = Unsafe.As<T, float>(ref negativeGamma);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(column.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float ci = Unsafe.Add(ref src, i);
+                    int row = i * n;
+                    for (int j = 0; j < n; j++)
+                    {
+                        float d = ci - Unsafe.Add(ref src, j);
+                        Unsafe.Add(ref dst, row + j) = (float)Math.Exp(d * d * ng);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
         var difference = engine.TensorSubtract(
             engine.TensorBroadcastTo(column, new[] { n, n }), engine.TensorBroadcastTo(engine.TensorTranspose(column), new[] { n, n }));
         return engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorSquare(difference), negativeGamma));
@@ -594,6 +1195,161 @@ internal static class FeatureSelectionTensorOps
         int count = values.Length;
         if (count == 0)
             return Array.Empty<int>();
+
+        if (IsDirectCpu<T>() && IsDirectTensor(values)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new int[count];
+            var idx = ArrayPool<int>.Shared.Rent(count);
+            try
+            {
+                int finiteCount = 0;
+                int nanStart = count;
+                if (typeof(T) == typeof(double))
+                {
+                    var vals = ArrayPool<double>.Shared.Rent(count);
+                    try
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                        for (int i = 0; i < count; i++)
+                        {
+                            double v = Unsafe.Add(ref src, i);
+                            if (double.IsNaN(v))
+                            {
+                                result[--nanStart] = i;
+                            }
+                            else
+                            {
+                                vals[finiteCount] = v;
+                                idx[finiteCount] = i;
+                                finiteCount++;
+                            }
+                        }
+
+                        // Reverse NaN tail so NaN indices remain ascending
+                        if (nanStart < count)
+                            Array.Reverse(result, nanStart, count - nanStart);
+
+                        if (finiteCount > 0)
+                        {
+                            Array.Sort(vals, idx, 0, finiteCount);
+                            if (descending)
+                            {
+                                int write = 0;
+                                int i1 = finiteCount;
+                                while (i1 > 0)
+                                {
+                                    int i0 = i1 - 1;
+                                    double v = vals[i0];
+                                    while (i0 > 0 && vals[i0 - 1] == v)
+                                        i0--;
+                                    int run = i1 - i0;
+                                    if (run > 1)
+                                        Array.Sort(idx, i0, run);
+                                    Array.Copy(idx, i0, result, write, run);
+                                    write += run;
+                                    i1 = i0;
+                                }
+                            }
+                            else
+                            {
+                                int i0 = 0;
+                                while (i0 < finiteCount)
+                                {
+                                    int i1 = i0 + 1;
+                                    double v = vals[i0];
+                                    while (i1 < finiteCount && vals[i1] == v)
+                                        i1++;
+                                    int run = i1 - i0;
+                                    if (run > 1)
+                                        Array.Sort(idx, i0, run);
+                                    Array.Copy(idx, i0, result, i0, run);
+                                    i0 = i1;
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(vals);
+                    }
+                }
+                else
+                {
+                    var vals = ArrayPool<float>.Shared.Rent(count);
+                    try
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                        for (int i = 0; i < count; i++)
+                        {
+                            float v = Unsafe.Add(ref src, i);
+                            if (float.IsNaN(v))
+                            {
+                                result[--nanStart] = i;
+                            }
+                            else
+                            {
+                                vals[finiteCount] = v;
+                                idx[finiteCount] = i;
+                                finiteCount++;
+                            }
+                        }
+
+                        if (nanStart < count)
+                            Array.Reverse(result, nanStart, count - nanStart);
+
+                        if (finiteCount > 0)
+                        {
+                            Array.Sort(vals, idx, 0, finiteCount);
+                            if (descending)
+                            {
+                                int write = 0;
+                                int i1 = finiteCount;
+                                while (i1 > 0)
+                                {
+                                    int i0 = i1 - 1;
+                                    float v = vals[i0];
+                                    while (i0 > 0 && vals[i0 - 1] == v)
+                                        i0--;
+                                    int run = i1 - i0;
+                                    if (run > 1)
+                                        Array.Sort(idx, i0, run);
+                                    Array.Copy(idx, i0, result, write, run);
+                                    write += run;
+                                    i1 = i0;
+                                }
+                            }
+                            else
+                            {
+                                int i0 = 0;
+                                while (i0 < finiteCount)
+                                {
+                                    int i1 = i0 + 1;
+                                    float v = vals[i0];
+                                    while (i1 < finiteCount && vals[i1] == v)
+                                        i1++;
+                                    int run = i1 - i0;
+                                    if (run > 1)
+                                        Array.Sort(idx, i0, run);
+                                    Array.Copy(idx, i0, result, i0, run);
+                                    i0 = i1;
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<float>.Shared.Return(vals);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(idx);
+            }
+
+            return result;
+        }
 
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();

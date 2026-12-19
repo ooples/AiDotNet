@@ -22,6 +22,7 @@ namespace AiDotNet.ActivationFunctions;
 /// be smaller than it: large positive values pass almost unchanged, large negative values become almost zero.
 /// </para>
 /// </remarks>
+[BatchElementwiseActivation]
 public class ExactGELUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>Creates the Gaussian error linear unit that evaluates the standard normal cumulative distribution.</summary>

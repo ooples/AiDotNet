@@ -220,14 +220,16 @@ internal sealed class FireRedTtsAcousticLm<T>
         int frames = 2 * semantic.Count;
         var embedded = Semantic.Forward(IndexTtsOps.Ids<T>(semantic));                                     // [n, D]
         var index = new List<int>();
-        var keep = new Tensor<T>(new[] { steps, 1 });
+        var keepValues = new T[steps];
+        T one = NumOps.One, zero = NumOps.Zero;
         for (int s = 0; s < steps; s++)
         {
             int frame = s - 1 - c.Lookahead;
             bool valid = frame >= 0 && frame < frames;
             index.Add(valid ? frame / 2 : 0);
-            keep[s, 0] = valid ? NumOps.One : NumOps.Zero;
+            keepValues[s] = valid ? one : zero;
         }
+        var keep = new Tensor<T>(keepValues, new[] { steps, 1 });
         var rows = _engine.TensorIndexSelect(embedded, new Tensor<int>(new[] { steps }, new Vector<int>(index.ToArray())), 0);
         return _engine.TensorMultiply(rows, _engine.TensorTile(keep, new[] { 1, c.ModelDim }));
     }

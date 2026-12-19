@@ -354,6 +354,20 @@ public static class DeserializationHelper
                 ? openGenericType.MakeGenericType(typeof(T))
                 : openGenericType;
 
+            // N-HiTS stack metadata is validated before ANY construction path can substitute a default for an
+            // unreadable value: the registry fills an optional argument it cannot parse with the declared default,
+            // which for DropoutRate would silently rebuild the stack with dropout disabled.
+            if (genericDefForValidation.Name == "NHiTSStackTensor`1")
+                ReadNHiTSDropoutRate(additionalParams);
+
+            // The same for grouped-query attention's optional integers: a malformed sliding-window size must not
+            // become the default 0 (full attention), nor a malformed head dimension the derived one.
+            if (genericDefForValidation.Name == "GroupedQueryAttentionLayer`1")
+            {
+                _ = OptionalInt(additionalParams, "SlidingWindowSize", genericDefForValidation.Name);
+                _ = OptionalInt(additionalParams, "HeadDimension", genericDefForValidation.Name);
+            }
+
             if (AiDotNet.Serialization.LayerFactoryRegistry<T>.TryCreate(
                     closedLayerType,
                     genericDefForValidation,
@@ -2431,31 +2445,39 @@ public static class DeserializationHelper
             {
                 pcFeatures = outputShape[^1];
             }
+            // A layer that drops leading channels (PointNet++'s centroid xyz) pools the output width, not the input's.
+            int pcDropped = TryGetInt(additionalParams, "PC_LeadingChannelsDropped") ?? 0;
+            if (pcDropped > 0 && outputShape is { Length: > 0 } && outputShape[^1] > 0)
+            {
+                pcFeatures = outputShape[^1];
+            }
             if (pcFeatures <= 0)
             {
                 throw new InvalidOperationException(
                     "PointCloud MaxPoolingLayer deserialize: cannot determine channel count from shape.");
             }
-            var pcCtor = type.GetConstructor(new[] { typeof(int) });
+            var pcCtor = type.GetConstructor(new[] { typeof(int), typeof(int) });
             if (pcCtor is null)
             {
-                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int) constructor.");
+                throw new MissingLayerCtorException("Cannot find PointCloud MaxPoolingLayer(int, int) constructor.");
             }
-            instance = pcCtor.Invoke(new object?[] { pcFeatures });
+            instance = pcCtor.Invoke(new object?[] { pcFeatures, pcDropped });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.MaxPoolingLayer`1")))
         {
-            // MaxPoolingLayer(int poolSize, int strides) — lazy ctor; spatial dims resolved on first Forward.
+            // MaxPoolingLayer(int poolSize, int stride, int padding) — lazy ctor; spatial dims resolved on first
+            // Forward. GetMetadata writes "Stride"; "Strides" is the key older payloads were read with.
             int poolSize = TryGetInt(additionalParams, "PoolSize") ?? 2;
-            int strides = TryGetInt(additionalParams, "Strides") ?? 2;
+            int strides = TryGetInt(additionalParams, "Stride") ?? TryGetInt(additionalParams, "Strides") ?? 2;
+            int padding = TryGetInt(additionalParams, "Padding") ?? 0;
 
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int) });
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int) });
             if (ctor is null)
             {
                 throw new MissingLayerCtorException($"Cannot find MaxPoolingLayer constructor.");
             }
-            instance = ctor.Invoke(new object[] { poolSize, strides });
+            instance = ctor.Invoke(new object[] { poolSize, strides, padding });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.DenseBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.DenseBlock`1")))
@@ -2485,24 +2507,25 @@ public static class DeserializationHelper
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.InvertedResidualBlock`1")))
         {
-            // InvertedResidualBlock(int inChannels, int outChannels, int inputHeight, int inputWidth, int expansionRatio, int stride, bool useSE, int seRatio, IActivationFunction<T>?)
-            int inChannels = TryGetInt(additionalParams, "InChannels") ?? (inputShape.Length > 1 ? inputShape[1] : inputShape[0]);
+            // InvertedResidualBlock(int outChannels, int expansionRatio, int stride, bool useSE, int seRatio,
+            // IActivationFunction<T>? activationFunction, int kernelSize, int expandedChannels) — lazy ctor; the input
+            // width and spatial dims are resolved on first Forward.
             int outChannels = TryGetInt(additionalParams, "OutChannels") ?? (outputShape.Length > 1 ? outputShape[1] : outputShape[0]);
-            int inputHeight = inputShape.Length > 2 ? inputShape[2] : 1;
-            int inputWidth = inputShape.Length > 3 ? inputShape[3] : 1;
             int expansionRatio = TryGetInt(additionalParams, "ExpansionRatio") ?? 6;
             int stride = TryGetInt(additionalParams, "Stride") ?? 1;
             bool useSE = TryGetBool(additionalParams, "UseSE") ?? false;
             int seRatio = TryGetInt(additionalParams, "SERatio") ?? 4;
+            int kernelSize = TryGetInt(additionalParams, "KernelSize") ?? 3;
+            int expandedChannels = TryGetInt(additionalParams, "ExpandedChannels") ?? 0;
 
             var activationFuncType = typeof(IActivationFunction<>).MakeGenericType(typeof(T));
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType });
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType, typeof(int), typeof(int) });
             if (ctor is null)
             {
                 throw new MissingLayerCtorException($"Cannot find InvertedResidualBlock constructor.");
             }
             object? activation = TryCreateActivationInstance(additionalParams, "ScalarActivationType", activationFuncType);
-            instance = ctor.Invoke(new object?[] { inChannels, outChannels, inputHeight, inputWidth, expansionRatio, stride, useSE, seRatio, activation });
+            instance = ctor.Invoke(new object?[] { outChannels, expansionRatio, stride, useSE, seRatio, activation, kernelSize, expandedChannels });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.BottleneckBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.BottleneckBlock`1")))
@@ -3042,8 +3065,11 @@ public static class DeserializationHelper
             // Restore the remaining shape/behaviour ctor arguments (added so clones stay functionally
             // identical): custom head dimension (Gemma), causal mask, Q/K/V projection bias (Qwen2), and the
             // attention logit soft-cap (Gemma-2). Missing => the pre-metadata default, preserving old payloads.
-            int? headDimG = TryGetInt(additionalParams, "HeadDimension");
+            int? headDimG = OptionalInt(additionalParams, "HeadDimension", genericDef.Name);
             bool useCausalMaskG = TryGetBool(additionalParams, "UseCausalMask") ?? false;
+            // Absent => 0 (pre-window payloads); present but malformed => corrupt metadata, never 0,
+            // which would silently turn a local-attention layer into full attention.
+            int slidingWindowG = OptionalInt(additionalParams, "SlidingWindowSize", genericDef.Name) ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
             double softcapG = TryGetDouble(additionalParams, "AttnLogitSoftcap") ?? 0.0;
 
@@ -3062,6 +3088,7 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(int) && n == "numkvheads" => numKVHeads,
                     (Type t, _) when t == typeof(int?) && n == "headdimension" => headDimG,
                     (Type t, _) when t == typeof(bool) && n == "usecausalmask" => useCausalMaskG,
+                    (Type t, _) when t == typeof(int) && n == "slidingwindowsize" => slidingWindowG,
                     (Type t, _) when t == typeof(bool) && n == "useprojectionbias" => useProjBiasG,
                     (Type t, _) when t == typeof(double) && n == "attnlogitsoftcap" => softcapG,
                     (Type t, _) when t == typeof(int) && n.Contains("layerindex") => 0,
@@ -3086,6 +3113,8 @@ public static class DeserializationHelper
                 int positionalMaxG = TryGetInt(additionalParams, "PositionalMaxSequenceLength") ?? seqLen;
                 var cfgMethod = type.GetMethod("ConfigurePositionalEncoding");
                 cfgMethod?.Invoke(instance, new object[] { peG, ropeThetaG, positionalMaxG });
+                if (peG == Enums.PositionalEncodingType.Rotary)
+                    RestoreRotaryScaling(instance, additionalParams);
             }
 
             if (instance is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> gqaG)
@@ -3184,28 +3213,22 @@ public static class DeserializationHelper
         }
         else if (genericDef.Name == "NHiTSStackTensor`1")
         {
-            // (inputLength, outputLength, hiddenSize, numLayers, numBlocks,
-            //  poolingSize, seed)
-            // NHiTSStackTensor.GetMetadata persists InputLength / OutputLength
-            // / HiddenSize / NumLayers / PoolingSize. numBlocks is vestigial
-            // in this implementation and seed advances _random's state at
-            // construction time — neither is round-trippable, so they fall
-            // back to safe defaults (1, 0). Issue #1239.
-            int inputLength = TryGetInt(additionalParams, "InputLength")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'InputLength' metadata (added in #1239).");
-            int outputLength = TryGetInt(additionalParams, "OutputLength")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'OutputLength' metadata (added in #1239).");
-            int hiddenSize = TryGetInt(additionalParams, "HiddenSize")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'HiddenSize' metadata (added in #1239).");
-            int numLayers = TryGetInt(additionalParams, "NumLayers")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'NumLayers' metadata (added in #1239).");
-            int poolingSize = TryGetInt(additionalParams, "PoolingSize")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'PoolingSize' metadata (added in #1239).");
+            // (lookback, horizon, numKnots, hiddenSize, numLayers, numBlocks, poolingSize, poolingMode,
+            //  interpolationMode, dropoutRate, seed). NHiTSStackTensor.GetMetadata persists every argument
+            // but seed, which only draws the initial weights the saved parameters replace (issue #1239).
+            int RequireNHiTS(string key) => TryGetInt(additionalParams, key)
+                ?? throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.");
+            string RequireNHiTSText(string key) => additionalParams is not null && additionalParams.TryGetValue(key, out var v) && v is not null
+                ? v.ToString() ?? throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.")
+                : throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.");
+
+            var poolingMode = (AiDotNet.Models.Options.NHiTSPoolingMode)Enum.Parse(
+                typeof(AiDotNet.Models.Options.NHiTSPoolingMode), RequireNHiTSText("PoolingMode"));
+            var interpolationMode = (AiDotNet.Models.Options.NHiTSInterpolationMode)Enum.Parse(
+                typeof(AiDotNet.Models.Options.NHiTSInterpolationMode), RequireNHiTSText("InterpolationMode"));
+            // Absent (a record written before dropout was persisted) means no dropout; a present value must be a
+            // valid rate, never silently replaced by zero.
+            double dropoutRate = ReadNHiTSDropoutRate(additionalParams);
 
             var ctorN = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault() ?? throw new MissingLayerCtorException($"Cannot find any public constructor for {layerType} during deserialization.");
             var psN = ctorN.GetParameters();
@@ -3216,18 +3239,16 @@ public static class DeserializationHelper
                 var n = (p.Name ?? "").ToLowerInvariant();
                 argsN[i] = n switch
                 {
-                    "inputlength" => inputLength,
-                    "outputlength" => outputLength,
-                    "hiddensize" => hiddenSize,
-                    "numlayers" => numLayers,
-                    // numBlocks is vestigial in NHiTSStackTensor's current
-                    // impl (ctor param but doesn't influence internal state);
-                    // GetMetadata intentionally doesn't persist it.
-                    "numblocks" => 1,
-                    "poolingsize" => poolingSize,
-                    // seed: same — consumed at ctor to seed _random and
-                    // discarded. Post-training the random state has advanced
-                    // past the original seed, so persisting is misleading.
+                    "lookback" => RequireNHiTS("Lookback"),
+                    "horizon" => RequireNHiTS("Horizon"),
+                    "numknots" => RequireNHiTS("NumKnots"),
+                    "hiddensize" => RequireNHiTS("HiddenSize"),
+                    "numlayers" => RequireNHiTS("NumLayers"),
+                    "numblocks" => RequireNHiTS("NumBlocks"),
+                    "poolingsize" => RequireNHiTS("PoolingSize"),
+                    "poolingmode" => poolingMode,
+                    "interpolationmode" => interpolationMode,
+                    "dropoutrate" => dropoutRate,
                     "seed" => 0,
                     _ when p.HasDefaultValue => p.DefaultValue,
                     _ => throw new InvalidOperationException(
@@ -3292,9 +3313,52 @@ public static class DeserializationHelper
             string ssmType = (additionalParams?.TryGetValue("SsmBlockType", out var sst) == true ? sst as string : null) ?? "Mamba1";
             string attnType = (additionalParams?.TryGetValue("AttnBlockType", out var att) == true ? att as string : null) ?? "GLA";
 
+            // Generic typed sub-blob ("AttnLayer." / "SsmLayer." prefix): softmax attention
+            // (GroupedQueryAttentionLayer) and recurrent mixers without legacy keys (GatedDeltaNetLayer).
+            ILayer<T> BuildBlobBlock(string prefix)
+            {
+                string? blobType = additionalParams != null && additionalParams.TryGetValue(prefix + "LayerType", out var ltObj)
+                    ? ltObj?.ToString() : null;
+                if (blobType is null || blobType.Length == 0)
+                    throw new InvalidOperationException(
+                        $"HybridBlockScheduler requires '{prefix}LayerType' metadata to rebuild its block.");
+                int[] blobIn = TryGetIntArray(additionalParams, prefix + "InputShape") ?? new[] { seqLen, modelDim };
+                int[] blobOut = TryGetIntArray(additionalParams, prefix + "OutputShape") ?? new[] { seqLen, modelDim };
+                var blobParams = new Dictionary<string, object>();
+                if (additionalParams != null)
+                {
+                    foreach (var kv in additionalParams)
+                    {
+                        if (kv.Key.Length > prefix.Length && kv.Key.StartsWith(prefix, StringComparison.Ordinal)
+                            && kv.Key != prefix + "LayerType" && kv.Key != prefix + "InputShape"
+                            && kv.Key != prefix + "OutputShape")
+                        {
+                            blobParams[kv.Key.Substring(prefix.Length)] = kv.Value;
+                        }
+                    }
+                }
+                return CreateLayerFromType<T>(blobType, blobIn, blobOut, blobParams);
+            }
+
+            // Zamba ties one attention block across every attention position.
+            bool sharedAttention = TryGetBool(additionalParams, "SharedAttention") ?? false;
+            ILayer<T>? sharedAttentionBlock = null;
+
             ILayer<T> BuildSchedBlock(bool isAttn)
             {
+                if (isAttn && sharedAttention && sharedAttentionBlock is not null)
+                    return sharedAttentionBlock;
+                var built = BuildSchedBlockCore(isAttn);
+                if (isAttn && sharedAttention)
+                    sharedAttentionBlock = built;
+                return built;
+            }
+
+            ILayer<T> BuildSchedBlockCore(bool isAttn)
+            {
                 string bt = isAttn ? attnType : ssmType;
+                if (bt == "Layer")
+                    return BuildBlobBlock(isAttn ? "AttnLayer." : "SsmLayer.");
                 if (bt == "Mamba2")
                     return new NeuralNetworks.Layers.SSM.Mamba2Block<T>(
                         seqLen, modelDim, m2StateDim, m2NumHeads, m2Expand, m2Conv, m2Chunk);
@@ -3332,6 +3396,23 @@ public static class DeserializationHelper
                 else argsH[i] = null;
             }
             instance = ctorH.Invoke(argsH);
+
+            // Zamba2's shared transformer block is added after construction; restore it before the parameters load.
+            int? sharedHeads = TryGetInt(additionalParams, "SharedAttentionHeads");
+            if (sharedHeads.HasValue)
+            {
+                var enable = type.GetMethod("EnableSharedAttention",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("HybridBlockScheduler.EnableSharedAttention not found.");
+                enable.Invoke(instance, new object[]
+                {
+                    sharedHeads.Value,
+                    TryGetInt(additionalParams, "SharedAttentionAdapterRank")
+                        ?? throw new InvalidOperationException("Missing 'SharedAttentionAdapterRank' metadata."),
+                    TryGetInt(additionalParams, "SharedAttentionFfnDimension")
+                        ?? throw new InvalidOperationException("Missing 'SharedAttentionFfnDimension' metadata."),
+                });
+            }
         }
         else if (genericDef.Name == "HeterogeneousGraphLayer`1")
         {
@@ -3644,6 +3725,23 @@ public static class DeserializationHelper
             // saved value silently changes the dt projection's width for any block that set it.
             int dtRank = TryGetInt(additionalParams, "DtRank") ?? -1;
 
+            // Falcon Mamba's selection-input RMSNorm (0 = plain Mamba; absent in files saved before it existed).
+            // Zero only when the key is absent: a present value that is null, malformed, negative or non-finite would
+            // silently turn the normalization off while keeping the layout, so it is rejected.
+            double selectionNormEpsilon = 0.0;
+            if (additionalParams is not null && additionalParams.TryGetValue("SelectionNormEpsilon", out var selEpsObj))
+            {
+                if (selEpsObj is null
+                    || !double.TryParse(Convert.ToString(selEpsObj, System.Globalization.CultureInfo.InvariantCulture),
+                        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var selEps)
+                    || double.IsNaN(selEps) || double.IsInfinity(selEps) || selEps < 0.0)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"MambaBlock metadata 'SelectionNormEpsilon' must be a finite, non-negative number; found '{selEpsObj ?? "null"}'.");
+                }
+                selectionNormEpsilon = selEps;
+            }
+
             // MambaBlock has a constructor with all optional params after the first:
             // (int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, IActivationFunction<T>? activationFunction = null)
             // Use reflection to find the constructor and call it with named parameter matching
@@ -3665,6 +3763,7 @@ public static class DeserializationHelper
                     else if (parameters[pi].Name == "expandFactor") args[pi] = expandFactor;
                     else if (parameters[pi].Name == "convKernelSize") args[pi] = convKernelSize;
                     else if (parameters[pi].Name == "dtRank") args[pi] = dtRank;
+                    else if (parameters[pi].Name == "selectionNormEpsilon") args[pi] = selectionNormEpsilon;
                     else if (parameters[pi].HasDefaultValue) args[pi] = parameters[pi].DefaultValue;
                     else args[pi] = null;
                 }
@@ -4222,6 +4321,19 @@ public static class DeserializationHelper
             RequireInt(additionalParams, "FlowPyramidLevels", layerName),
             // HFShuttleWeight is a true behavioural default: it changes nothing about tensor shapes.
             TryGetDouble(additionalParams, "HFShuttleWeight") ?? 0.5);
+    }
+
+    /// <summary>
+    /// Reads an optional integer: <c>null</c> when the key is absent, the value when it parses, and an
+    /// exception when it is present but malformed (a corrupt payload must not fall back to a default).
+    /// </summary>
+    private static int? OptionalInt(Dictionary<string, object>? additionalParams, string key, string layerName)
+    {
+        if (additionalParams is null || !additionalParams.TryGetValue(key, out var raw) || raw is null)
+            return null;
+        return TryGetInt(additionalParams, key)
+            ?? throw new InvalidOperationException(
+                $"{layerName} deserialization found malformed '{key}' metadata ('{raw}'); expected an integer.");
     }
 
     /// <summary>
@@ -4835,6 +4947,20 @@ public static class DeserializationHelper
             ?? TryGetInt(additionalParams, "SequenceLength")
             ?? 2048;
         configure.Invoke(layer, new object[] { positionalType, ropeTheta, maxSequenceLength });
+        if (positionalType == Enums.PositionalEncodingType.Rotary)
+            RestoreRotaryScaling(layer, additionalParams);
+    }
+
+    /// <summary>
+    /// Re-applies a persisted Hugging Face <c>rope_scaling</c> rule (llama3, longrope, yarn, ...) to a layer whose RoPE was
+    /// just configured, so a clone or reload keeps the checkpoint's scaled frequencies instead of plain RoPE.
+    /// </summary>
+    private static void RestoreRotaryScaling(object? layer, Dictionary<string, object>? additionalParams)
+    {
+        string? serialized = TryGetString(additionalParams, NeuralNetworks.Layers.RotaryScaling.MetadataKey);
+        if (string.IsNullOrWhiteSpace(serialized) || layer is not NeuralNetworks.Layers.IRotaryScalingHost host)
+            return;
+        host.ConfigureRotaryScaling(new NeuralNetworks.Layers.RotaryScaling(serialized ?? string.Empty));
     }
 
     /// <summary>
@@ -5049,6 +5175,25 @@ public static class DeserializationHelper
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// The dropout rate recorded for an N-HiTS stack: 0 when the key is absent (a payload written before the rate was
+    /// persisted), otherwise the recorded value, which must parse as a number in [0, 1).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The key is present but its value is unreadable, NaN, infinite or
+    /// outside [0, 1).</exception>
+    internal static double ReadNHiTSDropoutRate(Dictionary<string, object>? parameters)
+    {
+        if (parameters is null || !parameters.TryGetValue("DropoutRate", out var raw))
+            return 0.0;
+        double? rate = TryGetDouble(parameters, "DropoutRate");
+        if (rate is not double value || !(value >= 0.0 && value < 1.0))
+        {
+            throw new InvalidOperationException(
+                $"NHiTSStackTensor 'DropoutRate' metadata must be a number in [0, 1); got '{raw}'.");
+        }
+        return value;
     }
 
     private static double? TryGetDouble(Dictionary<string, object>? parameters, string key)

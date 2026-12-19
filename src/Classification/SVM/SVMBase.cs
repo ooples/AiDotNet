@@ -145,6 +145,36 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         // exp(-||sqrt(gamma) (x - y)||^2): scaling before squaring means the sum of squares only
         // overflows (Half: past 65504) where the kernel is 0 anyway
         T gamma = GetGamma();
+
+        // The solver evaluates this O(n^2) times, so for double and float it is a plain loop over the two rows:
+        // the same scale-then-square, with no vectors allocated per call (two per call made the kernel 87% of an
+        // RBF fit, #2952).
+        if ((object)x is double[] xd && (object)y is double[] yd)
+        {
+            double root = Math.Sqrt(NumOps.ToDouble(gamma));
+            double sum = 0.0;
+            for (int k = 0; k < xd.Length; k++)
+            {
+                double scaled = (xd[k] - yd[k]) * root;
+                sum += scaled * scaled;
+            }
+
+            return NumOps.FromDouble(Math.Exp(-sum));
+        }
+
+        if ((object)x is float[] xf && (object)y is float[] yf)
+        {
+            float root = (float)Math.Sqrt(NumOps.ToDouble(gamma));
+            float sum = 0.0f;
+            for (int k = 0; k < xf.Length; k++)
+            {
+                float scaled = (xf[k] - yf[k]) * root;
+                sum += scaled * scaled;
+            }
+
+            return NumOps.FromDouble((float)Math.Exp(-sum));
+        }
+
         var diff = Engine.Multiply(Engine.Subtract(Vector<T>.Wrap(x), Vector<T>.Wrap(y)), NumOps.Sqrt(gamma));
         return NumOps.Exp(NumOps.Negate(Engine.DotProduct(diff, diff)));
     }

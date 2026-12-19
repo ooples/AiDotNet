@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
+using AiDotNet.Regression.MixedEffects;
 
 namespace AiDotNet.Regression;
 
@@ -142,11 +143,27 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Trains the mixed-effects model with explicit group indicators.
     /// </summary>
-    /// <param name="x">Feature matrix.</param>
+    /// <param name="x">Feature matrix (fixed-effect columns only).</param>
     /// <param name="y">Target values.</param>
     /// <param name="groupIndices">Group indicator for each observation.</param>
+    /// <remarks>
+    /// Fits y_g = X_g beta + Z_g u_g + e_g by EM, maximizing the restricted likelihood (REML) or the likelihood (ML)
+    /// per <see cref="MixedEffectsModelOptions.OptimizationMethod"/>; see <see cref="LinearMixedModelEm{T}"/> for the
+    /// algorithm. Groups with fewer than <see cref="MixedEffectsModelOptions.MinObservationsPerGroup"/> rows enter the
+    /// fixed-effects fit but get no random effect.
+    /// </remarks>
     public void Train(Matrix<T> x, Vector<T> y, int[] groupIndices)
     {
+        TrainCore(x, y, groupIndices);
+    }
+
+    private void TrainCore(Matrix<T> x, Vector<T> y, int[]? groupIndices)
+    {
+        if (groupIndices is not null && groupIndices.Length != x.Rows)
+        {
+            throw new ArgumentException($"groupIndices has {groupIndices.Length} entries for {x.Rows} rows.", nameof(groupIndices));
+        }
+
         _numFeatures = x.Columns;
         _groupIndices = groupIndices;
 
@@ -156,87 +173,131 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             x = CenterFeatures(x);
         }
 
-        // Determine number of random effects
-        _numRandomEffects = _options.IncludeRandomIntercept ? 1 : 0;
-        if (_options.IncludeRandomSlopes)
+        // Without group memberships there is nothing to attach a random effect to: the model is its fixed part.
+        _numRandomEffects = groupIndices is null ? 0 : _options.IncludeRandomIntercept ? 1 : 0;
+        if (groupIndices is not null && _options.IncludeRandomSlopes)
         {
             var slopeFeatures = _options.RandomSlopeFeatures ?? Enumerable.Range(0, _numFeatures).ToArray();
             _numRandomEffects += slopeFeatures.Length;
         }
 
-        // Get unique groups
-        var uniqueGroups = groupIndices.Distinct().OrderBy(g => g).ToArray();
-        int numGroups = uniqueGroups.Length;
-        T tolerance = NumOps.FromDouble(_options.Tolerance);
+        int q = _numRandomEffects;
+        var design = FixedDesign(x);
+        var (blocks, uniqueGroups) = BuildGroupBlocks(x, y, groupIndices);
 
-        // Initialize parameters
-        var beta = new Vector<T>(_numFeatures + 1);  // +1 for intercept
-        T sigma2 = NumOps.One;  // Residual variance
-        var D = InitializeRandomEffectVariance(_numRandomEffects);  // Random effect variance
-
-        // EM-style optimization
-        for (int iter = 0; iter < _options.MaxIterations; iter++)
+        // Start from least squares, its residual variance split evenly between the residual and the random effects
+        // (EM never leaves a zero variance, so the start must be positive).
+        var ols = new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(design).Solve(y);
+        var olsResidual = Engine.Subtract(y, Engine.MatrixVectorMultiply(design, ols));
+        T half = NumOps.Divide(Engine.DotProduct(olsResidual, olsResidual), NumOps.FromDouble(2.0 * Math.Max(1, x.Rows - design.Columns)));
+        if (!NumOps.GreaterThan(half, NumOps.Zero))
         {
-            // E-step: Compute conditional modes of random effects (BLUPs)
-            var u = ComputeBLUPs(x, y, groupIndices, uniqueGroups, beta, sigma2, D);
-
-            // M-step: Update fixed effects and variance components
-            var oldBeta = new Vector<T>(beta);
-            T oldSigma2 = sigma2;
-
-            // Update fixed effects
-            beta = UpdateFixedEffects(x, y, groupIndices, u, sigma2, D);
-
-            // Update variance components
-            (sigma2, D) = UpdateVarianceComponents(x, y, groupIndices, uniqueGroups, beta, u);
-
-            // Check convergence
-            if (HasConverged(beta, oldBeta, sigma2, oldSigma2, tolerance))
-            {
-                break;
-            }
+            half = NumOps.FromDouble(1e-8);
         }
 
-        // Compute final random effects
-        var finalU = ComputeBLUPs(x, y, groupIndices, uniqueGroups, beta, sigma2, D);
+        var startD = Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.Divide(half, NumOps.FromDouble(Math.Max(1, q)))));
+        var form = _options.CovarianceStructure switch
+        {
+            MixedEffectsCovarianceStructure.Identity => MixedModelCovarianceForm.Identity,
+            MixedEffectsCovarianceStructure.Diagonal => MixedModelCovarianceForm.Diagonal,
+            MixedEffectsCovarianceStructure.CompoundSymmetry => MixedModelCovarianceForm.CompoundSymmetry,
+            _ => MixedModelCovarianceForm.Unstructured
+        };
+
+        var fit = LinearMixedModelEm<T>.Fit(
+            blocks, design.Columns, q, _options.OptimizationMethod == MixedEffectsOptimization.REML, form,
+            estimateSigma2: true, half, startD, _options.MaxIterations, _options.Tolerance);
 
         // Store results
-        _fixedEffects = new Vector<T>(beta);
-        _residualVariance = sigma2;
-        _randomEffectVariance = new Matrix<T>(D.Rows, D.Columns);
-        D.AsSpan().CopyTo(_randomEffectVariance.AsWritableSpan());
-
+        _fixedEffects = fit.Beta;
+        _residualVariance = fit.Sigma2;
+        _randomEffectVariance = fit.D;
         _randomEffects = new Dictionary<int, Vector<T>>();
-        foreach (var group in uniqueGroups)
+        for (int g = 0; g < uniqueGroups.Length; g++)
         {
-            if (finalU.TryGetValue(group, out var uGroup))
+            if (blocks[g].HasRandomEffects)
             {
-                _randomEffects[group] = new Vector<T>(uGroup);
+                _randomEffects[uniqueGroups[g]] = fit.Blups[g];
             }
         }
 
-        // Compute standard errors
-        _fixedEffectStdErrors = ComputeStandardErrors(x, y, groupIndices, uniqueGroups, beta, sigma2, D);
+        // Standard errors of the generalized-least-squares fixed effects. GetFixedEffects reports the intercept for the
+        // caller's (uncentered) features, b0 - sum_j b_j mean_j = a' beta with a = [1, -mean_1, ..., -mean_p], so its
+        // standard error is sqrt(a' C a); the slopes' are unchanged by centering.
+        _fixedEffectStdErrors = Engine.Sqrt(fit.BetaCovariance.Diagonal());
+        if (_options.CenterFeatures && _featureMeans is not null && _numFeatures > 0
+            && fit.BetaCovariance.Rows == _numFeatures + 1 && _fixedEffectStdErrors.Length == _numFeatures + 1)
+        {
+            var a = Vector<T>.Concatenate(new[]
+            {
+                Vector<T>.CreateDefault(1, NumOps.One),
+                Engine.Multiply(_featureMeans.GetSubVector(0, _numFeatures), NumOps.FromDouble(-1.0))
+            });
+            T interceptVariance = Engine.DotProduct(a, Engine.MatrixVectorMultiply(fit.BetaCovariance, a));
+            var standardErrors = new Vector<T>(_fixedEffectStdErrors);
+            standardErrors[0] = NumOps.Sqrt(interceptVariance);
+            _fixedEffectStdErrors = standardErrors;
+        }
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// With <see cref="MixedEffectsModelOptions.GroupColumnIndex"/> set, that column of <paramref name="x"/> holds each
+    /// row's group and the other columns are the fixed effects. Without it the model has no group memberships, so it
+    /// has no random effects and fits its fixed part alone.
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        // Without explicit groups, treat each observation as its own group (no random effects)
-        // Or use a simple clustering heuristic
-        var groupIndices = Enumerable.Range(0, x.Rows).Select(i => i % Math.Max(1, x.Rows / 10)).ToArray();
-        Train(x, y, groupIndices);
+        var (features, groups) = SplitGroupColumn(x);
+        TrainCore(features, y, groups);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// With <see cref="MixedEffectsModelOptions.GroupColumnIndex"/> set, each row's group is read from that column and
+    /// its random effects are added (a group not seen in training gets none); otherwise the prediction is the fixed part.
+    /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        // Use the same default group assignment as Train so random effects are included
-        var groupIndices = Enumerable.Range(0, input.Rows)
-            .Select(i => i % Math.Max(1, input.Rows / 10)).ToArray();
-        return Predict(input, groupIndices);
+        var (features, groups) = SplitGroupColumn(input);
+        return Predict(features, groups);
     }
 
+    /// <summary>
+    /// Splits off the group column named by <see cref="MixedEffectsModelOptions.GroupColumnIndex"/>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Reads one group label per row and converts it to an integer id; no arithmetic to vectorize.")]
+    private (Matrix<T> Features, int[]? Groups) SplitGroupColumn(Matrix<T> x)
+    {
+        if (_options.GroupColumnIndex is not int column)
+        {
+            return (x, null);
+        }
+
+        if (column < 0 || column >= x.Columns)
+        {
+            throw new ArgumentException($"GroupColumnIndex {column} is outside the {x.Columns} input columns.");
+        }
+
+        var groups = new int[x.Rows];
+        for (int i = 0; i < x.Rows; i++)
+        {
+            double label = NumOps.ToDouble(x[i, column]);
+            if (label != Math.Round(label))
+            {
+                throw new ArgumentException($"Row {i} has group label {label}; group labels must be whole numbers.");
+            }
+
+            groups[i] = (int)label;
+        }
+
+        var keep = Enumerable.Range(0, x.Columns).Where(j => j != column).ToArray();
+        var features = keep.Length == 0 || x.Rows == 0
+            ? new Matrix<T>(x.Rows, keep.Length)
+            : Engine.TensorConcatenate(
+                keep.Select(j => new Tensor<T>(new[] { x.Rows, 1 }, Engine.GetColumn(x, j))).ToArray(), 1).ToMatrix();
+        return (features, groups);
+    }
     /// <summary>
     /// Predicts values for input samples with known group memberships.
     /// </summary>
@@ -269,10 +330,29 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the fixed effect coefficients.
     /// </summary>
-    /// <returns>Array of fixed effect coefficients (intercept first).</returns>
+    /// <returns>Array of fixed effect coefficients (intercept first), in the units of the caller's features.</returns>
+    /// <remarks>
+    /// With <see cref="MixedEffectsModelOptions.CenterFeatures"/> the model is fitted on centered features; the slopes are
+    /// unchanged by centering and the intercept is mapped back to the caller's features, b0 - sum_j b_j mean_j, so it is
+    /// the value statsmodels' MixedLM (and <c>LinearMixedModel</c>) report.
+    /// </remarks>
     public Vector<T> GetFixedEffects()
     {
-        return _fixedEffects ?? new Vector<T>(0);
+        if (_fixedEffects is null)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (!_options.CenterFeatures || _featureMeans is null || _fixedEffects.Length < _numFeatures + 1 || _numFeatures == 0)
+        {
+            return _fixedEffects;
+        }
+
+        var slopes = _fixedEffects.GetSubVector(1, _numFeatures);
+        T shift = Engine.DotProduct(slopes, _featureMeans.GetSubVector(0, _numFeatures));
+        var result = new Vector<T>(_fixedEffects);
+        result[0] = NumOps.Subtract(_fixedEffects[0], shift);
+        return result;
     }
 
     /// <summary>
@@ -341,22 +421,27 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             return NumOps.MinValue;
         }
 
-        var predictions = Predict(x, groupIndices);
-        T logLik = NumOps.Zero;
-        T half = NumOps.FromDouble(0.5);
-        T twoPi = NumOps.FromDouble(2.0 * Math.PI);
-        T logTerm = NumOps.Log(NumOps.Multiply(twoPi, _residualVariance));
-
-        if (y.Length > 0)
+        if (groupIndices is null || groupIndices.Length != x.Rows || y.Length != x.Rows)
         {
-            // logLik = -sum_i 0.5 * (log(2 pi sigma2) + r_i^2 / sigma2)
-            var residual = Engine.Subtract(y, predictions);
-            var residualSq = Engine.Divide(Engine.Multiply(residual, residual), _residualVariance);
-            var terms = Engine.Multiply(Engine.Add(Engine.Fill(y.Length, logTerm), residualSq), half);
-            logLik = NumOps.Subtract(logLik, Engine.Sum(terms));
+            throw new ArgumentException("x, y and groupIndices must describe the same rows.");
         }
 
-        return logLik;
+        // The marginal likelihood p(y) = integral of p(y | u) p(u) du that REML / ML maximize (and AIC, BIC and
+        // likelihood-ratio tests need): log N(y | X beta, Z D Z' + sigma2 I) per group, plus the REML term for the
+        // integrated fixed effects, at the fitted variance components. On the training data it is the maximized
+        // (restricted) log-likelihood, statsmodels MixedLM's llf. The conditional density p(y | u-hat) given the BLUPs,
+        // returned before, omitted the random-effect density and the marginal covariance.
+        var features = _options.CenterFeatures && _featureMeans != null ? CenterFeaturesForPrediction(x) : x;
+        // A group that had a random effect in training keeps it however few of its rows are evaluated (the
+        // MinObservationsPerGroup rule decides eligibility for fitting, not for evaluating the fitted model).
+        var fittedGroups = _randomEffects is null ? null : new HashSet<int>(_randomEffects.Keys);
+        var (blocks, _) = BuildGroupBlocks(features, y, groupIndices, fittedGroups);
+        int q = _numRandomEffects;
+        var d = _randomEffectVariance is not null && _randomEffectVariance.Rows == q
+            ? _randomEffectVariance
+            : new Matrix<T>(q, q);
+        return LinearMixedModelEm<T>.LogLikelihood(blocks, _numFeatures + 1, q,
+            _options.OptimizationMethod == MixedEffectsOptimization.REML, _residualVariance, d);
     }
 
     /// <summary>
@@ -398,231 +483,26 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
-    /// Initializes the random effect variance matrix.
+    /// The per-group blocks (fixed design, random design, targets) of the mixed model, in ascending group order. Without
+    /// group memberships all rows form one block without random effects.
     /// </summary>
-    private Matrix<T> InitializeRandomEffectVariance(int dim)
+    private (List<MixedModelGroup<T>> Blocks, int[] Groups) BuildGroupBlocks(Matrix<T> x, Vector<T> y, int[]? groupIndices,
+        ISet<int>? fittedGroups = null)
     {
-        var D = new Matrix<T>(dim, dim);
-
-        return _options.CovarianceStructure switch
-        {
-            MixedEffectsCovarianceStructure.Identity => InitializeIdentityCovariance(D, dim),
-            MixedEffectsCovarianceStructure.Diagonal => InitializeDiagonalCovariance(D, dim),
-            MixedEffectsCovarianceStructure.CompoundSymmetry => InitializeCompoundSymmetryCovariance(D, dim),
-            _ => InitializeUnstructuredCovariance(D, dim)
-        };
-    }
-
-    private Matrix<T> InitializeIdentityCovariance(Matrix<T> D, int dim)
-    {
-        return Engine.MatrixAdd(D, Matrix<T>.CreateDiagonal(Engine.Fill(dim, NumOps.One)));
-    }
-
-    private Matrix<T> InitializeDiagonalCovariance(Matrix<T> D, int dim)
-    {
-        return Engine.MatrixAdd(D, Matrix<T>.CreateDiagonal(Engine.Fill(dim, NumOps.One)));
-    }
-
-    private Matrix<T> InitializeCompoundSymmetryCovariance(Matrix<T> D, int dim)
-    {
-        return DiagonalWithConstantOffDiagonal(dim, NumOps.One, NumOps.FromDouble(0.5));
-    }
-
-    private Matrix<T> InitializeUnstructuredCovariance(Matrix<T> D, int dim)
-    {
-        return DiagonalWithConstantOffDiagonal(dim, NumOps.One, NumOps.FromDouble(0.1));
-    }
-
-    /// <summary>
-    /// A [dim, dim] matrix with <paramref name="diagonal"/> on the diagonal and <paramref name="offDiagonal"/> elsewhere.
-    /// </summary>
-    private Matrix<T> DiagonalWithConstantOffDiagonal(int dim, T diagonal, T offDiagonal)
-    {
-        if (dim == 0)
-        {
-            return new Matrix<T>(0, 0);
-        }
-
-        var identity = Tensor<T>.FromMatrix(Matrix<T>.CreateDiagonal(Engine.Fill(dim, NumOps.One)));
-        return Engine.TensorWhere(
-            identity,
-            new Tensor<T>(new[] { dim, dim }, Engine.Fill(dim * dim, diagonal)),
-            new Tensor<T>(new[] { dim, dim }, Engine.Fill(dim * dim, offDiagonal))).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes Best Linear Unbiased Predictors (BLUPs) for random effects.
-    /// </summary>
-    private Dictionary<int, Vector<T>> ComputeBLUPs(
-        Matrix<T> xData, Vector<T> yData, int[] groupIndices,
-        int[] uniqueGroups, Vector<T> beta, T sigma2, Matrix<T> D)
-    {
-        var blups = new Dictionary<int, Vector<T>>();
-
+        int q = _numRandomEffects;
+        var design = FixedDesign(x);
+        var uniqueGroups = groupIndices is null ? new[] { 0 } : groupIndices.Distinct().OrderBy(g => g).ToArray();
+        var blocks = new List<MixedModelGroup<T>>(uniqueGroups.Length);
         foreach (var group in uniqueGroups)
         {
-            var groupObs = GetGroupObservations(groupIndices, group);
-
-            if (groupObs.Length < _options.MinObservationsPerGroup)
-            {
-                blups[group] = new Vector<T>(_numRandomEffects);
-                continue;
-            }
-
-            var Z = BuildRandomEffectDesignMatrix(xData, groupObs);
-
-            // Residuals after the fixed effects
-            var residuals = Engine.Subtract(
-                RegressionEngineOps.Gather(yData, groupObs), FixedPredictions(xData.GetRows(groupObs), beta));
-
-            var u = ComputeGroupBLUP(Z, residuals, D, sigma2);
-            blups[group] = u;
+            int[] rows = groupIndices is null ? Enumerable.Range(0, x.Rows).ToArray() : GetGroupObservations(groupIndices, group);
+            bool hasEffects = groupIndices is not null && q > 0
+                && (rows.Length >= _options.MinObservationsPerGroup || (fittedGroups?.Contains(group) ?? false));
+            var z = hasEffects ? BuildRandomEffectDesignMatrix(x, rows) : new Matrix<T>(rows.Length, q);
+            blocks.Add(new MixedModelGroup<T>(design.GetRows(rows), z, RegressionEngineOps.Gather(y, rows), hasEffects));
         }
 
-        return blups;
-    }
-
-    /// <summary>
-    /// Computes BLUP for a single group.
-    /// </summary>
-    private Vector<T> ComputeGroupBLUP(Matrix<T> Z, Vector<T> residuals, Matrix<T> D, T sigma2)
-    {
-        int n = residuals.Length;
-        int q = _numRandomEffects;
-        if (n == 0 || q == 0)
-        {
-            return new Vector<T>(q);
-        }
-
-        // V = Z D Z' + sigma2 I
-        var zTranspose = Engine.MatrixTranspose(Z);
-        var V = Engine.MatrixMultiply(Engine.MatrixMultiply(Z, D), zTranspose);
-        V = Engine.MatrixAdd(V, Matrix<T>.CreateDiagonal(Engine.Fill(n, sigma2)));
-
-        var Vinv = InvertMatrix(V);
-
-        // u = D Z' V^-1 r
-        var vInvRes = Engine.MatrixVectorMultiply(Vinv, residuals);
-        return Engine.MatrixVectorMultiply(D, Engine.MatrixVectorMultiply(zTranspose, vInvRes));
-    }
-
-    /// <summary>
-    /// Updates fixed effects using weighted least squares.
-    /// </summary>
-    private Vector<T> UpdateFixedEffects(
-        Matrix<T> xData, Vector<T> yData, int[] groupIndices,
-        Dictionary<int, Vector<T>> u, T sigma2, Matrix<T> D)
-    {
-        // Response with each observation's random-effect contribution removed
-        var adjustedY = Engine.Subtract(yData, RandomEffectContributions(xData, groupIndices, u));
-
-        // beta = (X'X)^-1 X'y over the design with the intercept column first
-        var design = FixedDesign(xData);
-        var designTranspose = Engine.MatrixTranspose(design);
-        var XtXinv = InvertMatrix(Engine.MatrixMultiply(designTranspose, design));
-        return Engine.MatrixVectorMultiply(XtXinv, Engine.MatrixVectorMultiply(designTranspose, adjustedY));
-    }
-
-    /// <summary>
-    /// Updates variance components.
-    /// </summary>
-    private (T sigma2, Matrix<T> D) UpdateVarianceComponents(
-        Matrix<T> xData, Vector<T> yData, int[] groupIndices,
-        int[] uniqueGroups, Vector<T> beta, Dictionary<int, Vector<T>> u)
-    {
-        int n = xData.Rows;
-        T epsilon = NumOps.FromDouble(1e-10);
-
-        // Residual variance from the fixed + random fit
-        var predictions = Engine.Add(FixedPredictions(xData, beta), RandomEffectContributions(xData, groupIndices, u));
-        var residual = Engine.Subtract(yData, predictions);
-        T rss = n == 0 ? NumOps.Zero : Engine.DotProduct(residual, residual);
-
-        T sigma2;
-        if (_options.OptimizationMethod == MixedEffectsOptimization.REML)
-        {
-            sigma2 = NumOps.Divide(rss, NumOps.FromDouble(n - _numFeatures - 1));
-        }
-        else
-        {
-            sigma2 = NumOps.Divide(rss, NumOps.FromDouble(n));
-        }
-
-        if (NumOps.LessThan(sigma2, epsilon))
-        {
-            sigma2 = epsilon;
-        }
-
-        // Random effect covariance: mean outer product of the non-zero group effects
-        int q = _numRandomEffects;
-        var D = new Matrix<T>(q, q);
-        int numGroups = 0;
-        foreach (var group in uniqueGroups)
-        {
-            if (u.TryGetValue(group, out var uGroup) && HasEffectAbove(uGroup, epsilon))
-            {
-                numGroups++;
-                var effects = uGroup.GetSubVector(0, q);
-                D = Engine.MatrixAdd(D, Engine.MatrixMultiply(
-                    new Tensor<T>(new[] { q, 1 }, effects).ToMatrix(),
-                    new Tensor<T>(new[] { 1, q }, effects).ToMatrix()));
-            }
-        }
-
-        if (numGroups > 0)
-        {
-            var averaged = Engine.TensorDivideScalar(Tensor<T>.FromMatrix(D), NumOps.FromDouble(numGroups));
-
-            // Diagonal entries below epsilon are raised to epsilon
-            var identity = Tensor<T>.FromMatrix(Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.One)));
-            var lowDiagonal = Engine.TensorMultiply(identity, Engine.TensorLessThan(averaged, epsilon));
-            D = Engine.TensorWhere(
-                lowDiagonal, new Tensor<T>(new[] { q, q }, Engine.Fill(q * q, epsilon)), averaged).ToMatrix();
-        }
-        else
-        {
-            T smallVal = NumOps.FromDouble(0.1);
-            D = Engine.MatrixAdd(D, Matrix<T>.CreateDiagonal(Engine.Fill(q, smallVal)));
-        }
-
-        return (sigma2, D);
-    }
-
-    /// <summary>
-    /// Whether any |effect| exceeds <paramref name="threshold"/>.
-    /// </summary>
-    private bool HasEffectAbove(Vector<T> effects, T threshold)
-    {
-        if (effects.Length == 0)
-        {
-            return false;
-        }
-
-        var above = Engine.TensorGreaterThan(Engine.TensorAbs(Tensor<T>.FromVector(effects)), threshold);
-        return RegressionEngineOps.NonzeroIndices(above).Length > 0;
-    }
-
-    /// <summary>
-    /// Whether both the summed |beta change| and the |sigma2 change| are below the tolerance.
-    /// </summary>
-    private bool HasConverged(Vector<T> beta, Vector<T> oldBeta, T sigma2, T oldSigma2, T tolerance)
-    {
-        T betaChange = beta.Length == 0 ? NumOps.Zero : Engine.Sum(Engine.Abs(Engine.Subtract(beta, oldBeta)));
-        return NumOps.LessThan(betaChange, tolerance) &&
-            NumOps.LessThan(NumOps.Abs(NumOps.Subtract(sigma2, oldSigma2)), tolerance);
-    }
-
-    /// <summary>
-    /// Computes standard errors of fixed effects.
-    /// </summary>
-    private Vector<T> ComputeStandardErrors(
-        Matrix<T> xData, Vector<T> yData, int[] groupIndices,
-        int[] uniqueGroups, Vector<T> beta, T sigma2, Matrix<T> D)
-    {
-        // se_j = sqrt(sigma2 * [(X'X)^-1]_jj) over the design with the intercept column first
-        var design = FixedDesign(xData);
-        var XtXinv = InvertMatrix(Engine.MatrixMultiply(Engine.MatrixTranspose(design), design));
-        return Engine.Sqrt(Engine.Multiply(XtXinv.Diagonal(), sigma2));
+        return (blocks, uniqueGroups);
     }
 
     /// <summary>
@@ -744,57 +624,11 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             .ToArray();
     }
 
-    /// <summary>
-    /// Simple matrix inversion using Gaussian elimination.
-    /// </summary>
-    private Matrix<T> InvertMatrix(Matrix<T> A)
-    {
-        int n = A.Rows;
-        T epsilon = NumOps.FromDouble(1e-10);
-        if (n == 0)
-        {
-            return new Matrix<T>(0, 0);
-        }
-
-        // Gauss-Jordan on [A | I] with partial pivoting
-        var augmented = Engine.TensorConcatenate(
-            new[]
-            {
-                Tensor<T>.FromMatrix(A),
-                Tensor<T>.FromMatrix(Matrix<T>.CreateDiagonal(Engine.Fill(n, NumOps.One)))
-            }, 1).ToMatrix();
-
-        for (int col = 0; col < n; col++)
-        {
-            augmented = RegressionEngineOps.GaussJordanStep(augmented, col, n, epsilon);
-        }
-
-        return augmented.GetSubMatrix(0, n, n, n);
-    }
-
     /// <inheritdoc/>
     protected override T PredictSingle(Vector<T> input)
     {
-        if (_fixedEffects == null)
-        {
-            throw new InvalidOperationException("Model must be trained before prediction.");
-        }
-
-        T pred = _fixedEffects[0];
-        if (_numFeatures == 0)
-        {
-            return pred;
-        }
-
-        var x = input.GetSubVector(0, _numFeatures);
-        if (_options.CenterFeatures && _featureMeans != null)
-        {
-            x = Engine.Subtract(x, _featureMeans.GetSubVector(0, _numFeatures));
-        }
-
-        return NumOps.Add(pred, Engine.DotProduct(x, RegressionEngineOps2.Slice(_fixedEffects, 1, _numFeatures)));
+        return Predict(new Tensor<T>(new[] { 1, input.Length }, input).ToMatrix())[0];
     }
-
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
@@ -829,7 +663,8 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// </summary>
     public override IEnumerable<int> GetActiveFeatureIndices()
     {
-        return Enumerable.Range(0, _numFeatures > 0 ? _numFeatures : 0);
+        int columns = _numFeatures + (_options.GroupColumnIndex.HasValue ? 1 : 0);
+        return Enumerable.Range(0, columns);
     }
 
     /// <inheritdoc/>
@@ -841,8 +676,6 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// <inheritdoc/>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
-        // Use default grouping when explicit groups aren't provided
-        var groupIndices = Enumerable.Range(0, x.Rows).Select(i => i % Math.Max(1, x.Rows / 10)).ToArray();
-        Train(x, y, groupIndices);
+        Train(x, y);
     }
 }

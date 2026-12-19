@@ -98,19 +98,6 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     private Vector<T> _trend;
 
     /// <summary>
-    /// The previous iteration's trend estimates, used to check for convergence.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This keeps track of the trend estimates from the previous step in the
-    /// algorithm. By comparing the current trend to this previous trend,
-    /// the model can determine if it has "settled down" enough to stop
-    /// its calculations (convergence).
-    /// </remarks>
-    [Scratch]
-    private Vector<T> _previousTrend;
-
-    /// <summary>
     /// The original time series data.
     /// </summary>
     /// <remarks>
@@ -182,7 +169,9 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// rules that tell the model how each component should normally behave over time
     /// if no new information is observed.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
+    // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
+    // out of the serialized state, so a restored model could not Forecast (issue #2969).
+    [Buffer]
     private Matrix<T> _stateTransition;
 
     /// <summary>
@@ -208,7 +197,9 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// the components, making it more responsive to new data but potentially
     /// less smooth.
     /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
+    // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
+    // out of the serialized state, so a restored model could not Forecast (issue #2969).
+    [Buffer]
     private Matrix<T> _processNoise;
 
     /// <summary>
@@ -251,39 +242,12 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     private Matrix<T> _stateCovariance;
 
     /// <summary>
-    /// The threshold for determining when the model has converged.
+    /// The fitted parameters of the structural model, in statsmodels' order: the variances of the irregular, the
+    /// level, the trend (slope), the seasonal (when there is a seasonal period) and the cycle (when there is a cycle),
+    /// then the cycle's frequency in radians per step. Empty before training.
     /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This value determines when the model stops its iterations. When the
-    /// changes between consecutive iterations become smaller than this threshold,
-    /// the model considers its estimates "good enough" and stops further refinement.
-    /// </remarks>
-    private T _convergenceThreshold;
-
-    /// <summary>
-    /// Collection of filtered state vectors from the Kalman filter.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This stores the model's estimates of the components at each time point,
-    /// using only the data available up to that point. It's like making the
-    /// best guess possible at each step without peeking into the future.
-    /// </remarks>
-    [Buffer]
-    private List<Vector<T>> _filteredState;
-
-    /// <summary>
-    /// Collection of filtered state covariance matrices from the Kalman filter.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This stores how confident the model is about its filtered estimates
-    /// at each time point. These uncertainty measures are crucial for the
-    /// smoother, which will later refine these estimates using future information.
-    /// </remarks>
-    [Buffer]
-    private List<Matrix<T>> _filteredCovariance;
+    [FittedParameter]
+    private Vector<T> _parameters = Vector<T>.Empty();
 
     /// <summary>
     /// Creates a new Unobserved Components Model with the specified options.
@@ -309,21 +273,17 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
 
         // Initialize model components
         _trend = new Vector<T>(_ucOptions.MaxIterations);
-        _previousTrend = new Vector<T>(_ucOptions.MaxIterations);
         _y = new Vector<T>(_ucOptions.MaxIterations);
         _seasonal = new Vector<T>(_ucOptions.MaxIterations);
         _cycle = new Vector<T>(_ucOptions.MaxIterations);
         _irregular = new Vector<T>(_ucOptions.MaxIterations);
         _fft = new FastFourierTransform<T>();
-        _filteredState = new List<Vector<T>>();
-        _filteredCovariance = new List<Matrix<T>>();
         _stateCovariance = Matrix<T>.Empty();
         _state = new Vector<T>(_ucOptions.MaxIterations);
         _stateTransition = Matrix<T>.Empty();
         _observationModel = Matrix<T>.Empty();
         _processNoise = Matrix<T>.Empty();
         _observationNoise = NumOps.Zero;
-        _convergenceThreshold = NumOps.Zero;
     }
 
     /// <summary>
@@ -628,214 +588,6 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         return _fft.Inverse(passed);
     }
 
-    /// <summary>
-    /// Initializes the parameters for the Kalman filter.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method sets up the mathematical structures needed for the Kalman filter,
-    /// which is the core algorithm that will refine our initial component estimates.
-    /// 
-    /// It creates:
-    /// - A transition matrix that describes how components naturally evolve over time
-    /// - An observation model that defines how components combine to form the observed values
-    /// - Matrices that represent the uncertainties in the process and observations
-    /// - Initial state vector and covariance matrix to start the filtering process
-    /// - A convergence threshold that determines when the algorithm has found a stable solution
-    /// 
-    /// These technical parameters control how the Kalman filter works, balancing its
-    /// responsiveness to new data against the smoothness of its component estimates.
-    /// </remarks>
-    internal void InitializeKalmanParameters()
-    {
-        int stateSize = 3; // trend, seasonal, cycle
-        if (!_ucOptions.IncludeCycle) stateSize--;
-        if (_ucOptions.SeasonalPeriod <= 1) stateSize--;
-
-        _stateTransition = Matrix<T>.CreateIdentity(stateSize);
-        _observationModel = HeapMatrix(Filled(new[] { 1, stateSize }, NumOps.One));
-
-        _processNoise = Matrix<T>.CreateIdentity(stateSize);
-        _observationNoise = NumOps.FromDouble(0.1);
-        _state = new Vector<T>(stateSize);
-        _stateCovariance = Matrix<T>.CreateIdentity(stateSize);
-        _convergenceThreshold = NumOps.FromDouble(1e-6);
-    }
-
-    /// <summary>
-    /// Applies the Kalman filter to estimate state at each time point.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method applies the Kalman filter, which is a powerful algorithm
-    /// for estimating hidden states from noisy measurements.
-    /// 
-    /// For each time point in your data, the Kalman filter:
-    /// 1. Predicts what it expects the state to be, based on previous estimates and
-    ///    how components naturally evolve (using the state transition matrix)
-    /// 2. Compares this prediction to the actual observation
-    /// 3. Updates its state estimate by balancing the prediction against the observation,
-    ///    giving more weight to whichever it's more confident about
-    /// 4. Updates its uncertainty estimates for the next time step
-    /// 
-    /// The Kalman filter is like a sophisticated GPS system that constantly updates
-    /// its position estimate using both its movement model and sensor readings,
-    /// accounting for the uncertainty in each.
-    /// 
-    /// The result is stored in _filteredState and _filteredCovariance for later use
-    /// in the smoothing step.
-    /// </remarks>
-    internal void KalmanFilter(Vector<T> y)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = y.Length;
-        int stateSize = _stateTransition.Rows;
-        var filteredState = new List<Vector<T>>(n);
-        var filteredCovariance = new List<Matrix<T>>(n);
-
-        var transition = Tensor<T>.FromMatrix(_stateTransition);
-        var transitionT = engine.TensorTranspose(transition);
-        var observation = Tensor<T>.FromMatrix(_observationModel);
-        var observationT = engine.TensorTranspose(observation);
-        var processNoise = Tensor<T>.FromMatrix(_processNoise);
-        var observations = engine.Reshape(y.AsTensor(), new[] { n, 1, 1 });
-        var state = engine.Reshape(_state.AsTensor(), new[] { stateSize, 1 });
-        var covariance = Tensor<T>.FromMatrix(_stateCovariance);
-
-        // The time recursion is sequential; each step is whole-matrix engine work.
-        for (int t = 0; t < n; t++)
-        {
-            // Predict: a = T a, P = T P T' + Q
-            var predictedState = engine.TensorMatMul(transition, state);
-            var predictedCovariance = engine.TensorAdd(
-                engine.TensorMatMul(engine.TensorMatMul(transition, covariance), transitionT), processNoise);
-
-            // Update: v = y - Z a, F = Z P Z' + H, K = P Z' / F
-            var observed = engine.Reshape(engine.TensorSlice(observations, new[] { t, 0, 0 }, new[] { 1, 1, 1 }), new[] { 1, 1 });
-            var innovation = engine.TensorSubtract(observed, engine.TensorMatMul(observation, predictedState));
-            var gainNumerator = engine.TensorMatMul(predictedCovariance, observationT);
-            var innovationCovariance = engine.TensorAddScalar(engine.TensorMatMul(observation, gainNumerator), _observationNoise);
-            var kalmanGain = engine.TensorDivide(
-                gainNumerator, engine.TensorBroadcastTo(innovationCovariance, new[] { stateSize, 1 }));
-
-            // a = a + K v, P = P - K Z P
-            state = engine.TensorAdd(predictedState, engine.TensorMatMul(kalmanGain, innovation));
-            covariance = engine.TensorSubtract(
-                predictedCovariance, engine.TensorMatMul(engine.TensorMatMul(kalmanGain, observation), predictedCovariance));
-
-            filteredState.Add(HeapVector(engine.Reshape(state, new[] { stateSize })));
-            filteredCovariance.Add(HeapMatrix(covariance));
-        }
-
-        _state = HeapVector(engine.Reshape(state, new[] { stateSize }));
-        _stateCovariance = HeapMatrix(covariance);
-
-        // Store filtered results
-        _filteredState = filteredState;
-        _filteredCovariance = filteredCovariance;
-    }
-
-    /// <summary>The filtered state at every step of the last <see cref="KalmanFilter"/> run.</summary>
-    internal IReadOnlyList<Vector<T>> FilteredStates => _filteredState;
-
-    /// <summary>
-    /// Applies the Kalman smoother to refine state estimates using future information.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method applies the Kalman smoother, which further refines the estimates
-    /// from the Kalman filter by incorporating information from future observations.
-    /// 
-    /// While the filter only uses data up to the current time point (making it suitable for
-    /// real-time applications), the smoother uses the entire dataset to make better estimates.
-    /// This is possible when analyzing historical data where future values are already known.
-    /// 
-    /// The smoother works backward through time:
-    /// 1. It starts with the final state estimate from the filter
-    /// 2. For each previous time step, it adjusts the filtered estimate based on:
-    ///    - How that estimate propagated forward in time
-    ///    - What we now know about later states
-    /// 
-    /// This is like refining your understanding of what happened yesterday based on what
-    /// you observed today. The result is smoother, more accurate component estimates
-    /// that make better use of all available information.
-    /// </remarks>
-    private void KalmanSmoother(Vector<T> y)
-    {
-        int n = y.Length;
-        var smoothedState = new List<Vector<T>>();
-
-        Vector<T> nextSmoothedState = _filteredState[n - 1];
-        Matrix<T> nextSmoothedCovariance = _filteredCovariance[n - 1];
-
-        smoothedState.Add(nextSmoothedState);
-
-        for (int t = n - 2; t >= 0; t--)
-        {
-            Vector<T> filteredState = _filteredState[t];
-            Matrix<T> filteredCovariance = _filteredCovariance[t];
-
-            Vector<T> predictedState = _stateTransition * filteredState;
-            Matrix<T> predictedCovariance = _stateTransition * filteredCovariance * _stateTransition.Transpose() + _processNoise;
-
-            Matrix<T> smoother = filteredCovariance * _stateTransition.Transpose() * predictedCovariance.Inverse();
-            Vector<T> smoothedStateT = filteredState + smoother * (nextSmoothedState - predictedState);
-            Matrix<T> smoothedCovarianceT = filteredCovariance + smoother * (nextSmoothedCovariance - predictedCovariance) * smoother.Transpose();
-
-            smoothedState.Insert(0, smoothedStateT);
-
-            nextSmoothedState = smoothedStateT;
-            nextSmoothedCovariance = smoothedCovarianceT;
-        }
-
-        // Update model components with smoothed estimates
-        UpdateComponentsFromSmoothedState(smoothedState);
-    }
-
-    /// <summary>
-    /// Updates the model components based on the smoothed state estimates.
-    /// </summary>
-    /// <param name="smoothedState">List of smoothed state vectors.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method extracts the individual trend, seasonal, and cycle components
-    /// from the smoothed state estimates and updates the model's component vectors.
-    /// 
-    /// The smoothed state contains all these components bundled together, so this method:
-    /// 1. Extracts each component into its own vector
-    /// 2. Recalculates the irregular component as whatever is left over after
-    ///    accounting for trend, seasonal, and cycle components
-    /// 
-    /// After this method completes, the model's _trend, _seasonal, _cycle, and _irregular
-    /// vectors contain the final, refined estimates of each component based on all available
-    /// information in the time series.
-    /// </remarks>
-    private void UpdateComponentsFromSmoothedState(List<Vector<T>> smoothedState)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = smoothedState.Count;
-
-        // The state at each step is [trend, seasonal (if seasonal), cycle (if cycle)]: [steps, state].
-        var states = engine.TensorStack(smoothedState.Select(s => s.AsTensor()).ToArray(), 0);
-        int stateIndex = 0;
-        _trend = StateColumn(states, stateIndex++);
-        _seasonal = _ucOptions.SeasonalPeriod > 1 ? StateColumn(states, stateIndex++) : new Vector<T>(n);
-        _cycle = _ucOptions.IncludeCycle ? StateColumn(states, stateIndex) : new Vector<T>(n);
-
-        // Update irregular component
-        _irregular = Irregular(_y);
-    }
-
-    /// <summary>Column <paramref name="index"/> of the stacked states [steps, state].</summary>
-    private Vector<T> StateColumn(Tensor<T> states, int index)
-    {
-        var engine = AiDotNetEngine.Current;
-        int steps = states.Shape[0];
-        return HeapVector(engine.Reshape(engine.TensorSlice(states, new[] { 0, index }, new[] { steps, 1 }), new[] { steps }));
-    }
-
     /// <summary>The series less the trend, seasonal and cycle components.</summary>
     private Vector<T> Irregular(Vector<T> y)
     {
@@ -870,167 +622,159 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         return matrix;
     }
 
-    /// <summary>
-    /// Checks if the model has converged based on changes in the trend component.
-    /// </summary>
-    /// <returns>True if the model has converged, false otherwise.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method determines when the model has "settled down" enough to stop
-    /// the iterative estimation process.
-    /// 
-    /// It works by:
-    /// 1. Calculating the maximum difference between the current trend estimates
-    ///    and the trend estimates from the previous iteration
-    /// 2. Comparing this maximum difference to a predefined threshold
-    /// 3. If the difference is smaller than the threshold, the model is considered converged
-    /// 
-    /// Convergence means that further iterations wouldn't significantly change the component
-    /// estimates, so the algorithm can stop. This saves computation time while still
-    /// ensuring accurate results.
-    /// 
-    /// The method also updates _previousTrend for the next iteration's comparison.
-    /// </remarks>
-    private bool HasConverged()
+    /// <summary>The structure the options describe: a local linear trend, the seasonal and the cycle.</summary>
+    private StructuralTimeSeriesLikelihood.Structure Structure()
     {
-        var engine = AiDotNetEngine.Current;
-        T maxDifference = _trend.Length == 0
-            ? NumOps.Zero
-            : engine.TensorMaxValue(engine.TensorAbs(engine.TensorSubtract(_trend.AsTensor(), _previousTrend.AsTensor())));
-
-        _previousTrend = new Vector<T>(_trend);
-        return NumOps.LessThan(maxDifference, _convergenceThreshold);
+        // statsmodels bounds the cycle's frequency by the periods it allows: 2 pi / longest to 2 pi / shortest.
+        int shortest = Math.Max(2, Math.Min(_ucOptions.CycleMinPeriod, _ucOptions.CycleMaxPeriod));
+        int longest = Math.Max(shortest, Math.Max(_ucOptions.CycleMinPeriod, _ucOptions.CycleMaxPeriod));
+        return new StructuralTimeSeriesLikelihood.Structure(
+            _ucOptions.SeasonalPeriod, _ucOptions.IncludeCycle, 2.0 * Math.PI / longest, 2.0 * Math.PI / shortest);
     }
 
     /// <summary>
-    /// Optimizes the model parameters to better fit the data.
+    /// The structure the model was fitted with, read off the fitted state rather than the options: the options
+    /// object can be changed after training (setting <c>IncludeCycle</c> on a model fitted without a cycle used to
+    /// make the filter read a cycle frequency past the end of the three fitted parameters). The parameter count
+    /// (3, plus 1 for a seasonal, plus 2 for a cycle) fixes which components were fitted, and the transition's size
+    /// (2 + period - 1, plus 2 for a cycle) the seasonal period. The frequency bounds only matter to the search.
     /// </summary>
-    /// <param name="x">Feature matrix.</param>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method fine-tunes the model's parameters to better match your specific
-    /// time series data. It's like adjusting the settings on a camera to get the clearest picture.
-    /// 
-    /// The optimization process:
-    /// 1. Uses a mathematical optimization algorithm (by default, L-BFGS) to find the
-    ///    parameter values that minimize prediction errors
-    /// 2. Considers parameters like how variable the trend, seasonal, and cycle components are
-    /// 3. Updates the model's internal parameters with these optimized values
-    /// 4. Re-runs the Kalman filter and smoother with the new parameters
-    /// 
-    /// This optimization can significantly improve model performance, especially for
-    /// complex time series with unique characteristics. However, it may take longer to compute.
-    /// </remarks>
-    private void OptimizeParameters(Matrix<T> x, Vector<T> y)
+    /// <exception cref="InvalidOperationException">The fitted parameters and transition do not describe one structure.</exception>
+    private StructuralTimeSeriesLikelihood.Structure FittedStructure()
     {
-        // Use the user-defined optimizer if provided, otherwise use LBFGSOptimizer as default
-        var optimizer = _ucOptions.Optimizer ?? new LBFGSOptimizer<T, Matrix<T>, Vector<T>>(this);
-
-        // Prepare the optimization input data
-        var inputData = new OptimizationInputData<T, Matrix<T>, Vector<T>>
+        int count = _parameters.Length, k = _stateTransition.Rows;
+        bool cycle = count >= 5;
+        bool seasonal = count == 4 || count == 6;
+        int period = seasonal ? k - 1 - (cycle ? 2 : 0) : 0;
+        var s = new StructuralTimeSeriesLikelihood.Structure(period, cycle, 0.0, 0.0);
+        if (count < 3 || count > 6 || s.ParameterCount != count || s.StateCount != k)
         {
-            XTrain = x,
-            YTrain = y
-        };
+            throw new InvalidOperationException(
+                $"The fitted state ({count} parameters, {k} states) does not describe a structural model; retrain the model.");
+        }
 
-        // Run optimization
-        var result = optimizer.Optimize(inputData);
-
-        // Update model parameters with optimized values
-        UpdateModelParameters((result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? Vector<T>.Empty());
+        return s;
     }
 
     /// <summary>
-    /// Updates the model parameters based on optimized values.
+    /// The variances the likelihood search starts from, read off the moving-average decomposition: the irregular's
+    /// variance, the variances of the first and second differences of the trend, of the seasonal's sum over a
+    /// period, and of the cycle; the cycle's frequency in the middle of its bounds.
     /// </summary>
-    /// <param name="optimizedParameters">Vector of optimized parameter values.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method takes the optimized parameter values found during the parameter
-    /// optimization step and applies them to the model's internal structures.
-    /// 
-    /// The parameters include:
-    /// - Trend level and slope variances (how much the trend can change)
-    /// - Seasonal variance (how much seasonal patterns can evolve)
-    /// - Cycle period and variance (length and variability of cyclical patterns)
-    /// - Irregular component variance (how much randomness to expect)
-    /// 
-    /// These parameters control the behavior of the state transition and noise covariance
-    /// matrices, which in turn affect how the Kalman filter and smoother work.
-    /// 
-    /// After updating the parameters, the method re-runs the Kalman filter and smoother
-    /// to generate revised component estimates based on these optimized settings.
-    /// </remarks>
-    private void UpdateModelParameters(Vector<T> optimizedParameters)
+    private double[] DecompositionStart(StructuralTimeSeriesLikelihood.Structure s, double scale)
     {
-        int paramIndex = 0;
-
-        // Update trend parameters
-        T trendLevel = optimizedParameters[paramIndex++];
-        T trendSlope = optimizedParameters[paramIndex++];
-
-        // Update seasonal parameters
-        T seasonalVariance = optimizedParameters[paramIndex++];
-
-        // Update cycle parameters (if included)
-        T cyclePeriod = NumOps.Zero;
-        T cycleVariance = NumOps.Zero;
-        if (_ucOptions.IncludeCycle)
+        double[] trend = ArimaEstimation.ToDoubles(_trend);
+        double[] seasonal = ArimaEstimation.ToDoubles(_seasonal);
+        double[] cycle = ArimaEstimation.ToDoubles(_cycle);
+        double[] irregular = ArimaEstimation.ToDoubles(_irregular);
+        double floor = 1e-4 * scale;
+        var start = new double[s.ParameterCount];
+        start[0] = Math.Max(Variance(irregular), floor);
+        double[] slope = ArimaEstimation.Difference(trend, 1);
+        start[1] = Math.Max(Variance(slope), floor);
+        start[2] = Math.Max(Variance(ArimaEstimation.Difference(slope, 1)), floor);
+        if (s.Period >= 2)
         {
-            cyclePeriod = optimizedParameters[paramIndex++];
-            cycleVariance = optimizedParameters[paramIndex++];
+            var sums = new double[Math.Max(0, seasonal.Length - s.Period + 1)];
+            for (int t = 0; t < sums.Length; t++) sums[t] = seasonal.Skip(t).Take(s.Period).Sum();
+            start[s.SeasonalVarianceIndex] = Math.Max(Variance(sums), floor);
         }
 
-        // Update irregular component variance
-        T irregularVariance = optimizedParameters[paramIndex++];
-
-        // Update state transition matrix
-        _stateTransition[0, 0] = NumOps.One;
-        _stateTransition[0, 1] = NumOps.One;
-        _stateTransition[1, 1] = NumOps.One;
-
-        // Update process noise covariance matrix
-        _processNoise[0, 0] = trendLevel;
-        _processNoise[1, 1] = trendSlope;
-
-        int stateSize = 2; // For trend (level and slope)
-
-        if (_ucOptions.SeasonalPeriod > 1)
+        if (s.Cycle)
         {
-            // Update seasonal component
-            int block = _ucOptions.SeasonalPeriod - 1;
-            _stateTransition = WithBlock(_stateTransition, stateSize, block, NumOps.FromDouble(-1));
-            _processNoise[stateSize, stateSize] = seasonalVariance;
-            stateSize += _ucOptions.SeasonalPeriod - 1;
+            start[s.CycleVarianceIndex] = Math.Max(Variance(cycle), floor);
+            start[s.FrequencyIndex] = 0.5 * (s.MinFrequency + s.MaxFrequency);
         }
 
-        if (_ucOptions.IncludeCycle)
+        return start;
+    }
+
+    private static double Variance(double[] x)
+    {
+        if (x.Length < 2) return 0.0;
+        double mean = x.Average();
+        return x.Sum(v => (v - mean) * (v - mean)) / x.Length;
+    }
+
+    /// <summary>The fitted structural parameters as doubles.</summary>
+    private double[] FittedParameters() => ArimaEstimation.ToDoubles(_parameters);
+
+    private double ParameterOrZero(int index) => index < _parameters.Length ? FittedParameters()[index] : 0.0;
+
+    /// <summary>
+    /// Fills the smoothed components, the fitted state-space matrices and the state after the last observation from
+    /// the fitted parameters.
+    /// </summary>
+    private void ApplyFit(StructuralTimeSeriesLikelihood.Structure s, double[] parameters, double[] y)
+    {
+        int k = s.StateCount, n = y.Length;
+        _parameters = ArimaEstimation.ToVector<T>(parameters);
+
+        // The smoothed states give the components; the filter is started from a variance a million times the
+        // series' (numerically diffuse) because the backward recursion needs a proper start.
+        double vague = 1e6 * (Math.Max(Variance(y), 1e-12) + parameters.Take(s.VarianceCount).Sum());
+        double[][] smoothed = StructuralTimeSeriesLikelihood.Smooth(s, parameters, y, vague);
+        var trend = new double[n];
+        var seasonal = new double[n];
+        var cycle = new double[n];
+        for (int t = 0; t < n; t++)
         {
-            // Update cycle component
-            T cosCyclePeriod = MathHelper.Cos(NumOps.Divide(NumOps.FromDouble(2 * Math.PI), cyclePeriod));
-            T sinCyclePeriod = MathHelper.Sin(NumOps.Divide(NumOps.FromDouble(2 * Math.PI), cyclePeriod));
-
-            _stateTransition[stateSize, stateSize] = cosCyclePeriod;
-            _stateTransition[stateSize, stateSize + 1] = sinCyclePeriod;
-            _stateTransition[stateSize + 1, stateSize] = NumOps.Negate(sinCyclePeriod);
-            _stateTransition[stateSize + 1, stateSize + 1] = cosCyclePeriod;
-
-            _processNoise[stateSize, stateSize] = cycleVariance;
-            _processNoise[stateSize + 1, stateSize + 1] = cycleVariance;
+            trend[t] = smoothed[t][0];
+            if (s.Period >= 2) seasonal[t] = smoothed[t][2];
+            if (s.Cycle) cycle[t] = smoothed[t][s.CycleStart];
         }
 
-        // Update observation noise
-        _observationNoise = irregularVariance;
+        _trend = ArimaEstimation.ToVector<T>(trend);
+        _seasonal = ArimaEstimation.ToVector<T>(seasonal);
+        _cycle = ArimaEstimation.ToVector<T>(cycle);
+        _irregular = Irregular(_y);
 
-        // Reinitialize state and covariance
-        _state = new Vector<T>(_stateTransition.Rows);
-        _stateCovariance = Matrix<T>.CreateIdentity(_stateTransition.Rows);
+        // The system matrices, for inspection: the transition column by column, the loading, the disturbance
+        // variances, and the exact filter's prediction of the state after the last observation.
+        _stateTransition = new Matrix<T>(k, k);
+        var columns = new double[k][];
+        for (int j = 0; j < k; j++)
+        {
+            columns[j] = new double[k];
+            columns[j][j] = 1.0;
+            StructuralTimeSeriesLikelihood.Advance(s, parameters, columns[j]);
+        }
 
-        // Re-run the Kalman filter and smoother here
-        // to update the component estimates based on the new parameters
-        KalmanFilter(_y);
-        KalmanSmoother(_y);
+        for (int i = 0; i < k; i++) _stateTransition.SetRow(i, ArimaEstimation.ToVector<T>(columns.Select(column => column[i]).ToArray()));
+        _observationModel = new Matrix<T>(1, k);
+        _observationModel.SetRow(0, ArimaEstimation.ToVector<T>(StructuralTimeSeriesLikelihood.Loading(s)));
+        var noise = new double[k];
+        noise[0] = parameters[1];
+        noise[1] = parameters[2];
+        if (s.Period >= 2) noise[2] = parameters[s.SeasonalVarianceIndex];
+        if (s.Cycle)
+        {
+            noise[s.CycleStart] = parameters[s.CycleVarianceIndex];
+            noise[s.CycleStart + 1] = parameters[s.CycleVarianceIndex];
+        }
+
+        _processNoise = new Matrix<T>(k, k);
+        for (int i = 0; i < k; i++)
+        {
+            var row = new double[k];
+            row[i] = noise[i];
+            _processNoise.SetRow(i, ArimaEstimation.ToVector<T>(row));
+        }
+
+        _observationNoise = NumOps.FromDouble(parameters[0]);
+        StructuralTimeSeriesLikelihood.LogLikelihood(s, parameters, y, out double[] state, out double[][] covariance);
+        _state = ArimaEstimation.ToVector<T>(state);
+        _stateCovariance = new Matrix<T>(k, k);
+        for (int i = 0; i < k; i++) _stateCovariance.SetRow(i, ArimaEstimation.ToVector<T>(covariance[i]));
+    }
+
+    /// <summary>The forecasts after the first <paramref name="length"/> values of a series, under the fitted model.</summary>
+    private Vector<T> ForecastAfter(double[] series, int length, int steps)
+    {
+        var s = FittedStructure();
+        double[] parameters = FittedParameters();
+        StructuralTimeSeriesLikelihood.LogLikelihood(s, parameters, series.Take(length).ToArray(), out double[] state, out _);
+        return ArimaEstimation.ToVector<T>(StructuralTimeSeriesLikelihood.Forecast(s, parameters, state, steps));
     }
 
     /// <summary>
@@ -1063,7 +807,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             return new Vector<T>(0);
         }
 
-        if (_trend.Length == 0 || _seasonal.Length == 0 || _cycle.Length == 0 || _irregular.Length == 0)
+        if (_trend.Length == 0 || _parameters.Length == 0)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
@@ -1085,45 +829,16 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             throw new ArgumentException($"Time index {first} must be non-negative.", nameof(input));
         }
 
-        // In-sample: trend + seasonal (if enabled) + cycle (if enabled) + 0.2 x irregular. Beyond the fitted
-        // horizon the series continues with the damped-slope forecast from the last fitted point.
+        // In-sample: the smoothed signal (trend + seasonal + cycle). Beyond the fitted span: the model's forecast
+        // from the end of training.
         int fitted = _trend.Length;
-        var series = engine.TensorAdd(_trend.AsTensor(), engine.TensorMultiplyScalar(_irregular.AsTensor(), NumOps.FromDouble(0.2)));
-        if (_ucOptions.SeasonalPeriod > 1) series = engine.TensorAdd(series, _seasonal.AsTensor());
-        if (_ucOptions.IncludeCycle) series = engine.TensorAdd(series, _cycle.AsTensor());
+        var series = engine.TensorAdd(_trend.AsTensor(), engine.TensorAdd(_seasonal.AsTensor(), _cycle.AsTensor()));
         if (last >= fitted)
         {
             series = engine.TensorConcatenate(new[] { series, Forecast(last - (fitted - 1), fitted - 1).AsTensor() }, 0);
         }
 
         return engine.TensorTake(series, indices).ToVector();
-    }
-
-    /// <summary>
-    /// <paramref name="matrix"/> with the square block of side <paramref name="size"/> at (<paramref name="offset"/>,
-    /// <paramref name="offset"/>) set to <paramref name="value"/>.
-    /// </summary>
-    private Matrix<T> WithBlock(Matrix<T> matrix, int offset, int size, T value)
-    {
-        var engine = AiDotNetEngine.Current;
-        int rows = matrix.Rows, columns = matrix.Columns;
-        if (offset + size > rows || offset + size > columns)
-        {
-            throw new ArgumentOutOfRangeException(nameof(offset), $"A {size} x {size} block at {offset} does not fit a {rows} x {columns} matrix.");
-        }
-
-        // A mask of ones over the block, zero-padded to the matrix's shape.
-        var mask = new Tensor<T>(new[] { size, size });
-        engine.TensorFill(mask, NumOps.One);
-        var withColumns = engine.TensorConcatenate(new[]
-        {
-            new Tensor<T>(new[] { size, offset }), mask, new Tensor<T>(new[] { size, columns - offset - size })
-        }, 1);
-        var full = engine.TensorConcatenate(new[]
-        {
-            new Tensor<T>(new[] { offset, columns }), withColumns, new Tensor<T>(new[] { rows - offset - size, columns })
-        }, 0);
-        return HeapMatrix(engine.TensorWhere(full, Filled(new[] { rows, columns }, value), Tensor<T>.FromMatrix(matrix)));
     }
 
     /// <summary>
@@ -1174,55 +889,6 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
 
         return metrics;
     }
-
-    /// <summary>
-    /// Serializes the model's state to a binary stream.
-    /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This protected method saves the model's internal state to a file or stream.
-    /// 
-    /// Serialization allows you to:
-    /// 1. Save a trained model to disk
-    /// 2. Load it later without having to retrain
-    /// 3. Share the model with others
-    /// 
-    /// The method saves the essential components of the model:
-    /// - The decomposed trend component
-    /// - The seasonal component
-    /// - The cycle component
-    /// - The irregular component
-    /// - Key model options
-    /// 
-    /// This allows the model to be fully reconstructed later.
-    /// </remarks>
-
-
-    /// <summary>
-    /// Deserializes the model's state from a binary stream.
-    /// </summary>
-    /// <param name="reader">The binary reader to read from.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This protected method loads a previously saved model from a file or stream.
-    /// 
-    /// Deserialization allows you to:
-    /// 1. Load a previously trained model
-    /// 2. Use it immediately without retraining
-    /// 3. Apply the exact same model to new data
-    /// 
-    /// The method loads:
-    /// - The decomposed trend component
-    /// - The seasonal component
-    /// - The cycle component
-    /// - The irregular component
-    /// - Key model options
-    /// 
-    /// After deserialization, the model is ready to make predictions as if it had just been trained.
-    /// </remarks>
-
-
     /// <summary>
     /// Implements the model-specific training logic for the Unobserved Components Model.
     /// </summary>
@@ -1254,7 +920,6 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Save the original time series data
         _y = y.Clone();
         int n = _y.Length;
 
@@ -1263,66 +928,65 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             throw new ArgumentException("Time series must contain at least 2 observations for training.", nameof(y));
         }
 
-        // Verify that options are appropriate for the data length
         if (_ucOptions.SeasonalPeriod >= n)
         {
             throw new ArgumentException($"Seasonal period ({_ucOptions.SeasonalPeriod}) must be less than the number of observations ({n}).", nameof(_ucOptions));
         }
 
-        // Initialize components with initial estimates
+        var s = Structure();
+        double[] series = ArimaEstimation.ToDoubles(_y);
+        if (n <= s.StateCount)
+        {
+            throw new ArgumentException(
+                $"The model has {s.StateCount} diffuse states and needs more observations than that; the series has {n}.", nameof(y));
+        }
+
+        // A first decomposition (moving-average trend, seasonal indices, filtered cycle) gives the variances the
+        // likelihood search starts from.
         InitializeComponents(_y);
+        double scale = Variance(series);
+        if (!(scale > 0.0)) scale = 1.0;
+        double[] decomposition = DecompositionStart(s, scale);
+        double[] parameters = decomposition;
 
-        // Save initial trend estimates for convergence checking
-        _previousTrend = _trend.Clone();
-
-        // Initialize Kalman filter parameters
-        InitializeKalmanParameters();
-
-        // Iterative refinement of components
-        bool converged = false;
-        int iteration = 0;
-
-        while (!converged && iteration < _ucOptions.MaxIterations)
-        {
-            // Apply Kalman filter to estimate state at each time point
-            KalmanFilter(_y);
-
-            // Apply Kalman smoother to refine estimates using future information
-            KalmanSmoother(_y);
-
-            // Check for convergence
-            converged = HasConverged();
-
-            iteration++;
-        }
-
-        // Optimize parameters if requested
         if (_ucOptions.OptimizeParameters)
         {
-            try
+            // The variances (and the cycle's frequency) that maximise the exact diffuse Gaussian likelihood, the
+            // estimate statsmodels' UnobservedComponents makes, from the decomposition's start and from equal
+            // variances of a tenth of the series', and from each variance in turn at a tenth with the others a hundred
+            // times smaller: the likelihood of a structural model often has a second mode that trades the trend's
+            // variance for the level's, and a single start can end in either.
+            var starts = new List<double[]> { decomposition };
+            for (int dominant = -1; dominant < s.VarianceCount; dominant++)
             {
-                OptimizeParameters(x, _y);
+                var start = new double[s.ParameterCount];
+                for (int i = 0; i < s.VarianceCount; i++) start[i] = (dominant < 0 || i == dominant ? 0.1 : 1e-3) * scale;
+                if (s.Cycle) start[s.FrequencyIndex] = decomposition[s.FrequencyIndex];
+                starts.Add(start);
             }
-            catch (Exception ex)
-            {
-                // Log warning but continue with unoptimized parameters
-                System.Diagnostics.Debug.WriteLine($"Parameter optimization failed: {ex.Message}");
-                // In production, you might use a proper logging framework here
-            }
+
+            parameters = StructuralTimeSeriesLikelihood.Estimate(
+                s, series, starts, scale, Math.Max(1, _ucOptions.MaxIterations), LikelihoodTolerance)
+                ?? decomposition;
         }
 
-        // Final refinement with optimized parameters if optimization was performed
-        if (_ucOptions.OptimizeParameters)
-        {
-            KalmanFilter(_y);
-            KalmanSmoother(_y);
-        }
+        ApplyFit(s, parameters, series);
     }
+
+    /// <summary>
+    /// The improvement of the log-likelihood below which the search stops: the order of statsmodels' own stopping
+    /// point, so the forecasts are within rounding of the maximum's.
+    /// </summary>
+    private const double LikelihoodTolerance = 1e-9;
+
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
 
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">A vector containing the time index and any additional features.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value for the specified time point.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model has not been trained.</exception>
     /// <exception cref="ArgumentException">Thrown when the input index is invalid or out of range.</exception>
@@ -1352,62 +1016,15 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        if (_trend.Length == 0 || _seasonal.Length == 0 || _cycle.Length == 0 || _irregular.Length == 0)
-        {
-            throw new InvalidOperationException("Model must be trained before making predictions.");
-        }
-
-        // Extract time index from input
-        int timeIndex;
-        if (input.Length > 0)
-        {
-            timeIndex = Convert.ToInt32(input[0]);
-        }
-        else
+        ValidateFeatureRow(input);
+        if (input.Length == 0)
         {
             throw new ArgumentException("Input vector must contain at least one element (time index).", nameof(input));
         }
 
-        // Validate time index
-        if (timeIndex < 0)
-        {
-            throw new ArgumentException($"Time index {timeIndex} must be non-negative.", nameof(input));
-        }
-
-        // Predicting beyond the fitted horizon is a legitimate forecast — extrapolate
-        // via the existing damped-slope Forecast path rather than rejecting the index.
-        // (Forecast uses ForecastTrend/Seasonal/Cycle/Irregular; it does not call back
-        // into PredictSingle, so there is no recursion.)
-        if (timeIndex >= _trend.Length)
-        {
-            int horizon = timeIndex - (_trend.Length - 1);
-            return Forecast(horizon, _trend.Length - 1)[horizon - 1];
-        }
-
-        // Combine components to produce the prediction
-        T prediction = NumOps.Zero;
-
-        // Add trend component
-        prediction = NumOps.Add(prediction, _trend[timeIndex]);
-
-        // Add seasonal component if enabled
-        if (_ucOptions.SeasonalPeriod > 1)
-        {
-            prediction = NumOps.Add(prediction, _seasonal[timeIndex]);
-        }
-
-        // Add cycle component if enabled
-        if (_ucOptions.IncludeCycle)
-        {
-            prediction = NumOps.Add(prediction, _cycle[timeIndex]);
-        }
-
-        // Add a portion of the irregular component to maintain some of the time series character
-        // This is optional and depends on the application
-        T irregularComponent = NumOps.Multiply(_irregular[timeIndex], NumOps.FromDouble(0.2));
-        prediction = NumOps.Add(prediction, irregularComponent);
-
-        return prediction;
+        var row = new Matrix<T>(1, input.Length);
+        row.SetRow(0, input);
+        return Predict(row)[0];
     }
 
     /// <summary>
@@ -1465,32 +1082,15 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        if (ArimaEstimation.ToDoubles(history).SequenceEqual(ArimaEstimation.ToDoubles(_y)))
+        if (history.Length == 0)
         {
-            return Forecast(steps);
+            // An empty history leaves the filter at its zero starting mean, which is no forecast of anything.
+            throw new ArgumentException("History must contain at least one observation.", nameof(history));
         }
 
-        if (history.Length < 2 || history.Length <= _ucOptions.SeasonalPeriod)
-        {
-            throw new ArgumentException(
-                $"A history of {history.Length} value(s) is too short to decompose: it needs at least 2 and more than the seasonal period ({_ucOptions.SeasonalPeriod}).",
-                nameof(history));
-        }
-
-        var copy = (UnobservedComponentsModel<T, TInput, TOutput>)DeepCopy();
-        copy.Decompose(history);
-        return copy.Forecast(steps);
-    }
-
-    // The components of another series under the fitted transition and noise variances.
-    private void Decompose(Vector<T> series)
-    {
-        _y = series.Clone();
-        InitializeComponents(_y);
-        _state = new Vector<T>(_stateTransition.Rows);
-        _stateCovariance = Matrix<T>.CreateIdentity(_stateTransition.Rows);
-        KalmanFilter(_y);
-        KalmanSmoother(_y);
+        // The exact diffuse Kalman filter over the history at the fitted variances, carried forward.
+        double[] values = ArimaEstimation.ToDoubles(history);
+        return ForecastAfter(values, values.Length, steps);
     }
 
     /// <summary>
@@ -1531,7 +1131,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     public Vector<T> Forecast(int horizon, int startIndex = -1)
 #pragma warning restore RS0027
     {
-        if (_trend.Length == 0 || _seasonal.Length == 0 || _cycle.Length == 0 || _irregular.Length == 0)
+        if (_trend.Length == 0 || _parameters.Length == 0)
         {
             throw new InvalidOperationException("Model must be trained before forecasting.");
         }
@@ -1552,217 +1152,8 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             throw new ArgumentException($"Start index {startIndex} is out of range [0, {_trend.Length - 1}].", nameof(startIndex));
         }
 
-        Vector<T> forecast = new Vector<T>(horizon);
-
-        // Calculate trend component forecasts
-        Vector<T> trendForecast = ForecastTrend(horizon, startIndex);
-
-        // Calculate seasonal component forecasts
-        Vector<T> seasonalForecast = ForecastSeasonal(horizon, startIndex);
-
-        // Calculate cycle component forecasts
-        Vector<T> cycleForecast = ForecastCycle(horizon, startIndex);
-
-        // Generate irregular component forecasts (small random variations)
-        Vector<T> irregularForecast = ForecastIrregular(horizon);
-
-        // Combine components to produce the final forecast
-        // VECTORIZED: Add forecast components using Engine operations
-        forecast = (Vector<T>)Engine.Add(trendForecast, seasonalForecast);
-        forecast = (Vector<T>)Engine.Add(forecast, cycleForecast);
-        forecast = (Vector<T>)Engine.Add(forecast, irregularForecast);
-
-        return forecast;
-    }
-
-    /// <summary>
-    /// Forecasts the trend component for future time points.
-    /// </summary>
-    /// <param name="horizon">The number of time steps to forecast.</param>
-    /// <param name="startIndex">The time index to start forecasting from.</param>
-    /// <returns>A vector containing the forecasted trend values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method extrapolates the trend component using a linear or damped growth model.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method predicts how the long-term direction of your data will continue
-    /// into the future. It examines the recent trend and projects it forward,
-    /// potentially with some damping (slowing down) over time to avoid unrealistic
-    /// growth or decline.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ForecastTrend(int horizon, int startIndex)
-    {
-        var engine = AiDotNetEngine.Current;
-
-        // Calculate recent slope in the trend
-        T slope = NumOps.Zero;
-        int lookback = Math.Min(5, startIndex); // Look at the last 5 points or fewer if not available
-
-        if (lookback > 0)
-        {
-            slope = NumOps.Divide(
-                NumOps.Subtract(_trend[startIndex], _trend[startIndex - lookback]),
-                NumOps.FromDouble(lookback)
-            );
-        }
-
-        // Damped growth: step i adds slope * 0.95^i, so the forecast i steps ahead (1-based) is
-        // trend + slope * (0.95^0 + ... + 0.95^(i-1)).
-        T dampingFactor = NumOps.FromDouble(0.95);
-        var dampedSlopes = engine.TensorMultiplyScalar(
-            engine.TensorPower(Filled(new[] { horizon }, dampingFactor), engine.TensorArange<T>(0, horizon, 1)), slope);
-        return engine.TensorAddScalar(engine.TensorCumSum(dampedSlopes, 0), _trend[startIndex]).ToVector();
-    }
-
-    /// <summary>
-    /// Forecasts the seasonal component for future time points.
-    /// </summary>
-    /// <param name="horizon">The number of time steps to forecast.</param>
-    /// <param name="startIndex">The time index to start forecasting from.</param>
-    /// <returns>A vector containing the forecasted seasonal values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method extends the seasonal component by repeating the last complete seasonal cycle.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method predicts the seasonal patterns in your future data by repeating
-    /// the patterns observed in your historical data. For example, if December always
-    /// has higher sales in your historical data, the forecast will show higher sales
-    /// in future Decembers too.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ForecastSeasonal(int horizon, int startIndex)
-    {
-        // If no seasonality is included in the model, return zeros
-        if (_ucOptions.SeasonalPeriod <= 1)
-        {
-            return new Vector<T>(horizon); // All zeros
-        }
-
-        int period = _ucOptions.SeasonalPeriod;
-
-        // Use the last complete seasonal cycle as the pattern for forecasting: step i takes the most recent fitted
-        // point j <= startIndex with j % period == (seasonStart + i) % period (zero if there is none).
-        int seasonStart = Math.Max(0, startIndex - period + 1);
-        var source = Enumerable.Range(0, horizon)
-            .Select(i => (seasonStart + i) % period)
-            .Select(position => startIndex - ((((startIndex - position) % period) + period) % period))
-            .ToArray();
-        var engine = AiDotNetEngine.Current;
-        var found = source.Select(j => j >= 0).ToArray();
-        var indices = new Tensor<int>(source.Select(j => Math.Max(0, j)).ToArray(), new[] { horizon });
-        return engine.TensorWhere(found, engine.TensorTake(_seasonal.AsTensor(), indices), new Tensor<T>(new[] { horizon })).ToVector();
-    }
-
-    /// <summary>
-    /// Forecasts the cycle component for future time points.
-    /// </summary>
-    /// <param name="horizon">The number of time steps to forecast.</param>
-    /// <param name="startIndex">The time index to start forecasting from.</param>
-    /// <returns>A vector containing the forecasted cycle values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method extends the cycle component using its auto-regressive properties,
-    /// gradually dampening the cycle amplitude over time.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method predicts how cyclical patterns (like business cycles or economic ups and downs)
-    /// will continue in the future. Unlike seasonal patterns, these cycles don't have fixed lengths,
-    /// so the method uses recent cycle behavior to project forward, while gradually reducing the
-    /// cycle strength over time (since cycles are harder to predict far into the future).
-    /// </para>
-    /// </remarks>
-    private Vector<T> ForecastCycle(int horizon, int startIndex)
-    {
-        // If no cycle is included in the model, return zeros
-        if (!_ucOptions.IncludeCycle)
-        {
-            return new Vector<T>(horizon); // All zeros
-        }
-
-        // Estimate cycle properties from the most recent data
-        T cycleAmplitude = _cycle[startIndex];
-
-        // Calculate approximate cycle frequency
-        T cyclePeriod = NumOps.Divide(NumOps.FromDouble(_ucOptions.CycleMinPeriod + _ucOptions.CycleMaxPeriod), NumOps.FromDouble(2));
-
-        // Find the phase of the cycle at the starting point
-        T cyclePhase = NumOps.Zero;
-        int lookback = Math.Min(startIndex, Convert.ToInt32(cyclePeriod));
-
-        if (lookback > 0 && !NumOps.Equals(_cycle[startIndex], NumOps.Zero))
-        {
-            // Estimate phase based on recent movement
-            if (NumOps.LessThan(_cycle[startIndex], _cycle[startIndex - 1]))
-            {
-                // Cycle is decreasing
-                if (NumOps.LessThan(_cycle[startIndex], NumOps.Zero))
-                {
-                    // In the negative half and decreasing (between p and 3p/2)
-                    cyclePhase = NumOps.FromDouble(4 * Math.PI / 3);
-                }
-                else
-                {
-                    // In the positive half and decreasing (between p/2 and p)
-                    cyclePhase = NumOps.FromDouble(3 * Math.PI / 4);
-                }
-            }
-            else
-            {
-                // Cycle is increasing
-                if (NumOps.LessThan(_cycle[startIndex], NumOps.Zero))
-                {
-                    // In the negative half and increasing (between 3p/2 and 2p)
-                    cyclePhase = NumOps.FromDouble(7 * Math.PI / 4);
-                }
-                else
-                {
-                    // In the positive half and increasing (between 0 and p/2)
-                    cyclePhase = NumOps.FromDouble(Math.PI / 4);
-                }
-            }
-        }
-
-        // Damping factor to reduce cycle amplitude over time
-        T dampingFactor = NumOps.FromDouble(0.98);
-
-        // Generate cycle forecasts: amplitude * damping^i * cos(phase + 2 pi i / period)
-        var engine = AiDotNetEngine.Current;
-        var steps = engine.TensorArange<T>(0, horizon, 1);
-        var positions = engine.TensorAddScalar(
-            engine.TensorDivideScalar(engine.TensorMultiplyScalar(steps, NumOps.FromDouble(2 * Math.PI)), cyclePeriod), cyclePhase);
-        var dampedAmplitudes = engine.TensorMultiplyScalar(
-            engine.TensorPower(Filled(new[] { horizon }, dampingFactor), steps), cycleAmplitude);
-        return engine.TensorMultiply(dampedAmplitudes, engine.TensorCos(positions)).ToVector();
-    }
-
-    /// <summary>
-    /// Returns the conditional-mean forecast of the irregular component.
-    /// </summary>
-    /// <param name="horizon">The number of time steps to forecast.</param>
-    /// <returns>A vector containing the forecasted irregular values.</returns>
-    /// <remarks>
-    /// <para>
-    /// The irregular component is zero-mean observation noise. A point forecast therefore uses
-    /// its conditional expectation, zero. Probabilistic sample paths belong in an explicit
-    /// simulation API with caller-controlled random state; injecting secure randomness here made
-    /// repeated predictions and serialized clones disagree for identical inputs.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Unpredictable noise has no directional contribution to the best single forecast, so this
-    /// method contributes zeros. Prediction intervals or simulated futures can still use the
-    /// fitted irregular variance through a dedicated stochastic API.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ForecastIrregular(int horizon)
-    {
-        return new Vector<T>(horizon);
+        // The filter over the training values up to and including startIndex, carried forward.
+        return ForecastAfter(ArimaEstimation.ToDoubles(_y), startIndex + 1, horizon);
     }
 
     /// <summary>
@@ -1830,7 +1221,6 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
 
         // Reset decomposed components
         _trend = new Vector<T>(0);
-        _previousTrend = new Vector<T>(0);
         _seasonal = new Vector<T>(0);
         _cycle = new Vector<T>(0);
         _irregular = new Vector<T>(0);
@@ -1843,10 +1233,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         _observationModel = Matrix<T>.Empty();
         _processNoise = Matrix<T>.Empty();
         _observationNoise = NumOps.Zero;
-
-        // Clear filtered results
-        _filteredState = new List<Vector<T>>();
-        _filteredCovariance = new List<Matrix<T>>();
+        _parameters = Vector<T>.Empty();
     }
 
     /// <summary>
@@ -1900,7 +1287,15 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
                 // Include statistical information if available
                 { "TrendMean", _trend.Length > 0 ? Convert.ToDouble(_trend.Average()) : 0.0 },
                 { "SeasonalAmplitude", _seasonal.Length > 0 ? Convert.ToDouble(NumOps.Subtract(_seasonal.Max(), _seasonal.Min())) : 0.0 },
-                { "IrregularStdDev", _irregular.Length > 0 ? Convert.ToDouble(_irregular.StandardDeviation()) : 0.0 }
+                { "IrregularStdDev", _irregular.Length > 0 ? Convert.ToDouble(_irregular.StandardDeviation()) : 0.0 },
+
+                // The fitted variances (statsmodels' names), and the cycle's frequency when there is a cycle.
+                { "IrregularVariance", ParameterOrZero(0) },
+                { "LevelVariance", ParameterOrZero(1) },
+                { "TrendVariance", ParameterOrZero(2) },
+                { "SeasonalVariance", _ucOptions.SeasonalPeriod >= 2 ? ParameterOrZero(3) : 0.0 },
+                { "CycleVariance", _ucOptions.IncludeCycle ? ParameterOrZero(_ucOptions.SeasonalPeriod >= 2 ? 4 : 3) : 0.0 },
+                { "CycleFrequency", _ucOptions.IncludeCycle ? ParameterOrZero(_ucOptions.SeasonalPeriod >= 2 ? 5 : 4) : 0.0 }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };

@@ -209,6 +209,9 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <summary>
     /// Cached encoder outputs for skip connections.
     /// </summary>
+    /// <remarks>Per-pass working state: cleared and refilled by every forward, read only by that forward's decoder,
+    /// never persisted. Its entries are often the step's TensorArena memory.</remarks>
+    [AiDotNet.Attributes.Scratch]
     private readonly List<Tensor<T>> _encoderOutputs = [];
 
     #endregion
@@ -965,8 +968,10 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         // deterministic Glorot — predictability is desired here, not a security concern.
         var rng = RandomHelper.CreateSeededRandom(seed);
         var span = kernel.Data.Span;
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * limit);
+        var values = new double[span.Length];
+        for (int i = 0; i < values.Length; i++)
+            values[i] = (rng.NextDouble() * 2.0 - 1.0) * limit;
+        ConversionsHelper.FromDoubles<T>(values, span);
         return kernel;
     }
 
@@ -1081,7 +1086,9 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
             for (int r = 0; r < rank; r++) shape[r] = reader.ReadInt32();
             var t = new Tensor<T>(shape);
             var span = t.Data.Span;
-            for (int j = 0; j < span.Length; j++) span[j] = NumOps.FromDouble(reader.ReadDouble());
+            var values = new double[span.Length];
+            for (int j = 0; j < values.Length; j++) values[j] = reader.ReadDouble();
+            ConversionsHelper.FromDoubles<T>(values, span);
             kernels.Add(t);
         }
     }

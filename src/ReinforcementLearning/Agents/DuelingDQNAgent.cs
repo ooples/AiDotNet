@@ -174,6 +174,11 @@ public partial class DuelingDQNAgent<T> : DeepReinforcementLearningAgentBase<T>,
     {
         _steps++;
         TrainingSteps++;
+        // Each sampled transition's forward and hand-rolled backward pass allocates temporaries that are dead once its
+        // weights are updated. Under a caller's TensorArena they all stayed alive until the arena ended: a training
+        // loop of a few hundred steps ran out of memory once the loss-gradient tape stopped resetting that arena on
+        // every call. Run the update outside it, as TRPO and World Models do.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
         // A supervised one-shot Train(state, target) call bypasses the autonomous-exploration warmup
         // and trains on the samples gathered so far (clamped to the buffer); autonomous stepping still
@@ -189,11 +194,7 @@ public partial class DuelingDQNAgent<T> : DeepReinforcementLearningAgentBase<T>,
         }
 
         var batch = _replayBuffer.Sample(effectiveBatchSize);
-        // Each sampled transition takes its own update, in order (the online network changes between them).
-        var losses = batch.Select(TrainOnExperience).ToList();
-        T totalLoss = AiDotNetEngine.Current.Sum(Vector<T>.FromEnumerable(losses));
-
-        var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(_options.BatchSize));
+        var avgLoss = TrainOnBatch(batch);
         LossHistory.Add(avgLoss);
 
         if (_steps % _options.TargetUpdateFrequency == 0)
@@ -236,43 +237,47 @@ public partial class DuelingDQNAgent<T> : DeepReinforcementLearningAgentBase<T>,
         target.SetFlattenedParameters(sourceParams);
     }
 
-    /// <summary>One transition's Double-DQN update through the dueling network; returns its loss.</summary>
-    private T TrainOnExperience(Experience<T, Vector<T>, Vector<T>> experience)
+    /// <summary>
+    /// One minibatch Double-DQN update through the dueling network (Wang et al. 2016): every TD target is computed from
+    /// the weights at the start of the update, the loss is taken on Q(s, a) for the action taken and averaged over the
+    /// batch, and the batch-mean gradient takes one SGD step. Returns the batch loss.
+    /// </summary>
+    /// <remarks>
+    /// Each transition used to take its own SGD step in turn, so a batch of B moved the weights B times (B / actionCount
+    /// times the minibatch step, with the 1 / actionCount of a loss averaged over every action) and later transitions
+    /// saw the weights, and the Double-DQN argmax, that earlier ones had already changed.
+    /// </remarks>
+    private T TrainOnBatch(IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> batch)
     {
-        // Compute target using Double DQN approach with dueling architecture
-        T target;
-        if (experience.Done)
+        int count = batch.Count;
+        int actionSize = _options.ActionSize;
+        var engine = AiDotNetEngine.Current;
+        var takenActions = batch.Select(experience => ArgMax(experience.Action)).ToList();
+        var rewards = Vector<T>.FromEnumerable(batch.Select(experience => experience.Reward));
+        var done = batch.Select(experience => experience.Done).ToArray();
+
+        // Double DQN targets: the online network selects a' = argmax Q(s', .), the target network evaluates it. A
+        // terminal row's bootstrap is discarded, so its own state stands in for the next state.
+        var nextStates = batch.Select(experience => experience.Done ? experience.State : experience.NextState).ToList();
+        var bestActions = nextStates.Select(state => ArgMax(_qNetwork.Predict(state))).ToList();
+        var nextTargetQ = RLTensorOps.Batch(nextStates.Select(state => _targetNetwork.Predict(state)), actionSize);
+        var tdTargets = RLTensorOps.TdTargets(rewards, RLTensorOps.PickPerRow(nextTargetQ, count, actionSize, bestActions), done, DiscountFactor);
+
+        var currentQ = RLTensorOps.Batch(batch.Select(experience => _qNetwork.Predict(experience.State)), actionSize);
+        var (loss, takenGradient) = TakenActionLoss(RLTensorOps.PickPerRow(currentQ, count, actionSize, takenActions), tdTargets, LossFunction);
+
+        // dL/dQ of transition i is takenGradient[i] at its taken action and 0 elsewhere; the network sums the
+        // per-transition gradients (the loss's own 1 / B makes the sum the batch mean) and steps once.
+        var outputGradients = RLTensorOps.Rows(engine.TensorMultiply(
+            TakenActionMask(takenActions, actionSize),
+            engine.TensorTile(engine.Reshape(takenGradient.AsTensor(), [count, 1]), [1, actionSize])), count);
+        for (int i = 0; i < count; i++)
         {
-            target = experience.Reward;
-        }
-        else
-        {
-            // Use online network to select action
-            var nextQValuesOnline = _qNetwork.Predict(experience.NextState);
-            int bestActionIndex = ArgMax(nextQValuesOnline);
-
-            // Use target network to evaluate
-            var nextQValuesTarget = _targetNetwork.Predict(experience.NextState);
-            var selectedQ = nextQValuesTarget[bestActionIndex];
-
-            target = NumOps.Add(experience.Reward,
-                NumOps.Multiply(DiscountFactor, selectedQ));
+            _qNetwork.Forward(batch[i].State);
+            _qNetwork.AccumulateGradients(outputGradients[i]);
         }
 
-        var currentQValues = _qNetwork.Forward(experience.State);
-        int actionIndex = ArgMax(experience.Action);
-
-        var targetQValues = currentQValues.Clone();
-        targetQValues[actionIndex] = target;
-
-        var loss = LossFunction.CalculateLoss(currentQValues, targetQValues);
-
-        // Backward pass through dueling architecture
-        var gradients = LossFunction.ComputeGradient(currentQValues, targetQValues);
-
-        // Update parameters
-        _qNetwork.UpdateWeights(gradients, LearningRate);
-
+        _qNetwork.ApplyAccumulatedGradients(LearningRate);
         return loss;
     }
 
@@ -358,6 +363,9 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
     private readonly List<Vector<T>> _lastAdvantageInputs = new();
     [Scratch]
     private readonly List<Vector<T>> _lastAdvantageOutputs = new();
+    // The parameter gradients accumulated over a minibatch, per layer, until ApplyAccumulatedGradients steps.
+    [Scratch]
+    private readonly Dictionary<DenseLayer<T>, Vector<T>> _pendingGradients = new();
 
     public DuelingNetwork(
         int stateSize,
@@ -430,7 +438,7 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
 
     public Vector<T> Forward(Vector<T> state)
     {
-        // The per-layer vectors below are read only by UpdateWeights' manual backward, so they are
+        // The per-layer vectors below are read only by AccumulateGradients' manual backward, so they are
         // copied out only when such a backward can run.
         bool cacheForBackward = ManualBackwardCache<T>.ShouldCacheActivationsForManualBackward;
         _lastSharedInputs.Clear();
@@ -498,7 +506,12 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
         return Forward(input);
     }
 
-    public void UpdateWeights(Vector<T> outputGradient, T learningRate)
+    /// <summary>
+    /// Adds the parameter gradients of the last <see cref="Forward"/> for <paramref name="outputGradient"/> (dL/dQ) to
+    /// the pending step, leaving the weights unchanged, so every transition of a minibatch is differentiated at the
+    /// same weights. <see cref="ApplyAccumulatedGradients"/> then takes the step.
+    /// </summary>
+    public void AccumulateGradients(Vector<T> outputGradient)
     {
         if (outputGradient.Length != _actionSize)
             throw new ArgumentException(
@@ -519,7 +532,6 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
             _lastValueInputs,
             _lastValueOutputs,
             valueStreamGradient,
-            learningRate,
             finalLayerIsIdentity: true);
 
         var sharedGradientFromAdvantage = BackpropagateLayers(
@@ -527,7 +539,6 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
             _lastAdvantageInputs,
             _lastAdvantageOutputs,
             advantageStreamGradient,
-            learningRate,
             finalLayerIsIdentity: true);
 
         var sharedGradient = AddVectors(sharedGradientFromValue, sharedGradientFromAdvantage);
@@ -536,8 +547,23 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
             _lastSharedInputs,
             _lastSharedOutputs,
             sharedGradient,
-            learningRate,
             finalLayerIsIdentity: false);
+    }
+
+    /// <summary>
+    /// One SGD step, <c>theta -= learningRate * g</c>, with the gradients accumulated since the last step, which are
+    /// then cleared.
+    /// </summary>
+    public void ApplyAccumulatedGradients(T learningRate)
+    {
+        var engine = AiDotNetEngine.Current;
+        foreach (var layer in _sharedLayers.Concat(_valueLayers).Concat(_advantageLayers))
+        {
+            if (!_pendingGradients.TryGetValue(layer, out var gradient)) continue;
+            layer.SetParameters(engine.Subtract(layer.GetParameters(), engine.Multiply(gradient, learningRate)));
+        }
+
+        _pendingGradients.Clear();
     }
 
     private Vector<T> BackpropagateLayers(
@@ -545,7 +571,6 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
         IReadOnlyList<Vector<T>> inputs,
         IReadOnlyList<Vector<T>> outputs,
         Vector<T> outputGradient,
-        T learningRate,
         bool finalLayerIsIdentity)
     {
         if (layers.Count == 0) return outputGradient;
@@ -561,7 +586,6 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
                 inputs[layerIndex],
                 outputs[layerIndex],
                 gradient,
-                learningRate,
                 useReluDerivative);
         }
 
@@ -573,7 +597,6 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
         Vector<T> input,
         Vector<T> output,
         Vector<T> outputGradient,
-        T learningRate,
         bool useReluDerivative)
     {
         if (outputGradient.Length != output.Length)
@@ -602,13 +625,12 @@ internal class DuelingNetwork<T> : IParameterSource<T>, IDisposable
         var deltaRows = engine.TensorTile(engine.Reshape(localGradient.AsTensor(), [1, outputSize]), [inputSize, 1]);
         var inputColumns = engine.TensorTile(engine.Reshape(input.AsTensor(), [inputSize, 1]), [1, outputSize]);
 
-        // dL/dx_i = sum_j W_ij delta_j; W_ij <- W_ij - lr * x_i delta_j; b_j <- b_j - lr * delta_j
+        // dL/dx_i = sum_j W_ij delta_j; dL/dW_ij = x_i delta_j; dL/db_j = delta_j, in the parameters' layout.
         var inputGradient = engine.ReduceSum(engine.TensorMultiply(weights, deltaRows), [1], keepDims: false).ToVector();
-        var updatedWeights = engine.TensorSubtract(weights, engine.TensorMultiplyScalar(engine.TensorMultiply(inputColumns, deltaRows), learningRate));
-        var updatedBiases = engine.Subtract(parameters.GetSubVector(weightCount, outputSize), engine.Multiply(localGradient, learningRate));
-        var updatedParameters = RLTensorOps.Concat(updatedWeights.ToVector(), updatedBiases);
-
-        layer.SetParameters(updatedParameters);
+        var parameterGradient = RLTensorOps.Concat(engine.TensorMultiply(inputColumns, deltaRows).ToVector(), localGradient);
+        _pendingGradients[layer] = _pendingGradients.TryGetValue(layer, out var pending)
+            ? engine.Add(pending, parameterGradient)
+            : parameterGradient;
         return inputGradient;
     }
 

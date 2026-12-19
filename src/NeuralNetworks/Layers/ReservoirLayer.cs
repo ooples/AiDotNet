@@ -536,6 +536,8 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeReservoir()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // Honor the deterministic seed assigned by LayerInitializationSeedScope before this
         // derived constructor runs. Falling back to the shared RNG is intentional only for an
         // unseeded production model. Using Random directly here made an explicitly seeded
@@ -587,7 +589,7 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
             && !double.IsInfinity(maxEigenvalueAsDouble))
         {
             T scaleFactor = NumOps.FromDouble(_spectralRadius / maxEigenvalueAsDouble);
-            _reservoirWeights = Engine.TensorMultiplyScalar(_reservoirWeights, scaleFactor);
+            _reservoirWeights = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(_reservoirWeights, scaleFactor));
         }
 
         // Initialize reservoir state to zeros
@@ -603,16 +605,22 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
     /// The reservoir weights are scaled by this value to reach the desired spectral radius, which
     /// affects the memory and stability of the reservoir.
     /// </remarks>
-    internal T ComputeMaxEigenvalue(Tensor<T> matrix)
+    internal T ComputeMaxEigenvalue(Tensor<T> matrix) => NumOps.FromDouble(SpectralRadius(Engine, matrix.Cast<double>()));
+
+    /// <summary>
+    /// The spectral radius max_i |lambda_i| of a square matrix, complex eigenvalues included; 0 for an all-zero or
+    /// non-finite matrix. Shared by every reservoir model (this layer and <see cref="EchoStateNetwork{T}"/>), so each
+    /// scales its reservoir to the exact configured radius.
+    /// </summary>
+    internal static double SpectralRadius(IEngine engine, Tensor<double> wide)
     {
         // Spectral radius = max_i |lambda_i| over the eigenvalues of the (non-symmetric) reservoir matrix,
         // which are complex in general (Jaeger 2001, "The echo state approach"; numpy.linalg.eigvals).
         // A Rayleigh-quotient power iteration only sees real dominant eigenvalues: for a dominant complex
         // pair it oscillates and returns a meaningless estimate (exactly 0 for a scaled rotation).
-        var wide = matrix.Cast<double>();
-        double scale = Engine.TensorMaxValue(Engine.TensorAbs(wide));
+        double scale = engine.TensorMaxValue(engine.TensorAbs(wide));
         // An all-zero (or non-finite) matrix has no usable spectral radius; avoids an exact float equality.
-        if (!(scale > 0) || double.IsInfinity(scale)) return NumOps.Zero;
+        if (!(scale > 0) || double.IsInfinity(scale)) return 0.0;
         int n = wide.Shape[0];
         var normalized = new double[n * n];
         wide.Data.Span.Slice(0, n * n).CopyTo(normalized);
@@ -626,12 +634,12 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
         if (double.IsNaN(radius))
         {
             var eigenvalues = LinalgDispatch<double>.Eig(
-                Engine.TensorDivide(wide, Tensor<double>.CreateDefault(wide.Shape.ToArray(), scale))).Values;
-            radius = Engine.TensorMaxValue(Engine.TensorSqrt(
-                Engine.ReduceSum(Engine.TensorMultiply(eigenvalues, eigenvalues), [1], keepDims: false)));
+                engine.TensorDivide(wide, Tensor<double>.CreateDefault(wide.Shape.ToArray(), scale))).Values;
+            radius = engine.TensorMaxValue(engine.TensorSqrt(
+                engine.ReduceSum(engine.TensorMultiply(eigenvalues, eigenvalues), [1], keepDims: false)));
         }
 
-        return NumOps.FromDouble(radius * scale);
+        return radius * scale;
     }
 
     /// <summary>

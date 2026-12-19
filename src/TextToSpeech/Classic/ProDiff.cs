@@ -162,8 +162,9 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         ThrowIfDisposed();
         if (_denoiser is null)
             throw new NotSupportedException("Distillation needs the paper's denoiser; this model was built from caller-supplied layers.");
-        _teacher = CreateDenoiser();
-        CopyParameters(_denoiser, _teacher);
+        // Built after construction: its layers draw seeds from this model's own construction sequence
+        BuildFromConstructionSequence(() => _teacher = CreateDenoiser());
+        CopyParameters(_denoiser, _teacher!);
         CurrentPhase = ProDiffTrainingPhase.Distillation;
     }
 
@@ -275,13 +276,13 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     {
         int length = 1;
         foreach (int d in shape) length *= d;
-        var draws = new T[length];
+        var draws = new double[length];
         for (int i = 0; i < draws.Length; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            draws[i] = NumOps.FromDouble(Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+            draws[i] = Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
-        return new Tensor<T>(draws, shape);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     // ---------------------------------------------------------------- training
@@ -402,22 +403,31 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         int stride = StepStride;
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         var x = Gaussian(new[] { frames, _options.MelChannels }, random);
+        // q(x_s | x_t, x̂₀) for s = t − S: mean (√ᾱ_s β / (1 − ᾱ_t)) x̂₀ + (√a (1 − ᾱ_s) / (1 − ᾱ_t)) x_t with
+        // a = ᾱ_t / ᾱ_s, β = 1 − a, and variance β (1 − ᾱ_s) / (1 − ᾱ_t); the coefficients of every step, in T.
+        var timesteps = new List<int>();
+        var coefficients = new List<double>();
         for (int t = _options.TeacherDiffusionSteps; t > 0; t -= stride)
         {
-            var predicted = _denoiser!.Predict(x, t, condition);
+            timesteps.Add(t);
             int previous = t - stride;
-            if (previous == 0)
-                return predicted;
-            // q(x_s | x_t, x̂₀) for s = t − S: mean (√ᾱ_s β / (1 − ᾱ_t)) x̂₀ + (√a (1 − ᾱ_s) / (1 − ᾱ_t)) x_t with
-            // a = ᾱ_t / ᾱ_s, β = 1 − a, and variance β (1 − ᾱ_s) / (1 − ᾱ_t).
+            if (previous == 0) break;
             double a = alphaBar[t] / alphaBar[previous], beta = 1 - a;
-            double c0 = Math.Sqrt(alphaBar[previous]) * beta / (1 - alphaBar[t]);
-            double ct = Math.Sqrt(a) * (1 - alphaBar[previous]) / (1 - alphaBar[t]);
-            double std = Math.Sqrt(beta * (1 - alphaBar[previous]) / (1 - alphaBar[t]));
+            coefficients.Add(Math.Sqrt(alphaBar[previous]) * beta / (1 - alphaBar[t]));
+            coefficients.Add(Math.Sqrt(a) * (1 - alphaBar[previous]) / (1 - alphaBar[t]));
+            coefficients.Add(Math.Sqrt(beta * (1 - alphaBar[previous]) / (1 - alphaBar[t])));
+        }
+        var stepCoefficients = ConversionsHelper.FromDoubles<T>(coefficients.ToArray());
+        var denoiser = _denoiser ?? throw new InvalidOperationException("ProDiff's denoiser is not built.");
+        for (int s = 0; s < timesteps.Count; s++)
+        {
+            var predicted = denoiser.Predict(x, timesteps[s], condition);
+            if (timesteps[s] - stride == 0)
+                return predicted;
             x = Engine.TensorAdd(Engine.TensorAdd(
-                    Engine.TensorMultiplyScalar(predicted, NumOps.FromDouble(c0)),
-                    Engine.TensorMultiplyScalar(x, NumOps.FromDouble(ct))),
-                Engine.TensorMultiplyScalar(Gaussian(x._shape, random), NumOps.FromDouble(std)));
+                    Engine.TensorMultiplyScalar(predicted, stepCoefficients[3 * s]),
+                    Engine.TensorMultiplyScalar(x, stepCoefficients[3 * s + 1])),
+                Engine.TensorMultiplyScalar(Gaussian(x._shape, random), stepCoefficients[3 * s + 2]));
         }
         return x;
     }

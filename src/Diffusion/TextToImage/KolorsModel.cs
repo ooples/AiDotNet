@@ -138,14 +138,9 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // Kolors-diffusers: Euler over 1100 training timesteps, scaled-linear betas 0.00085 to 0.014, epsilon.
+            scheduler ?? new EulerDiscreteScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -167,19 +162,20 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2],
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.13025,
             seed: seed);
     }
@@ -242,4 +238,18 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// Kolors' noise process (Kwai-Kolors/Kolors-diffusers): scaled-linear betas 0.00085 to 0.014 over 1100 steps, epsilon prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1100,
+            BetaStart = 0.00085,
+            BetaEnd = 0.014,
+            BetaSchedule = BetaSchedule.ScaledLinear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
+        };
 }

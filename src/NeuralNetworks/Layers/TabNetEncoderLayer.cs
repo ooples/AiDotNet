@@ -72,10 +72,6 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     private FeatureTransformerLayer<T>? _initialFeatureTransformer;
     private AttentiveTransformerLayer<T>[]? _attentiveTransformers;
     private FeatureTransformerLayer<T>[]? _stepFeatureTransformers;
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _decisionSelector;
-    [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _attentionSelector;
 
     /// <summary>
     /// Initializes a new <see cref="TabNetEncoderLayer{T}"/>. Sub-layers are built eagerly for the
@@ -132,8 +128,7 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
     /// Hand-written because the feature width is replaced rather than carried. From
     /// <c>BuildComponents</c>: <c>ResolveShapes(new[] { numFeatures }, new[] { _decisionDim })</c>.
     /// <c>ForwardTraced</c> confirms it - every step contributes
-    /// <c>ReLU(ft @ _decisionSelector)</c>, shaped <c>[batch, n_d]</c> by that selector's
-    /// <c>[ftOut, _decisionDim]</c> shape, and the steps are SUMMED into <c>aggregated</c> rather than
+    /// <c>ReLU(ft[:, :n_d])</c>, shaped <c>[batch, n_d]</c> by that slice, and the steps are SUMMED into <c>aggregated</c> rather than
     /// concatenated, so the step count does not enter the output shape at all.
     /// </para>
     /// <para>
@@ -195,22 +190,6 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             RegisterSubLayer(_stepFeatureTransformers[i]);
         }
 
-        // Constant column-selection matrices: decision = ft @ S_d ([ftOut, n_d]),
-        // attention = ft @ S_a ([ftOut, n_a]). A matmul against a fixed 0/1 selector
-        // is a tape-safe way to take the [:, :n_d] and [:, n_d:] slices of the
-        // feature-transformer output without a (tape-fragile) tensor slice op.
-        // They are the first n_d and the last n_a columns of the [ftOut, ftOut] identity.
-        // The selectors live as long as the layer, so they must not come from an ambient TensorArena: a layer
-        // built inside one had its selectors recycled by the next Reset, and backward then read a [1, 128]
-        // matmul operand out of a 64-element buffer.
-        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var identity = Engine.TensorEye<T>(ftOut);
-            _decisionSelector = Engine.TensorSlice(identity, new[] { 0, 0 }, new[] { ftOut, _decisionDim });
-            _attentionSelector = Engine.TensorSlice(identity, new[] { 0, _decisionDim }, new[] { ftOut, _attentionDim });
-        }
-
         ResolveShapes(new[] { numFeatures }, new[] { _decisionDim });
         _built = true;
 
@@ -252,7 +231,12 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
         // Initial batch norm + initial feature transformer to seed the attention input.
         var xbn = (_inputBatchNorm ?? throw new InvalidOperationException("_inputBatchNorm is null where it is required.")).Forward(x);
         var ft0 = (_initialFeatureTransformer ?? throw new InvalidOperationException("_initialFeatureTransformer is null where it is required.")).Forward(xbn);
-        var att = Engine.TensorMatMul(ft0, (_attentionSelector ?? throw new InvalidOperationException("_attentionSelector is null where it is required."))); // [batch, n_a]
+        // The feature transformer's output splits into the decision part [:, :n_d] and the attention part [:, n_d:]
+        // (Arik and Pfister 2021, sec. 3; pytorch-tabnet's FeatTransformer output split). These are tape-tracked
+        // slices. They used to be products with constant identity-slice matrices registered as TRAINABLE
+        // parameters, which occupied the head of the parameter vector: SetParameters or an optimizer step rewrote
+        // the split itself.
+        var att = AttentionPart(ft0); // [batch, n_a]
 
         var prior = Tensor<T>.CreateDefault(new[] { batch, _numFeatures }, NumOps.One);
         Tensor<T>? aggregated = null;
@@ -263,13 +247,19 @@ public partial class TabNetEncoderLayer<T> : LayerBase<T>, IShapeContract
             prior = _attentiveTransformers[step].UpdatePriorScales(prior, mask);
             var masked = Engine.TensorMultiply(mask, xbn);                     // [batch, D]
             var ft = (_stepFeatureTransformers ?? throw new InvalidOperationException("_stepFeatureTransformers is null where it is required."))[step].Forward(masked);          // [batch, ftOut]
-            var decision = Engine.ReLU(Engine.TensorMatMul(ft, (_decisionSelector ?? throw new InvalidOperationException("_decisionSelector is null where it is required.")))); // [batch, n_d]
+            var decision = Engine.ReLU(DecisionPart(ft)); // [batch, n_d]
             aggregated = aggregated is null ? decision : Engine.TensorAdd(aggregated, decision);
-            att = Engine.TensorMatMul(ft, _attentionSelector);                // [batch, n_a]
+            att = AttentionPart(ft);                                           // [batch, n_a]
         }
 
-        return aggregated ?? Engine.TensorMatMul(ft0, (_decisionSelector ?? throw new InvalidOperationException("_decisionSelector is null where it is required.")));
+        return aggregated ?? DecisionPart(ft0);
     }
+
+    /// <summary>The first n_d columns of a feature-transformer output: the decision part.</summary>
+    private Tensor<T> DecisionPart(Tensor<T> ft) => Engine.TensorNarrow(ft, dim: 1, start: 0, length: _decisionDim);
+
+    /// <summary>The last n_a columns of a feature-transformer output: the attention part.</summary>
+    private Tensor<T> AttentionPart(Tensor<T> ft) => Engine.TensorNarrow(ft, dim: 1, start: _decisionDim, length: _attentionDim);
 
     /// <inheritdoc/>
     public override void UpdateParameters(T learningRate)

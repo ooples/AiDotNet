@@ -14,8 +14,18 @@ namespace AiDotNet.Audio.Speaker;
 /// does. Input features are 24-dimensional log-mel filterbanks over 25 ms frames, mean-normalized over a sliding window
 /// of up to 3 seconds (section 3.2).
 /// </summary>
-internal sealed class XVectorNetwork<T>
+/// <remarks>
+/// The layers it builds are added to the owning model's canonical <c>Layers</c> list and held here by name, so it
+/// implements <see cref="ILayerAliasOwner{T}"/>: a deserialize or clone replaces every canonical layer, and the
+/// generated rebinding repoints these references at the restored layers (without it, a restored speaker model kept
+/// running the constructor's layers).
+/// </remarks>
+internal sealed class XVectorNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly MelSpectrogram<T> _mel;
@@ -80,17 +90,18 @@ internal sealed class XVectorNetwork<T>
             }
             return _engine.TensorSubtract(mel, _engine.TensorMatMul(windowWeights, mel));
         }
-        var normalized = new Tensor<T>(new[] { frames, bins });
+        var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
+        var normalizedValues = new double[frames * bins];
         var prefix = new double[frames + 1, bins];
         for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) prefix[t + 1, b] = prefix[t, b] + NumOps.ToDouble(mel[t, b]);
+            for (int b = 0; b < bins; b++) prefix[t + 1, b] = prefix[t, b] + melValues[t * bins + b];
         for (int t = 0; t < frames; t++)
         {
             int start = Math.Max(0, t - half), end = Math.Min(frames, t + half + 1);
             for (int b = 0; b < bins; b++)
-                normalized[t, b] = NumOps.FromDouble(NumOps.ToDouble(mel[t, b]) - (prefix[end, b] - prefix[start, b]) / (end - start));
+                normalizedValues[t * bins + b] = melValues[t * bins + b] - (prefix[end, b] - prefix[start, b]) / (end - start);
         }
-        return normalized;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(normalizedValues), new[] { frames, bins });
     }
 
     // ReLU then batch normalization over channels of [B, C, T] or [B, C].

@@ -38,6 +38,7 @@ namespace AiDotNet.LossFunctions;
 [LossTask(LossTask.Regression)]
 [LossTask(LossTask.TimeSeriesForecasting)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = false, IsRobustToOutliers = true, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class QuantileLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

@@ -104,7 +104,7 @@ public class TabularDataTransformer<T> : IModelSerializer
 
             if (meta.IsNumerical)
             {
-                var info = FitContinuousColumn(data, col);
+                var info = FitContinuousColumn(data, col, meta.DataType == ColumnDataType.Discrete);
                 int contIdx = _continuousColumnInfos.Count;
                 _continuousColumnInfos.Add(info);
 
@@ -276,6 +276,12 @@ public class TabularDataTransformer<T> : IModelSerializer
             AuxLayerSerialization.WriteElements(writer, info.Means.ToVector());
             AuxLayerSerialization.WriteElements(writer, info.Stds.ToVector());
             AuxLayerSerialization.WriteElements(writer, info.Weights.ToVector());
+            // The fitted Discrete flag rides as a third bound element: the column metadata can be edited after Fit,
+            // and decoding must follow what was fitted.
+            AuxLayerSerialization.WriteElements(writer, new Vector<T>(new[]
+            {
+                info.Min, info.Max, info.IsDiscrete ? NumOps.One : NumOps.Zero,
+            }));
         }
 
         writer.Write(_categoricalColumnInfos.Count);
@@ -333,7 +339,10 @@ public class TabularDataTransformer<T> : IModelSerializer
             var means = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var stds = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
             var weights = Tensor<T>.FromVector(AuxLayerSerialization.ReadElements<T>(reader));
-            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights));
+            var bounds = AuxLayerSerialization.ReadElements<T>(reader).ToArray();
+            if (bounds.Length != 3)
+                throw new InvalidDataException($"A continuous column stores 3 bound elements (min, max, discrete flag); got {bounds.Length}.");
+            _continuousColumnInfos.Add(new VGMColumnInfo(means, stds, weights, ConversionsHelper.ToDoubles<T>(bounds)[2] != 0.0, bounds[0], bounds[1]));
         }
 
         int categoricalCount = reader.ReadInt32();
@@ -389,11 +398,15 @@ public class TabularDataTransformer<T> : IModelSerializer
 
     #region VGM Fitting
 
-    private VGMColumnInfo FitContinuousColumn(Matrix<T> data, int colIndex)
+    private VGMColumnInfo FitContinuousColumn(Matrix<T> data, int colIndex, bool isDiscrete)
     {
         var engine = AiDotNetEngine.Current;
         int n = data.Rows;
         var x = Tensor<T>.FromVector(data.GetColumn(colIndex));
+
+        // The fitted range, used to clip a Discrete column on the way back (SDV enforce_min_max_values).
+        T dataMin = engine.TensorMinValue(x);
+        T dataMax = engine.TensorMaxValue(x);
 
         // Variational Bayesian Gaussian Mixture (Bishop PRML §10.2) — this is the
         // "V" in VGM. The CTGAN paper (Xu et al. 2019 §4.2) and the official
@@ -546,7 +559,7 @@ public class TabularDataTransformer<T> : IModelSerializer
 
         // Engine results may live in the caller's TensorArena and be recycled when its scope ends;
         // the fitted parameters are persistent state, so store detached heap copies.
-        return new VGMColumnInfo(Detach(means), Detach(stds), Detach(weights));
+        return new VGMColumnInfo(Detach(means), Detach(stds), Detach(weights), isDiscrete, dataMin, dataMax);
     }
 
     /// <summary>
@@ -760,8 +773,12 @@ public class TabularDataTransformer<T> : IModelSerializer
         var std = engine.TensorIndexSelect(info.Stds, selectedMode, 0).Reshape(new[] { rows, 1 });
 
         // Inverse: value = normalized * 4 * std + mean
-        return engine.TensorAdd(
+        var value = engine.TensorAdd(
             engine.TensorMultiply(engine.TensorMultiplyScalar(normalizedValue, NumOps.FromDouble(4.0)), std), mean);
+
+        // A Discrete column comes back as an integer inside the fitted range: clipped to the training
+        // [min, max], then rounded half to even, as SDV's FloatFormatter does for integer columns.
+        return info.IsDiscrete ? SyntheticTensorOps<T>.RoundAndClipDiscrete(value, info.Min, info.Max) : value;
     }
 
     /// <summary>
@@ -824,11 +841,23 @@ public class TabularDataTransformer<T> : IModelSerializer
         public Tensor<T> Weights { get; }
         public int NumActiveModes => Means.Length;
 
-        public VGMColumnInfo(Tensor<T> means, Tensor<T> stds, Tensor<T> weights)
+        /// <summary>Whether the column is declared Discrete (decoded to integers in [Min, Max]).</summary>
+        public bool IsDiscrete { get; set; }
+
+        /// <summary>Smallest value of the column at fit time.</summary>
+        public T Min { get; }
+
+        /// <summary>Largest value of the column at fit time.</summary>
+        public T Max { get; }
+
+        public VGMColumnInfo(Tensor<T> means, Tensor<T> stds, Tensor<T> weights, bool isDiscrete, T min, T max)
         {
             Means = means;
             Stds = stds;
             Weights = weights;
+            IsDiscrete = isDiscrete;
+            Min = min;
+            Max = max;
         }
     }
 

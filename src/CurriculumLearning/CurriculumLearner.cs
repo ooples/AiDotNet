@@ -575,15 +575,8 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
                 return false;
             }
 
-            for (int i = 0; i < predVec.Length; i++)
-            {
-                if (NumOps.Compare(predVec[i], expVec[i]) != 0)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            // Element-wise equality under NumOps.Compare, in T (a double image would merge close decimals).
+            return NumericOrdering.ElementsEqual<T>(predVec.AsSpan(), expVec.AsSpan());
         }
         catch (InvalidOperationException)
         {
@@ -602,19 +595,8 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             return -1;
         }
 
-        int maxIdx = 0;
-        T maxVal = vec[0];
-
-        for (int i = 1; i < vec.Length; i++)
-        {
-            if (NumOps.Compare(vec[i], maxVal) > 0)
-            {
-                maxVal = vec[i];
-                maxIdx = i;
-            }
-        }
-
-        return maxIdx;
+        // First index of the largest value under NumOps.Compare, in T.
+        return NumericOrdering.IndexOfMax<T>(vec.AsSpan());
     }
 
     /// <summary>
@@ -632,15 +614,9 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             return new Vector<T>(Enumerable.Repeat(NumOps.FromDouble(0.5), difficulties.Length));
         }
 
-        var normalized = new Vector<T>(difficulties.Length);
-        for (int i = 0; i < difficulties.Length; i++)
-        {
-            normalized[i] = NumOps.Divide(
-                NumOps.Subtract(difficulties[i], minVal),
-                range);
-        }
-
-        return normalized;
+        // (d − min) / range as two engine ops.
+        var engine = AiDotNetEngine.Current;
+        return engine.Divide(engine.Subtract(difficulties, Vector<T>.CreateDefault(difficulties.Length, minVal)), range);
     }
 
     /// <summary>
@@ -728,9 +704,9 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             result.FinalTrainingLoss = result.CurriculumProgression[^1].TrainingLoss;
             result.FinalValidationLoss = result.CurriculumProgression[^1].ValidationLoss;
 
-            result.BestTrainingLoss = result.CurriculumProgression
-                .Select(p => p.TrainingLoss)
-                .Aggregate((a, b) => NumOps.Compare(a, b) < 0 ? a : b);
+            // The fold keeps a only while a < b (NumOps.Compare, in T), so ties move to the later loss.
+            var losses = result.CurriculumProgression.Select(p => p.TrainingLoss).ToArray();
+            result.BestTrainingLoss = losses[NumericOrdering.IndexOfFoldMin<T>(losses)];
 
             if (validationData != null)
             {
@@ -753,24 +729,27 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
     /// </summary>
     private static ICurriculumScheduler<T> CreateSchedulerFromConfig(ICurriculumLearnerConfig<T> config)
     {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        double initialFraction = numOps.ToDouble(config.InitialDataFraction);
+        double finalFraction = numOps.ToDouble(config.FinalDataFraction);
         return config.ScheduleType switch
         {
             CurriculumScheduleType.Linear => new LinearScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Exponential => new ExponentialScheduler<T>(
                 config.TotalEpochs,
                 growthRate: 3.0,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Step => new StepScheduler<T>(
                 config.TotalEpochs,
                 config.NumPhases,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.SelfPaced => new SelfPacedScheduler<T>(
                 config.TotalEpochs),
@@ -782,18 +761,18 @@ public class CurriculumLearner<T, TInput, TOutput> : ICurriculumLearner<T, TInpu
             CurriculumScheduleType.Polynomial => new PolynomialScheduler<T>(
                 config.TotalEpochs,
                 power: 2.0,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             CurriculumScheduleType.Cosine => new CosineScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction),
+                initialFraction,
+                finalFraction),
 
             _ => new LinearScheduler<T>(
                 config.TotalEpochs,
-                config.InitialDataFraction,
-                config.FinalDataFraction)
+                initialFraction,
+                finalFraction)
         };
     }
 

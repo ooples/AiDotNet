@@ -146,8 +146,10 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelLoading\ReferenceData\TinyLlama\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ModelFamilyTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\ScikitLearnParity\ReferenceData\*.csv" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Pitch\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Codecs\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../catalog/v1/index.json" Link="catalog/v1/index.json" CopyToOutputDirectory="PreserveNewest" />
@@ -162,6 +164,8 @@
     <Content Include="TextToSpeech\ReferenceData\cosyvoice_legacy_weightnorm_reference.pth" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Tokenization\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Optimizers\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="UnitTests\CausalInference\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ModelFamilyTests\TimeSeries\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--
@@ -186,7 +190,15 @@
 
   <ItemGroup>
     <!-- Core references only ONNX Runtime's managed API; running ONNX models needs a native runtime. -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <!-- .NET Framework does not copy NuGet runtime assets, and the package's own copy items test $(PlatformTarget)
+       before the SDK sets it, so nothing reached the output. ONNX Runtime then loaded Windows' older
+       System32\onnxruntime.dll, which rejects the managed API version. Copy the package's x64 runtime. -->
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime)\runtimes\win-x64\native\onnxruntime.dll;$(PkgMicrosoft_ML_OnnxRuntime)\runtimes\win-x64\native\onnxruntime_providers_shared.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
 </Project>

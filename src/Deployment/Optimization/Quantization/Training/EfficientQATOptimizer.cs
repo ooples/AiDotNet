@@ -36,8 +36,6 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Training;
 /// <typeparam name="T">The numeric type used in the model</typeparam>
 public class EfficientQATOptimizer<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly QuantizationConfiguration _config;
     private readonly QATTrainingHook<T> _qatHook;
     private readonly Dictionary<string, BlockQuantizationState> _blockStates = new();
@@ -50,6 +48,10 @@ public class EfficientQATOptimizer<T>
     private double _currentBitWidth;
     private int _currentQatStage = 1;
 
+    // Progress of the progressive width schedule in [0, 1]: 0 trains each layer at twice its width (capped at 16 bits),
+    // 1 at its width.
+    private double _progressiveProgress;
+
     /// <summary>
     /// Gets the QAT training hook for applying fake quantization.
     /// </summary>
@@ -59,6 +61,29 @@ public class EfficientQATOptimizer<T>
     /// Gets the current effective bit width (may change with progressive quantization).
     /// </summary>
     public double CurrentBitWidth => _currentBitWidth;
+
+    /// <summary>
+    /// Gets the current soft-to-hard QAT annealing hardness factor in <c>[0, 1]</c>, where <c>0</c> is full
+    /// precision and <c>1</c> is hard fake quantization.
+    /// </summary>
+    /// <remarks>Read from <see cref="QATHook"/>, so the hook's <see cref="QATTrainingHook{T}.Reset"/> applies here too.</remarks>
+    internal double AnnealingAlpha => _qatHook.AnnealingAlpha;
+
+    /// <summary>
+    /// Sets the soft-to-hard QAT annealing hardness factor <c>alpha in [0, 1]</c> on this optimizer and its <see cref="QATHook"/>.
+    /// </summary>
+    internal void SetAnnealingAlpha(double alpha)
+    {
+        _qatHook.SetAnnealingAlpha(alpha);
+    }
+
+    /// <summary>
+    /// Advances the soft-to-hard QAT annealing hardness <c>alpha: 0 -&gt; 1</c> according to step progress.
+    /// </summary>
+    internal double UpdateAnnealingProgress(int currentStep, int totalSteps, bool useCosineSchedule = true)
+    {
+        return _qatHook.UpdateAnnealingProgress(currentStep, totalSteps, useCosineSchedule);
+    }
 
     /// <summary>
     /// Gets the active stage for 2-stage scale-invariant multiplicative QAT + zero-state trust-region STE:
@@ -101,6 +126,72 @@ public class EfficientQATOptimizer<T>
     internal BlockQuantizationState? GetBlockState(string layerName)
     {
         return _blockStates.TryGetValue(layerName, out var state) ? state : null;
+    }
+
+    /// <summary>
+    /// Writes the optimizer's training state (epoch, progressive width, stage, per-layer widths, block scales,
+    /// log-scale multipliers, zero points and frozen codes) followed by its hook's state.
+    /// </summary>
+    internal void WriteCheckpointState(BinaryWriter writer)
+    {
+        writer.Write(_currentEpoch);
+        writer.Write(_currentBitWidth);
+        writer.Write(_currentQatStage);
+        writer.Write(_progressiveProgress);
+        QATTrainingHook<T>.WriteIntMap(writer, _layerBitWidths);
+
+        writer.Write(_blockStates.Count);
+        foreach (var entry in _blockStates)
+        {
+            writer.Write(entry.Key);
+            var s = entry.Value;
+            writer.Write(s.LayerName);
+            QATTrainingHook<T>.WriteDoubles(writer, s.InitialBlockScales);
+            QATTrainingHook<T>.WriteDoubles(writer, s.BlockScales);
+            QATTrainingHook<T>.WriteDoubles(writer, s.LogScaleMultipliers);
+            QATTrainingHook<T>.WriteInts(writer, s.BlockZeroPoints);
+            QATTrainingHook<T>.WriteInts(writer, s.FrozenCodes);
+            writer.Write(s.BlockSize);
+            writer.Write(s.BitWidth);
+            writer.Write(s.StepCount);
+            writer.Write(s.RequantizeCount);
+        }
+
+        _qatHook.WriteCheckpointState(writer);
+    }
+
+    /// <summary>Replaces the optimizer's training state with the state <see cref="WriteCheckpointState"/> wrote.</summary>
+    internal void ReadCheckpointState(BinaryReader reader)
+    {
+        _currentEpoch = reader.ReadInt32();
+        _currentBitWidth = reader.ReadDouble();
+        int stage = reader.ReadInt32();
+        _progressiveProgress = reader.ReadDouble();
+        QATTrainingHook<T>.ReadIntMap(reader, _layerBitWidths);
+
+        _blockStates.Clear();
+        int count = QATTrainingHook<T>.ReadCount(reader);
+        for (int i = 0; i < count; i++)
+        {
+            string key = reader.ReadString();
+            _blockStates[key] = new BlockQuantizationState
+            {
+                LayerName = reader.ReadString(),
+                InitialBlockScales = QATTrainingHook<T>.ReadDoubles(reader),
+                BlockScales = QATTrainingHook<T>.ReadDoubles(reader),
+                LogScaleMultipliers = QATTrainingHook<T>.ReadDoubles(reader),
+                BlockZeroPoints = QATTrainingHook<T>.ReadInts(reader),
+                FrozenCodes = QATTrainingHook<T>.ReadInts(reader),
+                BlockSize = reader.ReadInt32(),
+                BitWidth = reader.ReadInt32(),
+                StepCount = reader.ReadInt32(),
+                RequantizeCount = reader.ReadInt32(),
+            };
+        }
+
+        _qatHook.ReadCheckpointState(reader);
+        // After the hook: SetQatStage keeps the hook's stage in step with the optimizer's.
+        SetQatStage(stage);
     }
 
     /// <summary>
@@ -185,18 +276,27 @@ public class EfficientQATOptimizer<T>
         }
 
         int n = weights.Length;
-        int blockSize = _config.GroupSize;
-        int numBlocks = (n + blockSize - 1) / blockSize;
-
-        // Get or create block states
-        if (!_blockStates.TryGetValue(layerName, out var blockState))
+        if (n == 0)
         {
-            blockState = InitializeBlockState(weights, layerName, numBlocks);
-            _blockStates[layerName] = blockState;
+            return weights;
         }
 
-        var result = new T[n];
-        int effectiveBitWidth = (int)Math.Round(_currentBitWidth);
+        // The layer's own state, refit when it was built for another layout or width (the progressive schedule and
+        // per-layer widths change the width a layer trains at).
+        var blockState = GetOrCreateBlockState(weights, layerName);
+        int blockSize = blockState.BlockSize;
+        int numBlocks = blockState.BlockScales.Length;
+
+        double alpha = AnnealingAlpha;
+        if (alpha <= 0.0)
+        {
+            return weights;
+        }
+
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
+        int effectiveBitWidth = blockState.BitWidth;
+        double oneMinusAlpha = 1.0 - alpha;
 
         double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
         double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
@@ -224,18 +324,19 @@ public class EfficientQATOptimizer<T>
             // Quantize block
             for (int i = start; i < end; i++)
             {
-                double val = Convert.ToDouble(weights[i]);
+                double val = source[i];
 
                 // Fake quantize
                 double quantized = Math.Round(val / scale) + zeroPoint;
                 quantized = MathHelper.Clamp(quantized, qMin, qMax);
                 double dequantized = (quantized - zeroPoint) * scale;
 
-                result[i] = NumOps.FromDouble(dequantized);
+                double output = alpha < 1.0 ? oneMinusAlpha * val + alpha * dequantized : dequantized;
+                result[i] = output;
             }
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
@@ -257,14 +358,15 @@ public class EfficientQATOptimizer<T>
 
         // For EfficientQAT, we use Straight-Through Estimator but with gradient scaling
         // to account for the block-wise quantization
-        if (!_blockStates.TryGetValue(layerName, out var blockState))
+        if (!TryGetCompatibleBlockState(layerName, n, out var blockState))
         {
             // No state, return gradient unchanged
             return gradOutput;
         }
 
-        var result = new T[n];
-        int blockSize = _config.GroupSize;
+        var result = new double[n];
+        var gradients = ConversionsHelper.ToDoubles<T>(gradOutput.AsSpan());
+        int blockSize = blockState.BlockSize;
         int numBlocks = blockState.BlockScales.Length;
 
         if (n > 0
@@ -288,16 +390,16 @@ public class EfficientQATOptimizer<T>
             {
                 if (i < gradOutput.Length)
                 {
-                    double grad = Convert.ToDouble(gradOutput[i]);
+                    double grad = gradients[i];
 
                     // Scale gradient by block scale for proper learning
                     // This helps the optimizer account for quantization effects
-                    result[i] = NumOps.FromDouble(grad * scale);
+                    result[i] = grad * scale;
                 }
             }
         }
 
-        return new Vector<T>(result);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(result));
     }
 
     /// <summary>
@@ -308,16 +410,17 @@ public class EfficientQATOptimizer<T>
     /// <param name="learningRate">Learning rate for scale updates</param>
     public void UpdateBlockScales(Vector<T> weights, string layerName, double learningRate = 0.01)
     {
-        if (!_blockStates.TryGetValue(layerName, out var blockState))
+        int n = weights.Length;
+        if (!TryGetCompatibleBlockState(layerName, n, out var blockState))
         {
             return;
         }
 
-        int n = weights.Length;
-        int blockSize = _config.GroupSize;
+        int blockSize = blockState.BlockSize;
         int numBlocks = blockState.BlockScales.Length;
-        int effectiveBitWidth = (int)Math.Round(_currentBitWidth);
+        int effectiveBitWidth = blockState.BitWidth;
 
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         double qMax = _config.UseSymmetricQuantization ?
             (1 << (effectiveBitWidth - 1)) - 1 :
             (1 << effectiveBitWidth) - 1;
@@ -341,7 +444,7 @@ public class EfficientQATOptimizer<T>
             double maxAbs = 0;
             for (int i = start; i < end; i++)
             {
-                maxAbs = Math.Max(maxAbs, Math.Abs(Convert.ToDouble(weights[i])));
+                maxAbs = Math.Max(maxAbs, Math.Abs(source[i]));
             }
 
             // Optimal scale for this block
@@ -469,7 +572,8 @@ public class EfficientQATOptimizer<T>
         if (!_blockStates.TryGetValue(layerName, out var blockState) ||
             blockState.InitialBlockScales.Length == 0 ||
             blockState.LogScaleMultipliers.Length == 0 ||
-            blockState.FrozenCodes.Length == 0)
+            blockState.FrozenCodes.Length == 0 ||
+            blockState.FrozenCodes.Length != gradOutput.Length)
         {
             return;
         }
@@ -533,7 +637,8 @@ public class EfficientQATOptimizer<T>
             return latentWeights;
         }
 
-        if (!_blockStates.TryGetValue(layerName, out var blockState) || blockState.FrozenCodes.Length != n)
+        if (!_blockStates.TryGetValue(layerName, out var blockState) || blockState.FrozenCodes.Length != n
+            || !IsCompatible(blockState, n, ResolveLayerBitWidth(layerName)))
         {
             int blockSizeInit = Math.Max(1, _config.GroupSize);
             int numBlocksInit = (n + blockSizeInit - 1) / blockSizeInit;
@@ -564,6 +669,305 @@ public class EfficientQATOptimizer<T>
         }
 
         return TransformQuantizationHelper.FromPadded<T>(updated, n);
+    }
+
+    /// <summary>
+    /// Computes the block-wise clamp-aware LSQ+ STE gradient, passing gradients unchanged inside each block's
+    /// representable quantization box <c>[wMin_b, wMax_b]</c> and attenuating clamped elements by <c>(1 - alpha)</c>.
+    /// </summary>
+    internal Vector<T> ComputeClampAwareBlockGradient(Vector<T> gradOutput, Vector<T> weights, string layerName)
+    {
+        Guard.NotNull(gradOutput);
+        Guard.NotNull(weights);
+
+        double alpha = AnnealingAlpha;
+        if (alpha <= 0.0 || gradOutput.Length != weights.Length
+            || !TryGetCompatibleBlockState(layerName, weights.Length, out var blockState))
+        {
+            return gradOutput;
+        }
+
+        int n = weights.Length;
+        int blockSize = blockState.BlockSize;
+        int numBlocks = blockState.BlockScales.Length;
+        int effectiveBitWidth = blockState.BitWidth;
+        double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
+        double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
+        double clampedFactor = 1.0 - alpha;
+
+        var wArr = TransformQuantizationHelper.ToDoubles(weights);
+        var gArr = TransformQuantizationHelper.ToDoubles(gradOutput);
+        var result = new double[n];
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            if (start >= end) continue;
+
+            double scale = blockState.BlockScales[b];
+            int zp = blockState.BlockZeroPoints[b];
+            double wMin = (qMin - zp) * scale;
+            double wMax = (qMax - zp) * scale;
+            double tol = 1e-12 * Math.Max(scale, 1.0);
+
+            for (int i = start; i < end; i++)
+            {
+                result[i] = (wArr[i] < wMin - tol || wArr[i] > wMax + tol)
+                    ? gArr[i] * clampedFactor
+                    : gArr[i];
+            }
+        }
+
+        return TransformQuantizationHelper.FromPadded<T>(result, n);
+    }
+
+    /// <summary>
+    /// Updates per-block quantization scales using the exact clamp-aware LSQ+ analytical gradient
+    /// with per-block Esser et al. gradient scaling <c>1 / sqrt(N_b * qMax)</c> and annealing hardness <c>alpha</c>.
+    /// </summary>
+    internal void UpdateBlockScalesLsqPlus(
+        Vector<T> gradOutput,
+        Vector<T> originalWeights,
+        string layerName,
+        double learningRate = 0.01)
+    {
+        Guard.NotNull(gradOutput);
+        Guard.NotNull(originalWeights);
+
+        double alpha = AnnealingAlpha;
+        if (alpha <= 0.0 || gradOutput.Length != originalWeights.Length
+            || !TryGetCompatibleBlockState(layerName, originalWeights.Length, out var blockState))
+        {
+            return;
+        }
+
+        int n = originalWeights.Length;
+        int blockSize = blockState.BlockSize;
+        int numBlocks = blockState.BlockScales.Length;
+        int effectiveBitWidth = blockState.BitWidth;
+        double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
+        double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
+        double qScaleDenom = Math.Max(1.0, Math.Max(Math.Abs(qMin), Math.Abs(qMax)));
+
+        var wArr = TransformQuantizationHelper.ToDoubles(originalWeights);
+        var gArr = TransformQuantizationHelper.ToDoubles(gradOutput);
+
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            int count = end - start;
+            if (count <= 0) continue;
+
+            double scale = blockState.BlockScales[b];
+            if (scale <= 0.0) continue;
+
+            int zp = blockState.BlockZeroPoints[b];
+            double gradScale = 1.0 / Math.Sqrt(count * qScaleDenom);
+            double gradS = 0.0;
+
+            for (int i = start; i < end; i++)
+            {
+                double w = wArr[i];
+                double g = gArr[i];
+                double u = w / scale + zp;
+
+                double dwHatDs;
+                if (u < qMin)
+                {
+                    dwHatDs = qMin - zp;
+                }
+                else if (u > qMax)
+                {
+                    dwHatDs = qMax - zp;
+                }
+                else
+                {
+                    dwHatDs = Math.Round(u) - u;
+                }
+
+                gradS += g * dwHatDs;
+            }
+
+            blockState.BlockScales[b] = MathHelper.Clamp(
+                scale - learningRate * alpha * gradScale * gradS,
+                _config.MinScaleFactor,
+                _config.MaxScaleFactor);
+        }
+    }
+
+    /// <summary>
+    /// Projects full-precision shadow weights onto each block's representable quantization box
+    /// <c>[(qMin - zp_b) * s_b - margin, (qMax - zp_b) * s_b + margin]</c>.
+    /// </summary>
+    internal Vector<T> ProjectBlockShadowWeights(Vector<T> shadowWeights, string layerName, double marginSteps = 0.0)
+    {
+        Guard.NotNull(shadowWeights);
+        if (double.IsNaN(marginSteps) || double.IsInfinity(marginSteps) || marginSteps < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(marginSteps), marginSteps, "Margin steps must be non-negative and finite.");
+        }
+
+        int n = shadowWeights.Length;
+        if (!TryGetCompatibleBlockState(layerName, n, out var blockState))
+        {
+            return shadowWeights;
+        }
+
+        int blockSize = blockState.BlockSize;
+        int numBlocks = blockState.BlockScales.Length;
+        int effectiveBitWidth = blockState.BitWidth;
+        double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
+        double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
+
+        var wArr = TransformQuantizationHelper.ToDoubles(shadowWeights);
+        var projected = new double[n];
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            if (start >= end) continue;
+
+            double scale = blockState.BlockScales[b];
+            int zp = blockState.BlockZeroPoints[b];
+            double margin = marginSteps * scale;
+            double wMin = (qMin - zp) * scale - margin;
+            double wMax = (qMax - zp) * scale + margin;
+
+            for (int i = start; i < end; i++)
+            {
+                projected[i] = MathHelper.Clamp(wArr[i], wMin, wMax);
+            }
+        }
+
+        return TransformQuantizationHelper.FromPadded<T>(projected, n);
+    }
+
+    /// <summary>
+    /// Computes the block-averaged differentiable discrete code-entropy regularization loss and per-weight gradient.
+    /// </summary>
+    internal (double Loss, double EntropyBits, double MaxEntropyBits, Vector<T> Gradient) ComputeBlockCodeEntropyRegularization(
+        Vector<T> weights,
+        string layerName,
+        double temperature = 0.5)
+    {
+        Guard.NotNull(weights);
+        int n = weights.Length;
+        if (n == 0)
+        {
+            // Nothing to regularize, and no layout to remember for this layer.
+            return (0.0, 0.0, 0.0, weights);
+        }
+
+        var blockState = GetOrCreateBlockState(weights, layerName);
+        int effectiveBitWidth = blockState.BitWidth;
+        double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
+        double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
+
+        var allWeights = TransformQuantizationHelper.ToDoubles(weights);
+        var fullGrad = new double[n];
+        double totalLoss = 0.0;
+        double totalEntropy = 0.0;
+        double maxEntropy = 0.0;
+        int activeBlocks = 0;
+        int blockSize = blockState.BlockSize;
+
+        for (int b = 0; b < blockState.BlockScales.Length; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            int count = end - start;
+            if (count <= 0) continue;
+
+            var blockWeights = new double[count];
+            Array.Copy(allWeights, start, blockWeights, 0, count);
+
+            var res = QatCodeEntropyRegularizer.ComputeLossAndGradient(
+                blockWeights, blockState.BlockScales[b], blockState.BlockZeroPoints[b], qMin, qMax, temperature);
+            totalLoss += res.Loss;
+            totalEntropy += res.EntropyBits;
+            maxEntropy = res.MaxEntropyBits;
+            activeBlocks++;
+
+            for (int i = 0; i < count; i++)
+            {
+                fullGrad[start + i] = res.Gradient[i];
+            }
+        }
+
+        if (activeBlocks > 0)
+        {
+            double invBlocks = 1.0 / activeBlocks;
+            totalLoss *= invBlocks;
+            totalEntropy *= invBlocks;
+            for (int i = 0; i < n; i++)
+            {
+                fullGrad[i] *= invBlocks;
+            }
+        }
+
+        return (totalLoss, totalEntropy, maxEntropy, TransformQuantizationHelper.FromPadded<T>(fullGrad, n));
+    }
+
+    /// <summary>
+    /// Executes one complete block-wise clamp-aware LSQ+ STE step with optional differentiable code-entropy
+    /// regularization and per-step block shadow weight projection.
+    /// </summary>
+    internal Vector<T> ApplyClampAwareLsqBlockStep(
+        Vector<T> shadowWeights,
+        Vector<T> gradOutput,
+        string layerName,
+        double weightLearningRate = 0.01,
+        double scaleLearningRate = 0.001,
+        double entropyWeight = 0.0,
+        double entropyTemperature = 0.5,
+        bool projectShadowWeights = true)
+    {
+        Guard.NotNull(shadowWeights);
+        Guard.NotNull(gradOutput);
+
+        int n = shadowWeights.Length;
+        if (n == 0)
+        {
+            return shadowWeights;
+        }
+
+        GetOrCreateBlockState(shadowWeights, layerName);
+
+        var weightGrad = ComputeClampAwareBlockGradient(gradOutput, shadowWeights, layerName);
+
+        Vector<T>? entropyGrad = null;
+        if (entropyWeight > 0.0)
+        {
+            var (_, _, _, eGrad) = ComputeBlockCodeEntropyRegularization(shadowWeights, layerName, entropyTemperature);
+            entropyGrad = eGrad;
+        }
+
+        if (scaleLearningRate > 0.0)
+        {
+            UpdateBlockScalesLsqPlus(gradOutput, shadowWeights, layerName, scaleLearningRate);
+        }
+
+        var wArr = TransformQuantizationHelper.ToDoubles(shadowWeights);
+        var gArr = TransformQuantizationHelper.ToDoubles(weightGrad);
+        double[]? eArr = entropyGrad is not null ? TransformQuantizationHelper.ToDoubles(entropyGrad) : null;
+        var updated = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double g = i < gArr.Length ? gArr[i] : 0.0;
+            if (eArr is not null && i < eArr.Length)
+            {
+                g += entropyWeight * eArr[i];
+            }
+            updated[i] = wArr[i] - weightLearningRate * g;
+        }
+
+        var updatedVector = TransformQuantizationHelper.FromPadded<T>(updated, n);
+
+        // Projection belongs to quantized training: at alpha == 0 the forward pass uses the shadow weights themselves,
+        // so nothing bounds them to the quantization range.
+        bool project = projectShadowWeights && AnnealingAlpha > 0.0;
+        return project ? ProjectBlockShadowWeights(updatedVector, layerName) : updatedVector;
     }
 
     /// <summary>
@@ -598,6 +1002,7 @@ public class EfficientQATOptimizer<T>
         {
             // During warmup, use full precision
             _currentBitWidth = 32;
+            _progressiveProgress = 0.0;
             return;
         }
 
@@ -608,6 +1013,7 @@ public class EfficientQATOptimizer<T>
         if (qatEpochs <= 0)
         {
             _currentBitWidth = _config.EffectiveBitWidth;
+            _progressiveProgress = 1.0;
             return;
         }
 
@@ -616,6 +1022,7 @@ public class EfficientQATOptimizer<T>
 
         double progress = (double)currentQatEpoch / qatEpochs;
         progress = Math.Min(1.0, Math.Max(0.0, progress));
+        _progressiveProgress = progress;
 
         // Smooth transition
         _currentBitWidth = startBitWidth + (endBitWidth - startBitWidth) * progress;
@@ -625,11 +1032,11 @@ public class EfficientQATOptimizer<T>
     /// <summary>
     /// Initializes block quantization state for a layer.
     /// </summary>
-    private BlockQuantizationState InitializeBlockState(Vector<T> weights, string layerName, int numBlocks)
+    private BlockQuantizationState InitializeBlockState(Vector<T> weights, string layerName, int numBlocks, int effectiveBitWidth)
     {
         int n = weights.Length;
-        int blockSize = _config.GroupSize;
-        int effectiveBitWidth = (int)Math.Round(_currentBitWidth);
+        int blockSize = Math.Max(1, _config.GroupSize);
+        var values = TransformQuantizationHelper.ToDoubles(weights);
 
         var blockScales = new double[numBlocks];
         var blockZeroPoints = new int[numBlocks];
@@ -645,7 +1052,7 @@ public class EfficientQATOptimizer<T>
 
             for (int i = start; i < end; i++)
             {
-                double val = Convert.ToDouble(weights[i]);
+                double val = values[i];
                 maxAbs = Math.Max(maxAbs, Math.Abs(val));
                 minVal = Math.Min(minVal, val);
                 maxVal = Math.Max(maxVal, val);
@@ -663,8 +1070,84 @@ public class EfficientQATOptimizer<T>
             LayerName = layerName,
             BlockScales = blockScales,
             BlockZeroPoints = blockZeroPoints,
-            BlockSize = blockSize
+            BlockSize = blockSize,
+            BitWidth = effectiveBitWidth
         };
+    }
+
+    /// <summary>
+    /// The width <paramref name="layerName"/> trains at now: its own width (a width set for it, its
+    /// <see cref="QuantizationConfiguration.CustomLayerParams"/> entry, or the configured width) and, outside the
+    /// two-stage method, the progressive schedule that starts at twice that width (capped at 16 bits) and narrows to it.
+    /// </summary>
+    private int ResolveTrainingBitWidth(string layerName)
+    {
+        int target = ResolveLayerBitWidth(layerName);
+        if (_config.EnableTwoStageScaleInvariantSte)
+        {
+            return target;
+        }
+
+        double start = Math.Min(16, target * 2);
+        double width = start + (target - start) * _progressiveProgress;
+        return Math.Max(2, Math.Min(16, (int)Math.Round(Math.Max(target, width))));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="state"/> describes a vector of <paramref name="length"/> weights quantized at
+    /// <paramref name="bitWidth"/> with the configured block size (and, for the two-stage method, holds a frozen code
+    /// for every weight).
+    /// </summary>
+    private bool IsCompatible(BlockQuantizationState state, int length, int bitWidth)
+    {
+        int blockSize = Math.Max(1, _config.GroupSize);
+        if (length <= 0 || state.BlockSize != blockSize || state.BitWidth != bitWidth
+            || state.BlockScales.Length != (length + blockSize - 1) / blockSize
+            || state.BlockZeroPoints.Length != state.BlockScales.Length)
+        {
+            return false;
+        }
+
+        return !_config.EnableTwoStageScaleInvariantSte
+            || (state.FrozenCodes.Length == length && state.InitialBlockScales.Length == state.BlockScales.Length);
+    }
+
+    /// <summary>
+    /// The layer's block state when it covers a vector of <paramref name="length"/> weights at the layer's current
+    /// width; <c>false</c> when the layer has none or it was built for another layout or width.
+    /// </summary>
+    private bool TryGetCompatibleBlockState(string layerName, int length, out BlockQuantizationState state)
+    {
+        if (_blockStates.TryGetValue(layerName, out var existing) && IsCompatible(existing, length, ResolveTrainingBitWidth(layerName)))
+        {
+            state = existing;
+            return true;
+        }
+
+        state = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// The layer's block state for <paramref name="weights"/>, kept (with its learned scales) while it matches the
+    /// vector's layout and the layer's current width, and rebuilt from <paramref name="weights"/> otherwise.
+    /// </summary>
+    private BlockQuantizationState GetOrCreateBlockState(Vector<T> weights, string layerName)
+    {
+        int n = weights.Length;
+        if (TryGetCompatibleBlockState(layerName, n, out var state))
+        {
+            return state;
+        }
+
+        int bitWidth = ResolveTrainingBitWidth(layerName);
+        int blockSize = Math.Max(1, _config.GroupSize);
+        int numBlocks = (n + blockSize - 1) / blockSize;
+        state = _config.EnableTwoStageScaleInvariantSte
+            ? InitializeTwoStageBlockState(TransformQuantizationHelper.ToDoubles(weights), layerName, numBlocks, bitWidth)
+            : InitializeBlockState(weights, layerName, numBlocks, bitWidth);
+        _blockStates[layerName] = state;
+        return state;
     }
 
     private int ResolveLayerBitWidth(string layerName)
@@ -692,18 +1175,11 @@ public class EfficientQATOptimizer<T>
             return weights;
         }
 
-        int blockSize = Math.Max(1, _config.GroupSize);
-        int numBlocks = (n + blockSize - 1) / blockSize;
-        int bitWidth = ResolveLayerBitWidth(layerName);
+        var blockState = GetOrCreateBlockState(weights, layerName);
+        int blockSize = blockState.BlockSize;
+        int numBlocks = blockState.BlockScales.Length;
+        int bitWidth = blockState.BitWidth;
         var w = TransformQuantizationHelper.ToDoubles(weights);
-
-        if (!_blockStates.TryGetValue(layerName, out var blockState) ||
-            blockState.FrozenCodes.Length != n ||
-            blockState.InitialBlockScales.Length != numBlocks)
-        {
-            blockState = InitializeTwoStageBlockState(w, layerName, numBlocks, bitWidth);
-            _blockStates[layerName] = blockState;
-        }
 
         double qMin = _config.UseSymmetricQuantization ? -(1 << (bitWidth - 1)) : 0;
         double qMax = _config.UseSymmetricQuantization ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
@@ -833,6 +1309,7 @@ public class EfficientQATOptimizer<T>
             BlockZeroPoints = blockZeroPoints,
             FrozenCodes = frozenCodes,
             BlockSize = blockSize,
+            BitWidth = bitWidth,
             StepCount = 0,
             RequantizeCount = 0
         };
@@ -847,14 +1324,14 @@ public class EfficientQATOptimizer<T>
             return TransformQuantizationHelper.FromPadded<T>(new double[n], n);
         }
 
-        if (!_blockStates.TryGetValue(layerName, out var blockState))
+        if (gradOutput.Length != n || !TryGetCompatibleBlockState(layerName, n, out var blockState))
         {
             return gradOutput;
         }
 
         var grad = TransformQuantizationHelper.ToDoubles(gradOutput);
         var result = new double[n];
-        int blockSize = Math.Max(1, blockState.BlockSize);
+        int blockSize = blockState.BlockSize;
         int numBlocks = blockState.BlockScales.Length;
         double radius = _config.SteTrustRegionRadius;
 
@@ -916,6 +1393,11 @@ public class BlockQuantizationState
     /// Size of each block.
     /// </summary>
     public int BlockSize { get; set; }
+
+    /// <summary>
+    /// Bit width the block scales and zero points were fit for.
+    /// </summary>
+    internal int BitWidth { get; set; }
 
     /// <summary>
     /// Number of Stage 2 forward steps elapsed for this layer.

@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection;
@@ -13,6 +18,14 @@ internal static class AnomalyTensorOps
     private const int PairBlockElements = 1 << 22;
 
     private static IEngine Engine => AiDotNetEngine.Current;
+
+    private static bool IsDirectCpu<T>()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
     /// Applies <paramref name="scoreBlock"/> to bounded row blocks of <paramref name="rows"/> ([n, d]) and
@@ -47,6 +60,97 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Tensor<T> KMeansUpdate<T>(Tensor<T> points, int[] assignments, int k, Random random)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(points) && points.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int nPts = points.Shape[0];
+            int dPts = points.Shape[1];
+            var centroids = new Tensor<T>(new[] { k, dPts });
+            if (k == 0) return centroids;
+            var cnts = ArrayPool<int>.Shared.Rent(k);
+            try
+            {
+                Array.Clear(cnts, 0, k);
+                if (typeof(T) == typeof(double))
+                {
+                    if (nPts > 0 && dPts > 0)
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(points.AsSpan()));
+                        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(centroids.AsWritableSpan()));
+                        for (int i = 0; i < assignments.Length; i++)
+                        {
+                            int c = assignments[i];
+                            cnts[c]++;
+                            int sOff = i * dPts;
+                            int dOff = c * dPts;
+                            for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) += Unsafe.Add(ref src, sOff + j);
+                        }
+                        for (int c = 0; c < k; c++)
+                        {
+                            int dOff = c * dPts;
+                            int cnt = cnts[c];
+                            if (cnt > 0)
+                            {
+                                double inv = 1.0 / cnt;
+                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) *= inv;
+                            }
+                            else
+                            {
+                                int sOff = random.Next(nPts) * dPts;
+                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref src, sOff + j);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < assignments.Length; i++) cnts[assignments[i]]++;
+                        for (int c = 0; c < k; c++) if (cnts[c] == 0) random.Next(nPts);
+                    }
+                }
+                else
+                {
+                    if (nPts > 0 && dPts > 0)
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(points.AsSpan()));
+                        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(centroids.AsWritableSpan()));
+                        for (int i = 0; i < assignments.Length; i++)
+                        {
+                            int c = assignments[i];
+                            cnts[c]++;
+                            int sOff = i * dPts;
+                            int dOff = c * dPts;
+                            for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) += Unsafe.Add(ref src, sOff + j);
+                        }
+                        for (int c = 0; c < k; c++)
+                        {
+                            int dOff = c * dPts;
+                            int cnt = cnts[c];
+                            if (cnt > 0)
+                            {
+                                float inv = 1.0f / cnt;
+                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) *= inv;
+                            }
+                            else
+                            {
+                                int sOff = random.Next(nPts) * dPts;
+                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref src, sOff + j);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < assignments.Length; i++) cnts[assignments[i]]++;
+                        for (int c = 0; c < k; c++) if (cnts[c] == 0) random.Next(nPts);
+                    }
+                }
+                return centroids;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(cnts);
+            }
+        }
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = points.Shape[0];
@@ -96,27 +200,105 @@ internal static class AnomalyTensorOps
 
     /// <summary>m - row, row subtracted from every row of m.</summary>
     internal static Tensor<T> SubtractRow<T>(Tensor<T> m, Tensor<T> row)
-        => Engine.TensorSubtract(m, BroadcastRow(row, m.Shape[0]));
+        => TryApplyRowOp(m, row, 0) ?? Engine.TensorSubtract(m, BroadcastRow(row, m.Shape[0]));
 
     /// <summary>m / row, every row of m divided element-wise by row.</summary>
     internal static Tensor<T> DivideRow<T>(Tensor<T> m, Tensor<T> row)
-        => Engine.TensorDivide(m, BroadcastRow(row, m.Shape[0]));
+        => TryApplyRowOp(m, row, 1) ?? Engine.TensorDivide(m, BroadcastRow(row, m.Shape[0]));
 
     /// <summary>m * row, every row of m multiplied element-wise by row.</summary>
     internal static Tensor<T> MultiplyRow<T>(Tensor<T> m, Tensor<T> row)
-        => Engine.TensorMultiply(m, BroadcastRow(row, m.Shape[0]));
+        => TryApplyRowOp(m, row, 2) ?? Engine.TensorMultiply(m, BroadcastRow(row, m.Shape[0]));
 
     /// <summary>Row i of m divided by values[i].</summary>
     internal static Tensor<T> DivideColumn<T>(Tensor<T> m, Tensor<T> values)
-        => Engine.TensorDivide(m, BroadcastColumn(values, m.Shape[1]));
+        => TryApplyColOp(m, values, 1) ?? Engine.TensorDivide(m, BroadcastColumn(values, m.Shape[1]));
 
     /// <summary>m[i, j] - values[i].</summary>
     internal static Tensor<T> SubtractColumn<T>(Tensor<T> m, Tensor<T> values)
-        => Engine.TensorSubtract(m, BroadcastColumn(values, m.Shape[1]));
+        => TryApplyColOp(m, values, 0) ?? Engine.TensorSubtract(m, BroadcastColumn(values, m.Shape[1]));
 
     /// <summary>Row i of m multiplied by values[i].</summary>
     internal static Tensor<T> MultiplyColumn<T>(Tensor<T> m, Tensor<T> values)
-        => Engine.TensorMultiply(m, BroadcastColumn(values, m.Shape[1]));
+        => TryApplyColOp(m, values, 2) ?? Engine.TensorMultiply(m, BroadcastColumn(values, m.Shape[1]));
+
+    private static Tensor<T>? TryApplyRowOp<T>(Tensor<T> m, Tensor<T> row, int op)
+    {
+        if (!IsDirectCpu<T>() || !IsDirectTensor(m) || !IsDirectTensor(row) || m.Rank != 2
+            || (typeof(T) != typeof(double) && typeof(T) != typeof(float)))
+            return null;
+        int r = m.Shape[0], c = m.Shape[1];
+        if (row.Length != c) return null;
+        var result = new Tensor<T>(new[] { r, c });
+        if (r == 0 || c == 0) return result;
+        if (typeof(T) == typeof(double))
+        {
+            ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(m.AsSpan()));
+            ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(row.AsSpan()));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < r; i++)
+            {
+                int off = i * c;
+                if (op == 0) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) - Unsafe.Add(ref vRef, j);
+                else if (op == 1) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) / Unsafe.Add(ref vRef, j);
+                else for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * Unsafe.Add(ref vRef, j);
+            }
+        }
+        else
+        {
+            ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(m.AsSpan()));
+            ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(row.AsSpan()));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < r; i++)
+            {
+                int off = i * c;
+                if (op == 0) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) - Unsafe.Add(ref vRef, j);
+                else if (op == 1) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) / Unsafe.Add(ref vRef, j);
+                else for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * Unsafe.Add(ref vRef, j);
+            }
+        }
+        return result;
+    }
+
+    private static Tensor<T>? TryApplyColOp<T>(Tensor<T> m, Tensor<T> values, int op)
+    {
+        if (!IsDirectCpu<T>() || !IsDirectTensor(m) || !IsDirectTensor(values) || m.Rank != 2
+            || (typeof(T) != typeof(double) && typeof(T) != typeof(float)))
+            return null;
+        int r = m.Shape[0], c = m.Shape[1];
+        if (values.Length != r) return null;
+        var result = new Tensor<T>(new[] { r, c });
+        if (r == 0 || c == 0) return result;
+        if (typeof(T) == typeof(double))
+        {
+            ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(m.AsSpan()));
+            ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < r; i++)
+            {
+                int off = i * c;
+                double s = Unsafe.Add(ref vRef, i);
+                if (op == 0) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) - s;
+                else if (op == 1) { double inv = 1.0 / s; for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * inv; }
+                else for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * s;
+            }
+        }
+        else
+        {
+            ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(m.AsSpan()));
+            ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < r; i++)
+            {
+                int off = i * c;
+                float s = Unsafe.Add(ref vRef, i);
+                if (op == 0) for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) - s;
+                else if (op == 1) { float inv = 1.0f / s; for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * inv; }
+                else for (int j = 0; j < c; j++) Unsafe.Add(ref dRef, off + j) = Unsafe.Add(ref mRef, off + j) * s;
+            }
+        }
+        return result;
+    }
 
     /// <summary>
     /// The trailing windows of a 1-D series: row i holds series[i - window + 1 .. i], zero-padded where
@@ -173,9 +355,66 @@ internal static class AnomalyTensorOps
         int n = x.Shape[0];
         int m = y.Shape[0];
         int d = x.Shape[1];
+        if (y.Shape[1] != d)
+        {
+            throw new ArgumentException(
+                $"Feature count mismatch: x has {d} columns but y has {y.Shape[1]}.", nameof(y));
+        }
+
         if (n == 0 || m == 0 || d == 0)
         {
             return Tensor<T>.CreateZeros(new[] { n, m });
+        }
+
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && IsDirectTensor(y) && x.Rank == 2 && y.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { n, m });
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int xOff = i * d;
+                    int rOff = i * m;
+                    for (int j = 0; j < m; j++)
+                    {
+                        int yOff = j * d;
+                        double sum = 0.0;
+                        for (int k = 0; k < d; k++)
+                        {
+                            double diff = Unsafe.Add(ref xRef, xOff + k) - Unsafe.Add(ref yRef, yOff + k);
+                            sum += diff * diff;
+                        }
+                        Unsafe.Add(ref dRef, rOff + j) = sum;
+                    }
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int xOff = i * d;
+                    int rOff = i * m;
+                    for (int j = 0; j < m; j++)
+                    {
+                        int yOff = j * d;
+                        float sum = 0.0f;
+                        for (int k = 0; k < d; k++)
+                        {
+                            float diff = Unsafe.Add(ref xRef, xOff + k) - Unsafe.Add(ref yRef, yOff + k);
+                            sum += diff * diff;
+                        }
+                        Unsafe.Add(ref dRef, rOff + j) = sum;
+                    }
+                }
+            }
+            return result;
         }
 
         long perRow = (long)m * d;
@@ -548,6 +787,46 @@ internal static class AnomalyTensorOps
         => Engine.TensorMultiplyScalar(Engine.TensorEye<T>(p), scale);
 
     /// <summary>
+    /// The exact inverse (precision matrix) of a covariance matrix, with no ridge added: scikit-learn's
+    /// EmpiricalCovariance, MinCovDet and EllipticEnvelope add none either.
+    /// </summary>
+    /// <param name="covariance">A symmetric p x p covariance matrix.</param>
+    /// <param name="estimator">The detector, for the error message.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The covariance is singular to working precision (its Cholesky factorization fails, or a squared pivot is at
+    /// most p * machine epsilon times its largest diagonal entry), which happens when a feature is constant or a
+    /// linear combination of others. A fixed ridge would hide that and shift every distance by an amount that
+    /// depends on the units of the data, so the caller is told instead.
+    /// </exception>
+    internal static Tensor<T> InvertCovariance<T>(Tensor<T> covariance, string estimator)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int p = covariance.Shape[0];
+        double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+
+        var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariance);
+        bool singular = info.ToArray()[0] != 0;
+        if (!singular)
+        {
+            var squaredPivots = engine.TensorSquare(LinalgDispatch<T>.Diagonal(factor));
+            T tolerance = numOps.Multiply(engine.TensorMaxValue(LinalgDispatch<T>.Diagonal(covariance)),
+                numOps.FromDouble(p * epsilon));
+            singular = !numOps.GreaterThan(engine.TensorMinValue(squaredPivots), tolerance);
+        }
+
+        if (singular)
+        {
+            throw new InvalidOperationException(
+                $"{estimator}: the {p} x {p} covariance matrix is singular (not positive definite to working precision), " +
+                "so the Mahalanobis distance is undefined. A feature is constant or a linear combination of other " +
+                "features; remove or combine those features (or reduce them with PCA) before fitting.");
+        }
+
+        return LinalgDispatch<T>.CholeskyInverse(factor);
+    }
+
+    /// <summary>
     /// The smallest and largest value of a vector, NaN entries ignored; (MaxValue, MinValue) when there is
     /// no non-NaN entry, as a running min/max started from those bounds gives.
     /// </summary>
@@ -557,6 +836,35 @@ internal static class AnomalyTensorOps
         if (values.Length == 0)
         {
             return (numOps.MaxValue, numOps.MinValue);
+        }
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double mn = double.MaxValue, mx = double.MinValue;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                return (Unsafe.As<double, T>(ref mn), Unsafe.As<double, T>(ref mx));
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float mn = float.MaxValue, mx = float.MinValue;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                return (Unsafe.As<float, T>(ref mn), Unsafe.As<float, T>(ref mx));
+            }
         }
 
         var engine = Engine;
@@ -603,6 +911,37 @@ internal static class AnomalyTensorOps
             return new Vector<T>(0);
         }
 
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = scores.Length;
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                double tMin = Unsafe.As<T, double>(ref trainMin);
+                double invRange = 1.0 / Unsafe.As<T, double>(ref range);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = (Unsafe.Add(ref src, i) - tMin) * invRange;
+                    Unsafe.Add(ref dst, i) = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                }
+            }
+            else
+            {
+                float tMin = Unsafe.As<T, float>(ref trainMin);
+                float invRange = 1.0f / Unsafe.As<T, float>(ref range);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    float v = (Unsafe.Add(ref src, i) - tMin) * invRange;
+                    Unsafe.Add(ref dst, i) = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                }
+            }
+            return result;
+        }
+
         var normalized = engine.TensorDivideScalar(engine.TensorSubtractScalar(scores.AsTensor(), trainMin), range);
         return engine.TensorClamp(normalized, numOps.Zero, numOps.One).ToVector();
     }
@@ -610,6 +949,37 @@ internal static class AnomalyTensorOps
     /// <summary>The element-wise mean over a non-empty list of equal-length vectors (summed in list order).</summary>
     internal static Vector<T> ElementwiseMean<T>(IReadOnlyList<Vector<T>> vectors)
     {
+        if (IsDirectCpu<T>() && vectors.Count > 0 && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int count = vectors.Count;
+            int len = vectors[0].Length;
+            var result = new Vector<T>(len);
+            if (len == 0) return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vectors[i].AsSpan()));
+                    for (int j = 0; j < len; j++) Unsafe.Add(ref dst, j) += Unsafe.Add(ref src, j);
+                }
+                double inv = 1.0 / count;
+                for (int j = 0; j < len; j++) Unsafe.Add(ref dst, j) *= inv;
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vectors[i].AsSpan()));
+                    for (int j = 0; j < len; j++) Unsafe.Add(ref dst, j) += Unsafe.Add(ref src, j);
+                }
+                float inv = 1.0f / count;
+                for (int j = 0; j < len; j++) Unsafe.Add(ref dst, j) *= inv;
+            }
+            return result;
+        }
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         var stacked = engine.TensorStack(vectors.Select(v => v.AsTensor()).ToArray(), 0);
@@ -871,7 +1241,7 @@ internal static class AnomalyTensorOps
     /// replaces its best only on a strictly smaller value does.
     /// </summary>
     internal static Tensor<int> FirstArgMinRows<T>(Tensor<T> values)
-        => FirstArgMaxRows(Engine.TensorNegate(values));
+        => TryArgExtremumRows(values, findMax: false, takeLast: false) ?? FirstArgMaxRows(Engine.TensorNegate(values));
 
     /// <summary>
     /// The index of the first (lowest-index) largest entry of every row of a [m, k] tensor, as a loop that
@@ -880,6 +1250,9 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Tensor<int> FirstArgMaxRows<T>(Tensor<T> values)
     {
+        var fast = TryArgExtremumRows(values, findMax: true, takeLast: false);
+        if (fast is not null) return fast;
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int m = values.Shape[0];
@@ -895,6 +1268,9 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Tensor<int> LastArgMaxRows<T>(Tensor<T> values)
     {
+        var fast = TryArgExtremumRows(values, findMax: true, takeLast: true);
+        if (fast is not null) return fast;
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int m = values.Shape[0];
@@ -904,16 +1280,106 @@ internal static class AnomalyTensorOps
         return engine.TensorArgMax(engine.TensorMultiply(engine.TensorEquals(values, rowMax), weights), 1);
     }
 
+    private static Tensor<int>? TryArgExtremumRows<T>(Tensor<T> values, bool findMax, bool takeLast)
+    {
+        if (!IsDirectCpu<T>() || !IsDirectTensor(values) || values.Rank != 2
+            || (typeof(T) != typeof(double) && typeof(T) != typeof(float)))
+            return null;
+        int m = values.Shape[0], k = values.Shape[1];
+        if (k == 0) return null;
+        var result = new Tensor<int>(new[] { m });
+        if (m == 0) return result;
+        ref int dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int r = 0; r < m; r++)
+            {
+                int off = r * k;
+                double best = Unsafe.Add(ref src, off);
+                int bestJ = 0;
+                for (int j = 1; j < k; j++)
+                {
+                    double v = Unsafe.Add(ref src, off + j);
+                    if (double.IsNaN(v)) continue;
+                    bool better = double.IsNaN(best)
+                        || (findMax ? (takeLast ? v >= best : v > best) : (takeLast ? v <= best : v < best));
+                    if (better) { best = v; bestJ = j; }
+                }
+                Unsafe.Add(ref dst, r) = bestJ;
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int r = 0; r < m; r++)
+            {
+                int off = r * k;
+                float best = Unsafe.Add(ref src, off);
+                int bestJ = 0;
+                for (int j = 1; j < k; j++)
+                {
+                    float v = Unsafe.Add(ref src, off + j);
+                    if (float.IsNaN(v)) continue;
+                    bool better = float.IsNaN(best)
+                        || (findMax ? (takeLast ? v >= best : v > best) : (takeLast ? v <= best : v < best));
+                    if (better) { best = v; bestJ = j; }
+                }
+                Unsafe.Add(ref dst, r) = bestJ;
+            }
+        }
+        return result;
+    }
+
     /// <summary>The index of the first (lowest-index) smallest entry of a 1-D tensor.</summary>
     internal static int FirstArgMin<T>(Tensor<T> values)
-        => FirstArgMinRows(Engine.Reshape(values, new[] { 1, values.Length })).ToArray()[0];
+    {
+        if (IsDirectCpu<T>() && IsDirectTensor(values) && values.Length > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            return FirstArgExtremum1D(values, findMax: false);
+        return FirstArgMinRows(Engine.Reshape(values, new[] { 1, values.Length })).ToArray()[0];
+    }
 
     /// <summary>
     /// The index of the first (lowest-index) largest entry of a 1-D tensor; for a 0/1 mask, the first set
     /// position (or 0 when none is set).
     /// </summary>
     internal static int FirstArgMax<T>(Tensor<T> values)
-        => FirstArgMaxRows(Engine.Reshape(values, new[] { 1, values.Length })).ToArray()[0];
+    {
+        if (IsDirectCpu<T>() && IsDirectTensor(values) && values.Length > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            return FirstArgExtremum1D(values, findMax: true);
+        return FirstArgMaxRows(Engine.Reshape(values, new[] { 1, values.Length })).ToArray()[0];
+    }
+
+    private static int FirstArgExtremum1D<T>(Tensor<T> values, bool findMax)
+    {
+        int n = values.Length;
+        int bestJ = 0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            double best = Unsafe.Add(ref src, 0);
+            for (int j = 1; j < n; j++)
+            {
+                double v = Unsafe.Add(ref src, j);
+                if (double.IsNaN(v)) continue;
+                if (double.IsNaN(best) || (findMax ? v > best : v < best)) { best = v; bestJ = j; }
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            float best = Unsafe.Add(ref src, 0);
+            for (int j = 1; j < n; j++)
+            {
+                float v = Unsafe.Add(ref src, j);
+                if (float.IsNaN(v)) continue;
+                if (float.IsNaN(best) || (findMax ? v > best : v < best)) { best = v; bestJ = j; }
+            }
+        }
+        return bestJ;
+    }
 
     /// <summary>
     /// The per-feature tail terms of ECOD / COPOD as the PyOD reference implementation computes them, for
@@ -962,5 +1428,147 @@ internal static class AnomalyTensorOps
         var skewLeft = engine.ScalarMinusTensor(numOps.One, engine.TensorGreaterThan(m3, numOps.Zero));
         var skewRight = engine.ScalarMinusTensor(numOps.One, engine.TensorLessThan(m3, numOps.Zero));
         return (engine.TensorConcatenate(lefts, 1), engine.TensorConcatenate(rights, 1), skewLeft, skewRight);
+    }
+
+    /// <summary>
+    /// Matrix size from which <see cref="LeadingSymmetricEigenDescending{T}"/> uses the truncated Krylov
+    /// eigensolver instead of a full eigendecomposition.
+    /// </summary>
+    internal const int TruncatedEigenMinSize = 256;
+
+    // Krylov blocks per restart cycle, extra block columns beyond the wanted pairs, and restart cycles before the
+    // truncated solver gives up and the full eigendecomposition is used.
+    private const int KrylovBlocksPerCycle = 4;
+    private const int KrylovExtraColumns = 10;
+    private const int KrylovMaxCycles = 60;
+
+    /// <summary>
+    /// The <paramref name="k"/> largest eigenvalues of a symmetric [n, n] matrix in descending order ([k]) and the
+    /// matching eigenvectors as the rows of a [k, n] tensor, with the sign convention of
+    /// <see cref="SymmetricEigenDescending{T}"/>. When k is small next to n (and n is at least
+    /// <paramref name="truncatedMinSize"/>) this runs a restarted block Krylov (block Lanczos) iteration with full
+    /// reorthogonalization and Rayleigh-Ritz extraction, built on engine matrix products, until every wanted pair's
+    /// residual ||A v - lambda v|| is within 1e-11 (double; 1e-4 for float) of the largest |eigenvalue|; the cost is
+    /// O(n^2 k) per cycle instead of the O(n^3) of a full eigendecomposition. Otherwise, or when the iteration does
+    /// not converge, it slices the full <see cref="SymmetricEigenDescending{T}"/>.
+    /// </summary>
+    internal static (Tensor<T> Values, Tensor<T> Vectors) LeadingSymmetricEigenDescending<T>(Tensor<T> symmetric, int k,
+        int truncatedMinSize = TruncatedEigenMinSize)
+    {
+        var engine = Engine;
+        int n = symmetric.Shape[0];
+        k = Math.Max(0, Math.Min(k, n));
+        if (k > 0 && n >= truncatedMinSize)
+        {
+            var truncated = TruncatedSymmetricEigen(symmetric, k);
+            if (truncated is { } result)
+            {
+                return result;
+            }
+        }
+
+        var (values, vectors) = SymmetricEigenDescending(symmetric);
+        return (engine.TensorSlice(values, new[] { 0 }, new[] { k }), engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { k, n }));
+    }
+
+    // Restarted block Krylov eigensolver for the k largest eigenpairs (null when it does not apply or does not
+    // converge). Each cycle builds the orthonormal basis Q = [V_0, ..., V_{m-1}] of the block Krylov space
+    // span{V, A V, ..., A^{m-1} V} (every new block orthogonalized twice against the basis, then QR), keeps the
+    // products A Q, solves the small Rayleigh-Ritz problem H = Q' A Q, and restarts from the leading b Ritz vectors.
+    internal static (Tensor<T> Values, Tensor<T> Vectors)? TruncatedSymmetricEigen<T>(Tensor<T> a, int k)
+    {
+        double tolerance;
+        if (typeof(T) == typeof(double))
+        {
+            tolerance = 1e-11;
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            tolerance = 1e-4;
+        }
+        else
+        {
+            return null;
+        }
+
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = a.Shape[0];
+        int b = k + KrylovExtraColumns;
+        int basisSize = b * KrylovBlocksPerCycle;
+        if (basisSize >= n)
+        {
+            return null;
+        }
+
+        // Deterministic start block
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(20240917);
+        var start = new double[n * b];
+        for (int i = 0; i < start.Length; i++)
+        {
+            start[i] = random.NextDouble() - 0.5;
+        }
+
+        var block = LinalgDispatch<T>.QR(Tensor<double>.FromVector(Vector<double>.Wrap(start), new[] { n, b }).Cast<T>()).Q;
+        T half = numOps.FromDouble(0.5);
+        for (int cycle = 0; cycle < KrylovMaxCycles; cycle++)
+        {
+            var blocks = new List<Tensor<T>> { block };
+            var products = new List<Tensor<T>>();
+            for (int j = 0; j < KrylovBlocksPerCycle; j++)
+            {
+                var product = engine.TensorMatMul(a, blocks[j]);
+                products.Add(product);
+                if (j == KrylovBlocksPerCycle - 1)
+                {
+                    break;
+                }
+
+                var basis = engine.TensorConcatenate(blocks.ToArray(), 1);
+                var next = LinalgDispatch<T>.QR(OrthogonalizeAgainst(OrthogonalizeAgainst(product, basis), basis)).Q;
+                // A block that has (nearly) left the Krylov space orthogonalizes to rounding noise; one more pass
+                // keeps QR's normalized noise orthogonal to the basis.
+                blocks.Add(LinalgDispatch<T>.QR(OrthogonalizeAgainst(next, basis)).Q);
+            }
+
+            var q = engine.TensorConcatenate(blocks.ToArray(), 1);
+            var aq = engine.TensorConcatenate(products.ToArray(), 1);
+            var h = engine.TensorMatMul(engine.TensorTranspose(q), aq);
+            h = engine.TensorMultiplyScalar(engine.TensorAdd(h, engine.TensorTranspose(h)), half);
+
+            var (ritzValues, ritzVectors) = LinalgDispatch<T>.Eigh(h);
+            var order = StableOrder(ritzValues, descending: true);
+            var theta = engine.TensorSlice(engine.TensorGather(ritzValues, order, 0), new[] { 0 }, new[] { b });
+            var y = engine.TensorSlice(engine.TensorIndexSelect(ritzVectors, order, 1), new[] { 0, 0 }, new[] { basisSize, b });
+
+            // Ritz vectors X = Q Y and their exact residuals A X - X Theta = (A Q) Y - X Theta
+            var x = engine.TensorMatMul(q, y);
+            var residual = engine.TensorSubtract(engine.TensorMatMul(aq, y), MultiplyRow(x, theta));
+            var residualNorms = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(residual), new[] { 0 }, false));
+            double worst = numOps.ToDouble(engine.TensorMaxValue(engine.TensorSlice(residualNorms, new[] { 0 }, new[] { k })));
+            double scale = numOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(theta)));
+            if (worst <= tolerance * scale)
+            {
+                var values = engine.TensorSlice(theta, new[] { 0 }, new[] { k });
+                var vectors = engine.TensorTranspose(engine.TensorSlice(x, new[] { 0, 0 }, new[] { n, k }));
+                return (values, WithLargestComponentPositive(vectors));
+            }
+
+            if (double.IsNaN(worst) || double.IsNaN(scale))
+            {
+                return null;
+            }
+
+            block = LinalgDispatch<T>.QR(x).Q;
+        }
+
+        return null;
+    }
+
+    // w - Q (Q' w): the columns of w with their components along the orthonormal columns of Q removed.
+    private static Tensor<T> OrthogonalizeAgainst<T>(Tensor<T> w, Tensor<T> q)
+    {
+        var engine = Engine;
+        return engine.TensorSubtract(w, engine.TensorMatMul(q, engine.TensorMatMul(engine.TensorTranspose(q), w)));
     }
 }

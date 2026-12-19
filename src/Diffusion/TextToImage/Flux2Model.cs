@@ -141,6 +141,9 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
 
+    /// <summary>FLUX.2 packs PatchSize x PatchSize latent patches (2x2 by default) into one token; resolution-dependent shifting counts those tokens, so the size comes from the predictor actually in use.</summary>
+    private protected override int LatentPatchSize => _predictor.PatchSize;
+
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
@@ -191,7 +194,10 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling with FLUX.2's resolution-dependent shift (diffusers Flux2Pipeline:
+            // mu = compute_empirical_mu(image_seq_len, num_steps), image_seq_len the packed 2x2 latent tokens).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
+                dynamicShiftRule: FlowMatchingDynamicShiftRule.Flux2Empirical),
             architecture)
     {
         _conditioner = conditioner;
@@ -217,16 +223,21 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     {
         // FLUX.2 uses improved double-stream predictor (V2 variant)
         _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(
+            inputChannels: 16,
             variant: FluxPredictorVariant.V2,
-            seed: seed);
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? FluxDoubleStreamPredictor<T>.PaperHiddenSize,
+            numJointLayers: PredictorSize.NumLayers ?? FluxDoubleStreamPredictor<T>.PaperNumJointLayers,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? FluxDoubleStreamPredictor<T>.PaperNumSingleLayers,
+            numHeads: PredictorSize.NumHeads ?? FluxDoubleStreamPredictor<T>.PaperNumHeads);
 
         // 16-channel VAE (same family as FLUX.1/SD3)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX2_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

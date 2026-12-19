@@ -148,8 +148,10 @@ public class LogLossMetric<T> : IProbabilisticClassificationMetric<T>
         int numSamples = actuals.Length;
         var probMatrix = engine.Reshape(EvaluationTensorOps<T>.ToTensor(probabilities).Cast<double>(), new[] { numSamples, numClasses });
 
-        // The probability of each sample's rounded true class; a sample whose class is out of range adds nothing.
-        var oneHot = EvaluationTensorOps<T>.RoundedOneHot(EvaluationTensorOps<T>.ToTensor(actuals), numClasses).Cast<double>();
+        // The probability of each sample's rounded true class. Labels outside 0..K-1 map to the columns in sorted
+        // order (scikit-learn), so no sample is silently skipped while still counting in the mean.
+        var labels = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses);
+        var oneHot = EvaluationTensorOps<T>.RoundedOneHot(labels, numClasses).Cast<double>();
         var trueClassProb = engine.ReduceSum(engine.TensorWhere(oneHot, probMatrix, engine.TensorZerosLike(probMatrix)), new[] { 1 }, false);
         var valid = engine.ReduceSum(oneHot, new[] { 1 }, false);
 
@@ -178,6 +180,13 @@ public class LogLossMetric<T> : IProbabilisticClassificationMetric<T>
             throw new ArgumentOutOfRangeException(nameof(bootstrapSamples), "Bootstrap samples must be at least 2.");
         if (confidenceLevel <= 0 || confidenceLevel >= 1)
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "Confidence level must be between 0 and 1 (exclusive).");
+
+        // Map multiclass labels to column indices once, from the full data, so every bootstrap draw keeps the same
+        // class-to-column correspondence (a draw may miss classes and could not infer the mapping on its own).
+        if (numClasses > 2 && actuals.Length > 0)
+        {
+            actuals = EvaluationTensorOps<T>.ClassIndexLabels(EvaluationTensorOps<T>.ToTensor(actuals), numClasses).ToArray();
+        }
 
         var value = Compute(probabilities, actuals, numClasses);
         var (lower, upper) = ComputeBootstrapCI(probabilities, actuals, numClasses, bootstrapSamples, confidenceLevel, randomSeed);

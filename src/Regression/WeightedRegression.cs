@@ -82,16 +82,6 @@ public class WeightedRegression<T> : RegressionBase<T>
     private readonly Vector<T> _weights;
 
     /// <summary>
-    /// Relative scale factor for the adaptive stability ridge (fraction of mean diagonal magnitude).
-    /// </summary>
-    private const double StabilityRidgeScale = 1e-6;
-
-    /// <summary>
-    /// Absolute floor for the stability ridge when diagonal magnitude is near zero.
-    /// </summary>
-    private const double MinimumStabilityRidge = 1e-10;
-
-    /// <summary>
     /// The polynomial order for feature expansion.
     /// </summary>
     /// <remarks>
@@ -188,22 +178,23 @@ public class WeightedRegression<T> : RegressionBase<T>
         var weights = _weights.Length == x.Rows
             ? _weights
             : Vector<T>.CreateDefault(x.Rows, NumOps.One);
-        var weightMatrix = Matrix<T>.CreateDiagonal(weights);
-        var xTWx = expandedX.Transpose().Multiply(weightMatrix).Multiply(expandedX);
-        var regularizedXTWx = xTWx.Add(Regularization.Regularize(xTWx));
-
-        // Add scale-aware ridge for numerical stability (prevents singularity with collinear features)
-        T diagMean = regularizedXTWx.Rows > 0
-            ? Engine.Mean(Engine.Abs(regularizedXTWx.Diagonal()))
-            : NumOps.One;
-        T minimumRidge = NumOps.FromDouble(MinimumStabilityRidge);
-        T scaledRidge = NumOps.Multiply(diagMean, NumOps.FromDouble(StabilityRidgeScale));
-        var stabilityRidge = NumOps.GreaterThan(scaledRidge, minimumRidge) ? scaledRidge : minimumRidge;
-        regularizedXTWx = RegressionEngineOps2.AddDiagonal(regularizedXTWx, stabilityRidge);
-
-        var xTWy = expandedX.Transpose().Multiply(weightMatrix).Multiply(y);
-
-        var solution = SolveSystem(regularizedXTWx, xTWy);
+        Vector<T> solution;
+        if (Regularization is NoRegularization<T, Matrix<T>, Vector<T>> && Options.DecompositionMethod is null)
+        {
+            // Weighted least squares is ordinary least squares on rows scaled by sqrt(w). Solving it from the
+            // scaled design needs no stability ridge, which used to bias every fit (by up to 0.06 on Diabetes).
+            var sqrtWeights = Engine.Sqrt(weights);
+            solution = RegressionEngineOps2.SolveLeastSquares(
+                sqrtWeights.CreateDiagonal().Multiply(expandedX), y.PointwiseMultiply(sqrtWeights));
+        }
+        else
+        {
+            var weightMatrix = Matrix<T>.CreateDiagonal(weights);
+            var xTWx = expandedX.Transpose().Multiply(weightMatrix).Multiply(expandedX);
+            var regularizedXTWx = xTWx.Add(Regularization.Regularize(xTWx));
+            var xTWy = expandedX.Transpose().Multiply(weightMatrix).Multiply(y);
+            solution = SolveSystem(regularizedXTWx, xTWy);
+        }
 
         if (Options.UseIntercept)
         {

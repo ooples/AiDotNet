@@ -88,9 +88,9 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     // ApplyInstanceNormalization, used to denormalize the forecast back to the
     // input's scale so level-shifted inputs yield distinct forecasts.
     [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
+    private Tensor<T>? _revinMean;
     [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private Tensor<T>? _revinStd;
 
     #endregion
 
@@ -269,6 +269,10 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
+        // As in ForecastCore: the native core reads its input as one series, so a [B, L, F] batch goes row by row.
+        if (_useNativeMode && input.Rank == 3 && input.Shape[0] > 1)
+            return PredictEachRow(input, PredictCore);
+
         return _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
     }
 
@@ -309,6 +313,11 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
+        // per row, each equal to that row's forecast alone (#3004 item 5).
+        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+
         if (quantiles is not null && quantiles.Length > 0)
             throw new NotSupportedException("TOTO does not support quantile forecasting. Pass null for point forecasts.");
 
@@ -358,7 +367,10 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizePerFeatureOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
+        // Each instance of a [batch, steps, features] input is normalized by its own statistics, over time only:
+        // pooling the reduction over the batch as well made a row's normalization depend on the other rows (#3027).
+        => NormalizePerInstanceFeatureOnTape(
+            input, input.Rank > 1 ? input.Shape[input.Rank - 1] : 1, DefaultRevInEpsilon, out _revinMean, out _revinStd);
 
     /// <summary>
     /// RevIN reverse step (Kim et al. 2022): restores each feature's mean/std to
@@ -366,20 +378,14 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
-        int features = _revinMean.Length;
-        if (features <= 0 || forecast.Length % features != 0)
+        if (_revinMean is null || _revinStd is null)
+            return forecast;
+        int rowWidth = _revinMean.Shape[0] * _revinMean.Shape[_revinMean.Rank - 1];
+        if (rowWidth <= 0 || forecast.Length % rowWidth != 0)
             return forecast;
 
-        var meanRow = new Tensor<T>(new[] { 1, features });
-        var stdRow = new Tensor<T>(new[] { 1, features });
-        _revinMean.AsSpan().Slice(0, features).CopyTo(meanRow.Data.Span);
-        _revinStd.AsSpan().Slice(0, features).CopyTo(stdRow.Data.Span);
-
-        int rows = forecast.Length / features;
-        var fc2d = Engine.Reshape(forecast, new[] { rows, features });
-        var scaled = Engine.TensorMultiply(fc2d, stdRow);
-        var shifted = Engine.TensorAdd(scaled, meanRow);
-        return Engine.Reshape(shifted, forecast._shape);
+        // Each instance's forecast gets that instance's own per-feature mean and std back.
+        return DenormalizePerInstanceFeature(forecast, _revinMean, _revinStd);
     }
 
     /// <inheritdoc/>

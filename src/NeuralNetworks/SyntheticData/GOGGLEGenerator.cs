@@ -267,6 +267,50 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// <see cref="DecoderForwardTape"/> so the forward path uses the correct
     /// portion of the registered Layers list.
     /// </summary>
+    /// <inheritdoc />
+    /// <remarks>
+    /// A load restores the network's layers, but the forward path runs through the typed fields - the GNN encoder,
+    /// the mean and log-variance heads and the decoder output - which a freshly constructed generator has not built.
+    /// Loaded into a fresh instance, the model was fitted with no mean head, so Predict returned its input unchanged.
+    /// The fields are re-pointed at the restored layers once they are in place.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareAfterParameterRestore("GOGGLEGenerator.$layerFields", BindLayerFieldsToRestoredLayers);
+    }
+
+    /// <summary>
+    /// Points the typed sub-network fields at the restored <see cref="NeuralNetworkBase{T}.Layers"/>, in the order
+    /// <see cref="RebuildAuxiliaryLayers"/> writes them: GNN encoder, mean head, log-variance head, decoder MLP,
+    /// decoder output.
+    /// </summary>
+    private void BindLayerFieldsToRestoredLayers()
+    {
+        int gnnCount = _options.NumGNNLayers;
+        // Encoder layers, two heads and the decoder output around a decoder MLP of at least one layer.
+        if (Layers.Count < gnnCount + 4) return;
+        var encoder = new List<FullyConnectedLayer<T>>(gnnCount);
+        for (int i = 0; i < gnnCount; i++)
+        {
+            if (Layers[i] is not FullyConnectedLayer<T> layer) return;
+            encoder.Add(layer);
+        }
+
+        if (Layers[gnnCount] is not FullyConnectedLayer<T> meanHead
+            || Layers[gnnCount + 1] is not FullyConnectedLayer<T> logvarHead
+            || Layers[Layers.Count - 1] is not FullyConnectedLayer<T> decoderOutput)
+        {
+            return;
+        }
+
+        _gnnLayers.Clear();
+        _gnnLayers.AddRange(encoder);
+        _meanHead = meanHead;
+        _logvarHead = logvarHead;
+        _decoderOutput = decoderOutput;
+    }
+
     private IEnumerable<ILayer<T>> DecoderMlpLayers()
     {
         // Skip: gnnLayers (NumGNNLayers), meanHead (1), logvarHead (1) at the
@@ -727,12 +771,11 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         EnsureSizedForInput(input);
         if (_meanHead is null) return input;
 
-        var row = TensorToVector(input, _dataWidth);
-        var gnnOut = GNNEncoderForward(row);
-        var meanTensor = _meanHead.Forward(VectorToTensor(gnnOut));
-        var mean = TensorToVector(meanTensor, _options.LatentDimension);
-        var decoded = DecoderForward(mean);
-        return VectorToTensor(decoded);
+        // [batch, width] in, [batch, width] out: each row is encoded to its posterior mean and decoded on its own
+        // (x + x Aᵀ message passing is row-wise, as in the training encoder).
+        var rows = SyntheticTensorOps<T>.AsRows(input, _dataWidth);
+        var (mean, _) = EncoderForwardTape(rows);
+        return SyntheticTensorOps<T>.RestoreRows(DecoderForwardTape(mean), input);
     }
 
     /// <summary>
@@ -830,8 +873,8 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </summary>
     private void EnsureSizedForInput(Tensor<T> input)
     {
-        int width = input.Length;
-        if (input.Rank == 2) width = input.Shape[input.Shape.Length - 1];
+        // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
+        int width = SyntheticTensorOps<T>.FeatureCount(input);
         if (!IsFitted && (_dataWidth != width || _adjacency is null || _meanHead is null))
         {
             _dataWidth = width;

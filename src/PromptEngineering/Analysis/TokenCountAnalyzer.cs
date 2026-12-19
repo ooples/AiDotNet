@@ -68,13 +68,24 @@ public class TokenCountAnalyzer : PromptAnalyzerBase
             return price;
         }
 
-        // Try partial match
+        // Partial match: the longest known name the model name contains, so a dated or suffixed name
+        // ("gpt-4o-2024-08-06", "gpt-4-turbo-preview") is priced as its most specific family, not as whichever
+        // shorter prefix ("gpt-4") the table happens to list first.
+        string? bestKey = null;
+        decimal bestPrice = 0m;
         foreach (var kvp in ModelPricing)
         {
-            if (modelName.Contains(kvp.Key, StringComparison.OrdinalIgnoreCase))
+            if (modelName.Contains(kvp.Key, StringComparison.OrdinalIgnoreCase)
+                && (bestKey is null || kvp.Key.Length > bestKey.Length))
             {
-                return kvp.Value;
+                bestKey = kvp.Key;
+                bestPrice = kvp.Value;
             }
+        }
+
+        if (bestKey is not null)
+        {
+            return bestPrice;
         }
 
         // Default to GPT-4 pricing

@@ -141,8 +141,7 @@ internal sealed class MetaVoiceDiffusionUnet<T>
             if (pad > 0) z = _engine.TensorConcatenate(new[] { z, new Tensor<T>(new[] { z.Shape[0], z.Shape[1], pad }) }, 2);
             var stage = _encoders[i];
             z = Residuals(stage.Residuals, _engine.ReLU(Normalize(stage.Norm, stage.Convolution.Forward(z))));
-            var ids = new Tensor<T>(new[] { steps.Length });
-            for (int b = 0; b < steps.Length; b++) ids[b] = MathHelper.GetNumericOperations<T>().FromDouble(steps[b]);
+            var ids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(steps.Select(step => (double)step).ToArray()), new[] { steps.Length });
             var embedding = _time[i].Forward(ids);
             z = _engine.TensorAdd(z, _engine.TensorTile(_engine.Reshape(embedding,
                 new[] { z.Shape[0], z.Shape[1], 1 }), new[] { 1, 1, z.Shape[2] }));

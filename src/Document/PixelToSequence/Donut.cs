@@ -469,6 +469,7 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
     {
         var encodedImage = EncodeImage(image);
         var (generatedText, confidence) = GenerateText(encodedImage, "<s_ocr>");
+        generatedText = CleanGeneratedText(generatedText);
 
         return new OCRResult<T>
         {
@@ -488,6 +489,7 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
         var preprocessed = PreprocessDocument(image);
         var encoderOutput = RunEncoderOnnx(preprocessed);
         var (generatedText, confidence) = GenerateTextOnnx(encoderOutput, "<s_ocr>");
+        generatedText = CleanGeneratedText(generatedText);
 
         return new OCRResult<T>
         {
@@ -686,6 +688,10 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
 
         if (_useNativeMode)
         {
+            // Generation entry points (AnswerQuestion, ParseDocument, RecognizeText, EncodeDocument) reach the layers
+            // through here, not PredictCore, so they must build the lazily-constructed native stack themselves: on a
+            // fresh model they threw "requires a VisionEncoderDecoderLayer" (#3009).
+            EnsureNativeInitialized();
             return RequireEncoderDecoder().Encode(preprocessed);
         }
         else
@@ -731,9 +737,8 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
     {
         if (maxLength < 0) maxLength = _maxGenerationLength;
 
-        // Tokenize prompt
-        var tokenResult = _tokenizer.Encode(prompt);
-        var generatedTokens = new List<int>(tokenResult.TokenIds);
+        var generatedTokens = EncodePrompt(prompt);
+        int promptLength = generatedTokens.Count;
 
         // End-of-sequence token ID (commonly 2 for many models)
         const int eosTokenId = 2;
@@ -757,7 +762,7 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
             probabilities.Add(probability);
         }
 
-        return (_tokenizer.Decode(generatedTokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
+        return (DecodeGenerated(generatedTokens, promptLength), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
     }
 
     private (string Text, T Confidence) GenerateTextOnnx(Tensor<T> encoderOutput, string prompt, int maxLength = -1, double temperature = 0.0)
@@ -766,7 +771,8 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
 
         // The same greedy loop as the native path, one exported-decoder call per step: argmax of the last position,
         // fed back until EOS or the length cap.
-        var generatedTokens = new List<int>(_tokenizer.Encode(prompt).TokenIds);
+        var generatedTokens = EncodePrompt(prompt);
+        int promptLength = generatedTokens.Count;
         const int eosTokenId = 2;
         var probabilities = new List<T>();
         for (int i = 0; i < maxLength && generatedTokens.Count < _maxGenerationLength; i++)
@@ -778,7 +784,120 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
             probabilities.Add(probability);
         }
 
-        return (_tokenizer.Decode(generatedTokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
+        return (DecodeGenerated(generatedTokens, promptLength), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
+    }
+
+    /// <summary>
+    /// The decoder prompt as token IDs, the way HF Donut builds <c>decoder_input_ids</c>: each task token
+    /// (<c>&lt;s_docvqa&gt;</c>, <c>&lt;s_question&gt;</c>, <c>&lt;/s_question&gt;</c>, <c>&lt;s_answer&gt;</c>,
+    /// <c>&lt;s_ocr&gt;</c>, <c>&lt;s_{documentType}&gt;</c>, ...) is one special token, and the text between them is
+    /// tokenized without BOS/EOS (<c>tokenizer(prompt, add_special_tokens=False)</c>).
+    /// </summary>
+    /// <remarks>
+    /// A task token the tokenizer does not know is added to its vocabulary as an additional special token, as
+    /// Donut's fine-tuning recipe does (<c>tokenizer.add_special_tokens({"additional_special_tokens": ...})</c>,
+    /// then <c>resize_token_embeddings</c>; the decoder vocabulary here is sized for them). The default OPT
+    /// tokenizer had none of them, so <c>&lt;s_docvqa&gt;</c> was BPE text and decoded back as "sdocvqa" (#3009).
+    /// </remarks>
+    private List<int> EncodePrompt(string prompt)
+    {
+        var ids = new List<int>();
+        var textOptions = new AiDotNet.Tokenization.Models.EncodingOptions { AddSpecialTokens = false };
+        foreach (var piece in RegexHelper.Split(prompt, TaskTokenPattern))
+        {
+            if (piece.Length == 0) continue;
+            if (RegexHelper.IsMatch(piece, "^" + TaskTokenPattern + "$"))
+                ids.Add(TaskTokenId(piece));
+            else
+                ids.AddRange(_tokenizer.Encode(piece, textOptions).TokenIds);
+        }
+
+        return ids;
+    }
+
+    /// <summary>A Donut task / field token: <c>&lt;s_name&gt;</c> or <c>&lt;/s_name&gt;</c>.</summary>
+    private const string TaskTokenPattern = @"(</?s_[^<>\s]+>)";
+
+    private int TaskTokenId(string token)
+    {
+        var vocabulary = _tokenizer.Vocabulary;
+        if (!vocabulary.ContainsToken(token))
+        {
+            vocabulary.AddToken(token);
+            if (!_tokenizer.SpecialTokens.AdditionalSpecialTokens.Contains(token))
+                _tokenizer.SpecialTokens.AdditionalSpecialTokens.Add(token);
+        }
+
+        int id = vocabulary.GetTokenId(token);
+        if (id >= _vocabSize)
+            throw new InvalidOperationException(
+                $"The task token {token} has id {id}, outside the decoder vocabulary of {_vocabSize}. Raise " +
+                "DonutOptions.VocabSize to cover the tokenizer's vocabulary plus the task tokens.");
+        return id;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Task tokens get the next free vocabulary ID on first use, so their IDs depend on the order the prompts were
+    /// seen. The decoder learns a row per ID, so a saved model records each registered task token with its ID and a
+    /// restored model registers them in the same order before any prompt runs; a tokenizer that would give a saved
+    /// token a different ID is rejected instead of conditioning on the wrong task row.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<string[]>(
+            "Donut.TaskTokenIds",
+            EncodeTaskTokens,
+            RestoreTaskTokens);
+    }
+
+    private string[]? EncodeTaskTokens()
+    {
+        var vocabulary = _tokenizer.Vocabulary;
+        var entries = _tokenizer.SpecialTokens.AdditionalSpecialTokens
+            .Where(token => RegexHelper.IsMatch(token, "^" + TaskTokenPattern + "$") && vocabulary.ContainsToken(token))
+            .Select(token => vocabulary.GetTokenId(token).ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + token)
+            .ToArray();
+        return entries.Length == 0 ? null : entries;
+    }
+
+    private void RestoreTaskTokens(string[]? entries)
+    {
+        if (entries is null) return;
+        var vocabulary = _tokenizer.Vocabulary;
+        foreach (var entry in entries)
+        {
+            int tab = entry.IndexOf('\t');
+            if (tab <= 0)
+                throw new InvalidOperationException($"Malformed Donut task-token entry '{entry}'.");
+            int savedId = int.Parse(entry.Substring(0, tab), System.Globalization.CultureInfo.InvariantCulture);
+            string token = entry.Substring(tab + 1);
+            int id = TaskTokenId(token);
+            if (id != savedId)
+                throw new InvalidOperationException(
+                    $"The saved Donut model learned task token {token} as id {savedId}, but this tokenizer assigns it " +
+                    $"id {id}. Load the model with the tokenizer it was trained with.");
+        }
+    }
+
+    /// <summary>
+    /// Only the generated continuation, as HF Donut's <c>batch_decode</c> of the new tokens: the prompt is not echoed
+    /// back. Task and field tokens are kept so a structured parse keeps its <c>&lt;s_field&gt;value&lt;/s_field&gt;</c>
+    /// markup; <see cref="CleanGeneratedText"/> strips them for plain answers.
+    /// </summary>
+    private string DecodeGenerated(List<int> tokens, int promptLength)
+    {
+        var continuation = tokens.Skip(promptLength).ToList();
+        if (continuation.Count == 0) return string.Empty;
+
+        var text = _tokenizer.Decode(continuation, skipSpecialTokens: false);
+        foreach (var marker in new[] { _tokenizer.SpecialTokens.EosToken, _tokenizer.SpecialTokens.PadToken, _tokenizer.SpecialTokens.BosToken })
+        {
+            if (!string.IsNullOrEmpty(marker)) text = text.Replace(marker, string.Empty);
+        }
+
+        return text.Trim();
     }
 
     private VisionEncoderDecoderLayer<T> RequireEncoderDecoder() => _encoderDecoder

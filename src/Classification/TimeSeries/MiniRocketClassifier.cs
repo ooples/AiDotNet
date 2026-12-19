@@ -93,7 +93,65 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     private List<Tensor<T>>? _biases;
     [FittedParameter]
     private Vector<T>? _weights;
+    // Multivariate input only (MiniRocketMultivariate, Dempster et al. 2021 Sec. 3.4): one [channels, kernels] 0/1
+    // table per dilation marking the random channel subset each kernel sums its convolution over. Null for one channel.
+    // A checkpoint saved before the subsets were persisted carries no entry for them; see Deserialize.
+    [FittedParameter]
+    private List<Tensor<T>>? _channelMasks;
     private bool _isFitted;
+
+    private const int ChannelLayoutVersion = 1;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the checkpoint layout version. A checkpoint saved before the channel subsets were persisted (version 0)
+    /// carries no entry for them. For a model fitted on one channel that is no loss: a single channel draws no
+    /// subsets (every kernel reads channel 0, the univariate transform), so the migration installs exactly that and
+    /// the model loads and predicts as it was saved. A model fitted on several channels cannot be recovered (its random
+    /// subsets were never stored), so its load is refused with an <see cref="System.IO.InvalidDataException"/> asking
+    /// for a refit, rather than restored as a model that refuses every multichannel input or reads channel 0 only.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A checkpoint without the subsets entry provided no subsets: reset the field before anything else is
+        // applied, so the migration judges the payload's subsets, never ones left from this instance's earlier fit.
+        state.ResetWhenAbsent("MiniRocketClassifier._channelMasks", () => _channelMasks = null);
+        state.DeclareLayoutVersion("MiniRocketClassifier.$channelLayout", ChannelLayoutVersion, MigrateChannelLayout);
+    }
+
+    // Runs after every other entry has been restored, and after a missing subsets entry has reset the field to null.
+    // The structural check runs for every saved version, so a payload whose subsets entry is missing is caught
+    // whatever version it declares, even when this instance held subsets from an earlier fit.
+    private void MigrateChannelLayout(int savedLayout)
+    {
+        if (NumChannels <= 1)
+        {
+            // One channel: no subsets, never an instance's earlier multichannel ones.
+            _channelMasks = null;
+            return;
+        }
+
+        bool fitted = _dilations is not null;
+        bool subsetsMatch = _channelMasks is not null && _dilations is not null
+            && _channelMasks.Count == _dilations.Length
+            && _channelMasks.TrueForAll(mask => mask.Shape.Length == 2 && mask.Shape[0] == NumChannels);
+        if (fitted && !subsetsMatch)
+        {
+            // Unfit the model on the fields the prediction and transform guards check, so a failed load cannot
+            // leave an instance that still predicts (from this or an earlier fit); refitting regenerates them all.
+            _isFitted = false;
+            _dilations = null;
+            _featuresPerDilation = null;
+            _biases = null;
+            _weights = null;
+            _channelMasks = null;
+            throw new System.IO.InvalidDataException(
+                $"This MiniRocket checkpoint (layout {savedLayout}) was fitted on {NumChannels} channels but does not " +
+                "carry their random channel subsets (it was saved before they were stored), so they cannot be " +
+                "restored. Refit the model and save it again.");
+        }
+    }
 
     /// <summary>
     /// Gets the expected sequence length.
@@ -142,6 +200,10 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     {
         ValidateSequenceInput(sequences, labels);
 
+        // The fitted biases are engine results and outlive this call: renting them from the caller's TensorArena
+        // would let the arena reissue them after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+
         int numSamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];
         NumChannels = sequences.Shape.Length > 2 ? sequences.Shape[2] : 1;
@@ -149,6 +211,9 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
 
         // Dilations and the features each one carries
         GenerateKernelsAndDilations(seqLen);
+
+        // Multivariate: the random channel subset of every (dilation, kernel) combination
+        GenerateChannelCombinations(NumChannels);
 
         // Fit biases from training data
         FitBiases(sequences);
@@ -246,6 +311,7 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         clone._dilations = _dilations;
         clone._featuresPerDilation = _featuresPerDilation;
         clone._biases = _biases;
+        clone._channelMasks = _channelMasks;
         clone._isFitted = _isFitted;
         return clone;
     }
@@ -318,6 +384,78 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     }
 
     /// <summary>
+    /// MiniRocketMultivariate's channel combinations (sktime <c>_fit_multi</c>): every (dilation, kernel) combination,
+    /// dilation-major, sums its convolution over <c>floor(2^u)</c> channels, <c>u ~ U(0, log2(min(C, 9) + 1))</c>,
+    /// drawn without replacement. A univariate series has no combinations (and draws nothing, so its transform is
+    /// MiniRocket's exactly).
+    /// </summary>
+    private void GenerateChannelCombinations(int numChannels)
+    {
+        if (_dilations is null)
+        {
+            throw new InvalidOperationException("Kernels and dilations must be generated first.");
+        }
+
+        if (numChannels <= 1)
+        {
+            _channelMasks = null;
+            return;
+        }
+
+        int numKernels = KernelPatterns.Length;
+        double maxExponent = Math.Log(Math.Min(numChannels, 9) + 1, 2.0);
+        var masks = new List<Tensor<T>>(_dilations.Length);
+        var order = new int[numChannels];
+        for (int d = 0; d < _dilations.Length; d++)
+        {
+            var mask = new int[numChannels * numKernels];
+            for (int k = 0; k < numKernels; k++)
+            {
+                int count = Math.Min(numChannels, Math.Max(1, (int)Math.Pow(2.0, _random.NextDouble() * maxExponent)));
+                for (int c = 0; c < numChannels; c++) order[c] = c;
+                // Partial Fisher-Yates: the first `count` entries are a uniform subset without replacement.
+                for (int i = 0; i < count; i++)
+                {
+                    int j = i + _random.Next(numChannels - i);
+                    (order[i], order[j]) = (order[j], order[i]);
+                    mask[(order[i] * numKernels) + k] = 1;
+                }
+            }
+
+            masks.Add(new Tensor<int>(mask, new[] { numChannels, numKernels }).Cast<T>());
+        }
+
+        _channelMasks = masks;
+    }
+
+    /// <summary>
+    /// The series each kernel convolves at dilation index <paramref name="dilationIndex"/>, [samples, kernels, length]:
+    /// the sum of the kernel's channel subset (a sum of per-channel convolutions with one kernel is the convolution of
+    /// the summed channels, which is what MiniRocketMultivariate computes).
+    /// </summary>
+    private Tensor<T> CombinedSeries(Tensor<T> sequences, int dilationIndex)
+    {
+        if (_channelMasks is null)
+        {
+            throw new InvalidOperationException("Channel combinations must be generated first.");
+        }
+
+        var engine = AiDotNetEngine.Current;
+        int numSamples = sequences.Shape[0];
+        int seqLen = sequences.Shape[1];
+        int numChannels = sequences.Shape[2];
+        if (numChannels != _channelMasks[dilationIndex].Shape[0])
+        {
+            throw new ArgumentException($"Expected {_channelMasks[dilationIndex].Shape[0]} channels, got {numChannels}.");
+        }
+
+        // [samples * length, channels] @ [channels, kernels] -> [samples, length, kernels] -> [samples, kernels, length]
+        var flat = engine.Reshape(sequences, new[] { numSamples * seqLen, numChannels });
+        var summed = engine.TensorMatMul(flat, _channelMasks[dilationIndex]);
+        return engine.TensorPermute(engine.Reshape(summed, new[] { numSamples, seqLen, KernelPatterns.Length }), new[] { 0, 2, 1 });
+    }
+
+    /// <summary>
     /// MiniRocket's <c>_fit_biases</c>: for each dilation and kernel, one training example drawn at random is
     /// convolved (zero-padded to its own length) and the kernel's biases are that output's quantiles at the
     /// next entries of the low-discrepancy sequence <c>frac(i * golden ratio)</c>.
@@ -329,11 +467,15 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             throw new InvalidOperationException("Kernels and dilations must be generated first.");
         }
 
+        // The biases are fitted state: built under an active TensorArena they would live in scratch memory that
+        // the arena reissues after Reset/Dispose, silently overwriting them.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var engine = AiDotNetEngine.Current;
         int numExamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];
         int numKernels = KernelPatterns.Length;
-        var series = UnivariateSeries(sequences);
+        bool multivariate = _channelMasks is not null;
+        var series = multivariate ? sequences : UnivariateSeries(sequences);
         double goldenRatio = (Math.Sqrt(5.0) + 1.0) / 2.0;
 
         var biases = new List<Tensor<T>>(_dilations.Length);
@@ -347,7 +489,19 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             // One random example per kernel, drawn in kernel order.
             var examples = Enumerable.Range(0, numKernels).Select(_ => _random.Next(numExamples)).ToArray();
             var chosen = engine.TensorGather(series, new Tensor<int>(examples, new[] { numKernels }), 0);
-            var (sorted, _) = engine.TensorSort(PerRowConvolution(chosen, dilation, padding), 1, false);
+            if (multivariate)
+            {
+                // Row k: the chosen example's channel subset of kernel k, summed ([kernels, length]).
+                var maskT = engine.Reshape(engine.TensorPermute(
+                    (_channelMasks ?? throw new InvalidOperationException("Channel combinations are missing."))[d],
+                    new[] { 1, 0 }), new[] { numKernels, 1, sequences.Shape[2] });
+                chosen = engine.ReduceSum(engine.TensorMultiply(chosen, engine.TensorBroadcastTo(maskT, chosen.Shape.ToArray())),
+                    new[] { 2 }, false);
+            }
+
+            var (sorted, _) = engine.TensorSort(
+                PerRowConvolution(chosen, engine.Reshape(KernelWeights, new[] { numKernels, KernelLength }), dilation, padding),
+                1, false);
             int outputLength = sorted.Shape[1];
 
             // numpy's linear quantile: position q (L - 1) between its floor and ceiling. The quantiles are a fixed
@@ -383,7 +537,18 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         int numSamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];
         int numKernels = KernelPatterns.Length;
-        var series = engine.Reshape(UnivariateSeries(sequences), new[] { numSamples, 1, seqLen });
+        bool multivariate = _channelMasks is not null;
+        if (multivariate != (sequences.Shape.Length > 2 && sequences.Shape[2] > 1))
+        {
+            throw new ArgumentException($"The model was fitted on {NumChannels} channel(s); the input has a different count.");
+        }
+
+        var series = multivariate ? sequences : engine.Reshape(UnivariateSeries(sequences), new[] { numSamples, 1, seqLen });
+        var tiledKernels = multivariate
+            ? engine.Reshape(engine.TensorBroadcastTo(
+                engine.Reshape(KernelWeights, new[] { 1, numKernels, KernelLength }), new[] { numSamples, numKernels, KernelLength }),
+                new[] { numSamples * numKernels, KernelLength })
+            : KernelWeights;
 
         var perDilation = new Tensor<T>[_dilations.Length];
         for (int d = 0; d < _dilations.Length; d++)
@@ -391,37 +556,79 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             int dilation = _dilations[d];
             int count = _featuresPerDilation[d];
             int padding = ((KernelLength - 1) * dilation) / 2;
-            var output = engine.Conv1D(series, KernelWeights, 1, padding, dilation);
-            int outputLength = output.Shape[2];
+            // Univariate: every kernel on the one series. Multivariate: kernel k on its own channel-subset sum, one
+            // (sample, kernel) row each, which flattens to the same [samples, kernels, length] layout.
+            var output = multivariate
+                ? PerRowConvolution(
+                    engine.Reshape(CombinedSeries(sequences, d), new[] { numSamples * numKernels, seqLen }), tiledKernels,
+                    dilation, padding)
+                : engine.Conv1D(series, KernelWeights, 1, padding, dilation);
+            int outputLength = multivariate ? output.Shape[1] : output.Shape[2];
             int validLength = outputLength - (2 * padding);
 
-            // Compare in sample chunks so the [samples, kernels, length, biases] comparison stays bounded.
-            int chunk = Math.Max(1, 4_000_000 / Math.Max(1, numKernels * outputLength * count));
-            var pieces = new List<Tensor<T>>();
-            for (int start = 0; start < numSamples; start += chunk)
-            {
-                int rows = Math.Min(chunk, numSamples - start);
-                var cube = new[] { rows, numKernels, outputLength, count };
-                var block = engine.TensorSlice(output, new[] { start, 0, 0 }, new[] { rows, numKernels, outputLength });
-                var above = engine.TensorGreaterThan(
-                    engine.TensorBroadcastTo(engine.Reshape(block, new[] { rows, numKernels, outputLength, 1 }), cube),
-                    engine.TensorBroadcastTo(engine.Reshape(_biases[d], new[] { 1, numKernels, 1, count }), cube));
-                // Counted in int (RocketClassifier.ProportionOfOnes): a 0/1 mean in Half stops counting at 2048.
-                var full = RocketClassifier<T>.ProportionOfOnes(above, 2, outputLength, false);
-                var valid = validLength > 0
-                    ? RocketClassifier<T>.ProportionOfOnes(
-                        engine.TensorSlice(above, new[] { 0, 0, padding, 0 }, new[] { rows, numKernels, validLength, count }),
-                        2, validLength, false)
-                    : full;
-                var usesPadding = engine.TensorBroadcastTo(PaddedKernelMask(d), new[] { rows, numKernels, count });
-                pieces.Add(engine.Reshape(engine.TensorWhere(usesPadding, full, valid), new[] { rows, numKernels * count }));
-            }
-
-            perDilation[d] = pieces.Count == 1 ? pieces[0] : engine.TensorConcatenate(pieces.ToArray(), 0);
+            // How many outputs lie above each bias, counted in place, over the whole output for the kernels that use
+            // the padding and over the valid middle for the rest. Comparing every output with every bias as tensors
+            // built a [samples, kernels, length, biases] cube of 0/1 values (with its broadcast inputs and int copy),
+            // about 440 million elements per transform of a 175-series ArrowHead set, which took minutes per fit.
+            bool hasValid = validLength > 0;
+            var (fullCounts, validCounts) = CountAbove(
+                RocketClassifier<T>.ToDoubles(output), RocketClassifier<T>.ToDoubles(_biases[d]),
+                numSamples, numKernels, outputLength, count, padding, hasValid ? validLength : 0, d);
+            var countShape = new[] { numSamples, numKernels, count };
+            // Counted in int and divided in T: a running 0/1 sum in a narrow T stops growing at 2048 (Half).
+            var full = engine.TensorDivideScalar(
+                new Tensor<int>(fullCounts, countShape).Cast<T>(), NumOps.FromDouble(outputLength));
+            var valid = hasValid
+                ? engine.TensorDivideScalar(new Tensor<int>(validCounts, countShape).Cast<T>(), NumOps.FromDouble(validLength))
+                : full;
+            var usesPadding = engine.TensorBroadcastTo(PaddedKernelMask(d), countShape);
+            perDilation[d] = engine.Reshape(engine.TensorWhere(usesPadding, full, valid), new[] { numSamples, numKernels * count });
         }
 
         // Dilation, then kernel, then bias: MiniRocket's feature order.
         return engine.TensorConcatenate(perDilation, 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// For every (sample, kernel) row of a [samples, kernels, length] convolution output and each of that kernel's
+    /// biases, the number of outputs strictly above the bias: over the whole row for the kernels that use the padding
+    /// at dilation index <paramref name="dilationIndex"/> (or when there is no valid part), and over the valid part
+    /// <c>[padding, padding + validLength)</c> for the others. The count the kernel does not use stays 0.
+    /// </summary>
+    /// <param name="output">The convolution output, flattened.</param>
+    /// <param name="biases">The [kernels, biasesPerKernel] biases, flattened.</param>
+    /// <returns>The [samples, kernels, biasesPerKernel] counts over the full row and over the valid part.</returns>
+    private static (int[] Full, int[] Valid) CountAbove(
+        double[] output, double[] biases, int samples, int kernels, int length, int biasesPerKernel, int padding,
+        int validLength, int dilationIndex)
+    {
+        var full = new int[samples * kernels * biasesPerKernel];
+        var valid = new int[full.Length];
+        Parallel.For(0, samples, s =>
+        {
+            for (int k = 0; k < kernels; k++)
+            {
+                bool usesPadding = (dilationIndex + k) % 2 == 0 || validLength <= 0;
+                int rowStart = ((s * kernels) + k) * length;
+                int from = usesPadding ? rowStart : rowStart + padding;
+                int to = from + (usesPadding ? length : validLength);
+                var counts = usesPadding ? full : valid;
+                int outStart = ((s * kernels) + k) * biasesPerKernel;
+                for (int b = 0; b < biasesPerKernel; b++)
+                {
+                    double bias = biases[(k * biasesPerKernel) + b];
+                    int above = 0;
+                    for (int t = from; t < to; t++)
+                    {
+                        if (output[t] > bias) above++;
+                    }
+
+                    counts[outStart + b] = above;
+                }
+            }
+        });
+
+        return (full, valid);
     }
 
     /// <summary>1 for the kernels that use the zero-padded output at dilation index <paramref name="dilationIndex"/>.</summary>
@@ -448,9 +655,10 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     }
 
     /// <summary>
-    /// Convolves row r of <paramref name="rows"/> with kernel r, zero-padded by <paramref name="padding"/> at each end.
+    /// Convolves row r of <paramref name="rows"/> with row r of <paramref name="weights"/> ([rows, 9]), zero-padded by
+    /// <paramref name="padding"/> at each end.
     /// </summary>
-    private static Tensor<T> PerRowConvolution(Tensor<T> rows, int dilation, int padding)
+    private static Tensor<T> PerRowConvolution(Tensor<T> rows, Tensor<T> weights, int dilation, int padding)
     {
         var engine = AiDotNetEngine.Current;
         int count = rows.Shape[0];
@@ -458,7 +666,6 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         int outputLength = seqLen + (2 * padding) - ((KernelLength - 1) * dilation);
         var zeros = new Tensor<T>(new[] { count, padding });
         var padded = padding > 0 ? engine.TensorConcatenate(new[] { zeros, rows, zeros }, 1) : rows;
-        var weights = engine.Reshape(KernelWeights, new[] { count, KernelLength });
         var output = new Tensor<T>(new[] { count, outputLength });
         for (int tap = 0; tap < KernelLength; tap++)
         {

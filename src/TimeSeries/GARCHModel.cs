@@ -42,7 +42,9 @@ namespace AiDotNet.TimeSeries;
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
 ///     .ConfigureModel(new GARCHModel&lt;double&gt;(options))
 ///     .Build(returnsMatrix, returnsVector);
-/// Vector&lt;double&gt; volatilityForecast = result.Predict(inputMatrix);
+/// // Predict gives the conditional mean; PredictVariance gives the conditional variance of the next steps.
+/// Vector&lt;double&gt; meanForecast = result.Predict(inputMatrix);
+/// Vector&lt;double&gt; volatilityForecast = result.PredictVariance(4);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -247,85 +249,109 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Generates predictions for the given input data, including both mean and volatility forecasts.
+    /// Generates the conditional-mean predictions for the given input data.
     /// </summary>
     /// <param name="xNew">The input features matrix for the forecast period.</param>
-    /// <returns>A vector containing the predicted values that incorporate both the mean forecast and volatility.</returns>
+    /// <returns>The mean model's predictions.</returns>
     /// <remarks>
     /// <para>
-    /// This method generates forecasts for future time periods by first predicting the mean using the mean model,
-    /// then forecasting the conditional variance using the GARCH parameters, and finally generating residuals
-    /// based on the forecasted variance to create the final predictions.
+    /// The point forecast of a GARCH model is the conditional mean: the mean model's prediction. The conditional
+    /// variance of each step is given by <see cref="ForecastVariance"/>.
     /// </para>
-    /// <para><b>For Beginners:</b> This makes predictions that include both expected values and uncertainty.
-    /// 
-    /// The prediction process:
-    /// 1. Predicts the average value for each future period using the mean model
-    /// 2. Estimates how much uncertainty (volatility) to expect for each period
-    /// 3. Generates realistic random variations based on this volatility
-    /// 4. Combines the average prediction with these variations
-    /// 
-    /// This gives you not just a prediction, but a realistic scenario that includes
-    /// the natural randomness seen in volatile data.
-    /// 
-    /// For example, instead of just predicting "tomorrow's stock price will be $100,"
-    /// it might predict "tomorrow's stock price will be $100 with a likely range of $95-$105."
+    /// <para><b>For Beginners:</b> This predicts the expected value of each future period; how uncertain each of
+    /// those predictions is (the volatility) comes from ForecastVariance.
     /// </para>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> xNew)
     {
-        int forecastHorizon = xNew.Rows;
-        Vector<T> predictions = new Vector<T>(forecastHorizon);
-        Vector<T> variances = new Vector<T>(forecastHorizon);
+        EnsureFitted();
 
-        // Predict mean using the mean model
-        Vector<T> meanPredictions = _meanModel.Predict(xNew);
+        // The point forecast is the conditional mean (the mean model's prediction); the conditional variance of
+        // each step is ForecastVariance's.
+        return _meanModel.Predict(xNew);
+    }
 
-        // Initialize with the last known values
-        T lastVariance = _conditionalVariances[_conditionalVariances.Length - 1];
-        T lastResidual = _residuals[_residuals.Length - 1];
-
-        for (int t = 0; t < forecastHorizon; t++)
+    /// <summary>
+    /// Rejects use of a model whose variance equation has not been fitted: never trained, reset (which clears the
+    /// variance cache but not the separately trained mean model), or stopped before any candidate fit completed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The GARCH fit is not available.</exception>
+    private void EnsureFitted()
+    {
+        if (!IsTrained || _conditionalVariances.Length == 0)
         {
-            // Calculate conditional variance
-            T variance = _omega[0];
-            for (int i = 0; i < _garchOptions.ARCHOrder; i++)
-            {
-                if (t - i - 1 >= 0)
-                {
-                    variance = NumOps.Add(variance, NumOps.Multiply(_alpha[i], NumOps.Multiply(lastResidual, lastResidual)));
-                }
-                else
-                {
-                    variance = NumOps.Add(variance, NumOps.Multiply(_alpha[i], NumOps.Multiply(lastResidual, lastResidual)));
-                }
-            }
-            for (int i = 0; i < _garchOptions.GARCHOrder; i++)
-            {
-                if (t - i - 1 >= 0)
-                {
-                    variance = NumOps.Add(variance, NumOps.Multiply(_beta[i], variances[t - i - 1]));
-                }
-                else
-                {
-                    variance = NumOps.Add(variance, NumOps.Multiply(_beta[i], lastVariance));
-                }
-            }
+            throw new InvalidOperationException("The model must be trained before predicting.");
+        }
+    }
 
-            variances[t] = variance;
-            lastVariance = variance;
-
-            // Point forecast: return the conditional mean (mean model prediction).
-            // The variance captures uncertainty but the point forecast is the mean —
-            // this is the industry standard for GARCH point predictions.
-            // Stochastic sampling (adding sqrt(variance) * N(0,1)) is for simulation.
-            predictions[t] = meanPredictions[t];
-
-            // For variance forecasting, update the last residual using expected value (0)
-            lastResidual = NumOps.Zero;
+    /// <summary>
+    /// Forecasts the conditional variance of the next <paramref name="steps"/> innovations from the end of the
+    /// training series.
+    /// </summary>
+    /// <param name="steps">The number of steps ahead.</param>
+    /// <returns>E[sigma^2 at n + h | data to n] for h = 1..steps.</returns>
+    /// <remarks>
+    /// <para>
+    /// sigma^2(n+1) = omega + sum_i alpha_i e(n+1-i)^2 + sum_j beta_j sigma^2(n+1-j), from the last residuals and
+    /// variances; further ahead an unknown squared innovation is replaced by its expectation, the variance forecast
+    /// for its time (Bollerslev 1986), so for GARCH(1,1) sigma^2(n+h) = omega + (alpha + beta) sigma^2(n+h-1).
+    /// </para>
+    /// <para><b>For Beginners:</b> This says how volatile each of the next few values is expected to be. Far
+    /// ahead the forecast settles at the long-run variance omega / (1 - sum alpha - sum beta).
+    /// </para>
+    /// <para>
+    /// Callers reach this through <c>AiModelResult.PredictVariance(steps)</c>, which also carries the variance
+    /// back through a fitted target scaling.
+    /// </para>
+    /// </remarks>
+    internal Vector<T> ForecastVariance(int steps)
+    {
+        if (!IsTrained || _conditionalVariances.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting its variance.");
         }
 
-        return predictions;
+        if (steps < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(steps), "The number of steps cannot be negative.");
+        }
+
+        double omega = NumOps.ToDouble(_omega[0]);
+        double[] alpha = ArimaEstimation.ToDoubles(_alpha);
+        double[] beta = ArimaEstimation.ToDoubles(_beta);
+        double[] e = ArimaEstimation.ToDoubles(_residuals);
+        double[] s2 = ArimaEstimation.ToDoubles(_conditionalVariances);
+        int n = e.Length;
+        // Squared innovations and variances, past then forecast; a forecast time's squared innovation is its variance.
+        var squared = new double[n + steps];
+        var variance = new double[n + steps];
+        for (int t = 0; t < n; t++)
+        {
+            squared[t] = e[t] * e[t];
+            variance[t] = s2[t];
+        }
+
+        var forecast = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            int t = n + h;
+            double v = omega;
+            for (int i = 0; i < alpha.Length; i++)
+            {
+                if (t - i - 1 >= 0) v += alpha[i] * squared[t - i - 1];
+            }
+
+            for (int j = 0; j < beta.Length; j++)
+            {
+                if (t - j - 1 >= 0) v += beta[j] * variance[t - j - 1];
+            }
+
+            variance[t] = v;
+            squared[t] = v;
+            forecast[h] = v;
+        }
+
+        return ArimaEstimation.ToVector<T>(forecast);
     }
 
     /// <summary>
@@ -395,19 +421,18 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
     private void EstimateParameters(Vector<T> y)
     {
-        var yDoubleVector = y.AsTensor().Cast<double>().ToVector();
-        double[] yDouble = yDoubleVector.ToArray();
-        for (int i = 0; i < yDouble.Length; i++)
+        double[] yDouble = ArimaEstimation.ToDoubles(y);
+        foreach (double value in yDouble)
         {
-            if (double.IsNaN(yDouble[i]) || double.IsInfinity(yDouble[i]))
+            if (double.IsNaN(value) || double.IsInfinity(value))
             {
                 throw new InvalidOperationException("Cannot estimate GARCH parameters from non-finite residuals.");
             }
         }
 
         double minOmega = VarianceFloorDouble;
-        double unconditionalVariance = yDoubleVector.Length > 1
-            ? StatisticsHelper<double>.CalculateVariance(yDoubleVector)
+        double unconditionalVariance = yDouble.Length > 1
+            ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(yDouble))
             : minOmega;
         if (double.IsNaN(unconditionalVariance) || double.IsInfinity(unconditionalVariance))
         {
@@ -419,234 +444,118 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             unconditionalVariance = minOmega;
         }
 
-        double omega = NumOps.ToDouble(_omega[0]);
-        double[] alpha = _alpha.AsTensor().Cast<double>().ToArray();
-        double[] beta = _beta.AsTensor().Cast<double>().ToArray();
-        ConstrainParametersDouble(ref omega, alpha, beta, minOmega);
-
-        double initialLogLikelihood = CalculateLogLikelihoodDouble(
-            yDouble, unconditionalVariance, omega, alpha, beta, minOmega);
-        if (double.IsNaN(initialLogLikelihood) || double.IsInfinity(initialLogLikelihood))
+        // Gaussian maximum likelihood (Bollerslev 1986), conditional on the first max(p, q) residuals with the
+        // pre-sample variances at the residuals' sample variance. The search runs over unconstrained coordinates
+        // that keep every iterate admissible: omega = floor + exp(u0), and (alpha, beta) = exp(u_k) / (1 + sum exp(u))
+        // on the open simplex alpha, beta > 0, sum alpha + sum beta < 1 (covariance stationarity). BFGS is run from
+        // several starting points (the likelihood of GARCH can have more than one local maximum, and a start near
+        // persistence 1 or near 0 can stall on a flat ridge) and the highest likelihood is kept.
+        int p = _alpha.Length, q = _beta.Length;
+        int n = yDouble.Length;
+        // The likelihood is conditional on the first max(p, q) residuals: with no residual after them there is
+        // nothing to fit, and the "estimates" would be the search's starting values.
+        if (n <= Math.Max(p, q))
         {
-            throw new InvalidOperationException("Initial GARCH Gaussian log-likelihood is non-finite.");
+            throw new ArgumentException(
+                $"GARCH({p},{q}) needs more than max(ARCHOrder, GARCHOrder) = {Math.Max(p, q)} observations to fit " +
+                $"its variance equation, but got {n}.", nameof(y));
         }
 
-        const int maxIterations = 10000;
-        var state = new MomentumState(
-            learningRate: 0.01,
-            minLearningRate: 1e-6,
-            convergenceThreshold: 1e-6,
-            momentumFactor: 0.9,
-            previousLogLikelihood: initialLogLikelihood,
-            omega: omega,
-            alpha: alpha,
-            beta: beta);
-
-        for (int iter = 0; iter < maxIterations; iter++)
+        // A training deadline or a caller's cancellation stops an evaluation; the shared optimiser then keeps the
+        // last iterate whose evaluation completed.
+        var cancellation = TrainingCancellationToken;
+        Func<double[], double> objective = u =>
         {
-            if (!MomentumStep(yDouble, unconditionalVariance, minOmega, ref omega, alpha, beta, state))
+            cancellation.ThrowIfCancellationRequested();
+            Unpack(u, p, q, minOmega, out double w, out double[] a, out double[] b);
+            double ll = CalculateLogLikelihoodDouble(yDouble, unconditionalVariance, w, a, b, minOmega);
+            return double.IsNaN(ll) || double.IsInfinity(ll) ? double.PositiveInfinity : -ll / Math.Max(1, n);
+        };
+
+        double tolerance = _garchOptions.Tolerance > 0 ? _garchOptions.Tolerance : 1e-8;
+        int maxIterations = Math.Max(1, _garchOptions.MaxIterations);
+        var starts = new List<(double[] U, double Value)>();
+        foreach (var (a0, b0) in new[] { (0.05, 0.90), (0.10, 0.80), (0.20, 0.60), (0.30, 0.30), (0.50, 0.10) })
+        {
+            double[] u0 = Pack(unconditionalVariance * (1 - a0 - b0), a0, b0, p, q, minOmega);
+            double f0;
+            try
+            {
+                f0 = objective(u0);
+            }
+            catch (OperationCanceledException)
             {
                 break;
             }
+
+            if (double.IsInfinity(f0) || double.IsNaN(f0)) continue;
+            starts.Add((u0, f0));
         }
 
+        // MaxIterations bounds the whole search, not each start: the budget is shared evenly over the starts, the
+        // start with the lowest objective first taking any remainder. A start left without iterations (or reached
+        // after cancellation) is still a candidate at its starting point.
+        starts = starts.OrderBy(start => start.Value).ToList();
+        double[]? best = null;
+        double bestValue = double.PositiveInfinity;
+        for (int k = 0; k < starts.Count; k++)
+        {
+            var (u0, f0) = starts[k];
+            int budget = maxIterations / starts.Count + (k < maxIterations % starts.Count ? 1 : 0);
+            // Tolerance is an improvement of the log-likelihood; the objective is per residual.
+            var (u, value) = budget > 0 && !cancellation.IsCancellationRequested
+                ? ArimaMaximumLikelihood.Minimize(objective, u0, f0, budget, tolerance / Math.Max(1, n))
+                : (u0, f0);
+            if (value < bestValue)
+            {
+                bestValue = value;
+                best = u;
+            }
+        }
+
+        if (best is null)
+        {
+            // Cancelled before any candidate was evaluated: nothing was fitted, so the variance cache stays empty
+            // and the model rejects predictions rather than reporting the starting values as a fit.
+            cancellation.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("Initial GARCH Gaussian log-likelihood is non-finite.");
+        }
+
+        Unpack(best, p, q, minOmega, out double omega, out double[] alpha, out double[] beta);
         _omega[0] = NumOps.FromDouble(omega);
-        new Vector<double>(alpha).AsTensor().Cast<T>().AsVector().CopyTo(_alpha.AsWritableSpan());
-        new Vector<double>(beta).AsTensor().Cast<T>().AsVector().CopyTo(_beta.AsWritableSpan());
+        _alpha = ArimaEstimation.ToVector<T>(alpha);
+        _beta = ArimaEstimation.ToVector<T>(beta);
         ConstrainParameters();
     }
 
-    /// <summary>Mutable double-precision state of the momentum gradient search in <see cref="EstimateParameters"/>.</summary>
-    private sealed class MomentumState
+    private static double[] Pack(double omega, double alpha, double beta, int p, int q, double minOmega)
     {
-        public MomentumState(
-            double learningRate,
-            double minLearningRate,
-            double convergenceThreshold,
-            double momentumFactor,
-            double previousLogLikelihood,
-            double omega,
-            double[] alpha,
-            double[] beta)
-        {
-            LearningRate = learningRate;
-            MinLearningRate = minLearningRate;
-            ConvergenceThreshold = convergenceThreshold;
-            MomentumFactor = momentumFactor;
-            PreviousLogLikelihood = previousLogLikelihood;
-            PreviousOmega = omega;
-            PreviousAlpha = (double[])alpha.Clone();
-            PreviousBeta = (double[])beta.Clone();
-            VelocityOmega = 0.0;
-            VelocityAlpha = new double[alpha.Length];
-            VelocityBeta = new double[beta.Length];
-        }
-
-        public double MinLearningRate { get; }
-        public double ConvergenceThreshold { get; }
-        public double MomentumFactor { get; }
-        public double LearningRate { get; set; }
-        public double PreviousLogLikelihood { get; set; }
-        public double PreviousOmega { get; set; }
-        public double[] PreviousAlpha { get; set; }
-        public double[] PreviousBeta { get; set; }
-        public double VelocityOmega { get; set; }
-        public double[] VelocityAlpha { get; set; }
-        public double[] VelocityBeta { get; set; }
+        // Equal shares of alpha over the ARCH lags and of beta over the GARCH lags.
+        var u = new double[1 + p + q];
+        u[0] = Math.Log(Math.Max(omega - minOmega, 1e-12));
+        double rest = 1 - alpha - beta;
+        for (int i = 0; i < p; i++) u[1 + i] = Math.Log(alpha / p / rest);
+        for (int j = 0; j < q; j++) u[1 + p + j] = Math.Log(beta / q / rest);
+        return u;
     }
 
-    /// <summary>
-    /// One double-precision momentum ascent step on the Gaussian log-likelihood:
-    /// v ← μ·v + lr·∇, θ ← θ + v, constrain, then accept (grow lr) or roll back (shrink lr).
-    /// Returns false when the search has converged or the step size falls below the minimum.
-    /// </summary>
-    private bool MomentumStep(
-        double[] y,
-        double unconditionalVariance,
-        double minOmega,
-        ref double omega,
-        double[] alpha,
-        double[] beta,
-        MomentumState state)
+    private static void Unpack(double[] u, int p, int q, double minOmega, out double omega, out double[] alpha, out double[] beta)
     {
-        ComputeGradientsDouble(
-            y, unconditionalVariance, minOmega, omega, alpha, beta,
-            out double gradOmega, out double[] gradAlpha, out double[] gradBeta);
-
-        state.VelocityOmega = state.MomentumFactor * state.VelocityOmega + state.LearningRate * gradOmega;
-        omega += state.VelocityOmega;
-
-        for (int i = 0; i < alpha.Length; i++)
+        omega = minOmega + Math.Exp(u[0]);
+        double max = 0;
+        for (int k = 1; k < u.Length; k++) max = Math.Max(max, u[k]);
+        double denominator = Math.Exp(-max);
+        var shares = new double[u.Length - 1];
+        for (int k = 1; k < u.Length; k++)
         {
-            state.VelocityAlpha[i] = state.MomentumFactor * state.VelocityAlpha[i] + state.LearningRate * gradAlpha[i];
-            alpha[i] += state.VelocityAlpha[i];
+            shares[k - 1] = Math.Exp(u[k] - max);
+            denominator += shares[k - 1];
         }
 
-        for (int i = 0; i < beta.Length; i++)
-        {
-            state.VelocityBeta[i] = state.MomentumFactor * state.VelocityBeta[i] + state.LearningRate * gradBeta[i];
-            beta[i] += state.VelocityBeta[i];
-        }
-
-        ConstrainParametersDouble(ref omega, alpha, beta, minOmega);
-
-        double currentLogLikelihood = CalculateLogLikelihoodDouble(
-            y, unconditionalVariance, omega, alpha, beta, minOmega);
-        if (!double.IsNaN(currentLogLikelihood) && !double.IsInfinity(currentLogLikelihood))
-        {
-            double improvement = currentLogLikelihood - state.PreviousLogLikelihood;
-            if (improvement > 0.0)
-            {
-                state.LearningRate *= 1.05;
-                state.PreviousOmega = omega;
-                Array.Copy(alpha, state.PreviousAlpha, alpha.Length);
-                Array.Copy(beta, state.PreviousBeta, beta.Length);
-                state.PreviousLogLikelihood = currentLogLikelihood;
-                return improvement >= state.ConvergenceThreshold;
-            }
-        }
-
-        state.LearningRate *= 0.5;
-        state.VelocityOmega = 0.0;
-        Array.Clear(state.VelocityAlpha, 0, state.VelocityAlpha.Length);
-        Array.Clear(state.VelocityBeta, 0, state.VelocityBeta.Length);
-        omega = state.PreviousOmega;
-        Array.Copy(state.PreviousAlpha, alpha, alpha.Length);
-        Array.Copy(state.PreviousBeta, beta, beta.Length);
-
-        return state.LearningRate >= state.MinLearningRate;
-    }
-
-    /// <summary>
-    /// Computes double-precision central-difference gradients of the Gaussian log-likelihood with
-    /// scale-aware representable probe steps (no arbitrary denominator floor).
-    /// </summary>
-    private void ComputeGradientsDouble(
-        double[] y,
-        double unconditionalVariance,
-        double minOmega,
-        double omega,
-        double[] alpha,
-        double[] beta,
-        out double gradOmega,
-        out double[] gradAlpha,
-        out double[] gradBeta)
-    {
-        double omegaStep = 1e-6 * Math.Max(1.0, Math.Abs(omega));
-        double plusOmega = omega + omegaStep;
-        double candidateMinusOmega = omega - omegaStep;
-        double minusOmega = candidateMinusOmega > minOmega ? candidateMinusOmega : minOmega;
-        double omegaSpan = plusOmega - minusOmega;
-        if (!(omegaSpan > 0.0) || double.IsNaN(omegaSpan) || double.IsInfinity(omegaSpan))
-        {
-            throw new InvalidOperationException("Non-positive or non-finite omega finite-difference probe span.");
-        }
-
-        double llPlusOmega = CalculateLogLikelihoodDouble(y, unconditionalVariance, plusOmega, alpha, beta, minOmega);
-        double llMinusOmega = CalculateLogLikelihoodDouble(y, unconditionalVariance, minusOmega, alpha, beta, minOmega);
-        gradOmega = (llPlusOmega - llMinusOmega) / omegaSpan;
-        if (double.IsNaN(gradOmega) || double.IsInfinity(gradOmega))
-        {
-            throw new InvalidOperationException("Non-finite omega gradient encountered during GARCH estimation.");
-        }
-
-        int archCount = Math.Min(_garchOptions.ARCHOrder, alpha.Length);
-        gradAlpha = new double[alpha.Length];
-        for (int i = 0; i < archCount; i++)
-        {
-            double original = alpha[i];
-            double step = 1e-6 * Math.Max(1.0, Math.Abs(original));
-            double plus = original + step;
-            double minus = original - step > 0.0 ? original - step : 0.0;
-            double span = plus - minus;
-            if (!(span > 0.0) || double.IsNaN(span) || double.IsInfinity(span))
-            {
-                throw new InvalidOperationException("Non-positive or non-finite alpha finite-difference probe span.");
-            }
-
-            alpha[i] = plus;
-            double llPlus = CalculateLogLikelihoodDouble(y, unconditionalVariance, omega, alpha, beta, minOmega);
-            alpha[i] = minus;
-            double llMinus = CalculateLogLikelihoodDouble(y, unconditionalVariance, omega, alpha, beta, minOmega);
-            alpha[i] = original;
-
-            double g = (llPlus - llMinus) / span;
-            if (double.IsNaN(g) || double.IsInfinity(g))
-            {
-                throw new InvalidOperationException("Non-finite alpha gradient encountered during GARCH estimation.");
-            }
-
-            gradAlpha[i] = g;
-        }
-
-        int garchCount = Math.Min(_garchOptions.GARCHOrder, beta.Length);
-        gradBeta = new double[beta.Length];
-        for (int i = 0; i < garchCount; i++)
-        {
-            double original = beta[i];
-            double step = 1e-6 * Math.Max(1.0, Math.Abs(original));
-            double plus = original + step;
-            double minus = original - step > 0.0 ? original - step : 0.0;
-            double span = plus - minus;
-            if (!(span > 0.0) || double.IsNaN(span) || double.IsInfinity(span))
-            {
-                throw new InvalidOperationException("Non-positive or non-finite beta finite-difference probe span.");
-            }
-
-            beta[i] = plus;
-            double llPlus = CalculateLogLikelihoodDouble(y, unconditionalVariance, omega, alpha, beta, minOmega);
-            beta[i] = minus;
-            double llMinus = CalculateLogLikelihoodDouble(y, unconditionalVariance, omega, alpha, beta, minOmega);
-            beta[i] = original;
-
-            double g = (llPlus - llMinus) / span;
-            if (double.IsNaN(g) || double.IsInfinity(g))
-            {
-                throw new InvalidOperationException("Non-finite beta gradient encountered during GARCH estimation.");
-            }
-
-            gradBeta[i] = g;
-        }
+        alpha = new double[p];
+        beta = new double[q];
+        for (int i = 0; i < p; i++) alpha[i] = shares[i] / denominator;
+        for (int j = 0; j < q; j++) beta[j] = shares[p + j] / denominator;
     }
 
     /// <summary>
@@ -712,153 +621,6 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         }
 
         return -0.5 * sum;
-    }
-
-    private void ConstrainParametersDouble(ref double omega, double[] alpha, double[] beta, double minOmega)
-    {
-        if (double.IsNaN(omega) || double.IsInfinity(omega))
-        {
-            throw new InvalidOperationException("GARCH parameter 'omega' became non-finite.");
-        }
-
-        if (omega < minOmega)
-        {
-            omega = minOmega;
-        }
-
-        double sum = 0.0;
-        for (int i = 0; i < alpha.Length; i++)
-        {
-            if (double.IsNaN(alpha[i]) || double.IsInfinity(alpha[i]))
-            {
-                throw new InvalidOperationException("GARCH parameter 'alpha' became non-finite.");
-            }
-
-            if (alpha[i] < 0.0)
-            {
-                alpha[i] = 0.0;
-            }
-
-            sum += alpha[i];
-        }
-
-        for (int i = 0; i < beta.Length; i++)
-        {
-            if (double.IsNaN(beta[i]) || double.IsInfinity(beta[i]))
-            {
-                throw new InvalidOperationException("GARCH parameter 'beta' became non-finite.");
-            }
-
-            if (beta[i] < 0.0)
-            {
-                beta[i] = 0.0;
-            }
-
-            sum += beta[i];
-        }
-
-        double stationarityLimit = typeof(T) == typeof(Half) ? 0.999 : 1.0;
-        if (sum >= stationarityLimit)
-        {
-            double scale = 0.99 / sum;
-            for (int i = 0; i < alpha.Length; i++)
-            {
-                alpha[i] *= scale;
-            }
-
-            for (int i = 0; i < beta.Length; i++)
-            {
-                beta[i] *= scale;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Calculates the log-likelihood of the data given the current model parameters.
-    /// </summary>
-    private T CalculateLogLikelihood(Vector<T> y)
-    {
-        var yDoubleVector = y.AsTensor().Cast<double>().ToVector();
-        double[] yDouble = yDoubleVector.ToArray();
-        double minOmega = VarianceFloorDouble;
-        double unconditionalVariance = yDoubleVector.Length > 1
-            ? StatisticsHelper<double>.CalculateVariance(yDoubleVector)
-            : minOmega;
-        if (!(unconditionalVariance > minOmega) && !double.IsNaN(unconditionalVariance) && !double.IsInfinity(unconditionalVariance))
-        {
-            unconditionalVariance = minOmega;
-        }
-
-        double ll = CalculateLogLikelihoodDouble(
-            yDouble,
-            unconditionalVariance,
-            NumOps.ToDouble(_omega[0]),
-            _alpha.AsTensor().Cast<double>().ToArray(),
-            _beta.AsTensor().Cast<double>().ToArray(),
-            minOmega);
-        return NumOps.FromDouble(ll);
-    }
-
-    /// <summary>
-    /// Calculates the conditional variances for the time series given the current model parameters.
-    /// </summary>
-    /// <param name="y">The residuals from the mean model.</param>
-    /// <returns>A vector containing the conditional variances for each time point.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the conditional variances for the time series based on the current GARCH parameters.
-    /// The conditional variance at each time point depends on the unconditional variance (for initialization) and
-    /// the ARCH and GARCH terms as specified by the model parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This estimates how volatile the data is at each point in time.
-    /// 
-    /// Conditional variance:
-    /// - Measures how much uncertainty or volatility exists at each time point
-    /// - "Conditional" means it depends on what happened in previous periods
-    /// - Changes over time based on recent data patterns
-    /// 
-    /// The calculation:
-    /// - Starts with an estimate of the long-term average variance (unconditional variance)
-    /// - Updates this based on recent squared errors (ARCH terms) 
-    /// - And recent variance estimates (GARCH terms)
-    /// 
-    /// This captures the tendency of volatility to cluster - high volatility periods
-    /// tend to be followed by high volatility periods.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CalculateConditionalVariances(Vector<T> y)
-    {
-        int n = y.Length;
-        Vector<T> conditionalVariances = new Vector<T>(n);
-        T minVariance = VarianceFloor;
-        T unconditionalVariance = CalculateUnconditionalVariance(y);
-        if (!NumOps.GreaterThan(unconditionalVariance, minVariance))
-        {
-            unconditionalVariance = minVariance;
-        }
-
-        // Initialize with unconditional variance
-        for (int t = 0; t < Math.Max(_garchOptions.ARCHOrder, _garchOptions.GARCHOrder); t++)
-        {
-            conditionalVariances[t] = unconditionalVariance;
-        }
-
-        // Calculate conditional variances
-        for (int t = Math.Max(_garchOptions.ARCHOrder, _garchOptions.GARCHOrder); t < n; t++)
-        {
-            T variance = _omega[0];
-            for (int i = 0; i < _garchOptions.ARCHOrder; i++)
-            {
-                variance = NumOps.Add(variance, NumOps.Multiply(_alpha[i], NumOps.Multiply(y[t - i - 1], y[t - i - 1])));
-            }
-            for (int i = 0; i < _garchOptions.GARCHOrder; i++)
-            {
-                variance = NumOps.Add(variance, NumOps.Multiply(_beta[i], conditionalVariances[t - i - 1]));
-            }
-            conditionalVariances[t] = variance;
-        }
-
-        return ClampMinimum(conditionalVariances, minVariance);
     }
 
     /// <summary>
@@ -975,37 +737,35 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private void CalculateResidualsAndVariances(Vector<T> residuals)
     {
-        int n = residuals.Length;
-        _conditionalVariances = new Vector<T>(n);
-        T minVariance = VarianceFloor;
-
-        // Initialize with unconditional variance
-        T unconditionalVariance = CalculateUnconditionalVariance(residuals);
-        if (!NumOps.GreaterThan(unconditionalVariance, minVariance))
+        double[] e = ArimaEstimation.ToDoubles(residuals);
+        int n = e.Length;
+        double minVariance = VarianceFloorDouble;
+        double unconditionalVariance = n > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(e)) : minVariance;
+        if (!(unconditionalVariance > minVariance))
         {
             unconditionalVariance = minVariance;
         }
-        for (int t = 0; t < Math.Max(_garchOptions.ARCHOrder, _garchOptions.GARCHOrder); t++)
+
+        double omega = NumOps.ToDouble(_omega[0]);
+        double[] alpha = ArimaEstimation.ToDoubles(_alpha);
+        double[] beta = ArimaEstimation.ToDoubles(_beta);
+        int start = Math.Min(n, Math.Max(alpha.Length, beta.Length));
+        var s2 = new double[n];
+        for (int t = 0; t < start; t++)
         {
-            _conditionalVariances[t] = unconditionalVariance;
+            s2[t] = unconditionalVariance;
         }
 
-        // Calculate conditional variances
-        for (int t = Math.Max(_garchOptions.ARCHOrder, _garchOptions.GARCHOrder); t < n; t++)
+        // The same recursion (and floor) as the likelihood.
+        for (int t = start; t < n; t++)
         {
-            T variance = _omega[0];
-            for (int i = 0; i < _garchOptions.ARCHOrder; i++)
-            {
-                variance = NumOps.Add(variance, NumOps.Multiply(_alpha[i], NumOps.Multiply(residuals[t - i - 1], residuals[t - i - 1])));
-            }
-            for (int i = 0; i < _garchOptions.GARCHOrder; i++)
-            {
-                variance = NumOps.Add(variance, NumOps.Multiply(_beta[i], _conditionalVariances[t - i - 1]));
-            }
-            _conditionalVariances[t] = variance;
+            double variance = omega;
+            for (int i = 0; i < alpha.Length; i++) variance += alpha[i] * e[t - i - 1] * e[t - i - 1];
+            for (int j = 0; j < beta.Length; j++) variance += beta[j] * s2[t - j - 1];
+            s2[t] = variance < minVariance ? minVariance : variance;
         }
 
-        _conditionalVariances = ClampMinimum(_conditionalVariances, minVariance);
+        _conditionalVariances = ArimaEstimation.ToVector<T>(s2);
     }
 
     /// <summary>
@@ -1157,6 +917,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override void Reset()
     {
+        // Clears the trained flag too: the mean model keeps its own fit, so without this a reset model would still
+        // answer Predict and Forecast from the discarded training.
+        base.Reset();
         _omega = new Vector<T>(1);
         _alpha = new Vector<T>(_garchOptions.ARCHOrder);
         _beta = new Vector<T>(_garchOptions.GARCHOrder);
@@ -1165,6 +928,21 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
         // Initialize with reasonable default values
         InitializeParameters();
+    }
+
+    /// <summary>
+    /// Rebuilds the conditional-variance cache from the training residuals after the variance coefficients were
+    /// restored (<see cref="TimeSeriesModelBase{T}.SetParameters"/>), with the recursion training uses, so a
+    /// variance forecast never combines new coefficients with variances computed from the old ones. Without
+    /// residuals (an untrained model) the cache stays empty and the model still rejects variance forecasts.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_residuals.Length > 0 && _omega.Length == 1)
+        {
+            CalculateResidualsAndVariances(_residuals);
+        }
     }
 
     /// <summary>
@@ -1299,10 +1077,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// <exception cref="NotSupportedException">The mean model cannot forecast from a history.</exception>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (!IsTrained)
-        {
-            throw new InvalidOperationException("The model must be trained before forecasting.");
-        }
+        EnsureFitted();
 
         if (_meanModel is TimeSeriesModelBase<T> mean)
         {
@@ -1314,10 +1089,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             "use Predict with the times to forecast, or a mean model derived from TimeSeriesModelBase.");
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes the mean model's input),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for the prediction.</param>
+    /// <param name="input">The input of the mean model's own <c>PredictSingle</c>, in the layout that model documents (for the default ARIMA mean model, recent values of the series, newest first). The returned value is the conditional mean.</param>
     /// <returns>The predicted value for the given input.</returns>
     /// <remarks>
     /// <para>
@@ -1343,10 +1122,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Make sure we have some volatility estimate to work with
-        if (_conditionalVariances.Length == 0)
-        {
-            throw new InvalidOperationException("Model has not been trained. Cannot make predictions without volatility estimates.");
-        }
+        EnsureFitted();
 
         // Get the mean prediction from the mean model
         T meanPrediction = _meanModel.PredictSingle(input);

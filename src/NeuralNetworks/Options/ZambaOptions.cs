@@ -40,6 +40,7 @@ public class ZambaOptions : SequenceModelOptions
         NumLayers = 76;
         StateDimension = 16;
         AttentionInterval = 6;
+        NumHeads = 16;
         MaxSequenceLength = 4096;
     }
 
@@ -59,7 +60,10 @@ public class ZambaOptions : SequenceModelOptions
     /// </exception>
     public void Validate()
     {
-        ValidateCore(requiresHeads: false, requiresState: true);
+        ValidateCore(requiresHeads: true, requiresState: true);
+        if (ModelDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
         Require(AttentionInterval, nameof(AttentionInterval));
     }
 }

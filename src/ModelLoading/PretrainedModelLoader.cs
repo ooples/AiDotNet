@@ -105,6 +105,19 @@ public class PretrainedModelLoader<T>
             result.WeightsApplied = loadResult.Success && loadResult.LoadedCount > 0;
             result.ErrorMessage = loadResult.ErrorMessage;
 
+            // A load that wrote nothing left the model at its initialization; reporting that as success is how
+            // a name mismatch between the checkpoint and the model went unnoticed.
+            if (loadResult.LoadedCount == 0)
+            {
+                result.Success = false;
+                result.WeightsApplied = false;
+                result.ErrorMessage ??=
+                    $"None of the {weights.Count} tensors in '{weightsPath}' matched a parameter of {model.GetType().Name} " +
+                    $"({model.NamedParameterCount} named parameters" +
+                    (mapping is null ? ", no name mapping given" : "") +
+                    "); the model keeps its current weights.";
+            }
+
             if (_verbose)
             {
                 Console.WriteLine($"  Applied {loadResult.LoadedCount} weights, skipped {loadResult.SkippedCount}, failed {loadResult.FailedCount}");

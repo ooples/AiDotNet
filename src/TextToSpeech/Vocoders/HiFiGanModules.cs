@@ -713,8 +713,9 @@ internal sealed class HiFiGanDiscriminators<T>
             if (length % period != 0 || _padFullPeriod)
             {
                 int pad = period - length % period;
-                var index = new Tensor<int>(new[] { pad });
-                for (int i = 0; i < pad; i++) index[i] = DifferentiableMel<T>.Reflect(length + i, length);
+                var reflected = new int[pad];
+                for (int i = 0; i < pad; i++) reflected[i] = DifferentiableMel<T>.Reflect(length + i, length);
+                var index = new Tensor<int>(reflected, new[] { pad });
                 var tail = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { pad });
                 x = _engine.TensorConcatenate(new[] { audio, tail }, 0);
             }
@@ -753,8 +754,9 @@ internal sealed class HiFiGanDiscriminators<T>
     private Tensor<T> AveragePool(Tensor<T> x)
     {
         var ops = MathHelper.GetNumericOperations<T>();
-        var kernel = new Tensor<T>(new[] { 1, 1, 1, 4 });
-        for (int i = 0; i < 4; i++) kernel[0, 0, 0, i] = ops.FromDouble(0.25);
+        var taps = new T[4];
+        taps.AsSpan().Fill(ops.FromDouble(0.25));
+        var kernel = new Tensor<T>(taps, new[] { 1, 1, 1, 4 });
         int length = x.Shape[2];
         var y = _engine.Conv2D(_engine.Reshape(x, new[] { 1, 1, 1, length }), kernel, new[] { 1, 2 }, new[] { 0, 2 }, new[] { 1, 1 });
         return _engine.Reshape(y, new[] { 1, 1, y.Shape[3] });
@@ -784,7 +786,6 @@ internal sealed class DifferentiableMel<T>
     public DifferentiableMel(IEngine engine, int sampleRate, int fftSize, int hopSize, int windowSize, int melChannels, double fMin, double fMax,
         bool singlePrecisionBasis = false)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         _engine = engine;
         _fft = fftSize;
         _hop = hopSize;
@@ -805,21 +806,24 @@ internal sealed class DifferentiableMel<T>
             // PeriodicHannFloat does on the real-FFT path.
             if (windowSize == 1) window[offset] = 1;
             else for (int n = 0; n < windowSize; n++) window[offset + n] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * n / windowSize);
-            _cos = new Tensor<T>(new[] { fftSize, bins });
-            _sin = new Tensor<T>(new[] { fftSize, bins });
+            var cos = new double[fftSize * bins];
+            var sin = new double[fftSize * bins];
             for (int n = 0; n < fftSize; n++)
                 for (int k = 0; k < bins; k++)
                 {
                     double a = 2 * Math.PI * n * k / fftSize;
-                    _cos[n, k] = ops.FromDouble(window[n] * Math.Cos(a));
-                    _sin[n, k] = ops.FromDouble(-window[n] * Math.Sin(a));
+                    cos[n * bins + k] = window[n] * Math.Cos(a);
+                    sin[n * bins + k] = -window[n] * Math.Sin(a);
                 }
+            _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), new[] { fftSize, bins });
+            _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), new[] { fftSize, bins });
         }
         var basis = singlePrecisionBasis ? TacotronSpectrogram.LibrosaFloat32MelBasis(sampleRate, fftSize, melChannels, fMin, fMax)
             : new TacotronSpectrogram(sampleRate, fftSize, hopSize, windowSize, melChannels, fMin, fMax).MelBasis;
-        _mel = new Tensor<T>(new[] { bins, melChannels });
+        var bank = new double[bins * melChannels];
         for (int m = 0; m < melChannels; m++)
-            for (int k = 0; k < bins; k++) _mel[k, m] = ops.FromDouble(basis[m, k]);
+            for (int k = 0; k < bins; k++) bank[k * melChannels + m] = basis[m, k];
+        _mel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bank), new[] { bins, melChannels });
     }
 
     private static float[] PeriodicHannFloat(int fftSize, int windowSize)
@@ -879,13 +883,15 @@ internal sealed class DifferentiableMel<T>
         var ops = MathHelper.GetNumericOperations<T>();
         int length = audio.Length, pad = (_fft - _hop) / 2;
         var column = _engine.Reshape(audio, new[] { length, 1 });
-        var head = new Tensor<int>(new[] { pad });
-        var tail = new Tensor<int>(new[] { pad });
+        var headRows = new int[pad];
+        var tailRows = new int[pad];
         for (int i = 0; i < pad; i++)
         {
-            head[i] = Reflect(i - pad, length);
-            tail[i] = Reflect(length + i, length);
+            headRows[i] = Reflect(i - pad, length);
+            tailRows[i] = Reflect(length + i, length);
         }
+        var head = new Tensor<int>(headRows, new[] { pad });
+        var tail = new Tensor<int>(tailRows, new[] { pad });
         var padded = _engine.TensorConcatenate(new[] { _engine.TensorIndexSelect(column, head, 0), column, _engine.TensorIndexSelect(column, tail, 0) }, 0);
         int total = length + 2 * pad, frames = 1 + (total - _fft) / _hop;
         var rows = new Tensor<T>[frames];

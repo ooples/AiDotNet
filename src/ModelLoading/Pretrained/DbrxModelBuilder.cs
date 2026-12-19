@@ -67,7 +67,7 @@ public static class DbrxModelBuilder<T>
             var attention = new GroupedQueryAttentionLayer<T>(
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, ffn, numExperts, topK, new SiLUActivation<T>());
             var block = new DbrxDecoderBlock<T>(hidden, attention, moe, normEps);
@@ -86,7 +86,7 @@ public static class DbrxModelBuilder<T>
         var network = LlamaModelBuilder<T>.CreateImportNetwork(architecture);
 
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++) warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
         foreach (var b in blocks) b.Moe.Materialize();
 

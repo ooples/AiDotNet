@@ -182,17 +182,20 @@ public partial class MeshyModel<T> : ThreeDDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
             channelMultipliers: new[] { 1, 2, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2 },
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.18215);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
 
     #endregion

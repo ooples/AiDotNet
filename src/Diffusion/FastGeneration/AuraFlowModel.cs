@@ -122,14 +122,14 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
+            options ?? CreateDefaultOptions(),
+            // fal/AuraFlow samples a rectified flow with velocity prediction (FlowMatchEulerDiscreteScheduler).
+            // The checkpoint's timestep shift (fal/AuraFlow: shift 1.73).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 1.73)
             {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
+                // The AuraFlow pipeline lets the scheduler build its own grid (set_timesteps without sigmas).
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
             },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             architecture)
     {
         _conditioner = conditioner;
@@ -144,14 +144,14 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     private void InitializeLayers(DiTNoisePredictor<T>? dit, StandardVAE<T>? vae, int? seed)
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
-            inputChannels: LATENT_CHANNELS, hiddenSize: 1536,
-            numLayers: 24, numHeads: 24, patchSize: 2,
+            inputChannels: LATENT_CHANNELS, hiddenSize: PredictorSize.HiddenSize ?? 1536,
+            numLayers: PredictorSize.NumLayers ?? 24, numHeads: PredictorSize.NumHeads ?? 24, patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM, seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.13025, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.13025, seed: seed);
     }
 
     #endregion
@@ -201,4 +201,16 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// AuraFlow's noise process (fal/AuraFlow): a rectified flow over 1000 steps with velocity prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

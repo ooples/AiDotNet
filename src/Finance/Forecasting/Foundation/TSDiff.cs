@@ -91,6 +91,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     private double _dropout;
     private double _betaStart;
     private double _betaEnd;
+    private BetaSchedule _betaSchedule;
     private double _guidanceScale;
     private double _unconditionalProbability;
     private int _trainingBatchSize;
@@ -146,8 +147,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         options ??= new TSDiffOptions<T>(); _options = options; Options = _options;
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = options.LearningRate }); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+            ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options);
     }
 
@@ -159,8 +159,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         if (options.Seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(options.Seed.Value);
         _useNativeMode = true; OnnxSession = null; OnnxModelPath = null;
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = options.LearningRate }); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+            ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options); InitializeLayers();
     }
 
@@ -180,7 +179,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         _hiddenDimension = options.HiddenDimension; _numResidualBlocks = options.NumResidualBlocks;
         _numDiffusionSteps = options.NumDiffusionSteps; _numAttentionHeads = options.NumAttentionHeads;
         _dropout = options.DropoutRate; _betaStart = options.BetaStart;
-        _betaEnd = options.BetaEnd; _guidanceScale = options.GuidanceScale;
+        _betaEnd = options.BetaEnd; _betaSchedule = options.BetaSchedule; _guidanceScale = options.GuidanceScale;
         _unconditionalProbability = options.UnconditionalProbability;
         _trainingBatchSize = options.TrainingBatchSize;
         _numSamples = options.NumSamples;
@@ -195,20 +194,15 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         _sqrtAlphasCumprod = new Vector<T>(_numDiffusionSteps);
         _sqrtOneMinusAlphasCumprod = new Vector<T>(_numDiffusionSteps);
         T one = NumOps.One;
-        T betaStartT = NumOps.FromDouble(_betaStart);
-        T betaRangeT = NumOps.FromDouble(_betaEnd - _betaStart);
-        T maxDenom = NumOps.FromDouble(Math.Max(1, _numDiffusionSteps - 1));
-
         if (_numDiffusionSteps == 0)
         {
             // An empty schedule has no first alpha-bar; this is the index error the schedule always raised.
             throw new ArgumentOutOfRangeException("index");
         }
 
-        // Linear betas start + range * t / max(1, n - 1), then alpha-bar as the running product of alphas.
+        // The betas of the configured schedule, then alpha-bar as the running product of alphas.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var steps = Engine.TensorArange<T>(0, _numDiffusionSteps, 1);
-        var betas = Engine.TensorAddScalar(Engine.TensorDivideScalar(Engine.TensorMultiplyScalar(steps, betaRangeT), maxDenom), betaStartT);
+        var betas = DiffusionBetaSchedules.Compute<T>(_betaSchedule, _betaStart, _betaEnd, _numDiffusionSteps);
         var alphas = Engine.TensorSubtract(Engine.TensorFullLike(betas, one), betas);
         var alphasCumprod = Engine.TensorCumProd(alphas, 0);
         _betas = betas.ToVector();
@@ -249,7 +243,10 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
+    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
 
     /// <summary>
     /// One epsilon-prediction training step over the same denoiser graph the sampler runs.

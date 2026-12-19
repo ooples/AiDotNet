@@ -39,6 +39,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.Gate)]
 [ActivationTask(ActivationTask.RecurrentGating)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = false, IsBounded = true, IsDifferentiable = false, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

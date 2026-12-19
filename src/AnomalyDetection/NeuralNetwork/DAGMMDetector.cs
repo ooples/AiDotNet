@@ -171,6 +171,9 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
+        // Fitting is not a training step of the caller: the fitted mixture outlives the call, and an engine result
+        // rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase does).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         ValidateInput(X);
 
         int n = X.Rows;
@@ -208,6 +211,16 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         var stds = engine.TensorWhere(tiny, Tensor<T>.CreateOnes(new[] { data.Columns }), std);
         var normalized = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(values, mean), stds);
         return (normalized.ToMatrix(), mean.ToVector(), stds.ToVector());
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        if (_inputDim > 0 && _encW1 is null)
+        {
+            InitializeWeights();
+        }
     }
 
     private void InitializeWeights()

@@ -251,8 +251,7 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         _options = options ?? new TemporalGCNOptions<T>();
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
-        _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -300,8 +299,7 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -414,6 +412,9 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     {
         // I - D^(-1/2) A D^(-1/2), then minus I (lambda_max taken as 2): the diagonal is 0 and an
         // off-diagonal entry is -a_ij / sqrt(d_i) / sqrt(d_j) where both degrees are positive, else 0.
+        // The Laplacian is kept for the model's lifetime: build it outside any caller's TensorArena, which would
+        // reissue an engine result's buffer after Reset/Dispose, and return storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int n = adjacencyMatrix.Shape[0];
         var square = new[] { n, n };
@@ -429,7 +430,8 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         var columnPositive = Engine.TensorBroadcastTo(Engine.Reshape(positive, new[] { 1, n }), square);
         var bothPositive = Engine.TensorMultiply(rowPositive, columnPositive);
         var offDiagonal = Engine.TensorSubtract(Engine.TensorFullLike(scaled, NumOps.One), Engine.TensorEye<T>(n));
-        return Engine.TensorWhere(Engine.TensorMultiply(bothPositive, offDiagonal), scaled, Engine.TensorZerosLike(scaled));
+        return ArenaOwnership.Owned(
+            Engine.TensorWhere(Engine.TensorMultiply(bothPositive, offDiagonal), scaled, Engine.TensorZerosLike(scaled)));
     }
 
     /// <summary>

@@ -109,10 +109,12 @@ internal sealed class AstPipeline<T>
         int frames = _options.TargetLength, mel = _options.NumMels;
         var (f0, f1) = MaskBand(_options.FrequencyMaskLength, mel, random);
         var (t0, t1) = MaskBand(_options.TimeMaskLength, frames, random);
-        var keep = new Tensor<T>(new[] { 1, frames, mel });
+        T zero = NumOps.Zero, one = NumOps.One;
+        var keepValues = new T[frames * mel];
         for (int t = 0; t < frames; t++)
             for (int m = 0; m < mel; m++)
-                keep[0, t, m] = (m >= f0 && m < f1) || (t >= t0 && t < t1) ? NumOps.Zero : NumOps.One;
+                keepValues[t * mel + m] = (m >= f0 && m < f1) || (t >= t0 && t < t1) ? zero : one;
+        var keep = new Tensor<T>(keepValues, new[] { 1, frames, mel });
         return _engine.TensorMultiply(fbank, keep);
     }
 

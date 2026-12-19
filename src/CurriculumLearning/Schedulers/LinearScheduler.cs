@@ -41,12 +41,12 @@ public class LinearScheduler<T> : CurriculumSchedulerBase<T>
     /// Initializes a new instance of the <see cref="LinearScheduler{T}"/> class.
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     public LinearScheduler(
         int totalEpochs,
-        T? minFraction = default,
-        T? maxFraction = default)
+        double? minFraction = null,
+        double? maxFraction = null)
         : base(totalEpochs, minFraction, maxFraction)
     {
     }
@@ -107,13 +107,13 @@ public class ExponentialScheduler<T> : CurriculumSchedulerBase<T>
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
     /// <param name="growthRate">Exponential growth rate (default 3.0).</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     public ExponentialScheduler(
         int totalEpochs,
         double growthRate = 3.0,
-        T? minFraction = default,
-        T? maxFraction = default)
+        double? minFraction = null,
+        double? maxFraction = null)
         : base(totalEpochs, minFraction, maxFraction)
     {
         if (growthRate <= 0)
@@ -196,13 +196,13 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
     /// <param name="numSteps">Number of curriculum phases.</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     public StepScheduler(
         int totalEpochs,
         int numSteps = 5,
-        T? minFraction = default,
-        T? maxFraction = default)
+        double? minFraction = null,
+        double? maxFraction = null)
         : base(totalEpochs, minFraction, maxFraction, numSteps)
     {
         if (numSteps <= 0)
@@ -236,24 +236,9 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
         _numSteps = _customFractions.Length;
 
         // Validate fractions are in [0, 1] and non-decreasing
-        var prev = NumOps.Zero;
-        foreach (var fraction in _customFractions)
-        {
-            if (NumOps.Compare(fraction, NumOps.Zero) < 0 ||
-                NumOps.Compare(fraction, NumOps.One) > 0)
-            {
-                throw new ArgumentException(
-                    "All step fractions must be between 0 and 1.");
-            }
-
-            if (NumOps.Compare(fraction, prev) < 0)
-            {
-                throw new ArgumentException(
-                    "Step fractions must be non-decreasing.");
-            }
-
-            prev = fraction;
-        }
+        // Range and order checks under NumOps.Compare, in T (a double image would hide decimal excesses).
+        NumericOrdering.RequireNonDecreasingWithin<T>(_customFractions, NumOps.Zero, NumOps.One,
+            "All step fractions must be between 0 and 1.", "Step fractions must be non-decreasing.");
     }
 
     /// <summary>
@@ -290,7 +275,7 @@ public class StepScheduler<T> : CurriculumSchedulerBase<T>
 
         if (_customFractions != null)
         {
-            stats["CustomFractions"] = _customFractions.Select(f => NumOps.ToDouble(f)).ToArray();
+            stats["CustomFractions"] = ConversionsHelper.ToDoubles<T>(_customFractions);
         }
 
         return stats;
@@ -326,13 +311,13 @@ public class PolynomialScheduler<T> : CurriculumSchedulerBase<T>
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
     /// <param name="power">Polynomial power (default 2.0 for quadratic).</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     public PolynomialScheduler(
         int totalEpochs,
         double power = 2.0,
-        T? minFraction = default,
-        T? maxFraction = default)
+        double? minFraction = null,
+        double? maxFraction = null)
         : base(totalEpochs, minFraction, maxFraction)
     {
         if (power <= 0)
@@ -394,12 +379,12 @@ public class CosineScheduler<T> : CurriculumSchedulerBase<T>
     /// Initializes a new instance of the <see cref="CosineScheduler{T}"/> class.
     /// </summary>
     /// <param name="totalEpochs">Total number of training epochs.</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     public CosineScheduler(
         int totalEpochs,
-        T? minFraction = default,
-        T? maxFraction = default)
+        double? minFraction = null,
+        double? maxFraction = null)
         : base(totalEpochs, minFraction, maxFraction)
     {
     }

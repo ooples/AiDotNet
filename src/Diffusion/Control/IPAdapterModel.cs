@@ -199,7 +199,6 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="baseUNet">Optional base U-Net noise predictor.</param>
     /// <param name="vae">Optional custom VAE.</param>
     /// <param name="conditioner">Optional conditioning module for text encoding.</param>
-    /// <param name="embedDim">Image embedding dimension.</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public IPAdapterModel(
         NeuralNetworkArchitecture<T>? architecture = null,
@@ -208,7 +207,6 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         UNetNoisePredictor<T>? baseUNet = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
-        int embedDim = CLIP_EMBED_DIM,
         int? seed = null)
         : base(
             options ?? new DiffusionModelOptions<T>
@@ -222,33 +220,37 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
             architecture)
     {
         _conditioner = conditioner;
+        // The reference-image encoder's width is a size setting (DiffusionModelOptions.ImageEncoder); unset, it is
+        // CLIP's 768.
+        int embedDim = ImageEncoderSize.HiddenSize ?? CLIP_EMBED_DIM;
         _embedDim = embedDim;
 
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: IPA_LATENT_CHANNELS,
             outputChannels: IPA_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: IPA_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _imageEncoder = new ImageEncoder<T>(
             imageSize: 224,
             patchSize: 16,
             embedDim: embedDim,
-            numLayers: 12,
-            numHeads: 12,
+            numLayers: ImageEncoderSize.NumLayers ?? 12,
+            numHeads: ImageEncoderSize.NumHeads ?? 12,
             seed: seed);
 
         _imageProjector = new ImageProjector<T>(
@@ -446,28 +448,28 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (guidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _baseUNet.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = _baseUNet.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _baseUNet.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (guidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = _baseUNet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _baseUNet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _baseUNet.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);
@@ -524,6 +526,13 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
 /// <summary>
 /// Image encoder for extracting features from reference images.
 /// </summary>
+/// <remarks>
+/// <para>
+/// A pre-norm ViT in the layout of the CLIP image encoder (Radford et al. 2021): patch projection, a learned class token
+/// prepended to the patch tokens, transformer blocks, and a final layer norm. <see cref="Encode"/> returns the patch
+/// tokens; <see cref="EncodePooled"/> returns the class token, the single pooled image embedding CLIP reads out.
+/// </para>
+/// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 public class ImageEncoder<T> : IParameterSource<T>
 {
@@ -533,8 +542,26 @@ public class ImageEncoder<T> : IParameterSource<T>
     private readonly int _patchSize;
     private readonly int _embedDim;
     private readonly int _numPatches;
+    private readonly int _numHeads;
     private readonly DenseLayer<T> _patchEmbed;
-    private readonly List<DenseLayer<T>> _transformerLayers;
+
+    // CLIP's class_embedding: a learned token in front of the patch tokens whose final state is the pooled embedding.
+    private readonly PrependCLSTokenLayer<T> _classToken;
+
+    // One pre-norm ViT block per layer, LayersPerBlock entries each:
+    // [norm1, self-attention, norm2, ffn-in, ffn-out], then one final norm.
+    private readonly List<LayerBase<T>> _transformerLayers;
+    private readonly LayerNormalizationLayer<T> _finalNorm;
+    private const int LayersPerBlock = 5;
+
+    /// <summary>Gets the embedding width.</summary>
+    public int EmbedDim => _embedDim;
+
+    /// <summary>Gets the number of transformer blocks.</summary>
+    public int NumLayers => _transformerLayers.Count / LayersPerBlock;
+
+    /// <summary>Gets the number of self-attention heads in each block.</summary>
+    public int NumHeads => _numHeads;
 
     /// <summary>
     /// Initializes a new ImageEncoder.
@@ -552,10 +579,15 @@ public class ImageEncoder<T> : IParameterSource<T>
         if (imageSize % patchSize != 0)
             throw new ArgumentException($"imageSize ({imageSize}) must be evenly divisible by patchSize ({patchSize}).", nameof(patchSize));
         if (embedDim <= 0) throw new ArgumentOutOfRangeException(nameof(embedDim), "embedDim must be positive.");
+        if (numLayers < 0) throw new ArgumentOutOfRangeException(nameof(numLayers), "numLayers must not be negative.");
+        if (numHeads <= 0) throw new ArgumentOutOfRangeException(nameof(numHeads), "numHeads must be positive.");
+        if (embedDim % numHeads != 0)
+            throw new ArgumentException($"embedDim ({embedDim}) must be divisible by numHeads ({numHeads}).", nameof(numHeads));
 
         _imageSize = imageSize;
         _patchSize = patchSize;
         _embedDim = embedDim;
+        _numHeads = numHeads;
         _numPatches = (imageSize / patchSize) * (imageSize / patchSize);
 
         var patchDim = 3 * patchSize * patchSize; // RGB patches
@@ -563,22 +595,42 @@ public class ImageEncoder<T> : IParameterSource<T>
         // Patch projection consumes [numPatches, patchDim] tokens, not the whole flattened image.
         _patchEmbed.ResolveFromShape(new[] { _numPatches, patchDim });
 
-        _transformerLayers = new List<DenseLayer<T>>();
+        // CLIP initializes its class embedding with standard deviation width^-0.5.
+        _classToken = new PrependCLSTokenLayer<T>(embedDim, initScale: 1.0 / Math.Sqrt(embedDim), seed: seed);
+
+        // The blocks see the class token and the patch tokens.
+        var tokenShape = new[] { _numPatches + 1, embedDim };
+        _transformerLayers = new List<LayerBase<T>>();
         for (int i = 0; i < numLayers; i++)
         {
-            // Simplified transformer layer as MLP
+            // Pre-norm ViT block (as in the CLIP image encoder): x + Attn(LN(x)), then x + MLP(LN(x)).
+            var norm1 = new LayerNormalizationLayer<T>(embedDim);
+            norm1.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(norm1);
+
+            var attention = new MultiHeadAttentionLayer<T>(numHeads, embedDim / numHeads);
+            attention.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(attention);
+
+            var norm2 = new LayerNormalizationLayer<T>(embedDim);
+            norm2.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(norm2);
+
             var ffnIn = new DenseLayer<T>(embedDim * 4, (IActivationFunction<T>?)null);
-            ffnIn.ResolveFromShape(new[] { _numPatches, embedDim });
+            ffnIn.ResolveFromShape(tokenShape);
             _transformerLayers.Add(ffnIn);
 
             var ffnOut = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
-            ffnOut.ResolveFromShape(new[] { _numPatches, embedDim * 4 });
+            ffnOut.ResolveFromShape(new[] { _numPatches + 1, embedDim * 4 });
             _transformerLayers.Add(ffnOut);
         }
+
+        _finalNorm = new LayerNormalizationLayer<T>(embedDim);
+        _finalNorm.ResolveFromShape(tokenShape);
     }
 
     /// <summary>
-    /// Number of trainable parameters across patch projection + transformer layers.
+    /// Number of trainable parameters across patch projection, class token and transformer layers.
     /// Computed live from each sublayer so it reflects current state regardless of
     /// when the layers were resolved.
     /// </summary>
@@ -586,35 +638,58 @@ public class ImageEncoder<T> : IParameterSource<T>
     {
         get
         {
-            int total = checked((int)_patchEmbed.ParameterCount);
+            int total = checked((int)(_patchEmbed.ParameterCount + _classToken.ParameterCount));
             foreach (var layer in _transformerLayers)
             {
-                total += (int)layer.ParameterCount;
+                total = checked(total + (int)layer.ParameterCount);
             }
-            return total;
+            return checked(total + (int)_finalNorm.ParameterCount);
         }
     }
 
     /// <summary>
-    /// Encodes an image into feature embeddings.
+    /// Encodes an image into feature embeddings: one per patch, [numPatches, embedDim].
     /// </summary>
     public Tensor<T> Encode(Tensor<T> image)
+    {
+        var tokens = EncodeTokens(image);
+        return AiDotNetEngine.Current.TensorSlice(tokens, new[] { 1, 0 }, new[] { _numPatches, _embedDim });
+    }
+
+    /// <summary>
+    /// Encodes an image into its single pooled embedding, [1, embedDim]: the class token's final state, as CLIP pools.
+    /// </summary>
+    public Tensor<T> EncodePooled(Tensor<T> image)
+    {
+        var tokens = EncodeTokens(image);
+        return AiDotNetEngine.Current.TensorSlice(tokens, new[] { 0, 0 }, new[] { 1, _embedDim });
+    }
+
+    /// <summary>The class token followed by the patch tokens after the final norm, [numPatches + 1, embedDim].</summary>
+    private Tensor<T> EncodeTokens(Tensor<T> image)
     {
         // Extract [numPatches, patchDim] tokens from a [B, 3, H, W] image so the
         // patch projection matches its resolved input shape.
         var flatImage = FlattenPatches(image);
         var embeddings = _patchEmbed.Forward(flatImage);
 
-        // Apply transformer layers
-        var x = embeddings;
-        for (int i = 0; i < _transformerLayers.Count; i += 2)
+        var engine = AiDotNetEngine.Current;
+        var withClass = _classToken.Forward(engine.Reshape(embeddings, new[] { 1, _numPatches, _embedDim }));
+
+        // Apply the transformer blocks.
+        var x = engine.Reshape(withClass, new[] { _numPatches + 1, _embedDim });
+        for (int i = 0; i < _transformerLayers.Count; i += LayersPerBlock)
         {
-            var h = _transformerLayers[i].Forward(x);
+            var attended = _transformerLayers[i + 1].Forward(_transformerLayers[i].Forward(x));
+            x = AddTensors(x, attended);
+
+            var h = _transformerLayers[i + 3].Forward(_transformerLayers[i + 2].Forward(x));
             h = ApplyGelu(h);
-            h = _transformerLayers[i + 1].Forward(h);
-            x = AddTensors(x, h); // Residual connection
+            h = _transformerLayers[i + 4].Forward(h);
+            x = AddTensors(x, h);
         }
 
+        x = _finalNorm.Forward(x);
         return x;
     }
 
@@ -709,9 +784,10 @@ public class ImageEncoder<T> : IParameterSource<T>
     /// </summary>
     public Vector<T> GetParameters()
     {
-        var parts = new List<Vector<T>> { _patchEmbed.GetParameters() };
+        var parts = new List<Vector<T>> { _patchEmbed.GetParameters(), _classToken.GetParameters() };
         foreach (var layer in _transformerLayers)
             parts.Add(layer.GetParameters());
+        parts.Add(_finalNorm.GetParameters());
         return Vector<T>.Concatenate(parts);
     }
 
@@ -724,12 +800,21 @@ public class ImageEncoder<T> : IParameterSource<T>
         int count = checked((int)_patchEmbed.ParameterCount);
         _patchEmbed.SetParameters(parameters.GetSubVector(offset, count));
         offset += count;
+        count = checked((int)_classToken.ParameterCount);
+        _classToken.SetParameters(parameters.GetSubVector(offset, count));
+        offset += count;
         foreach (var layer in _transformerLayers)
         {
             count = checked((int)layer.ParameterCount);
             layer.SetParameters(parameters.GetSubVector(offset, count));
             offset += count;
         }
+
+        count = checked((int)_finalNorm.ParameterCount);
+        _finalNorm.SetParameters(parameters.GetSubVector(offset, count));
+        offset += count;
+        if (offset != parameters.Length)
+            throw new ArgumentException($"Expected {offset} parameters, got {parameters.Length}.", nameof(parameters));
     }
 }
 

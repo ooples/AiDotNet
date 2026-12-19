@@ -52,6 +52,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class DeconvolutionalLayer<T> : LayerBase<T>, IShapeContract
 {
+    /// <inheritdoc/>
+    /// <remarks>Kernels are <c>[inputDepth, outputDepth, kernel, kernel]</c>, so the output channels are axis 1.</remarks>
+    internal override int OutputChannelAxis(Tensor<T> parameter) => parameter.Shape.Length >= 2 ? 1 : -1;
+
     /// <summary>
     /// The collection of filter kernels used for the deconvolution operation.
     /// </summary>
@@ -98,6 +102,12 @@ public partial class DeconvolutionalLayer<T> : LayerBase<T>, IShapeContract
     [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "OutputDepth")]
 
     private Tensor<T> _biases;
+
+    /// <summary>The kernel, <c>[inputDepth, OutputDepth, K, K]</c>, PyTorch <c>ConvTranspose2d</c>'s layout (empty until the first forward resolves the input width).</summary>
+    internal Tensor<T> GetKernelTensor() => _kernels;
+
+    /// <summary>The bias, one per kernel row (empty until the first forward).</summary>
+    internal Tensor<T> GetBiasTensor() => _biases;
 
     /// <summary>
     /// Calculated gradients for the kernels during the backward pass.

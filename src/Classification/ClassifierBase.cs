@@ -244,17 +244,20 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     /// Predicts class labels for the given input data.
     /// </summary>
     /// <param name="input">The input features matrix where each row is an example and each column is a feature.</param>
-    /// <returns>A vector of predicted class indices for each input example.</returns>
+    /// <returns>A vector of predicted class labels, one per input example.</returns>
     /// <remarks>
     /// <para>
     /// This method calculates predictions for each sample in the input matrix.
-    /// The returned vector contains class indices (0, 1, 2, ...).
+    /// The returned vector contains the original class labels seen in training (values of
+    /// <see cref="ClassLabels"/>), not their indices, as scikit-learn's predict returns classes_ values.
+    /// Training with labels {1, 5, 9} gives predictions in {1, 5, 9}.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
     /// After training, this method is used to make predictions on new data. It returns
-    /// the predicted class for each input sample as a numeric index.
-    /// Use ClassLabels to map these indices back to the original label values if needed.
+    /// the predicted class for each input sample using the same label values you trained with,
+    /// so the predictions can be compared directly with your labels. Probability outputs
+    /// (where available) have one column per class, in the order of ClassLabels.
     /// </para>
     /// </remarks>
     public abstract Vector<T> Predict(Matrix<T> input);

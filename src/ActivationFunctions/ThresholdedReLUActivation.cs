@@ -34,6 +34,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.General)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = false, IsDifferentiable = false, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class ThresholdedReLUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

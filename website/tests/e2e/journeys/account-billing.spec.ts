@@ -118,6 +118,8 @@ test.describe('Pro bought online', () => {
     // Stripe decides whether a card-free trial needs a card before a plan change. Until 2026-12-07 its
     // portal asked for one; since then it applies the change to the trial and redirects to the
     // session's after_completion return_url. Both are Stripe's own outcomes, each asserted in full.
+    // The portal configuration keeps the trial through the change (trial_update_behavior: continue_trial);
+    // Stripe's default ends it, and a card-free trial then cancels instead of upgrading (#2872).
     const outcome = await Promise.race([
       cardStep.waitFor({ state: 'visible', timeout: 60_000 }).then(() => 'card-required' as const, () => 'neither' as const),
       page.waitForURL(backOnPricing, { timeout: 60_000 }).then(() => 'applied' as const, () => 'neither' as const),
@@ -222,9 +224,16 @@ test.describe('Pro bought online', () => {
     expect((await getSubscription(request, p.stripe!.subscriptionId)).cancel_at).toBe(previous);
     accept = true;
     await openStripe(page, () => cancel.click());
-    // The current provider UI offers cancellation as a link, even when a
-    // later date is scheduled. Stripe owns the final confirmation and write.
-    await page.getByRole('link', { name: /^cancel (subscription|plan)$/i }).click();
+    // Review opens a general portal session (Stripe refuses a cancel flow for a subscription that
+    // already has a cancellation date), so it lands on the portal's Overview. There the plan is a
+    // link under "Active plans", and the cancel control is on that plan's page. Stripe owns the
+    // final confirmation and write.
+    const cancelEntry = page.getByRole('link', { name: /^cancel (subscription|plan)$/i })
+      .or(page.getByRole('button', { name: /^cancel (subscription|plan)$/i }));
+    const plan = page.getByRole('region', { name: /^active plans$/i }).getByRole('link').first();
+    await expect(cancelEntry.or(plan).first()).toBeVisible({ timeout: 30_000 });
+    if (!(await cancelEntry.first().isVisible())) await plan.click();
+    await cancelEntry.first().click();
     await page.getByRole('button', { name: /^cancel (subscription|plan)$/i }).click();
     await expect.poll(async () => {
       const current=await getSubscription(request,p.stripe!.subscriptionId);

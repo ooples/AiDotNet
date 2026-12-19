@@ -33,7 +33,7 @@ public static class InputHelper<T, TInput>
             Tensor<T> tensor => tensor.Shape.Length >= 2
                 ? (tensor.Shape.Length == 2
                     ? tensor.Shape[1]
-                    : tensor._shape.Skip(1).Aggregate((a, b) => a * b))
+                    : ProductFromAxis1(tensor._shape))
                 // Rank-1 input size is its single dimension; a rank-0 / empty-shape tensor
                 // (e.g. a default DatasetResult with no data) has no input size — return 0
                 // rather than indexing Shape[0] out of bounds.
@@ -214,13 +214,23 @@ public static class InputHelper<T, TInput>
                 $"Index {outOfRangeIndex} is out of range for matrix with {matrix.Rows} rows.");
         }
 
-        // Gather the selected rows in one index-select
-        if (indices.Length == 0)
+        // Gather the selected rows directly into the result matrix
+        int cols = matrix.Columns;
+        int count = indices.Length;
+        var result = new Matrix<T>(count, cols);
+        if (count == 0 || cols == 0)
         {
-            return new Matrix<T>(0, matrix.Columns);
+            return result;
         }
 
-        return SelectAlongFirstAxis(Tensor<T>.FromMatrix(matrix), indices).ToMatrix();
+        var srcSpan = matrix.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        for (int i = 0; i < count; i++)
+        {
+            srcSpan.Slice(indices[i] * cols, cols).CopyTo(dstSpan.Slice(i * cols, cols));
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -246,13 +256,22 @@ public static class InputHelper<T, TInput>
                 $"Index {outOfRangeIndex} is out of range for vector with length {vector.Length}.");
         }
 
-        // Gather the selected elements in one index-select
-        if (indices.Length == 0)
+        // Gather the selected elements directly into the result vector
+        int count = indices.Length;
+        var result = new Vector<T>(count);
+        if (count == 0)
         {
-            return new Vector<T>(0);
+            return result;
         }
 
-        return SelectAlongFirstAxis(Tensor<T>.FromVector(vector), indices).ToVector();
+        var srcSpan = vector.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        for (int i = 0; i < count; i++)
+        {
+            dstSpan[i] = srcSpan[indices[i]];
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -431,8 +450,9 @@ public static class InputHelper<T, TInput>
                 return (TInput)(object)batchMatrix;
             }
 
-            var singleRow = new Matrix<T>(1, matrix.Columns);
-            singleRow.SetRow(0, matrix.GetRow(0));
+            int cols = matrix.Columns;
+            var singleRow = new Matrix<T>(1, cols);
+            matrix.AsSpan().Slice(0, cols).CopyTo(singleRow.AsWritableSpan());
 
             return (TInput)(object)singleRow;
         }
@@ -510,18 +530,14 @@ public static class InputHelper<T, TInput>
     /// </summary>
     private static void CopyTensorData(Tensor<T> source, Tensor<T> destination, int batchIndex)
     {
-        // Calculate the number of elements in the source tensor
         int sourceLength = source.Length;
-
-        // Calculate the starting flat index in the destination
-        int destStride = sourceLength;
-        int destStart = batchIndex * destStride;
-
-        // Copy element by element using flat indexing
-        for (int i = 0; i < sourceLength; i++)
+        if (sourceLength == 0)
         {
-            destination.SetFlatIndexValue(destStart + i, source.GetFlatIndexValue(i));
+            return;
         }
+
+        int destStart = batchIndex * sourceLength;
+        source.CopyLogicalTo(destination.AsWritableSpan().Slice(destStart, sourceLength));
     }
 
     /// <summary>
@@ -614,8 +630,9 @@ public static class InputHelper<T, TInput>
                 throw new ArgumentOutOfRangeException(nameof(index), "Index exceeds matrix row count.");
 
             // Return a single row as a 1-row Matrix<T> to maintain TInput type consistency
-            var rowMatrix = new Matrix<T>(1, matrix.Columns);
-            rowMatrix.SetRow(0, matrix.GetRow(index));
+            int cols = matrix.Columns;
+            var rowMatrix = new Matrix<T>(1, cols);
+            matrix.AsSpan().Slice(index * cols, cols).CopyTo(rowMatrix.AsWritableSpan());
 
             return (TInput)(object)rowMatrix;
         }
@@ -701,6 +718,11 @@ public static class InputHelper<T, TInput>
             if (featureIndex >= tensor.Shape[tensor.Rank - 1])
                 throw new ArgumentOutOfRangeException(nameof(featureIndex), "Feature index exceeds tensor's last dimension.");
 
+            if (tensor.IsContiguous)
+            {
+                return tensor.GetFlatIndexValue(featureIndex);
+            }
+
             // Create index array with all zeros except the last dimension
             int[] indices = new int[tensor.Rank];
             indices[tensor.Rank - 1] = featureIndex;
@@ -710,5 +732,16 @@ public static class InputHelper<T, TInput>
 
         // If input is not one of our supported types
         throw new NotSupportedException($"Input type {typeof(TInput).Name} is not supported. Expected T, Vector<T>, Matrix<T>, or Tensor<T>.");
+    }
+
+    private static int ProductFromAxis1(int[] shape)
+    {
+        int product = shape[1];
+        for (int i = 2; i < shape.Length; i++)
+        {
+            product *= shape[i];
+        }
+
+        return product;
     }
 }

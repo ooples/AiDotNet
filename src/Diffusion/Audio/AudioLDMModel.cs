@@ -234,7 +234,9 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
             melBins: melChannels,
             latentChannels: AUDIOLDM_LATENT_CHANNELS,
             latentScaleFactor: AudioVAE<T>.AudioLdmLatentScale,
-            seed: seed);
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
         var unetBaseChannels = isVersion2 ? 384 : 256;
         var contextDim = isVersion2 ? 1024 : 768;
@@ -242,13 +244,14 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM_LATENT_CHANNELS,
             outputChannels: AUDIOLDM_LATENT_CHANNELS,
-            baseChannels: unetBaseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? unetBaseChannels,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: contextDim,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
     }
 
     #endregion
@@ -401,57 +404,44 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         }
 
         // Calculate starting timestep
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latent._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
-        var startTimestep = Scheduler.Timesteps.Skip(startStep).FirstOrDefault();
+        var remainingTimesteps = Scheduler.Timesteps.Skip(startStep).ToArray();
 
-        // Add noise at starting timestep
-        var rng = CreateInferenceRng(seed);
-        var noise = SampleNoiseTensor(latent._shape, rng);
-        latent = AddNoiseAtTimestep(latent, noise, startTimestep);
+        // Add noise at starting timestep. Zero strength leaves no steps to run, so the input latent is kept
+        // unchanged rather than noised with nothing to remove that noise.
+        if (remainingTimesteps.Length > 0)
+        {
+            var rng = CreateInferenceRng(seed);
+            var noise = SampleNoiseTensor(latent._shape, rng);
+            latent = NoiseToTimestep(latent, noise, remainingTimesteps[0]);
+        }
 
         // Denoising loop
-        foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
+        foreach (var timestep in remainingTimesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (negativeEmbedding != null)
+            latent = DenoiseStep(latent, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoise(latent, timestep, promptEmbedding);
-                var uncondPred = _unet.PredictNoise(latent, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(latent, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latent.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latent = new Tensor<T>(latent._shape, latentVector);
+                if (negativeEmbedding != null)
+                {
+                    var condPred = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _unet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode to audio
         var unscaledLatent = _audioVAE.UnscaleLatent(latent);
         var outputMel = _audioVAE.Decode(unscaledLatent);
         return _audioVAE.MelSpectrogramToAudio(outputMel, SampleRate, HopLength);
-    }
-
-    /// <summary>
-    /// Adds noise at a specific timestep for audio-to-audio.
-    /// </summary>
-    private Tensor<T> AddNoiseAtTimestep(Tensor<T> latent, Tensor<T> noise, int timestep)
-    {
-        var alpha = 1.0 - (timestep / 1000.0);
-        var sigma = Math.Sqrt(1.0 - alpha * alpha);
-
-        // result = alpha * latent + sigma * noise
-        var alphaT = NumOps.FromDouble(alpha);
-        var sigmaT = NumOps.FromDouble(sigma);
-        var scaledLatent = Engine.TensorMultiplyScalar<T>(latent, alphaT);
-        var scaledNoise = Engine.TensorMultiplyScalar<T>(noise, sigmaT);
-        return Engine.TensorAdd<T>(scaledLatent, scaledNoise);
     }
 
     /// <summary>

@@ -301,7 +301,11 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
         {
             if (Options.UseProbabilities && estimator is IProbabilisticClassifier<T> probClassifier)
             {
-                blocks.Add(Tensor<T>.FromMatrix(LeadingColumns(probClassifier.PredictProbabilities(input), NumClasses)));
+                // Columns follow the estimator's own ClassLabels (a fold may miss a class): put them in this order.
+                var probabilities = probClassifier.PredictProbabilities(input);
+                blocks.Add(Tensor<T>.FromMatrix(estimator.ClassLabels is { } estimatorLabels
+                    ? AlignProbabilities(probabilities, estimatorLabels)
+                    : LeadingColumns(probabilities, NumClasses)));
             }
             else
             {

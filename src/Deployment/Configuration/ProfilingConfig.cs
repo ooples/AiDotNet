@@ -139,4 +139,59 @@ public class ProfilingConfig
     /// </para>
     /// </remarks>
     public Dictionary<string, string> CustomTags { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets whether the build measures the loss-attribution report into <c>AiModelResult.LossAttributionReport</c>
+    /// and <see cref="AiDotNet.Diagnostics.ProfileReport.LossAttribution"/> (default: false). Requires <see cref="Enabled"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Measures the trained model's training and validation negative log-likelihood (and perplexity) from the build's
+    /// own predictions; for any loss other than a cross-entropy it is reported as NaN. On the held-out data the build
+    /// already holds (the test split, else the validation split, on the in-memory path; the streaming validation loader
+    /// on the streaming path) it also measures the per-token NLL, the unclipped information the model stores about the
+    /// targets, NLL by target frequency rank and by context position, and the NLL increase when each layer's parameters
+    /// are set to zero (up to <see cref="LossAttributionMaxLayers"/> layers). These token-level sections need a neural
+    /// network trained with a categorical cross-entropy loss; otherwise they are left empty with the reason in the
+    /// report's notes.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on to see where your classifier's or language model's loss comes from.
+    /// </para>
+    /// </remarks>
+    public bool EnableLossAttribution { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the build measures the weight-entropy sections of <c>AiModelResult.LossAttributionReport</c>
+    /// (default: false): each parameterized layer's histogram Shannon entropy, redundancy and mantissa / exponent-range
+    /// summary, and the exact empirical entropy of each parameter tensor's stored FP16 bit patterns (plug-in,
+    /// Miller-Madow, the <c>log2 n</c> bound, and the sign / exponent / mantissa fields). Requires <see cref="Enabled"/>.
+    /// </summary>
+    public bool EnableWeightEntropyCalorimeter { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the number of uniform histogram bins used for weight entropy estimation (default: 256).
+    /// </summary>
+    public int WeightEntropyBins { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets whether to measure FP16 bit-plane sensitivity at the end of training (default: false).
+    /// </summary>
+    /// <remarks>
+    /// For each probed layer and each of the 16 bit positions, that bit of every FP16 weight of the layer is
+    /// randomized and the held-out NLL is re-measured, raw and with a refit logit temperature, then the exact weights are
+    /// restored: 17 forward passes per layer over up to <see cref="LossAttributionMaxEvalSamples"/> samples, for up to
+    /// <see cref="LossAttributionMaxLayers"/> layers. Requires <see cref="Enabled"/>.
+    /// </remarks>
+    public bool EnableBitPlaneSensitivity { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the maximum number of parameterized layers (in layer order) probed by zero-ablation and bit-plane
+    /// sensitivity (default: 8).
+    /// </summary>
+    public int LossAttributionMaxLayers { get; set; } = 8;
+
+    /// <summary>
+    /// Gets or sets the maximum number of held-out samples evaluated by the loss-attribution report (default: 256).
+    /// </summary>
+    public int LossAttributionMaxEvalSamples { get; set; } = 256;
 }

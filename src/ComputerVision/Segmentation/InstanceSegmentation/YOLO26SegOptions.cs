@@ -32,7 +32,10 @@ public class YOLO26SegOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        TrainingEpochs = other.TrainingEpochs;
+        StepsPerEpoch = other.StepsPerEpoch;
     }
 
     /// <summary>
@@ -55,11 +58,47 @@ public class YOLO26SegOptions : SegmentationModelOptions
     public YOLO26SegModelSize ModelSize { get; set; }
 
     /// <summary>
+    /// Gets or sets the number of epochs the training loss schedules its two heads over.
+    /// Default: <c>100</c> (ultralytics' <c>epochs</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> YOLO26 trains two prediction heads together. At first the training loss is
+    /// 0.8 times the loss of the head that matches several predictions to each object, plus 0.2 times the loss
+    /// of the head that matches exactly one. After each epoch the first weight falls linearly, reaching 0.1 at
+    /// the last epoch, so training ends focused on the one-to-one head that the model predicts with. Set this
+    /// to the number of epochs you train for.
+    /// </para>
+    /// </remarks>
+    public int TrainingEpochs { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets how many <c>TrainInstances</c> steps make one epoch of the loss schedule.
+    /// Default: <c>1</c> (each step counts as an epoch).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Set this to the number of batches in your dataset so that the loss weights change
+    /// once per pass over the data, as in ultralytics. The model counts its training steps and saves the count
+    /// with its other state.
+    /// </para>
+    /// </remarks>
+    public int StepsPerEpoch { get; set; } = 1;
+
+    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when
+    /// <see cref="TrainingEpochs"/> or <see cref="StepsPerEpoch"/> is not positive.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (TrainingEpochs <= 0)
+            throw new ArgumentException($"TrainingEpochs must be positive (was {TrainingEpochs}).", nameof(TrainingEpochs));
+        if (StepsPerEpoch <= 0)
+            throw new ArgumentException($"StepsPerEpoch must be positive (was {StepsPerEpoch}).", nameof(StepsPerEpoch));
+    }
 }

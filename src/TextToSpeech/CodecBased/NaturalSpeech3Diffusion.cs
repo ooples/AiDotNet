@@ -84,10 +84,11 @@ internal sealed class Ns3MaskedDiffusion<T>
 
     private Tensor<T> Rows(IReadOnlyList<bool> flags)
     {
-        var m = new Tensor<T>(new[] { flags.Count, _hidden });
+        var values = new T[flags.Count * _hidden];
+        T one = NumOps.One;
         for (int i = 0; i < flags.Count; i++)
-            if (flags[i]) for (int j = 0; j < _hidden; j++) m[i, j] = NumOps.One;
-        return m;
+            if (flags[i]) values.AsSpan(i * _hidden, _hidden).Fill(one);
+        return new Tensor<T>(values, new[] { flags.Count, _hidden });
     }
 
     private Tensor<T> WithLayer(Tensor<T> condition, int layer) =>

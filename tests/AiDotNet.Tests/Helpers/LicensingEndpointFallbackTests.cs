@@ -412,4 +412,58 @@ public class LicensingEndpointFallbackTests : IDisposable
             await Task.WhenAny(server, Task.Delay(5000));
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task RenewalDenial_IsNotHiddenBehindACachedActive()
+    {
+        await Task.Yield();
+        var key = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://custom.example/functions/v1/validate-license" };
+        string id = EphemeralSeatRenewal.RenewalIdFor(key);
+        bool serverUp = true;
+        var handler = new FakeLicenseHandler(_ =>
+            serverUp ? Json(HttpStatusCode.OK, ValidJson) : throw new HttpRequestException("license server down"));
+
+        void RenewalAnswers(LicenseKeyStatus status)
+        {
+            // Replaces any renewal a successful validation started on a CI runner (ephemeral seat mode).
+            EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.Track(id, () => status, TimeSpan.FromHours(1));
+            Assert.True(EphemeralSeatRenewal.RenewNow(id));
+        }
+
+        try
+        {
+            using (LicensingHttp.OverrideClientForTesting(new HttpClient(handler)))
+            {
+                // One long-lived validator, as ModelPersistenceGuard keeps.
+                var validator = new LicenseValidator(key);
+                Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+                Assert.Single(handler.ValidateCalls);
+
+                // A renewal that only failed to reach the server records nothing: the cached Active is reused.
+                RenewalAnswers(LicenseKeyStatus.ValidationPending);
+                Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+                Assert.Single(handler.ValidateCalls);
+
+                // A definitive renewal denial: the next check asks the server instead of reusing the cached Active,
+                // and the server accepting the key clears the denial.
+                RenewalAnswers(LicenseKeyStatus.SeatLimitReached);
+                Assert.True(EphemeralSeatRenewal.IsDenied(id));
+                Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+                Assert.Equal(2, handler.ValidateCalls.Length);
+                Assert.False(EphemeralSeatRenewal.IsDenied(id));
+
+                // Denied again and the server unreachable: the denial wins over the cached Active and its grace.
+                RenewalAnswers(LicenseKeyStatus.SeatLimitReached);
+                serverUp = false;
+                Assert.Equal(LicenseKeyStatus.SeatLimitReached, validator.Validate().Status);
+                Assert.Equal(LicenseKeyStatus.SeatLimitReached, new LicenseValidator(key).Validate().Status);
+            }
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.ClearDenial(id);
+        }
+    }
 }

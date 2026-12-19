@@ -172,10 +172,11 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
     {
         int channels = audio.Shape[1], length = audio.Shape[2];
         double sum = 0;
+        var samples = ConversionsHelper.ToDoubles<T>(audio.ToArray());
         for (int t = 0; t < length; t++)
         {
             double mono = 0;
-            for (int c = 0; c < channels; c++) mono += NumOps.ToDouble(audio[0, c, t]);
+            for (int c = 0; c < channels; c++) mono += samples[c * length + t];
             mono /= channels;
             sum += mono * mono;
         }
@@ -417,10 +418,12 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         ThrowIfDisposed();
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var decoded = frames.Select(f =>
+        // Each frame's scale converts once, outside the per-frame decode.
+        var scales = AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(frames.Select(f => f.Scale).ToArray());
+        var decoded = frames.Select((f, i) =>
         {
             var y = DecodeLatent(Quantizer!.Decode(f.Codes));
-            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, NumOps.FromDouble(f.Scale));
+            return f.Scale == 1.0 ? y : Engine.TensorMultiplyScalar(y, scales[i]);
         }).ToList();
         if (decoded.Count == 1) return decoded[0];
         int stride = Chunked ? ChunkGeometry().Stride : decoded[0].Shape[2];
@@ -431,19 +434,21 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
         for (int f = 0; f < decoded.Count; f++)
         {
             int n = decoded[f].Shape[2], offset = f * stride;
+            // decoded[f] is [1, channels, n]: channel c's samples start at c * n.
+            var frame = ConversionsHelper.ToDoubles<T>(decoded[f].ToArray());
             for (int t = 0; t < n; t++)
             {
                 // torch.linspace(0, 1, n + 2)[1:-1]; weight = 0.5 − |t − 0.5|.
                 double u = (t + 1) / (double)(n + 1);
                 double w = 0.5 - Math.Abs(u - 0.5);
                 weightSum[offset + t] += w;
-                for (int c = 0; c < channels; c++) sum[c, offset + t] += w * NumOps.ToDouble(decoded[f][0, c, t]);
+                for (int c = 0; c < channels; c++) sum[c, offset + t] += w * frame[c * n + t];
             }
         }
-        var output = new Tensor<T>(new[] { 1, channels, totalLength });
+        var values = new double[channels * totalLength];
         for (int c = 0; c < channels; c++)
-            for (int t = 0; t < totalLength; t++) output[0, c, t] = NumOps.FromDouble(sum[c, t] / weightSum[t]);
-        return output;
+            for (int t = 0; t < totalLength; t++) values[c * totalLength + t] = sum[c, t] / weightSum[t];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, channels, totalLength });
     }
 
     /// <inheritdoc />

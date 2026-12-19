@@ -230,6 +230,13 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
             }
 
             double scale = LineSearch(fitted, start, batchLabels, classes);
+            if (scale == 0.0)
+            {
+                // No usable step (the natural gradient overflowed where a class probability underflowed to zero):
+                // the round is dropped, as a zero-scaled tree would only add 0 * infinity to the logits.
+                continue;
+            }
+
             _trees.Add(trees);
             _scalings.Add(scale);
 
@@ -297,23 +304,101 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
         {
             Softmax(logits, b * classes, classes, p);
             int label = labels[b];
+            bool finite = true;
             for (int k = 0; k < parameters; k++)
             {
                 int c = k + 1;
                 double yc = label == c ? 1.0 : 0.0;
-                gradients[b * parameters + k] = _options.UseNaturalGradient
+                double gradient = _options.UseNaturalGradient
                     ? (label == 0 ? 1.0 / p[0] : 0.0) - yc / p[c]
                     : p[c] - yc;
+                gradients[b * parameters + k] = gradient;
+                finite &= !double.IsNaN(gradient) && !double.IsInfinity(gradient);
+            }
+
+            if (!finite && _options.UseNaturalGradient)
+            {
+                PseudoInverseNaturalGradient(p, label, gradients, b * parameters, parameters);
             }
         }
 
         return gradients;
     }
 
+    // The closed form divides by p_0 and p_k, so a probability that underflows to 0 gives an infinite gradient; the
+    // Fisher information diag(q) - q q^T (q = p_1..p_{K-1}) is then singular, and ngboost's natural gradient falls
+    // back to its pseudo-inverse: pinv(F) (q - y_{1..K-1}). An infinite gradient fitted the next trees to NaN, and the
+    // line search then halved its scaling forever (a NaN step norm is never below the tolerance).
+    private static void PseudoInverseNaturalGradient(double[] p, int label, double[] gradients, int offset, int parameters)
+    {
+        var fisher = new double[parameters * parameters];
+        for (int i = 0; i < parameters; i++)
+        {
+            for (int j = 0; j < parameters; j++)
+            {
+                fisher[i * parameters + j] = (i == j ? p[i + 1] : 0.0) - p[i + 1] * p[j + 1];
+            }
+        }
+
+        // F is symmetric positive semi-definite, so its pseudo-inverse is V diag(1 / lambda) V^T over the eigenvalues
+        // above numpy's pinv cutoff (1e-15 times the largest).
+        var (values, vectors) = LinalgDispatch<double>.Eigh(new Tensor<double>(fisher, new[] { parameters, parameters }));
+        var lambda = values.ToArray();
+        var v = vectors.ToArray();
+        double cutoff = 1e-15 * Math.Max(0.0, lambda.Max());
+        for (int i = 0; i < parameters; i++)
+        {
+            double sum = 0.0;
+            for (int e = 0; e < parameters; e++)
+            {
+                if (!(lambda[e] > cutoff)) continue;
+                double projection = 0.0;
+                for (int j = 0; j < parameters; j++)
+                {
+                    projection += v[j * parameters + e] * (p[j + 1] - (label == j + 1 ? 1.0 : 0.0));
+                }
+
+                sum += v[i * parameters + e] * projection / lambda[e];
+            }
+
+            gradients[offset + i] = sum;
+        }
+    }
+
     // ngboost's line search over the minibatch.
-    private static double LineSearch(double[] fitted, double[] start, int[] labels, int classes)
+    internal static double LineSearch(double[] fitted, double[] start, int[] labels, int classes)
     {
         int m = labels.Length;
+
+        // Only a direction that is itself non-finite (the natural gradient overflowed where a class probability
+        // underflowed to zero) has no usable step: no scale makes infinity or NaN finite. A finite direction, however
+        // large, is halved until it is small enough (issue #2886: the halving never ended on Iris before).
+        for (int i = 0; i < fitted.Length; i++)
+        {
+            if (double.IsNaN(fitted[i]) || double.IsInfinity(fitted[i])) return 0.0;
+        }
+
+        // Each row's Euclidean norm at scale 1, computed as max|v| * sqrt(sum (v / max|v|)^2) so that squaring a
+        // finite value above ~1.34e154 does not overflow. The two factors are kept apart, and the scale is applied to
+        // max|v| first, so that the product overflows only when the scaled norm itself is out of range.
+        var largests = new double[m];
+        var roots = new double[m];
+        for (int b = 0; b < m; b++)
+        {
+            double largest = 0.0;
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, Math.Abs(fitted[b * classes + c]));
+            if (largest == 0.0) continue;
+            double squares = 0.0;
+            for (int c = 0; c < classes; c++)
+            {
+                double v = fitted[b * classes + c] / largest;
+                squares += v * v;
+            }
+
+            largests[b] = largest;
+            roots[b] = Math.Sqrt(squares);
+        }
+
         double initialScore = MeanLogScore(start, labels, classes);
         var moved = new double[start.Length];
         double scale = 1.0;
@@ -327,20 +412,14 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
         while (true)
         {
             double score = MovedScore(fitted, start, labels, classes, scale, moved);
+            // The rows' norms at this scale. Each halving shrinks them, so this ends: at the latest when the scale
+            // underflows to zero, which returns no step.
+            if (scale == 0.0) break;
             double norm = 0.0;
-            for (int b = 0; b < m; b++)
-            {
-                double squares = 0.0;
-                for (int c = 0; c < classes; c++)
-                {
-                    double v = fitted[b * classes + c] * scale;
-                    squares += v * v;
-                }
-
-                norm += Math.Sqrt(squares);
-            }
-
+            for (int b = 0; b < m; b++) norm += largests[b] * scale * roots[b];
             if (norm / Math.Max(1, m) < LineSearchTolerance) break;
+            // A NaN step never shrinks below the tolerance, nor does any step once the scaling underflows to 0.
+            if (scale == 0.0 || double.IsNaN(norm)) break;
             if (!double.IsNaN(score) && !double.IsInfinity(score) && score < initialScore) break;
             scale *= 0.5;
         }

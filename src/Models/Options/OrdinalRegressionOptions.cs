@@ -37,18 +37,19 @@ public class OrdinalRegressionOptions<T> : ClassifierOptions<T>
     /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.
     /// </summary>
-    /// <value>The maximum iterations, defaulting to 100.</value>
+    /// <value>The maximum iterations, defaulting to 1000.</value>
     /// <remarks>
     /// <para>
     /// The ordinal regression model is fitted using iterative optimization (gradient descent or IRLS).
     /// This controls how many iterations are allowed before stopping.
     /// </para>
     /// <para><b>For Beginners:</b> This limits how many refinement steps the algorithm takes.
-    /// The default of 100 works well for most datasets. Increase it for complex data or if
+    /// The default of 1000 lets the gradient fit reach the maximum-likelihood estimate on typical data
+    /// (100 iterations left a logit fit about 1.5% short of it). Increase it for complex data or if
     /// you get convergence warnings.
     /// </para>
     /// </remarks>
-    public int MaxIterations { get; set; } = 100;
+    public int MaxIterations { get; set; } = 1000;
 
     /// <summary>
     /// Gets or sets the convergence tolerance for the optimization algorithm.

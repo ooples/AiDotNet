@@ -40,6 +40,7 @@ public class ConditionalInferenceTreeOptions : DecisionTreeOptions
         MinSamplesSplit = other.MinSamplesSplit;
         MinSamplesLeaf = other.MinSamplesLeaf;
         MaxFeatures = other.MaxFeatures;
+        MinImpurityDecrease = other.MinImpurityDecrease;
         SplitCriterion = other.SplitCriterion;
         UseSoftTree = other.UseSoftTree;
         SoftTreeTemperature = other.SoftTreeTemperature;
@@ -70,23 +71,19 @@ public class ConditionalInferenceTreeOptions : DecisionTreeOptions
     public double SignificanceLevel { get; set; } = 0.05;
 
     /// <summary>
-    /// Gets or sets the type of statistical test used to evaluate potential splits.
+    /// Gets or sets the influence function of the response in the conditional inference test.
     /// </summary>
     /// <value>The statistical test type, defaulting to TTest.</value>
     /// <remarks>
     /// <para>
-    /// Different statistical tests are appropriate for different types of data:
-    /// - T-tests are suitable for continuous target variables
-    /// - Chi-square tests work well for categorical target variables
-    /// - ANOVA is useful when comparing multiple groups
-    /// The algorithm will automatically select an appropriate test in many cases, but this option allows manual override.
+    /// The tree tests independence with the permutation test of the linear statistic <c>sum g(x) h(y)</c>
+    /// (Hothorn et al. 2006). <see cref="TestStatisticType.MannWhitneyU"/> uses the ranks of the response as
+    /// <c>h</c>, which makes the split tests Wilcoxon-Mann-Whitney tests and the covariate tests Spearman-type rank
+    /// tests, robust to outlying responses. Every other value uses the response itself (the paper's default for a
+    /// numeric response), whose two-sample statistic is the permutation analogue of the t-test.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting determines what kind of statistical method the algorithm uses to decide 
-    /// if a split is meaningful. Think of it like choosing the right tool for a job - you wouldn't use a hammer to tighten 
-    /// a screw. The default (TTest) works well for numerical data (like predicting prices or temperatures). If you're 
-    /// working with categorical data (like predicting categories or yes/no outcomes), a different test like ChiSquare 
-    /// might be more appropriate. In many cases, the algorithm can select the right test automatically, so you only need 
-    /// to change this if you have specific knowledge about your data.</para>
+    /// <para><b>For Beginners:</b> Leave this at the default for ordinary numeric targets. Choose MannWhitneyU when the
+    /// target has extreme values you do not want a few rows to dominate: the tests then only look at the target's order.</para>
     /// </remarks>
     public TestStatisticType StatisticalTest { get; set; } = TestStatisticType.TTest;
 

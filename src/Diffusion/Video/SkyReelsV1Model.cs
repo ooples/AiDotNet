@@ -107,14 +107,10 @@ public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            // SkyReels-V1's inference code (skyreelsinfer/skyreels_video_infer.py) loads the scheduler from its base
+            // checkpoint hunyuanvideo-community/HunyuanVideo: FlowMatchEulerDiscreteScheduler, shift 7.0.
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), shift: 7.0),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -131,18 +127,18 @@ public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 3072,
-            numLayers: 38,
-            numHeads: 24,
+            hiddenSize: PredictorSize.HiddenSize ?? 3072,
+            numLayers: PredictorSize.NumLayers ?? 38,
+            numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 4,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 4,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.18215);
@@ -165,4 +161,16 @@ public partial class SkyReelsV1Model<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (SkyReels V1, a HunyuanVideo fine-tune: FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

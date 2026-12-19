@@ -138,7 +138,8 @@ public class MissingModelsIntegrationTests
 
         var output = model.Predict(nodeFeatures);
 
-        Assert.Equal(new[] { 1, 6 }, output.Shape.ToArray());
+        // One logit per class: the pooled embedding goes through the graph-level readout head (#3005).
+        Assert.Equal(new[] { 1, numClasses }, output.Shape.ToArray());
     }
 
     [Fact(Timeout = 120000)]

@@ -76,6 +76,13 @@ public partial class MambaBlock<T>
         var deltaLowRank = Engine.TensorNarrow(xProj3D, 2, 0, _dtRank);
         var bParam = Engine.TensorNarrow(xProj3D, 2, _dtRank, _stateDimension);
         var cParam = Engine.TensorNarrow(xProj3D, 2, _dtRank + _stateDimension, _stateDimension);
+        if (_selectionNormEpsilon > 0)
+        {
+            // Falcon Mamba's selection-input RMSNorm, as Forward applies it, so a step matches the full forward.
+            deltaLowRank = WeightlessRmsNorm(deltaLowRank, _dtRank);
+            bParam = WeightlessRmsNorm(bParam, _stateDimension);
+            cParam = WeightlessRmsNorm(cParam, _stateDimension);
+        }
 
         // Step 5: delta projection + bias + softplus.
         var deltaFlat = Engine.Reshape(deltaLowRank, new[] { batchSize, _dtRank });

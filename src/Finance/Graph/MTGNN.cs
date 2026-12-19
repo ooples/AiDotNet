@@ -116,6 +116,18 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// <summary>Node embedding E2, trained through the adaptive adjacency.</summary>
     [TrainableParameter]
     private Tensor<T>? _nodeEmbedding2;
+    /// <summary>Theta1 of the graph learner (Wu et al. 2020, eq. 1): M1 = tanh(alpha (E1 Theta1 + b1)).</summary>
+    [TrainableParameter]
+    private Tensor<T>? _graphTheta1;
+    /// <summary>The bias b1 of <see cref="_graphTheta1"/>.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _graphBias1;
+    /// <summary>Theta2 of the graph learner (eq. 2): M2 = tanh(alpha (E2 Theta2 + b2)).</summary>
+    [TrainableParameter]
+    private Tensor<T>? _graphTheta2;
+    /// <summary>The bias b2 of <see cref="_graphTheta2"/>.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _graphBias2;
     // Not readonly: a checkpoint restore replaces the graph (and what is derived from it) rather than
     // copying into a constructor-built tensor that may be absent or shaped for a different NumNodes.
     private Tensor<T>? _predefinedAdjacency;
@@ -141,6 +153,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     private bool _usePredefinedGraph;
     private bool _useSubgraphSampling;
     private int _subgraphSize;
+    private double _graphTanhAlpha;
     #endregion
 
     #region IForecastingModel Properties
@@ -269,8 +282,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         _options = options ?? new MTGNNOptions<T>();
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
-        _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -286,8 +298,14 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         _usePredefinedGraph = _options.UsePredefinedGraph;
         _useSubgraphSampling = _options.UseSubgraphSampling;
         _subgraphSize = _options.SubgraphSize;
+        _graphTanhAlpha = _options.GraphTanhAlpha;
+        if (_subgraphSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "SubgraphSize (the neighbours each node keeps) must be at least 1.");
+        if (!(_graphTanhAlpha > 0) || double.IsInfinity(_graphTanhAlpha))
+            throw new ArgumentOutOfRangeException(nameof(options), "GraphTanhAlpha must be a positive, finite number.");
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
+        RequireNonNegativeFiniteAdjacency(predefinedAdjacency);
         _predefinedAdjacency = predefinedAdjacency;
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
@@ -321,8 +339,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -338,8 +355,14 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         _usePredefinedGraph = _options.UsePredefinedGraph;
         _useSubgraphSampling = _options.UseSubgraphSampling;
         _subgraphSize = _options.SubgraphSize;
+        _graphTanhAlpha = _options.GraphTanhAlpha;
+        if (_subgraphSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "SubgraphSize (the neighbours each node keeps) must be at least 1.");
+        if (!(_graphTanhAlpha > 0) || double.IsInfinity(_graphTanhAlpha))
+            throw new ArgumentOutOfRangeException(nameof(options), "GraphTanhAlpha must be a positive, finite number.");
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
+        RequireNonNegativeFiniteAdjacency(predefinedAdjacency);
         _predefinedAdjacency = predefinedAdjacency;
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
@@ -356,20 +379,34 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Creates two embedding matrices E1 and E2.
-    /// The adaptive adjacency is computed as A = softmax(ReLU(E1 * E2^T - E2 * E1^T)).
+    /// The adaptive adjacency is computed as A = ReLU(tanh(alpha (M1 M2^T - M2 M1^T))) with
+    /// M_i = tanh(alpha (E_i Theta_i + b_i)), keeping the SubgraphSize largest entries of each row.
     /// This captures both unidirectional and bidirectional dependencies.
     /// </para>
     /// </remarks>
     private void InitializeNodeEmbeddings()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // Uniform on [-scale, scale], as master's (u - 0.5) * 2 * scale draws were, sampled by the engine in T.
         // Each embedding's stream is seeded from the model's Random, so a fixed Seed reproduces both.
         double scale = Math.Sqrt(2.0 / (_numNodes + _nodeEmbeddingDim));
         var shape = new[] { _numNodes, _nodeEmbeddingDim };
         T low = NumOps.FromDouble(-scale);
         T high = NumOps.FromDouble(scale);
-        _nodeEmbedding1 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
-        _nodeEmbedding2 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
+        _nodeEmbedding1 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
+        _nodeEmbedding2 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
+
+        // The graph learner's two linear maps, initialized as torch.nn.Linear(dim, dim) is: U(-1/sqrt(dim), 1/sqrt(dim)).
+        double bound = 1.0 / Math.Sqrt(_nodeEmbeddingDim);
+        T thetaLow = NumOps.FromDouble(-bound);
+        T thetaHigh = NumOps.FromDouble(bound);
+        var thetaShape = new[] { _nodeEmbeddingDim, _nodeEmbeddingDim };
+        var biasShape = new[] { _nodeEmbeddingDim };
+        _graphTheta1 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(thetaShape, thetaLow, thetaHigh, _random.Next()));
+        _graphBias1 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(biasShape, thetaLow, thetaHigh, _random.Next()));
+        _graphTheta2 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(thetaShape, thetaLow, thetaHigh, _random.Next()));
+        _graphBias2 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(biasShape, thetaLow, thetaHigh, _random.Next()));
     }
 
     /// <summary>
@@ -387,14 +424,26 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// softmax(ReLU(E1 E2^T - E2 E1^T)) over each row, averaged with the predefined graph when one is used.
-    /// Built from engine ops only, so under the gradient tape the embeddings receive gradients.
+    /// The MTGNN graph learner (Wu et al. 2020, eqs. 1-6; the reference graph_constructor):
+    /// M1 = tanh(alpha (E1 Theta1 + b1)), M2 = tanh(alpha (E2 Theta2 + b2)),
+    /// A = ReLU(tanh(alpha (M1 M2^T - M2 M1^T))), then each row keeps its SubgraphSize largest entries
+    /// and the rest are set to zero. Averaged with the predefined graph when one is used.
+    /// Built from engine ops only, so under the gradient tape the embeddings and both linear maps receive gradients.
     /// </summary>
+    /// <remarks>
+    /// The antisymmetric M1 M2^T - M2 M1^T followed by ReLU keeps at most one direction of every pair of nodes, which is
+    /// how the paper learns uni-directional dependencies; a softmax over the rows would turn every zero into a positive
+    /// weight and connect every node to every other.
+    /// </remarks>
     private Tensor<T> ComputeAdaptiveAdjacency(Tensor<T> embedding1, Tensor<T> embedding2)
     {
-        var forward = Engine.TensorMatMul(embedding1, Engine.TensorTranspose(embedding2));
-        var backward = Engine.TensorMatMul(embedding2, Engine.TensorTranspose(embedding1));
-        var adjacency = Engine.TensorSoftmax(Engine.TensorReLU(Engine.TensorSubtract(forward, backward)), 1);
+        T alpha = NumOps.FromDouble(_graphTanhAlpha);
+        var m1 = NodeVectors(embedding1, _graphTheta1, _graphBias1, alpha);
+        var m2 = NodeVectors(embedding2, _graphTheta2, _graphBias2, alpha);
+        var forward = Engine.TensorMatMul(m1, Engine.TensorTranspose(m2));
+        var backward = Engine.TensorMatMul(m2, Engine.TensorTranspose(m1));
+        var adjacency = Engine.TensorReLU(Engine.TensorTanh(Engine.TensorMultiplyScalar(Engine.TensorSubtract(forward, backward), alpha)));
+        adjacency = KeepTopKPerRow(adjacency, _subgraphSize);
 
         // Combine with predefined adjacency if available
         if (_usePredefinedGraph && _predefinedAdjacency is not null)
@@ -406,6 +455,73 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         }
 
         return adjacency;
+    }
+
+    /// <summary>tanh(alpha (E Theta + b)), or tanh(alpha E) when the linear map is absent.</summary>
+    private Tensor<T> NodeVectors(Tensor<T> embedding, Tensor<T>? theta, Tensor<T>? bias, T alpha)
+    {
+        var projected = embedding;
+        if (theta is not null)
+        {
+            projected = Engine.TensorMatMul(embedding, theta);
+            if (bias is not null)
+                projected = Engine.TensorAdd(projected, Engine.Reshape(bias, new[] { 1, bias.Length }));
+        }
+
+        return Engine.TensorTanh(Engine.TensorMultiplyScalar(projected, alpha));
+    }
+
+    /// <summary>
+    /// Rejects a predefined adjacency with a negative or non-finite weight. Propagation normalizes the blended graph by
+    /// the row degrees of A + I (the reference mixprop); with non-negative weights every degree is at least 1, while a
+    /// signed graph can cancel a row to a zero degree (and the division by it to NaN).
+    /// </summary>
+    private void RequireNonNegativeFiniteAdjacency(Tensor<T>? adjacency)
+    {
+        if (adjacency is null || adjacency.Length == 0) return;
+        // A NaN or infinite weight makes the sum non-finite; a negative one makes the minimum negative.
+        double sum = NumOps.ToDouble(Engine.TensorSum(adjacency));
+        double min = NumOps.ToDouble(Engine.TensorMinValue(adjacency));
+        if (double.IsNaN(sum) || double.IsInfinity(sum) || !(min >= 0))
+        {
+            throw new ArgumentException(
+                $"The predefined adjacency has a negative or non-finite weight (minimum {min}, sum {sum}); MTGNN needs " +
+                "non-negative, finite edge weights, because its propagation divides by each row's degree.", "predefinedAdjacency");
+        }
+    }
+
+    /// <summary>
+    /// Zeroes every entry of a row of <paramref name="adjacency"/> [N, N] that is not among the row's
+    /// <paramref name="k"/> largest (the reference's top-k mask), keeping exactly <paramref name="k"/> per row. Entries
+    /// above the row's k-th largest value are kept; of the entries equal to it, the first (lowest-index) ones fill the
+    /// remaining places, as torch.topk picks one index per slot. The mask is built from element-wise comparisons and a
+    /// cumulative sum, so it is part of the graph a compiled plan replays; gradients flow through the kept entries.
+    /// </summary>
+    private Tensor<T> KeepTopKPerRow(Tensor<T> adjacency, int k)
+    {
+        int n = adjacency.Shape[1];
+        if (k >= n)
+            return adjacency;
+
+        Tensor<T> mask;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var top = Engine.TensorTopK(adjacency, k, 1, out _);                                     // [N, k]
+            var kth = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(top), new[] { 1 }, keepDims: true));   // [N, 1]
+            var kthRow = Engine.TensorTile(kth, new[] { 1, n });
+            var above = Engine.TensorGreaterThan(adjacency, kthRow);                                    // 1 where a > kth
+            var below = Engine.TensorGreaterThan(kthRow, adjacency);                                    // 1 where a < kth
+            var tie = Engine.TensorSubtract(Engine.TensorSubtract(Engine.TensorFullLike(above, NumOps.One), above), below);
+            // Places left for ties in each row (k minus the entries strictly above), and each tie's 1-based order.
+            var quota = Engine.TensorTile(Engine.ScalarMinusTensor(NumOps.FromDouble(k),
+                Engine.ReduceSum(above, new[] { 1 }, keepDims: true)), new[] { 1, n });
+            var tieOrder = Engine.TensorCumSum(tie, 1);
+            var overQuota = Engine.TensorGreaterThan(tieOrder, quota);
+            var keptTies = Engine.TensorMultiply(tie, Engine.TensorSubtract(Engine.TensorFullLike(overQuota, NumOps.One), overQuota));
+            mask = Engine.TensorAdd(above, keptTies);
+        }
+
+        return Engine.TensorMultiply(adjacency, mask);
     }
 
     /// <summary>
@@ -553,7 +669,11 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         if (featuresPerNode * _numNodes != totalSize)
             return nodeFeatures;
 
-        var adj = adjacency;
+        // The reference mixprop propagates over D^-1 (A + I): the learned graph is sparse and unnormalized, so the
+        // self-loop keeps a node's own features and the row normalization keeps every hop on the input's scale.
+        var withSelfLoops = Engine.TensorAdd(adjacency, Engine.TensorEye<T>(_numNodes));
+        var degree = Engine.ReduceSum(withSelfLoops, new[] { 1 }, keepDims: true);
+        var adj = Engine.TensorDivide(withSelfLoops, Engine.TensorTile(degree, new[] { 1, _numNodes }));
 
         var hMat = Engine.Reshape(nodeFeatures, new[] { _numNodes, featuresPerNode });
         var acc = hMat; // k=0 term (identity)

@@ -38,6 +38,28 @@ internal static class GeneratorHelpers
     }
 
     /// <summary>
+    /// Whether generated code in this assembly can name <paramref name="symbol"/> as
+    /// <c>typeof(Outer.Inner)</c> / <c>typeof(Outer.Inner&lt;,&gt;)</c>: every type in the chain (the type itself
+    /// and each containing type) is public or internal, and no containing type is generic. The type's own
+    /// generic parameters are allowed. A top-level type always qualifies.
+    /// </summary>
+    public static bool IsNameableFromGeneratedCode(INamedTypeSymbol symbol)
+    {
+        if (symbol.ContainingType is null)
+            return true;
+        if (symbol.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+            return false;
+        for (var outer = symbol.ContainingType; outer is not null; outer = outer.ContainingType)
+        {
+            if (outer.IsGenericType
+                || outer.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Re-resolves a type that a syntax provider found in THIS compilation, from the metadata name
     /// carried through the pipeline in its place.
     /// </summary>

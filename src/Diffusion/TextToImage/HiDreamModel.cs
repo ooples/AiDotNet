@@ -196,7 +196,8 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: flow_shift 3.0 (HiDream-I1-Full scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0),
             architecture)
     {
         _conditioner = conditioner;
@@ -220,14 +221,17 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
         var mmditVariant = _variant == HiDreamVariant.Fast ? MMDiTXVariant.Medium : MMDiTXVariant.Large;
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
             variant: mmditVariant,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: HIDREAM_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }
 

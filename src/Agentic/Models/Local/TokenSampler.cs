@@ -77,11 +77,7 @@ public sealed class TokenSampler<T>
 
         var settings = options ?? new LocalSamplingOptions();
 
-        var scores = new double[count];
-        for (var i = 0; i < count; i++)
-        {
-            scores[i] = Convert.ToDouble(logits[i]);
-        }
+        var scores = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
 
         var allowed = BuildAllowedMask(count, allowedTokenIds);
 
@@ -140,12 +136,22 @@ public sealed class TokenSampler<T>
 
         if (settings.TopP is { } topP && topP > 0 && topP < 1)
         {
+            // The nucleus is taken over the distribution that survives top-k and the allowed mask,
+            // renormalized — as transformers (TopKLogitsWarper then TopPLogitsWarper re-softmaxes the
+            // masked logits), llama.cpp and vLLM do. Cutting on full-vocabulary probabilities keeps too
+            // many tokens whenever earlier filters removed probability mass.
+            var survivingMass = 0.0;
+            foreach (var id in candidates)
+            {
+                survivingMass += probabilities[id];
+            }
+
             var kept = new List<int>(candidates.Count);
             var cumulative = 0.0;
             foreach (var id in candidates)
             {
                 kept.Add(id);
-                cumulative += probabilities[id];
+                cumulative += probabilities[id] / survivingMass;
                 if (cumulative >= topP)
                 {
                     break;

@@ -70,6 +70,9 @@ public partial class SUBCLU<T> : ClusteringBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _trainingData;
 
+    /// <summary>The point label of each subspace cluster (indexed by ClusterId), or -1 for one that labels no point.</summary>
+    private int[]? _clusterLabels;
+
     /// <summary>
     /// Initializes a new SUBCLU instance.
     /// </summary>
@@ -245,8 +248,10 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        // Normalize prediction input using the same parameters as training
-        if (_normMeans is not null && _normStds is not null && !ReferenceEquals(x, TrainingDataRef))
+        // Normalize prediction input using the same parameters as training. Every input is standardized,
+        // including the very matrix passed to Train: the clusters live in z-score space, so skipping the
+        // transform for the training matrix compared raw values with standardized core points (issue #2971).
+        if (_normMeans is not null && _normStds is not null)
         {
             x = ClusteringTensorOps.Standardize(x, _normMeans, _normStds);
         }
@@ -446,6 +451,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         if (clusters.Count == 0)
         {
+            _clusterLabels = Array.Empty<int>();
             return labels;
         }
 
@@ -462,6 +468,17 @@ public partial class SUBCLU<T> : ClusteringBase<T>
                     break;
                 }
             }
+        }
+
+        // Labels are 0..NumClusters-1 in order of first appearance; ClusterId numbers every subspace cluster,
+        // including those that label no point
+        _clusterLabels = Enumerable.Repeat(-1, clusters.Count).ToArray();
+        int next = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (labels[i] < 0) continue;
+            if (_clusterLabels[labels[i]] < 0) _clusterLabels[labels[i]] = next++;
+            labels[i] = _clusterLabels[labels[i]];
         }
 
         return labels;
@@ -489,7 +506,10 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         // within epsilon in that cluster's subspace
         foreach (var cluster in sortedClusters)
         {
-            if (cluster.CorePoints.Count == 0)
+            int label = _clusterLabels is not null && cluster.ClusterId < _clusterLabels.Length
+                ? _clusterLabels[cluster.ClusterId]
+                : -1;
+            if (cluster.CorePoints.Count == 0 || label < 0)
             {
                 continue;
             }
@@ -499,7 +519,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             {
                 if (labels[i] < 0 && reachable[i])
                 {
-                    labels[i] = cluster.ClusterId;
+                    labels[i] = label;
                 }
             }
         }

@@ -134,6 +134,11 @@ public abstract partial class TabMBase<T>
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options ?? new TabMOptions<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
         NumFeatures = numFeatures;
 
         // Initialize feature embeddings if enabled
@@ -173,7 +178,7 @@ public abstract partial class TabMBase<T>
     /// </summary>
     private void InitializeXavier(Tensor<T> tensor)
     {
-        var random = RandomHelper.CreateSecureRandom();
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         int fanIn = tensor.Shape[0];
         int fanOut = tensor.Shape.Length > 1 ? tensor.Shape[1] : 1;
         double stdDev = Math.Sqrt(2.0 / (fanIn + fanOut));
@@ -216,17 +221,31 @@ public abstract partial class TabMBase<T>
             x = features;
         }
 
-        // Step 2: Pass through BatchEnsemble hidden layers
+        // Step 2: Pass through BatchEnsemble hidden layers. Only the first layer expands the batch to
+        // [batch * members] (member m of row b sits at row b * members + m, i.e. member = row % members);
+        // every later layer consumes the already expanded rows, as in the TabM reference. Re-tiling at
+        // each layer would multiply the batch by members again per layer.
+        bool expanded = false;
         foreach (var layer in _hiddenLayers)
         {
             _hiddenOutputsCache.Add(x);
-            var output = layer.Forward(x);
+            var output = expanded ? layer.ForwardExpanded(x) : layer.Forward(x);
+            expanded = true;
 
             // ReLU as the scalar test wrote it: anything that compares below zero (negative or NaN) becomes 0
             var zeros = Engine.TensorZerosLike(output);
             output = Engine.TensorWhere(Engine.TensorGreaterEqual(output, zeros), output, zeros);
 
             x = output;
+        }
+
+        if (!expanded)
+        {
+            // No hidden layers: expand here so the head always receives [batch * members, dim].
+            int dim = x.Shape[1];
+            x = Engine.Reshape(
+                Engine.TensorTile(Engine.Reshape(x, [batchSize, 1, dim]), [1, Options.NumEnsembleMembers, 1]),
+                [batchSize * Options.NumEnsembleMembers, dim]);
         }
 
         return x;
@@ -321,6 +340,16 @@ public abstract partial class TabMBase<T>
             var layerParams = parameters.GetSubVector(offset, layerCount);
             offset += layerCount;
             layer.SetParameters(layerParams);
+        }
+
+        // Subclass head, last, exactly where GetParameters and ParameterCount put it. Skipping it left a get/set
+        // round trip (cloning, serialization, flat-vector optimizers) with the old head.
+        foreach (var extra in GetExtraTrainableLayers())
+        {
+            if (extra is null) continue;
+            int extraCount = checked((int)extra.ParameterCount);
+            extra.SetParameters(parameters.GetSubVector(offset, extraCount));
+            offset += extraCount;
         }
     }
 

@@ -150,8 +150,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         options = ResolveOptions(architecture, options); _options = options; Options = _options;
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? CreateRecipeOptimizer(); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options);
     }
 
@@ -435,7 +434,10 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
+    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
 
     /// <summary>
     /// Tape-aware training forward. Runs the existing Layers stack as a
@@ -619,7 +621,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     #region IForecastingModel Implementation
 
     /// <inheritdoc />
-    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) { if (quantiles is not null && quantiles.Length > 0) throw new NotSupportedException("MGTSD does not support quantile forecasting. Pass null for point forecasts."); return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData); }
+    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) { if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1) return PredictEachRow(historicalData, row => ForecastCore(row, quantiles)); if (historicalData is null) throw new ArgumentNullException(nameof(historicalData)); if (quantiles is not null && quantiles.Length > 0) throw new NotSupportedException("MGTSD does not support quantile forecasting. Pass null for point forecasts."); return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData); }
     /// <inheritdoc />
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps) { var predictions = new List<Tensor<T>>(); var currentInput = input; int stepsRemaining = steps; while (stepsRemaining > 0) { var prediction = Forecast(currentInput, null); predictions.Add(prediction); int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining); stepsRemaining -= stepsUsed; if (stepsRemaining > 0) currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed); } return ConcatenatePredictions(predictions, steps); }
 

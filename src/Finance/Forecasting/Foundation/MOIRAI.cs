@@ -322,8 +322,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
@@ -393,8 +392,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // moved ~1e-4 in 20 steps and memorization stayed flat). The explosion that workaround guarded
         // against no longer reproduces: at 1e-3 the training loss falls 0.93 -> 0.55 over 20 steps.
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? CreateRecipeOptimizer();
         // Wire into the base train-optimizer slot so TrainWithTape uses our
         // configured Adam (initial lr=1e-6, ramping toward the paper's
         // headline lr=1e-3), not the framework default.
@@ -740,7 +738,11 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // tape training. Otherwise the smoke-test loss pair — Predict(input)
         // as target vs Forecast output as training forward — collides with
         // raw [1, horizon, numMixtures] vs extracted [horizon] shapes.
-        return Forecast(input, quantiles: null);
+        // The native core reads its input as ONE series, so a [B, L, F] batch is forecast row by row (#2915). An ONNX
+        // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
+        return _useNativeMode
+            ? PredictEachRow(input, row => Forecast(row, quantiles: null))
+            : Forecast(input, quantiles: null);
     }
 
     /// <inheritdoc/>
@@ -807,6 +809,11 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
+        // per row, each equal to that row's forecast alone (#3004 item 5).
+        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
+            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+
         var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
 
         if (_useDecoderOnly)

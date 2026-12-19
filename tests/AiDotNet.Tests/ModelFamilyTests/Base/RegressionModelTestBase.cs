@@ -143,6 +143,48 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     }
 
     /// <summary>
+    /// Maps a continuous target to a strictly positive one, monotone in <paramref name="y"/>: exp of the standardized
+    /// target. For models whose response must be positive (Gamma, inverse Gaussian, Tweedie).
+    /// </summary>
+    protected static Vector<double> ToPositive(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var positive = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            positive[i] = Math.Exp(0.5 * (y[i] - mean) / sd);
+        }
+
+        return positive;
+    }
+
+    /// <summary>
+    /// Maps a continuous target to non-negative counts, monotone in <paramref name="y"/>: the rounded
+    /// <c>3 exp(z / 2)</c> of the standardized target. For count models (Poisson, negative binomial).
+    /// </summary>
+    protected static Vector<double> ToCounts(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var counts = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            counts[i] = Math.Round(3.0 * Math.Exp(0.5 * (y[i] - mean) / sd));
+        }
+
+        return counts;
+    }
+
+    private static (double Mean, double Sd) MeanAndSd(Vector<double> y)
+    {
+        double mean = 0.0;
+        for (int i = 0; i < y.Length; i++) mean += y[i] / y.Length;
+        double variance = 0.0;
+        for (int i = 0; i < y.Length; i++) variance += (y[i] - mean) * (y[i] - mean) / y.Length;
+        double sd = Math.Sqrt(variance);
+        return (mean, sd > 1e-12 ? sd : 1.0);
+    }
+
+    /// <summary>
     /// Bins a continuous target into <paramref name="classCount"/> equal-width, ordered classes.
     /// </summary>
     /// <param name="y">The continuous target.</param>
@@ -243,11 +285,117 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// equivariance, residual-mean-zero on the response scale, or R-squared against that data
     /// measures the mismatch rather than the estimator.
     ///
-    /// These models are exercised on domain-appropriate data by
-    /// <c>GLMFamilyRegressionIntegrationTests</c> instead, which is where their correctness is
-    /// actually established. Override to <c>false</c> for any non-identity-link GLM.
+    /// These models are checked instead by <see cref="ReferenceImplementation_ReproducesHeldOutPredictions"/>
+    /// against statsmodels' GLM fit on real data in the model's own domain (issue #2809), and by
+    /// <c>GLMFamilyRegressionIntegrationTests</c>. Override to <c>false</c> for any non-identity-link GLM.
     /// </remarks>
     protected virtual bool IdentityLinkInvariantsApplicable => true;
+
+    /// <summary>
+    /// The reference implementation this model is checked against: the <c>reference</c> string of an entry in
+    /// <c>ModelFamilyTests/Regression/ReferenceData/regression-references.json</c> (issue #2809), e.g.
+    /// <c>"sklearn.linear_model.Lasso(alpha=1.0)"</c>. Every concrete regression model must have one; the coverage
+    /// gate (<c>RegressionReferenceCoverageTests</c>) fails for a model type that does not.
+    /// </summary>
+    protected virtual string? Reference => null;
+
+    /// <summary>
+    /// Builds the model for the reference check, configured to match the reference estimator's settings explicitly
+    /// (never relying on a default happening to agree). Defaults to <see cref="CreateModel(int)"/>.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => CreateModel(featureCount);
+
+    /// <summary>
+    /// Builds the model for one seed of a randomized reference, with <paramref name="seed"/> wired into the model's
+    /// own random state. A randomized model's test class must override this; the reference check fails when every
+    /// seed gives the same predictions.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
+        => CreateReferenceModel(reference, featureCount);
+
+    /// <summary>
+    /// Further fixture references this test class checks in its own tests (e.g. one per output or per class
+    /// probability), so the coverage gate can see that they are checked.
+    /// </summary>
+    protected virtual IEnumerable<string> AdditionalReferences => FurtherReferences;
+
+    /// <summary>
+    /// Further deterministic fixture references checked exactly like <see cref="Reference"/> by
+    /// <see cref="FurtherReferences_ReproduceHeldOutPredictions"/>, each model built by
+    /// <see cref="CreateReferenceModel(RegressionReference, int)"/> -- e.g. the exact case an issue reported, at the
+    /// model's default options.
+    /// </summary>
+    protected virtual IEnumerable<string> FurtherReferences => Array.Empty<string>();
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809)
+    // Every held-out prediction must match an independent implementation of the same algorithm -- scikit-learn,
+    // statsmodels or SciPy -- on a real public dataset, within the tolerance stored with its reason. A randomized
+    // model must land inside the reference's own spread over 10 seeds. The invariants below catch broken
+    // estimators; only this catches a model that is consistently fitting the wrong algorithm.
+    // =====================================================
+
+    [Fact(Timeout = 300000)]
+    public async Task ReferenceImplementation_ReproducesHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (Reference is null || typeof(T) != typeof(double))
+        {
+            // Only concrete regression model types are covered (RegressionReferenceCoverageTests enforces it); the
+            // fixtures are double precision.
+            return;
+        }
+
+        var reference = RegressionReferenceFixtures.Get(Reference);
+        var data = reference.LoadData();
+        if (!reference.IsSeedSpread)
+        {
+            reference.AssertMatches(FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns)), data.TestY);
+            return;
+        }
+
+        // A randomized model runs seeds 0..9; the median of its held-out MSEs must lie in the reference's 5th-95th percentile.
+        var runs = reference.Seeds
+            .Select(seed => FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns, seed)))
+            .ToList();
+        reference.AssertSeedRunsMatch(runs, data.TestY);
+
+        Vector<double> FitAndPredict(IFullModel<T, Matrix<T>, Vector<T>> created)
+        {
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)created;
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            return model.Predict(data.TestX);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task FurtherReferences_ReproduceHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (typeof(T) != typeof(double))
+        {
+            return;
+        }
+
+        foreach (var name in FurtherReferences)
+        {
+            var reference = RegressionReferenceFixtures.Get(name);
+            Assert.False(reference.IsSeedSpread, $"{name}: further references must be deterministic.");
+            var data = reference.LoadData();
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+        }
+    }
+
+    private static string StripArity(string name)
+    {
+        int tick = name.IndexOf('`');
+        return tick < 0 ? name : name.Substring(0, tick);
+    }
 
     protected virtual int TrainSamples => 100;
     protected virtual int TestSamples => 30;
@@ -278,17 +426,63 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// </remarks>
     protected virtual bool CoefficientOrderingInvariantApplicable => true;
 
+    /// <summary>
+    /// How exactly this model's predictions follow a shift of every training target by a constant, checked by
+    /// <see cref="TranslationEquivariance_ShiftingTargets_ShiftsPredictions"/>, and why (issue #2809).
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="TargetEquivariance.Exact"/>: a least-squares, likelihood or nearest-neighbour fit
+    /// with an unpenalized intercept, or a tree whose leaf values are means of its targets, commutes with the shift.
+    /// Override with <see cref="TargetEquivariance.WithinSolverTolerance"/> when an iterative solver's stopping rule
+    /// limits the agreement, or with <see cref="TargetEquivariance.NotEquivariant"/> when the algorithm itself does
+    /// not commute with the shift (for example a prior centred on zero); a model that does so must declare a
+    /// <see cref="Reference"/>, which RegressionReferenceCoverageTests enforces.
+    /// </remarks>
+    protected virtual TargetEquivariance TranslationEquivariance => TargetEquivariance.Exact;
+
+    /// <summary>
+    /// How exactly this model's predictions follow a rescaling of every training target, checked by
+    /// <see cref="ScalingEquivariance_ScalingTargets_ScalesPredictions"/>, and why (issue #2809). Overridden under the
+    /// same rules as <see cref="TranslationEquivariance"/>: a penalty, prior, kernel noise level or epsilon-tube held
+    /// at a fixed absolute size does not rescale with the targets, so such a model is
+    /// <see cref="TargetEquivariance.NotEquivariant"/>.
+    /// </summary>
+    protected virtual TargetEquivariance ScaleEquivariance => TargetEquivariance.Exact;
+
     // =====================================================
-    // MATHEMATICAL INVARIANT: Translation Equivariance
-    // Shifting all targets by constant C must shift predictions by C.
-    // Any regression model violating this has a bias bug.
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
     // =====================================================
 
     [ScaledFact(60000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom(42);
+        var model = CreateModel();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng, noise: 0.01);
+
+        model.Train(ToT(trainX), ToTarget(trainY));
+        model.Predict(ToT(trainX));
+
+        var failure = ArenaResidency.Describe(model);
+        Assert.True(failure is null, failure);
+    }
+
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so translation "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
+        var expectation = TranslationEquivariance;
+        Skip.If(expectation.RelativeTolerance is null, "Not translation-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
@@ -313,13 +507,21 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(
             ModelTestHelpers.AllFinite(pred1) && ModelTestHelpers.AllFinite(pred2),
             "Translation-equivariance predictions must be finite.");
+
+        // Two-sided: the shifted fit must predict the original prediction plus exactly the shift, to within the
+        // stated relative tolerance of the shifted prediction's size.
+        var failures = new List<string>();
         for (int i = 0; i < pred1.Length; i++)
         {
-            double actualShift = pred2[i] - pred1[i];
-            Assert.True(Math.Abs(actualShift - shift) < shift * 0.3,
-                $"Translation equivariance violated: predicted shift = {actualShift:F2}, expected ~{shift}. " +
-                $"pred_original={pred1[i]:F4}, pred_shifted={pred2[i]:F4}");
+            double error = Math.Abs(pred2[i] - pred1[i] - shift);
+            double allowed = tolerance * (shift + Math.Abs(pred1[i]));
+            if (!(error <= allowed))
+                failures.Add($"row {i}: shift {pred2[i] - pred1[i]:G10} (|error| {error:G3} > {allowed:G3})");
         }
+
+        Assert.True(failures.Count == 0,
+            $"Translation equivariance violated: shifting every target by {shift} must shift every prediction by {shift}, "
+            + $"to relative tolerance {tolerance:G3} ({expectation.Reason}). " + string.Join("; ", failures.Take(5)));
     }
 
     // =====================================================
@@ -327,11 +529,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Scaling all targets by factor K must scale predictions by K.
     // =====================================================
 
-    [ScaledFact(60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task ScalingEquivariance_ScalingTargets_ScalesPredictions()
     {
         await Task.Yield();
-        if (!IdentityLinkInvariantsApplicable) return;
+        Skip.IfNot(IdentityLinkInvariantsApplicable,
+            "This regressor is not an additive identity-link model (IdentityLinkInvariantsApplicable), so scaling "
+            + "equivariance on the response scale does not apply; its reference check covers it.");
+        var expectation = ScaleEquivariance;
+        Skip.If(expectation.RelativeTolerance is null, "Not scaling-equivariant: " + expectation.Reason);
+        double tolerance = expectation.RelativeTolerance ?? 0.0;
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
@@ -356,16 +563,22 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.True(
             ModelTestHelpers.AllFinite(pred1) && ModelTestHelpers.AllFinite(pred2),
             "Scaling-equivariance predictions must be finite.");
+
+        // Two-sided: the rescaled fit must predict exactly scale times the original prediction. The tolerance is
+        // relative to the scaled prediction's size, floored at one scaled target unit so rows predicted near zero
+        // are judged on the target's scale rather than by an ill-conditioned ratio.
+        var failures = new List<string>();
         for (int i = 0; i < pred1.Length; i++)
         {
-            if (Math.Abs(pred1[i]) > 0.01)
-            {
-                double ratio = pred2[i] / pred1[i];
-                Assert.True(ratio > scale * 0.5 && ratio < scale * 2.0,
-                    $"Scaling equivariance violated at sample {i}: ratio = {ratio:F2}, expected ~{scale}. " +
-                    $"pred_original={pred1[i]:F4}, pred_scaled={pred2[i]:F4}");
-            }
+            double error = Math.Abs(pred2[i] - (scale * pred1[i]));
+            double allowed = tolerance * scale * Math.Max(1.0, Math.Abs(pred1[i]));
+            if (!(error <= allowed))
+                failures.Add($"row {i}: original {pred1[i]:G10}, scaled {pred2[i]:G10} (|error| {error:G3} > {allowed:G3})");
         }
+
+        Assert.True(failures.Count == 0,
+            $"Scaling equivariance violated: scaling every target by {scale} must scale every prediction by {scale}, "
+            + $"to relative tolerance {tolerance:G3} ({expectation.Reason}). " + string.Join("; ", failures.Take(5)));
     }
 
     // =====================================================

@@ -339,6 +339,9 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
 
     private void InitializeOccupancyGrid()
     {
+        // The occupancy grid persists across steps: keep it out of any caller's TensorArena, which would reissue
+        // an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         if (!_useOccupancyGrid)
         {
             // Disabled construction-time state is empty, not a missing fitted value.
@@ -352,7 +355,7 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
 
         // Initialize all voxels as potentially occupied
         // Will be refined during training
-        _occupancyGrid = Engine.TensorOnesLike(new Tensor<T>([gridSize, gridSize, gridSize]));
+        _occupancyGrid = ArenaOwnership.Owned(Engine.TensorOnesLike(new Tensor<T>([gridSize, gridSize, gridSize])));
 
         int bitfieldLength = GetBitfieldLength(cellCount);
         _occupancyBitfield = new uint[bitfieldLength];

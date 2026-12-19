@@ -157,49 +157,12 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             ? ClusteringTensorOps.FromIntArray<T>(bmus.Select(b => trainedNeuronLabels[b]).ToArray())
             : new Vector<T>(n);
 
-        // Recompute ClusterCenters from actual data (not neuron weights)
-        // so MergeDegenerateClusters can accurately assess inter-cluster distances
+        // Cluster centers are the means of the training rows each cluster holds (not the neuron weights).
         ClusterCenters = NumClusters > 0
             ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
             : new Matrix<T>(0, d);
 
-        int premergeK = NumClusters;
-        MergeDegenerateClusters(x);
-
-        // Update _neuronLabels to match merged cluster IDs so Predict() is consistent
-        if (NumClusters < premergeK && _neuronLabels is not null)
-        {
-            // Build mapping from old labels to new labels using the merged Labels vector
-            var mergedLabels = Labels is not null ? ClusteringTensorOps.ToIntArray(Labels) : new int[n];
-            var labelMap = new Dictionary<int, int>();
-            for (int i = 0; i < n; i++)
-            {
-                labelMap[_neuronLabels[bmus[i]]] = mergedLabels[i];
-            }
-
-            // Remap ALL neurons (not just BMU winners) to valid post-merge labels.
-            // Neurons that never won a BMU could retain stale labels >= NumClusters:
-            // they go to the nearest cluster center (squared Euclidean, first on ties) instead.
-            var neuronLabels = _neuronLabels;
-            var unmapped = Enumerable.Range(0, neuronLabels.Length).Where(ni => !labelMap.ContainsKey(neuronLabels[ni])).ToArray();
-            var nearest = unmapped.Length > 0 && ClusterCenters is not null && ClusterCenters.Rows > 0
-                ? ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(
-                    ClusteringTensorOps.SelectRows(FittedWeights, unmapped), ClusterCenters))
-                : new int[unmapped.Length];
-
-            for (int ni = 0; ni < _neuronLabels.Length; ni++)
-            {
-                if (labelMap.TryGetValue(_neuronLabels[ni], out int mapped))
-                {
-                    _neuronLabels[ni] = mapped;
-                }
-            }
-
-            for (int u = 0; u < unmapped.Length; u++)
-            {
-                _neuronLabels[unmapped[u]] = nearest[u];
-            }
-        }
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
         IsTrained = true;
     }
@@ -232,26 +195,49 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
         int k = Math.Min((int)Math.Sqrt(numNeurons), 10);
         NumClusters = k;
 
-        // Simple K-Means clustering of neurons
+        // K-means of the codebook (the usual second stage of SOM clustering, Vesanto and Alhoniemi 2000): k-means++
+        // seeding and Lloyd iterations to convergence, best of 10 starts by inertia. A single random start on a small
+        // codebook often stops in a poor local minimum.
         var rand = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
-
-        // Initialize centers randomly from neurons
-        var indices = Enumerable.Range(0, numNeurons).OrderBy(_ => rand.Next()).Take(k).ToArray();
-        var centers = ClusteringTensorOps.SelectRows(neuronWeights, indices);
+        var centers = new Matrix<T>(0, d);
         _neuronLabels = new int[numNeurons];
-
-        // K-Means iterations
-        for (int iter = 0; iter < 20 && k > 0; iter++)
+        double bestInertia = double.PositiveInfinity;
+        for (int start = 0; start < 10 && k > 0; start++)
         {
-            // Assign neurons to nearest center (squared Euclidean, first on ties)
-            _neuronLabels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, centers));
+            var chosen = new int[k];
+            chosen[0] = rand.Next(numNeurons);
+            Vector<T>? nearest = null;
+            for (int c = 1; c < k; c++)
+            {
+                var toLast = ClusteringTensorOps.SquaredDistances(
+                    neuronWeights, ClusteringTensorOps.SelectRows(neuronWeights, new[] { chosen[c - 1] })).GetColumn(0);
+                nearest = nearest is null ? toLast : Engine.Min(nearest, toLast);
+                chosen[c] = ClusteringTensorOps.SampleProportional(nearest, rand);
+            }
 
-            // Update centers (empty clusters keep their center)
-            var means = ClusteringTensorOps.ClusterMeans(
-                neuronWeights, ClusteringTensorOps.FromIntArray<T>(_neuronLabels), k, out var counts);
-            centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+            var startCenters = ClusteringTensorOps.SelectRows(neuronWeights, chosen);
+            var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
+            for (int iter = 0; iter < 300; iter++)
+            {
+                // Update centers (empty clusters keep their center), then reassign (squared Euclidean, first on ties)
+                var means = ClusteringTensorOps.ClusterMeans(
+                    neuronWeights, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
+                startCenters = ClusteringTensorOps.RowsWherePositive(counts, means, startCenters);
+                var next = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
+                bool unchanged = next.SequenceEqual(labels);
+                labels = next;
+                if (unchanged) break;
+            }
+
+            double inertia = NumOps.ToDouble(ClusteringTensorOps.Inertia(neuronWeights, labels, startCenters));
+            if (inertia < bestInertia)
+            {
+                bestInertia = inertia;
+                centers = startCenters;
+                _neuronLabels = labels;
+            }
         }
 
         // Set cluster centers

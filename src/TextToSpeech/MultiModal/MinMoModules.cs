@@ -63,9 +63,10 @@ internal sealed class FunAsrEncoderLayer<T>
             NumOps.FromDouble(1.0 / Math.Sqrt(dk)));
         if (causal && length > 1)
         {
-            var mask = new Tensor<T>(new[] { 1, length, length });
-            for (int i = 0; i < length; i++)
-                for (int j = i + 1; j < length; j++) mask[0, i, j] = NumOps.FromDouble(-1e30);
+            var maskValues = new T[length * length];
+            var blocked = NumOps.FromDouble(-1e30);
+            for (int i = 0; i < length; i++) maskValues.AsSpan(i * length + i + 1, length - i - 1).Fill(blocked);
+            var mask = new Tensor<T>(maskValues, new[] { 1, length, length });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { _heads, length, length }));
         }
         var weights = _engine.Softmax(scores, axis: 2);

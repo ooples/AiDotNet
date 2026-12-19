@@ -249,14 +249,9 @@ public partial class LTXVideoModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            // The checkpoint's timestep shift (Lightricks/LTX-Video: dynamic shifting, mu from the latent token count, base 0.95 at 1024 tokens, max 2.05 at 4096, shift_terminal 0.1).
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig(), useDynamicShifting: true, baseShift: 0.95, maxShift: 2.05, baseImageSequenceLength: 1024, maxImageSequenceLength: 4096, shiftTerminal: 0.1),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -297,18 +292,18 @@ public partial class LTXVideoModel<T> : VideoDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: HIDDEN_DIM,
-            numLayers: NUM_LAYERS,
-            numHeads: NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
+            numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: PATCH_SIZE,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 2,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 2,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);
@@ -360,4 +355,16 @@ public partial class LTXVideoModel<T> : VideoDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The checkpoint's noise process (Lightricks/LTX-Video: FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction (checkpoint dynamic shifting, base 0.95, max 2.05)).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

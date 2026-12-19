@@ -1,14 +1,15 @@
-﻿using System.IO;
+﻿using AiDotNet.LearningRateSchedulers;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
@@ -36,6 +37,27 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// <para>
 /// <b>Reference:</b> Ma et al., "U-Mamba: Enhancing Long-range Dependency for Biomedical Image Segmentation", arXiv 2024.
 /// </para>
+/// <para>
+/// <b>Architecture:</b> the official U-Mamba networks (bowang-lab/U-Mamba, <c>UMambaBot</c> and <c>UMambaEnc</c>) with
+/// the nnU-Net plan for the architecture's input size: a residual encoder (a residual stem, then per stage a strided
+/// residual block with a 1x1 projection and further residual blocks, one per stage in the deeper half), conv biases,
+/// instance norm (eps 1e-5), LeakyReLU(0.01), widths <c>min(32 · 2^s, 512)</c> (320 in 3D); a decoder that upsamples
+/// (nearest, then a 1x1 convolution), concatenates the encoder skip (at every stage in 3D; in 2D not at full
+/// resolution, as the reference's 2D networks do) and runs residual blocks, with a segmentation convolution per
+/// stage (deep supervision). U-Mamba_Bot runs one Mamba
+/// layer (layer norm, then <c>mamba_ssm.Mamba</c> with state 16, convolution 4, expansion 2) over the bottleneck's
+/// positions; U-Mamba_Enc runs one after every other encoder stage, with the channels as tokens where a stage has no
+/// more positions than channels.
+/// </para>
+/// <para>
+/// The default optimizer is the nnU-Net recipe U-Mamba trains with: SGD with Nesterov momentum 0.99, rate 1e-2, weight
+/// decay 3e-5, gradient norm clipped at 12 and the poly schedule with power 0.9; pass an optimizer to change it.
+/// The default loss is nnU-Net v2's, which U-Mamba's trainers keep: soft Dice over the foreground classes (batch Dice,
+/// smoothing 1e-5) plus cross-entropy on every decoder output, with weights <c>1 / 2^i</c> (the lowest resolution's 0,
+/// normalized), against targets downsampled as nnU-Net does; targets are one-hot or class labels. Not covered:
+/// nnU-Net's preprocessing, patch sampling and sliding-window inference. The Mamba block has input and output projection biases the
+/// reference does not have; loaded weights set them to zero.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -59,7 +81,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("U-Mamba: Enhancing Long-range Dependency for Biomedical Image Segmentation", "https://arxiv.org/abs/2401.04722", Year = 2024, Authors = "Ma et al.")]
-public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
+[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-2, Momentum = 0.99, UseNesterov = true, WeightDecay = 3e-5,
+                MaxGradientNorm = 12, Schedule = LearningRateSchedulerType.Polynomial, DecayRate = 0.9, MinLearningRate = 0,
+                Source = "Ma et al. 2024: U-Mamba trains with nnU-Net v2's nnUNetTrainer recipe: SGD with Nesterov momentum 0.99, initial rate 1e-2, weight decay 3e-5, gradient norm clipped at 12, and the poly schedule (1 - epoch / max)^0.9.")]
+public partial class UMamba<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly UMambaOptions _options;
 
@@ -68,16 +93,37 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from MedicalSegmentationBase -> SegmentationModelBase.
     private static readonly string[] ModalitiesSupported = ["CT", "MRI_T1", "MRI_T2"];
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private UMambaNetwork<T>? _network;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, SupportedModalities,
     // Supports3D, Supports2D and SupportsFewShot are all supplied identically by the base.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The native network (none in ONNX mode).</summary>
+    internal UMambaNetwork<T> Network
+        => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
+
+    // Fixed at construction: the native graph and its loss are built for it. In ONNX mode the export's input rank
+    // decides it.
+    private readonly int _configuredSpatialDims;
+
+    private int SpatialDims => MedicalUNetIO<T>.SpatialDims(_useNativeMode ? null : _onnxSession, _configuredSpatialDims);
+
+    /// <inheritdoc />
+    /// <remarks>Only a 2D network (or a 2D ONNX export) segments single slices; a 3D one segments volumes.</remarks>
+    public override bool Supports2D => SpatialDims == 2;
+
+    /// <inheritdoc />
+    /// <remarks>The 3D network reads a rank-4 input as one volume <c>[C, D, H, W]</c> and returns <c>[classes, D, H, W]</c>.</remarks>
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        => _options is not null && SpatialDims == 3
+            ? MedicalUNetIO<T>.VolumeOutputAxes(inputRank, _numClasses)
+            : base.OutputAxesFor(inputRank);
+
+    // The plan's patch: height and width, with depth equal to height in 3D.
+    private int[] Patch => SpatialDims == 2 ? new[] { _height, _width } : new[] { _height, _height, _width };
     #endregion
 
     #region Constructors
@@ -85,8 +131,12 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     /// Initializes UMamba in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: nnU-Net's SGD recipe).</param>
+    /// <param name="lossFunction">
+    /// Loss function (default: nnU-Net's Dice + cross-entropy on every decoder output, deep supervision; binary
+    /// cross-entropy for a single class). With <see cref="AiDotNet.Models.Options.SegmentationModelOptions.IgnoreIndex"/>
+    /// set, a loss passed here sees the prediction and the target masked at the ignored pixels.
+    /// </param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -97,18 +147,19 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UMambaOptions? options = null)
-        // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
-        // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction, (options ??= new UMambaOptions()).NumClasses, ModalitiesSupported)
+        // `optimizer` is passed straight through - INCLUDING null. The base resolves the paper's
+        // optimizer lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
+        : base(architecture, optimizer,
+            Common.IgnoreIndexMaskedLoss<T>.Apply(lossFunction, (options ??= new UMambaOptions()).IgnoreIndex, options.SpatialDimensions)
+                ?? NnUNetTraining<T>.DefaultLoss(options.SpatialDimensions, options.NumClasses, options.IgnoreIndex),
+            (options ??= new UMambaOptions()).NumClasses, ModalitiesSupported)
     {
+        options.Validate();
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         // U-Mamba defaults to 256x256, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
-        _dropRate = _options.DropRate;
-        _channelDims = [32, 64, 128, 256];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
         InitializeLayers();
     }
 
@@ -131,16 +182,20 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
         UMambaOptions? options = null)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new UMambaOptions()).NumClasses, ModalitiesSupported)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new UMambaOptions()), ModalitiesSupported)
     {
+        _configuredSpatialDims = options.SpatialDimensions;
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
-        _dropRate = _options.DropRate;
-        _channelDims = [32, 64, 128, 256];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClasses(UMambaOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
     }
     #endregion
 
@@ -160,39 +215,53 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    /// <summary>Loads a <c>UMambaBot</c> / <c>UMambaEnc</c> state dict (bowang-lab/U-Mamba names).</summary>
+    /// <summary>
+    /// With nnU-Net's loss, a training step fits every decoder output (deep supervision); any other loss trains the
+    /// full-resolution logits.
+    /// </summary>
+    /// <remarks>Class-index targets are checked on the host before the objective runs: each must name a class
+    /// (<c>[0, classes)</c>) or be the ignored label, since the loss one-hots them.</remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+        => _useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss
+            ? NnUNetTraining<T>.Objectives(loss, input, expectedOutput, x => Network.ForwardDeepSupervision(x))
+            : null;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the deep-supervised nnU-Net loss, or the configured loss.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && LossFunction is NnUNetDiceCrossEntropyLoss<T> loss))
+            return EvaluateTrainingObjective(input, target);
+        return NnUNetTraining<T>.Evaluate(loss, input, target, x => Network.ForwardDeepSupervision(x));
+    }
+
+    internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
+
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
-    {
-        bool hasBatch = input.Rank == 4 || input.Rank == 5; if (!hasBatch) input = AddLeadingBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
-    }
+        => MedicalUNetIO<T>.RunBatched(input, SpatialDims, Network.Forward);
+
+    /// <summary>The native output has the input's resolution already; an ONNX export's logits are resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>The U-Mamba network is a graph (skips, residuals, upsampling), not a chain of its layers, so a training
+    /// forward runs it as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4 || input.Rank == 5; if (!hasBatch) input = AddLeadingBatchDimension(input);
-        var inputData = new float[input.Length];
-        NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData);
-        var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var outputData = new T[outputTensor.Length];
-        NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span, outputData);
-        var result = new Tensor<T>(outputTensor.Dimensions.ToArray(), new Vector<T>(outputData));
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        // The export's input rank says whether it takes images or volumes; the batch axis is added and removed to match.
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, SpatialDims);
     }
 
-    // RemoveBatchDimension comes from SegmentationModelBase (identical, plus a Shape[0] == 1 guard).
-    // AddBatchDimension does NOT: the base's promotes rank-3 [C,H,W] only, while U-Mamba promotes
-    // 2D masks and 3D volumes too, so the rank-agnostic version keeps its own name.
-    private static Tensor<T> AddLeadingBatchDimension(Tensor<T> tensor)
-    { var s = new int[tensor.Shape.Length + 1]; s[0] = 1; for (int i = 0; i < tensor.Shape.Length; i++) s[i + 1] = tensor.Shape[i]; var result = new Tensor<T>(s); tensor.Data.Span.CopyTo(result.Data.Span); return result; }
     #endregion
 
     #region Abstract Implementation
@@ -207,17 +276,16 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateUMambaEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateUMambaDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("UMamba builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new UMambaNetwork<T>(SpatialDims, _channels, _numClasses, Patch, _options.Variant == UMambaVariant.Enc, layers);
+        _network.Materialize(_channels, Patch);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.EncoderLayerCount;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -245,6 +313,8 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     /// <summary>Segments a single 2D medical slice.</summary>
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
     {
+        if (SpatialDims == 3)
+            throw new NotSupportedException("The 3D U-Mamba segments volumes; use SegmentVolume.");
         var output = Predict(slice);
         var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
         var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
@@ -254,6 +324,14 @@ public partial class UMamba<T> : Common.MedicalSegmentationBase<T>
     /// <summary>Segments a 3D volume slice-by-slice and aggregates the per-structure statistics.</summary>
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume)
     {
+        if (volume is null) throw new ArgumentNullException(nameof(volume));
+        // One [C, D, H, W] volume through the 3D network at once; a batch of volumes goes through Predict.
+        if (SpatialDims == 3)
+        {
+            if (volume.Rank != 4)
+                throw new ArgumentException($"SegmentVolume takes one volume [C, D, H, W], got rank {volume.Rank}.", nameof(volume));
+            return MedicalUNetIO<T>.VolumeResult(Predict(volume));
+        }
         if (volume.Rank <= 3)
             return SegmentSlice(volume);
         int inChannels = volume.Shape[0], depth = volume.Shape[1], h = volume.Shape[2], w = volume.Shape[3];

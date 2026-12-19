@@ -33,6 +33,14 @@ public class BayesianNeuralNetworkOptions : ModelHyperparameterOptions
     public int NumSamples { get; set; } = 30;
 
     /// <summary>
+    /// The number of training examples N the weight prior's complexity cost is spread over (Blundell et al. 2015,
+    /// eq. 8: KL/M per minibatch over M minibatches, i.e. KL/N per example). Null (the default) takes N from the fit
+    /// data: the training set of the optimizer fitting the model (under data parallelism, every rank's training set
+    /// together), else the examples of each Train call.
+    /// </summary>
+    public int? TrainingSetSize { get; set; }
+
+    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
@@ -41,5 +49,12 @@ public class BayesianNeuralNetworkOptions : ModelHyperparameterOptions
     public void Validate()
     {
         Require(NumSamples, nameof(NumSamples));
+        if (TrainingSetSize is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(TrainingSetSize), TrainingSetSize,
+                $"{nameof(BayesianNeuralNetworkOptions)}.{nameof(TrainingSetSize)} must be positive when set.");
+        if (EncoderLayerCount is < 0)
+            throw new ArgumentException(
+                $"{nameof(BayesianNeuralNetworkOptions)}.{nameof(EncoderLayerCount)} is {EncoderLayerCount}, but it must not be negative.",
+                OptionsParameterName);
     }
 }

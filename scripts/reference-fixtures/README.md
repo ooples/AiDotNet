@@ -1,5 +1,42 @@
 # Reference fixtures
 
+Pinned Python generators that write the reference answers the model-family tests compare against
+(issue #2809). The tests read only the committed JSON; nothing is downloaded or run at test time.
+
+## Clustering
+
+`clustering.py` writes
+`tests/AiDotNet.Tests/ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json`: for each
+clustering model, the reference library's labels on the standardized Seeds data, plus the library
+versions used. For a randomized algorithm the labels are the seed-0 run's (the anchor), and `perSeed`
+holds one value per reference seed 1-50: the rows that seed's run differs from the anchor by. The test
+fits AiDotNet with seeds 0-9 and requires its median mismatch to lie within the 5th-95th percentile of
+`perSeed` (`ModelFamilyTests/Base/Reference/SeedDistribution.cs`, shared by every family; each case's
+`statistic` field states the rule).
+
+Regenerate:
+
+```sh
+python -m venv .venv-ref
+.venv-ref/Scripts/pip install scikit-learn==1.10.0 scipy==1.18.1 numpy==2.5.5 river==0.27.0
+.venv-ref/Scripts/pip install --no-deps pyclustering==0.10.1.2 kmedoids==0.5.5 scikit-fuzzy==0.5.0 \
+    MiniSom==2.3.6 active-semi-supervised-clustering==0.0.1
+.venv-ref/Scripts/python -I scripts/reference-fixtures/clustering.py
+```
+
+The script exits if any installed version differs from its `PINNED` table. Notes:
+
+- The `--no-deps` packages pin old dependency ranges that would downgrade numpy and scikit-learn.
+- `active-semi-supervised-clustering` imports `metric_learn`, which does not work with scikit-learn
+  1.10; the script stubs that module (only the unused metric-learning classes need it), so do not
+  install `metric-learn`.
+- pyclustering still reads `numpy.warnings`; the script restores that alias.
+
+Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
+`ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
+
+## Classification
+
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:
 
 - `datasets.json` holds the train/test splits.
@@ -17,7 +54,7 @@ Bounds are measured from the reference itself:
 - **solver_spread**: the bound is the largest difference between equivalent reference solvers or settings.
 - **seed_spread**: the expected labels are the vote of 10 seeds. The bound is how far one seed lands from the vote of the other nine.
 
-## Environment
+### Environment
 
 The generator checks these versions at start-up and refuses to run on any other version. The list is the `PINNED` dictionary in `classification.py`.
 
@@ -44,7 +81,7 @@ python -m venv .venv
     sklearn-compat scikit-base sympy mpmath tqdm numba llvmlite
 ```
 
-## Regenerating
+### Regenerating
 
 Run the generator from the repository root:
 
@@ -56,3 +93,40 @@ Run the generator from the repository root:
 When you name fixtures, the generator merges them into the existing `fixtures.json`. It exits non-zero if any reference fails to fit.
 
 If you change a reference expression, the test class's `Reference` property must equal the new expression character for character. `ClassificationReferenceCoverageTests` fails on any mismatch, and on any concrete classifier that has no fixture.
+
+### Ordered logit at the MLE: `ordinal_logit.py`
+
+`ordinal_logit.py` writes `ReferenceData/ordinal_logit_reference.json` for `OrdinalLogisticRegressionReferenceTests`
+(issue #2886): the seeded data of the issue's reproduction, statsmodels `OrderedModel(distr="logit")` coefficients, cut
+points and test probabilities, and a penalized fit (0.5 * penalty * ||beta||^2, cut points unpenalized). It needs only
+numpy 2.5.5, scipy 1.18.1 and statsmodels 0.15.0 from the environment above:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/ordinal_logit.py
+```
+
+## Time series: `timeseries.py`
+
+Writes `tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json`.
+Each case is keyed by the reference call (for example
+`statsmodels.tsa.arima.model.ARIMA(order=(1,0,1), trend='c')`), holds the real series it was fitted
+on (statsmodels datasets or the series embedded in the script), and lists one or more standard
+estimators ("alternatives"), each with its forecasts, fitted parameters, a tolerance and the stored
+reason for that tolerance. A test class names its case with `Reference`; `TimeSeriesModelTestBase`
+passes a step when it matches any alternative.
+
+### Regenerate
+
+```sh
+python -m venv aidotnet-ref
+aidotnet-ref/bin/pip install numpy==2.5.5 scipy==1.18.1 statsmodels==0.15.0 scikit-learn==1.10.0 pandas==3.1.2
+aidotnet-ref/bin/python -I scripts/reference-fixtures/timeseries.py --write   # rewrite the JSON (a few minutes)
+aidotnet-ref/bin/python -I scripts/reference-fixtures/timeseries.py           # verify the stored JSON is current
+```
+
+The script refuses to run on library versions other than the pinned ones (`PINNED`), since the
+reference optimisers' stopping points depend on them. The Python interpreter version is recorded in the
+fixture as provenance but is not pinned, so the verify run ignores it; every library version and
+every stored value is still compared. After changing the cases, run
+`TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
+reference or exemption, and when a stored case is checked by no test.

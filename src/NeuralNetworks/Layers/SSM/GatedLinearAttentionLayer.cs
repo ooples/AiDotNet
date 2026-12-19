@@ -61,7 +61,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
+public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract, ISelfResidualLayer, IStreamingStateLayer
 {
     private readonly int _modelDimension;
     private readonly int _numHeads;
@@ -130,6 +130,52 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     /// Gets the model dimension.
     /// </summary>
     public int ModelDimension => _modelDimension;
+
+    // True when the layer is used on its own; HybridBlockScheduler, which adds the residual itself, sets it to false.
+    private bool _appliesOwnResidual = true;
+
+    bool ISelfResidualLayer.AppliesOwnResidual
+    {
+        get => _appliesOwnResidual;
+        set => _appliesOwnResidual = value;
+    }
+
+    // Streaming inference (IStreamingStateLayer): the per-head matrix state the previous inference forward ended in.
+    private bool _carriesState;
+
+    [AiDotNet.Attributes.KeepsActivation("Streaming state: the next streaming inference forward resumes the recurrence from it.")]
+    private Tensor<T>? _carriedState;        // [batch * numHeads, headDim (value), headDim (key)]
+
+    bool IStreamingStateLayer.CarriesState
+    {
+        get => _carriesState;
+        set
+        {
+            _carriesState = value;
+            _carriedState = null;
+        }
+    }
+
+    // The GLA recurrence from a carried state (the fused scan starts from zero):
+    // S_t = g_t S_{t-1} + v_t k_t^T, o_t = S_t q_t, per head. Inference only.
+    private Tensor<T> StreamingScan(Tensor<T> q, Tensor<T> k, Tensor<T> v, Tensor<T> gate, int batchSize, int seqLen)
+    {
+        int bh = batchSize * _numHeads, hd = _headDimension, total = _numHeads * _headDimension;
+        if (_carriedState is not null && _carriedState.Shape[0] != bh) _carriedState = null;
+        var state = _carriedState ?? new Tensor<T>(new[] { bh, hd, hd });
+        var steps = new Tensor<T>[seqLen];
+        for (int t = 0; t < seqLen; t++)
+        {
+            var qT = Engine.Reshape(Engine.TensorSliceAxis(q, axis: 1, index: t), new[] { bh, hd, 1 });
+            var kT = Engine.Reshape(Engine.TensorSliceAxis(k, axis: 1, index: t), new[] { bh, 1, hd });
+            var vT = Engine.Reshape(Engine.TensorSliceAxis(v, axis: 1, index: t), new[] { bh, hd, 1 });
+            var gT = Engine.Reshape(Engine.TensorSliceAxis(gate, axis: 1, index: t), new[] { bh, 1, 1 });
+            state = Engine.TensorAdd(Engine.TensorMultiply(state, gT), Engine.BatchMatMul(vT, kT));
+            steps[t] = Engine.Reshape(Engine.BatchMatMul(state, qT), new[] { batchSize, 1, total });
+        }
+        _carriedState = state;
+        return Engine.TensorConcatenate(steps, 1);
+    }
 
     /// <summary>
     /// Gets the number of attention heads.
@@ -296,7 +342,9 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             gByHeadFlat = Engine.TensorAdd(Engine.TensorMatMul(input2D, effectiveGateWeights), effectiveGateBias);
         }
         var gateByHead = Engine.Reshape(Engine.Sigmoid(gByHeadFlat), new[] { batchSize, seqLen, _numHeads });
-        var output = Engine.GlaScanForward(q, k, v, gateByHead, _numHeads);
+        var output = _carriesState && !IsTrainingMode
+            ? StreamingScan(q, k, v, gateByHead, batchSize, seqLen)
+            : Engine.GlaScanForward(q, k, v, gateByHead, _numHeads);
 
         // Output projection in 2D so LinearFusionPattern + 2D MatMulBackward fuse into single-launch GEMMs
         var outFlat = Engine.Reshape(output, new[] { rows2D, totalDim });
@@ -314,9 +362,14 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         // extra trainable tensors) keeps the per-layer signal at unit scale so the stacked
         // blocks don't collapse the activations to zero gradient. Mirrors the xLSTM /
         // recurrence-block fix.
-        output3D = Engine.LayerNorm(
-            Engine.TensorAdd(output3D, input3D),
-            _residualNormGamma, _residualNormBeta, ResidualNormEpsilon, out _, out _);
+        // A HybridBlockScheduler computes h + mixer(RMSNorm(h)) and switches this off, so the block returns the
+        // mixer output alone (it used to add the residual twice and LayerNorm the sum; #3020).
+        if (_appliesOwnResidual)
+        {
+            output3D = Engine.LayerNorm(
+                Engine.TensorAdd(output3D, input3D),
+                _residualNormGamma, _residualNormBeta, ResidualNormEpsilon, out _, out _);
+        }
 
         var result = ApplyActivation(output3D);
 
@@ -384,6 +437,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override void ResetState()
     {
+        _carriedState = null;
         _originalInputShape = null;
         _queryWeightsGradient = null;
         _keyWeightsGradient = null;

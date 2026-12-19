@@ -1,0 +1,206 @@
+using System.Reflection;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Tabular;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
+
+/// <summary>
+/// Issue #3046: tabular backbones checked against the papers' formulas, with expected values from PyTorch 2.x
+/// (float64): <c>F.scaled_dot_product_attention</c> on SAINT's concatenated rows and on TabDPT's split heads, and the
+/// GFLU of GANDALF (Joseph and Raj 2022; pytorch_tabular GatedFeatureLearningUnit, issue #3101).
+/// </summary>
+public class TabularBackboneReferenceIssue3046Tests
+{
+    private const double G = 0.7548776662466927;
+    private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    private static Tensor<double> Sine(int[] shape, double amp, double phase)
+    {
+        var t = new Tensor<double>(shape);
+        var span = t.AsWritableSpan();
+        for (int k = 0; k < span.Length; k++) span[k] = amp * Math.Sin(phase + G * k);
+        return t;
+    }
+
+    private static Vector<double> SineVector(int n, double amp, double phase)
+    {
+        var v = new Vector<double>(n);
+        for (int k = 0; k < n; k++) v[k] = amp * Math.Sin(phase + G * k);
+        return v;
+    }
+
+    private static object Field(object owner, string name)
+        => owner.GetType().GetField(name, Private)?.GetValue(owner)
+           ?? (owner.GetType().BaseType?.GetField(name, Private)?.GetValue(owner))
+           ?? throw new InvalidOperationException($"{name} not found");
+
+    [Fact]
+    public void SaintIntersampleAttention_AttendsOverEachRowsConcatenatedFeatures()
+    {
+        // torch: x.reshape(1, b, n*d) split into 2 heads of n*d/2, F.scaled_dot_product_attention, reshaped back.
+        double[] expected =
+        {
+            0.13691640610100572, 0.11304075896403343, 0.027751281916739215, -0.072615168454577356, -0.13353057793366416, -0.1219002589852362, -0.084222545629142512, 0.040792220532797484, 0.14364501152379358, 0.16845701098051413, 0.10174812616176582, -0.020239422486379149,
+            0.0043656568832567758, -0.083987317401071099, -0.12671088444535503, -0.10059378926806431, -0.019825169094296203, 0.071714252459952568, 0.17037931979409832, 0.1245255148085493, 0.011018335446942289, -0.10847498718931008, -0.16903501466882886, -0.1377601346787056,
+            0.094682173445564288, 0.066079644433962775, 0.0015767545172016046, -0.0637827691891516, -0.094489799634749239, -0.073861537074439584, -0.063127514758963388, 0.039902517039493039, 0.1212539400165344, 0.13672940005439305, 0.077921245972564598, -0.023220683912043533,
+            0.060193956411580783, -0.015616880995626321, -0.082943234735307417, -0.10520742013032269, -0.070313544447181422, 0.0027809245320903593, 0.11862797993524289, 0.11539429789985062, 0.049468133535166457, -0.043333536326401238, -0.11259256144856958, -0.12068125755543178,
+        };
+        var shape = new[] { 4, 3, 4 };
+        var context = IntersampleAttentionLayer<double>.RowAttention(
+            AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+            Sine(shape, 0.5, 0.1), Sine(shape, 0.5, 0.7), Sine(shape, 0.5, 1.3), numHeads: 2);
+
+        Assert.Equal(shape, context.Shape.ToArray());
+        var actual = context.ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
+
+    [Fact]
+    public void TabDptAttention_SplitsIntoNumHeads()
+    {
+        var model = new TabDPTRegression<double>(6, 1, new AiDotNet.Models.Options.TabDPTOptions<double> { EmbeddingDimension = 8, NumHeads = 4 });
+        var blocks = (Array)Field(model, "_transformerBlocks");
+        var block = blocks.GetValue(0) ?? throw new InvalidOperationException("no block");
+        var attend = block.GetType().GetMethod("ComputeAttention", Private) ?? throw new InvalidOperationException("ComputeAttention not found");
+
+        var shape = new[] { 5, 8 };
+        var output = (Tensor<double>)(attend.Invoke(block, new object[] { Sine(shape, 0.6, 0.2), Sine(shape, 0.6, 0.9), Sine(shape, 0.6, 1.6), 1, 5 })
+            ?? throw new InvalidOperationException("null output"));
+
+        // One row of 5 tokens (batch 1, sequence 5): attention stays within a row.
+        // torch: q, k, v [5, 8] split into 4 heads of 2, F.scaled_dot_product_attention, heads concatenated.
+        double[] expected =
+        {
+            0.51034804973522507, 0.53810066886454255, 0.29402761885499001, -0.1167506796839109, -0.47641203410083305, -0.55525009941851633, -0.3496425335839321, 0.049821891031160574,
+            0.50814286659912844, 0.53943950955145881, 0.29624130552930694, -0.11427215079668797, -0.47333515015339955, -0.55613462871027786, -0.35120128454180916, 0.047890059721627361,
+            0.50580476252921391, 0.54082403772077736, 0.29754765135110051, -0.11279546341624438, -0.47015251301375344, -0.55701750160574437, -0.35200973812907882, 0.04686946840161909,
+            0.50347158293421979, 0.54217165042793991, 0.29787615723240318, -0.11240270110517794, -0.4670548299933836, -0.5578462606496849, -0.35202358372312609, 0.046817628832619224,
+            0.50128544693886956, 0.54340311178936174, 0.29720698921420452, -0.11311815804626336, -0.46423240437793684, -0.55857419583237378, -0.35123947580305093, 0.04774077353218497,
+        };
+        var actual = output.ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
+
+    [Fact]
+    public void TabTransformer_LayerNormalizesTheContinuousFeatures()
+    {
+        // MLP(LayerNorm(x)) (Huang et al. 2020, sec. 2) is unchanged by a per-row affine map of x with a positive
+        // scale (up to LayerNorm's eps, about 1e-5 here); MLP(x) is not.
+        var model = new TabTransformerRegression<double>(6, 1);
+        var x = Sine(new[] { 8, 6 }, 1.0, 1.1);
+        var shifted = new Tensor<double>(new[] { 8, 6 });
+        for (int r = 0; r < 8; r++)
+            for (int c = 0; c < 6; c++)
+                shifted[r, c] = 3.0 * x[r, c] + (r - 2.5);
+
+        var a = model.Predict(x, null).ToArray();
+        var b = model.Predict(shifted, null).ToArray();
+        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], b[i], 3);
+    }
+
+    // Issue #3101: the published GFLU (pytorch_tabular 1.2.0 GatedFeatureLearningUnit with t_softmax), float64,
+    // masks M[d] = 0.5 sin(0.3 + d + G k), W_in[d] = 0.4 sin(1 + d + G k) [2F, 2F] + 0.1 sin(2 + d + G k),
+    // W_out[d] = 0.4 sin(3 + d + G k) [F, 2F] + 0.1 sin(4 + d + G k), x = sin(0.5 + G k) [2, 3].
+    private static GandalfGFLULayer<double> ReferenceGflu()
+    {
+        var layer = new GandalfGFLULayer<double>(3, 2);
+        var masks = (Tensor<double>[])Field(layer, "_maskLogits");
+        var inTransform = (FullyConnectedLayer<double>[])Field(layer, "_inTransform");
+        var outTransform = (FullyConnectedLayer<double>[])Field(layer, "_outTransform");
+        for (int s = 0; s < 2; s++)
+        {
+            var logits = SineVector(3, 0.5, 0.3 + s);
+            for (int f = 0; f < 3; f++) masks[s][f] = logits[f];
+            inTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(36, 0.4, 1.0 + s), SineVector(6, 0.1, 2.0 + s) }));
+            outTransform[s].SetParameters(Vector<double>.Concatenate(new List<Vector<double>> { SineVector(18, 0.4, 3.0 + s), SineVector(3, 0.1, 4.0 + s) }));
+        }
+
+        return layer;
+    }
+
+    private static void SetSparsity(GandalfGFLULayer<double> layer, double t0, double t1)
+    {
+        var t = (Tensor<double>)Field(layer, "_sparsity");
+        t[0] = t0;
+        t[1] = t1;
+    }
+
+    [Fact]
+    public void GfluLayer_HasThePublishedParameters()
+    {
+        // 2 stages x (W_in 6x6 + 6, W_out 3x6 + 3, 3 mask logits) + 2 sparsities t; pytorch_tabular counts 134.
+        Assert.Equal(134, new GandalfGFLULayer<double>(3, 2).ParameterCount);
+        // The issue's 4-feature, 2-stage unit: 226 in pytorch_tabular.
+        Assert.Equal(226, new GandalfGFLULayer<double>(4, 2).ParameterCount);
+    }
+
+    [Fact]
+    public void GfluLayer_MatchesPytorchTabular()
+    {
+        var layer = ReferenceGflu();
+        var x = Sine(new[] { 2, 3 }, 1.0, 0.5);
+
+        SetSparsity(layer, 0.4, 0.7);
+        var y = layer.Forward(x).ToArray();
+        double[] expected = { 0.23135554944466352, -0.3087758747437209, 0.23485972988295784, -0.20824793364522637, 0.01801566742393608, -0.19311118526535467 };
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], y[i], 12);
+
+        // A negative t is used as relu(t) = 0, which keeps only the largest mask logit.
+        SetSparsity(layer, -0.2, 0.05);
+        y = layer.Forward(x).ToArray();
+        double[] clamped = { 0.23894960864141015, -0.28002910133378633, 0.23245273481955464, -0.2159858587938947, 0.023688476476694507, -0.22135822678445022 };
+        for (int i = 0; i < clamped.Length; i++) Assert.Equal(clamped[i], y[i], 12);
+    }
+
+    [Fact]
+    public void GfluLayer_InitialSparsityMatchesRSoftmaxCalculateT()
+    {
+        // pytorch_tabular RSoftmax.calculate_t(M, r = 0.3) for the two sine mask rows above.
+        Assert.Equal(0.1657364516216293, GandalfGFLULayer<double>.InitialSparsity(SineVector(3, 0.5, 0.3).ToArray(), 0.3), 12);
+        Assert.Equal(0.15109211101169673, GandalfGFLULayer<double>.InitialSparsity(SineVector(3, 0.5, 1.3).ToArray(), 0.3), 12);
+    }
+
+    [Fact]
+    public void TabNetEncoder_ParameterVectorHoldsOnlyItsComponents()
+    {
+        var layer = new TabNetEncoderLayer<double>(6, 8, 8, 3);
+        long components = ((ILayer<double>)Field(layer, "_inputBatchNorm")).ParameterCount
+            + ((ILayer<double>)Field(layer, "_initialFeatureTransformer")).ParameterCount
+            + ((Array)Field(layer, "_attentiveTransformers")).Cast<ILayer<double>>().Sum(l => l.ParameterCount)
+            + ((Array)Field(layer, "_stepFeatureTransformers")).Cast<ILayer<double>>().Sum(l => l.ParameterCount);
+
+        // The constant decision/attention selectors (16 x 8 each here) used to sit in front of these.
+        Assert.Equal(components, layer.ParameterCount);
+    }
+
+    [Fact]
+    public void TabM_SetParameters_RoundTripsTheHead()
+    {
+        var model = new TabMRegression<double>(6, 1);
+        int count = checked((int)model.ParameterCount);
+        var values = SineVector(count, 0.1, 0.3);
+
+        model.SetParameters(values);
+
+        Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void GandalfRegression_IsTheGfluStackWithALinearHead()
+    {
+        var model = new GANDALFRegression<double>(4, 1);
+        var gflu = (GandalfGFLULayer<double>)Field(model, "_gflu");
+        var head = (FullyConnectedLayer<double>)Field(model, "_regressionHead");
+        var x = Sine(new[] { 5, 4 }, 1.0, 1.1);
+
+        var expected = head.Forward(gflu.Forward(x)).ToArray();
+        var actual = model.Predict(x).ToArray();
+
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
+}

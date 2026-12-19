@@ -57,7 +57,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
     /// Creates a new Swin Transformer backbone.
     /// </summary>
     public SwinTransformer(SwinTransformerOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create((options ??= new SwinTransformerOptions()).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create((options ??= new SwinTransformerOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
         _variant = options.Variant;
@@ -74,13 +74,13 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
 
         _patchEmbed = new PatchEmbeddingBlock<T>(patchSize: 4, embedDim: embedDim);
 
-        int currentDim = embedDim;
+        // Stage i runs its blocks at embedDim * 2^i; stages 2-4 open with the patch merge that doubles the width
+        // (Liu et al. 2021, Fig. 3; transformers SwinStage merges at the end of the previous stage, which is the same
+        // computation). Building each stage at the pre-merge width and merging after its blocks ran Swin-T's blocks at
+        // 96, 96, 192, 384 and never ran a block on the 1/32, 768-channel map.
         for (int i = 0; i < 4; i++)
         {
-            bool downsample = i > 0;
-            var stage = new SwinStage<T>(currentDim, depths[i], numHeads[i], options.WindowSize, downsample);
-            _stages.Add(stage);
-            if (downsample) currentDim *= 2;
+            _stages.Add(new SwinStage<T>(outputChannels[i], depths[i], numHeads[i], options.WindowSize, mergeFirst: i > 0));
         }
     }
 
@@ -306,7 +306,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
     }
 
     private List<Tensor<T>> StageParameterTensors()
-        => _stages.SelectMany(stage => stage.ExtraParameterTensors()).ToList();
+        => _patchEmbed.ExtraParameterTensors().Concat(_stages.SelectMany(stage => stage.ExtraParameterTensors())).ToList();
 }
 
 /// <summary>
@@ -338,23 +338,35 @@ internal class PatchEmbeddingBlock<T>
     }
 
     private readonly ConvolutionalLayer<T> _proj;
+    private readonly SwinLayerNorm<T> _norm;
     private readonly int _patchSize;
 
     public PatchEmbeddingBlock(int patchSize, int embedDim)
     {
         _patchSize = patchSize;
         _proj = new ConvolutionalLayer<T>(outputDepth: embedDim, kernelSize: patchSize, stride: patchSize, padding: 0);
+        _norm = new SwinLayerNorm<T>(embedDim);
     }
 
-    public Tensor<T> Forward(Tensor<T> input) => CvTensorOps<T>.FlattenSpatial(_proj.Forward(input));
+    /// <summary>The 4x4 projection, flattened to tokens and layer-normalized (Swin's patch embedding norm).</summary>
+    public Tensor<T> Forward(Tensor<T> input) => _norm.Forward(CvTensorOps<T>.FlattenSpatial(_proj.Forward(input)));
 
-    public long GetParameterCount() => _proj.ParameterCount;
+    public long GetParameterCount() => _proj.ParameterCount + _norm.GetParameterCount();
 
-    public void WriteParameters(BinaryWriter writer) =>
+    public void WriteParameters(BinaryWriter writer)
+    {
         BackboneSerialization.WriteLayerParameters(writer, _proj);
+        _norm.WriteParameters(writer);
+    }
 
-    public void ReadParameters(BinaryReader reader) =>
+    public void ReadParameters(BinaryReader reader)
+    {
         BackboneSerialization.ReadLayerParameters(reader, _proj);
+        _norm.ReadParameters(reader);
+    }
+
+    /// <summary>The embedding LayerNorm's gamma and beta.</summary>
+    internal IEnumerable<Tensor<T>> ExtraParameterTensors() => _norm.ParameterTensors();
 }
 
 /// <summary>
@@ -367,13 +379,13 @@ internal class SwinStage<T>
     /// <summary>The trainable layers this type owns, in forward order.</summary>
     internal IEnumerable<LayerBase<T>> EnumerateLayers()
     {
-        foreach (var b in _blocks)
-        {
-            foreach (var l in b.EnumerateLayers()) yield return l;
-        }
         if (_patchMerge is not null)
         {
             foreach (var l in _patchMerge.EnumerateLayers()) yield return l;
+        }
+        foreach (var b in _blocks)
+        {
+            foreach (var l in b.EnumerateLayers()) yield return l;
         }
     }
 
@@ -382,7 +394,12 @@ internal class SwinStage<T>
     private readonly int _dim;
     private readonly int _depth;
 
-    public SwinStage(int dim, int depth, int numHeads, int windowSize, bool downsample)
+    /// <param name="dim">The width the stage's blocks run at.</param>
+    /// <param name="depth">Number of blocks.</param>
+    /// <param name="numHeads">Attention heads per block.</param>
+    /// <param name="windowSize">Window edge.</param>
+    /// <param name="mergeFirst">Whether the stage opens with a patch merge from <c>dim / 2</c> to <paramref name="dim"/>.</param>
+    public SwinStage(int dim, int depth, int numHeads, int windowSize, bool mergeFirst)
     {
         _dim = dim;
         _depth = depth;
@@ -393,18 +410,7 @@ internal class SwinStage<T>
             _blocks.Add(new SwinTransformerBlock<T>(dim, numHeads, windowSize,
                 shiftSize: shiftWindows ? windowSize / 2 : 0));
         }
-        if (downsample) _patchMerge = new PatchMergingBlock<T>(dim);
-    }
-
-    public Tensor<T> Forward(Tensor<T> input)
-    {
-        // Legacy no-dims path: SwinTransformerBlock.Forward and PatchMergingBlock.Forward fall
-        // back to a most-square factorization of seqLen, which is correct only for square grids.
-        // Prefer Forward(input, height, width, out _, out _) for rectangular-input correctness.
-        var x = input;
-        foreach (var block in _blocks) x = block.Forward(x);
-        if (_patchMerge is not null) x = _patchMerge.Forward(x);
-        return x;
+        if (mergeFirst) _patchMerge = new PatchMergingBlock<T>(dim / 2);
     }
 
     /// <summary>
@@ -416,22 +422,17 @@ internal class SwinStage<T>
     public Tensor<T> Forward(Tensor<T> input, int height, int width, out int outHeight, out int outWidth)
     {
         var x = input;
-        foreach (var block in _blocks) x = block.Forward(x, height, width);
-
+        outHeight = height;
+        outWidth = width;
         if (_patchMerge is not null)
         {
             x = _patchMerge.Forward(x, height, width);
             // PatchMergingBlock pads odd dims up to even (mirroring PyTorch's F.pad), then halves.
-            int hPad = height + (height & 1);
-            int wPad = width + (width & 1);
-            outHeight = hPad / 2;
-            outWidth = wPad / 2;
+            outHeight = (height + (height & 1)) / 2;
+            outWidth = (width + (width & 1)) / 2;
         }
-        else
-        {
-            outHeight = height;
-            outWidth = width;
-        }
+
+        foreach (var block in _blocks) x = block.Forward(x, outHeight, outWidth);
         return x;
     }
 
@@ -447,8 +448,8 @@ internal class SwinStage<T>
     {
         writer.Write(_blocks.Count);
         writer.Write(_patchMerge is not null);
-        foreach (var block in _blocks) block.WriteParameters(writer);
         if (_patchMerge is not null) _patchMerge.WriteParameters(writer);
+        foreach (var block in _blocks) block.WriteParameters(writer);
     }
 
     public void ReadParameters(BinaryReader reader)
@@ -459,13 +460,16 @@ internal class SwinStage<T>
             throw new InvalidOperationException($"SwinStage block count mismatch: expected {_blocks.Count}, got {blockCount}.");
         if (hasPatchMerge != (_patchMerge is not null))
             throw new InvalidOperationException("SwinStage patch merge configuration mismatch.");
-        foreach (var block in _blocks) block.ReadParameters(reader);
         if (_patchMerge is not null) _patchMerge.ReadParameters(reader);
+        foreach (var block in _blocks) block.ReadParameters(reader);
     }
 
     /// <summary>Every block's <see cref="SwinTransformerBlock{T}.ExtraParameterTensors"/>, in order.</summary>
     internal IEnumerable<Tensor<T>> ExtraParameterTensors()
     {
+        if (_patchMerge is not null)
+            foreach (var tensor in _patchMerge.ExtraParameterTensors())
+                yield return tensor;
         foreach (var block in _blocks)
             foreach (var tensor in block.ExtraParameterTensors())
                 yield return tensor;
@@ -494,6 +498,10 @@ internal class SwinTransformerBlock<T>
     private readonly int _headDim;
     private readonly int _windowSize;
     private readonly int _shiftSize;
+    // The shifted-window mask for the most recent padded map size only: a model fed many image sizes would
+    // otherwise keep one mask per size alive for its whole lifetime.
+    private (int H, int W) _shiftMaskSize;
+    private Tensor<T>? _shiftMask;
     private readonly double _scale;
 
     private readonly SwinLayerNorm<T> _norm1;
@@ -567,30 +575,6 @@ internal class SwinTransformerBlock<T>
         return idx;
     }
 
-    public Tensor<T> Forward(Tensor<T> input)
-    {
-        // Legacy no-dims path: factorize seqLen as the closest non-trivial pair. This is
-        // correct ONLY for square grids; rectangular grids are ambiguous (e.g. 160×88 and
-        // 128×110 both have seqLen=14080). Prefer Forward(input, h, w) wherever the caller
-        // knows the true dims — that is the path SwinTransformer.ExtractFeatures uses.
-        int seqLen = input.Shape[1];
-        int h = (int)Math.Sqrt(seqLen);
-        int w = seqLen / h;
-        if (h * w != seqLen)
-        {
-            for (int candidate = h; candidate >= 1; candidate--)
-            {
-                if (seqLen % candidate == 0)
-                {
-                    h = seqLen / candidate;
-                    w = candidate;
-                    break;
-                }
-            }
-        }
-        return Forward(input, h, w);
-    }
-
     public Tensor<T> Forward(Tensor<T> input, int h, int w)
     {
         if (h * w != input.Shape[1])
@@ -615,13 +599,29 @@ internal class SwinTransformerBlock<T>
     {
         int batch = x.Shape[0];
         var spatial = ReshapeToSpatial(x, batch, h, w, _dim);
-        if (_shiftSize > 0) spatial = CyclicShift(spatial, -_shiftSize);
+
+        // Pad to a window multiple BEFORE the cyclic shift, as the reference block does (F.pad, then torch.roll on
+        // the Hp x Wp map, with attn_mask built for Hp x Wp): the roll, the windows and the mask then share one
+        // geometry. Rolling the unpadded map instead put true neighbours on different sides of the mask's slice
+        // boundaries whenever H or W was not a multiple of the window.
+        int hp = (h + _windowSize - 1) / _windowSize * _windowSize;
+        int wp = (w + _windowSize - 1) / _windowSize * _windowSize;
+        bool padded = hp != h || wp != w;
+        if (padded) spatial = CvTensorOps<T>.ZeroPadBottomRight(spatial, hp - h, wp - w);
+
+        // A grid that fits in one window is not shifted (the reference block sets shift_size = 0 when
+        // min(input_resolution) <= window_size): shifting a single window would only mask tokens from each other.
+        int shift = Math.Min(h, w) <= _windowSize ? 0 : _shiftSize;
+        if (shift > 0) spatial = CyclicShift(spatial, -shift);
 
         var (windows, numWindowsH, numWindowsW) = WindowPartition(spatial);
-        var attnOut = WindowedSelfAttention(windows);
-        var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, h, w);
+        var shiftMask = shift > 0 ? ShiftedWindowMask(hp, wp, numWindowsH, numWindowsW, batch) : null;
+        var attnOut = WindowedSelfAttention(windows, shiftMask);
+        var merged = WindowReverse(attnOut, numWindowsH, numWindowsW, batch, hp, wp);
 
-        if (_shiftSize > 0) merged = CyclicShift(merged, _shiftSize);
+        if (shift > 0) merged = CyclicShift(merged, shift);
+        if (padded)
+            merged = AiDotNetEngine.Current.TensorSlice(merged, new[] { 0, 0, 0, 0 }, new[] { batch, h, w, _dim });
         return ReshapeToSequence(merged);
     }
 
@@ -640,7 +640,57 @@ internal class SwinTransformerBlock<T>
     private Tensor<T> WindowReverse(Tensor<T> windows, int numWindowsH, int numWindowsW, int batch, int h, int w)
         => CvTensorOps<T>.WindowReverse(windows, numWindowsH, numWindowsW, batch, h, w, _windowSize);
 
-    private Tensor<T> WindowedSelfAttention(Tensor<T> windows)
+    /// <summary>
+    /// Swin's shifted-window attention mask (Liu et al. 2021, Sec. 3.2, "efficient batch computation for shifted
+    /// configuration"; <c>SwinTransformerBlock.attn_mask</c> in microsoft/Swin-Transformer): after the cyclic shift a
+    /// window can hold tokens from up to four sub-regions that were not adjacent in the image. Tokens of different
+    /// sub-regions get -100 added to their score, so the wrapped-around bottom/right tokens never attend to the
+    /// top/left ones. <paramref name="hp"/> x <paramref name="wp"/> is the window-aligned (padded) map the shift was
+    /// applied to. Returned as <c>[batch * nW, 1, N, N]</c> (rebuilt only when the map size changes).
+    /// </summary>
+    private Tensor<T> ShiftedWindowMask(int hp, int wp, int numWindowsH, int numWindowsW, int batch)
+    {
+        var perImage = _shiftMask;
+        if (perImage is null || _shiftMaskSize != (hp, wp))
+        {
+            int ws = _windowSize, n = ws * ws, nW = numWindowsH * numWindowsW;
+
+            // Region ids on the shifted padded map: slices [0, Hp - ws), [Hp - ws, Hp - shift), [Hp - shift, Hp)
+            // per axis, exactly the reference's h_slices / w_slices over Hp x Wp.
+            int Region(int i, int size) => i < size - ws ? 0 : i < size - _shiftSize ? 1 : 2;
+            var region = new int[hp * wp];
+            for (int y = 0; y < hp; y++)
+                for (int x = 0; x < wp; x++)
+                    region[y * wp + x] = Region(y, hp) * 3 + Region(x, wp);
+
+            var values = new double[nW * n * n];
+            for (int wy = 0; wy < numWindowsH; wy++)
+                for (int wx = 0; wx < numWindowsW; wx++)
+                {
+                    int win = wy * numWindowsW + wx;
+                    for (int a = 0; a < n; a++)
+                    {
+                        int ra = region[(wy * ws + a / ws) * wp + wx * ws + a % ws];
+                        for (int b = 0; b < n; b++)
+                        {
+                            int rb = region[(wy * ws + b / ws) * wp + wx * ws + b % ws];
+                            values[(win * n + a) * n + b] = ra == rb ? 0.0 : -100.0;
+                        }
+                    }
+                }
+
+            perImage = new Tensor<double>(new[] { 1, nW, 1, n, n }, new Vector<double>(values)).Cast<T>();
+            _shiftMask = perImage;
+            _shiftMaskSize = (hp, wp);
+        }
+
+        var engine = AiDotNetEngine.Current;
+        int windowsPerImage = perImage.Shape[1], tokens = perImage.Shape[3];
+        var tiled = engine.TensorBroadcastTo(perImage, new[] { batch, windowsPerImage, 1, tokens, tokens });
+        return engine.Reshape(tiled, new[] { batch * windowsPerImage, 1, tokens, tokens });
+    }
+
+    private Tensor<T> WindowedSelfAttention(Tensor<T> windows, Tensor<T>? shiftMask = null)
     {
         var engine = AiDotNetEngine.Current;
         int c = windows.Shape[2];
@@ -654,6 +704,14 @@ internal class SwinTransformerBlock<T>
         // The learnable relative-position bias table is gathered by the fixed index map, so it now
         // receives a gradient; the scalar loop read it out as doubles and it never trained.
         var bias = CvTensorOps<T>.RelativePositionBias(_relativePositionBiasTable, _relativePositionIndex);
+        if (shiftMask is not null)
+        {
+            // [1, heads, N, N] position bias + [nWindows, 1, N, N] region mask -> [nWindows, heads, N, N].
+            int heads = bias.Shape[1], tokens = bias.Shape[2], count = shiftMask.Shape[0];
+            var target = new[] { count, heads, tokens, tokens };
+            bias = engine.TensorAdd(engine.TensorBroadcastTo(bias, target), engine.TensorBroadcastTo(shiftMask, target));
+        }
+
         var attended = CvTensorOps<T>.MultiHeadAttention(q, k, v, _numHeads, _scale, scoreBias: bias);
         return CvTensorOps<T>.Tokenwise(attended, _outProj.Forward);
     }
@@ -732,7 +790,7 @@ internal class SwinLayerNorm<T>
     private readonly Tensor<T> _beta;
     private readonly double _eps;
 
-    public SwinLayerNorm(int dim, double eps = 1e-6)
+    public SwinLayerNorm(int dim, double eps = 1e-5)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _dim = dim;
@@ -783,77 +841,44 @@ internal class PatchMergingBlock<T>
     }
 
     private readonly DenseLayer<T> _reduction;
+    private readonly SwinLayerNorm<T> _norm;
     private readonly int _dim;
 
     public PatchMergingBlock(int dim)
     {
         _dim = dim;
-        _reduction = new DenseLayer<T>(dim * 2, (Interfaces.IActivationFunction<T>?)null);
+        // Swin's merge: LayerNorm over the 4C concatenation, then a bias-free 4C -> 2C reduction.
+        _norm = new SwinLayerNorm<T>(4 * dim);
+        _reduction = new DenseLayer<T>(dim * 2, (Interfaces.IActivationFunction<T>?)null, biasMode: BiasMode.Never);
     }
 
-    public Tensor<T> Forward(Tensor<T> input) => Forward(input, null, null);
+    /// <summary>The merge LayerNorm's gamma and beta.</summary>
+    internal IEnumerable<Tensor<T>> ExtraParameterTensors() => _norm.ParameterTensors();
 
-    public Tensor<T> Forward(Tensor<T> input, int? inputHeight, int? inputWidth)
+    /// <summary>Merges the <paramref name="height"/> x <paramref name="width"/> token map (row-major) 2x2.</summary>
+    public Tensor<T> Forward(Tensor<T> input, int height, int width)
     {
         int batch = input.Shape[0];
         int seqLen = input.Shape[1];
         int dim = input.Shape[2];
 
-        int h, w;
-        if (inputHeight.HasValue && inputWidth.HasValue)
-        {
-            h = inputHeight.Value;
-            w = inputWidth.Value;
-            if (h * w != seqLen)
-                throw new ArgumentException($"Provided dimensions ({h} x {w} = {h * w}) do not match sequence length {seqLen}.");
-        }
-        else
-        {
-            // Prefer an exact even × even factorization (the common case for real images whose
-            // patch grid stays even through the stages). If none exists — e.g. an odd-sided grid
-            // such as 7 × 7 = 49 from a small 28 × 28 input — fall back to the MOST-SQUARE
-            // factorization (allowing odd sides) and pad the odd dimension(s) to even below,
-            // mirroring PyTorch's SwinTransformer which F.pads odd H/W before patch merging
-            // instead of rejecting the input.
-            (h, w) = FactorizeEvenEven(seqLen);
-            if (h == 0) (h, w) = FactorizeMostSquare(seqLen);
-            if (h == 0)
-                throw new ArgumentException(
-                    $"Cannot infer spatial dimensions from sequence length {seqLen} for patch merging.");
-        }
+        int h = height, w = width;
+        if (h * w != seqLen)
+            throw new ArgumentException($"Provided dimensions ({h} x {w} = {h * w}) do not match sequence length {seqLen}.");
 
         // Zero-pad odd H/W to even and gather each 2x2 quad into one token (engine ops, so the tape
         // survives the merge and the stages before it keep receiving gradient).
         var spatial = AiDotNetEngine.Current.Reshape(input, new[] { batch, h, w, dim });
         var merged = CvTensorOps<T>.PatchMerge2x2(spatial);
-        return _reduction.Forward(merged);
+        return _reduction.Forward(_norm.Forward(merged));
     }
 
-    // Returns the even × even factor pair of seqLen closest to square, or (0, 0) if none.
-    private static (int H, int W) FactorizeEvenEven(int seqLen)
-    {
-        for (int candidate = (int)Math.Sqrt(seqLen); candidate >= 1; candidate--)
-            if (seqLen % candidate == 0)
-            {
-                int other = seqLen / candidate;
-                if ((candidate & 1) == 0 && (other & 1) == 0) return (other, candidate);
-            }
-        return (0, 0);
-    }
-
-    // Returns the factor pair of seqLen closest to square (sides may be odd), or (0, 0).
-    private static (int H, int W) FactorizeMostSquare(int seqLen)
-    {
-        for (int candidate = (int)Math.Sqrt(seqLen); candidate >= 1; candidate--)
-            if (seqLen % candidate == 0) return (seqLen / candidate, candidate);
-        return (0, 0);
-    }
-
-    public long GetParameterCount() => _reduction.ParameterCount;
+    public long GetParameterCount() => _reduction.ParameterCount + _norm.GetParameterCount();
 
     public void WriteParameters(BinaryWriter writer)
     {
         writer.Write(_dim);
+        _norm.WriteParameters(writer);
         BackboneSerialization.WriteLayerParameters(writer, _reduction);
     }
 
@@ -862,6 +887,7 @@ internal class PatchMergingBlock<T>
         int dim = reader.ReadInt32();
         if (dim != _dim)
             throw new InvalidOperationException($"PatchMergingBlock dim mismatch: expected {_dim}, got {dim}.");
+        _norm.ReadParameters(reader);
         BackboneSerialization.ReadLayerParameters(reader, _reduction);
     }
 }

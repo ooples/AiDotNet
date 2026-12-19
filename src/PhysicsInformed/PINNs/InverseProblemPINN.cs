@@ -212,8 +212,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             _observationTargets = new Tensor<T>(observations.SelectMany(o => o.value).ToArray(), new[] { observations.Count, outputDim });
 
             var random = RandomHelper.CreateSeededRandom(42);
-            _collocationPoints = Engine.TensorRandomUniformRange<T>(
-                new[] { _numCollocationPoints, inputDim }, NumOps.Zero, NumOps.One, random.Next());
+            _collocationPoints = ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(
+                new[] { _numCollocationPoints, inputDim }, NumOps.Zero, NumOps.One, random.Next()));
             _batchSampler = RandomHelper.CreateSeededRandom(random.Next());
 
             InitializeLayers();

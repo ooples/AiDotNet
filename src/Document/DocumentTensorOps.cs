@@ -1,5 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Audio;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Document;
@@ -10,6 +15,13 @@ namespace AiDotNet.Document;
 /// </summary>
 internal static class DocumentTensorOps
 {
+    private static bool IsDirectCpu<T>(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
     /// <summary>ImageNet channel means on the [0, 1] pixel scale.</summary>
     internal static readonly double[] ImageNetMean = { 0.485, 0.456, 0.406 };
 
@@ -32,6 +44,70 @@ internal static class DocumentTensorOps
     internal static Tensor<T> NormalizeChannels<T>(
         IEngine engine, Tensor<T> image, double[] means, double[] stds, double fallback = 0.5)
     {
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(image) && image.Rank == 4
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int b = image.Shape[0];
+            int c = image.Shape[1];
+            int h = image.Shape[2];
+            int w = image.Shape[3];
+            int hw = h * w;
+            var result = new Tensor<T>(new[] { b, c, h, w });
+            if (b == 0 || c == 0 || hw == 0)
+                return result;
+
+            var buf = ArrayPool<double>.Shared.Rent(c * 2);
+            try
+            {
+                for (int ch = 0; ch < c; ch++)
+                {
+                    buf[ch] = ch < means.Length ? means[ch] : fallback;
+                    buf[c + ch] = 1.0 / (ch < stds.Length ? stds[ch] : fallback);
+                }
+
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(image.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    int idx = 0;
+                    for (int bi = 0; bi < b; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double m = buf[ch];
+                            double inv = buf[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                Unsafe.Add(ref dst, idx) = (Unsafe.Add(ref src, idx) - m) * inv;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(image.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    int idx = 0;
+                    for (int bi = 0; bi < b; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            float m = (float)buf[ch];
+                            float inv = (float)buf[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                Unsafe.Add(ref dst, idx) = (Unsafe.Add(ref src, idx) - m) * inv;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(buf);
+            }
+
+            return result;
+        }
+
         var numOps = MathHelper.GetNumericOperations<T>();
         int channels = image.Shape[1];
         var mean = Enumerable.Range(0, channels).Select(c => c < means.Length ? means[c] : fallback).ToArray();
@@ -57,6 +133,58 @@ internal static class DocumentTensorOps
             return Array.Empty<int>();
         if (scores.Length == 0)
             return new int[rows];
+
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(scores) && scores.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int cols = scores.Shape[1];
+            var result = new int[rows];
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double best = double.NegativeInfinity;
+                    int bestIdx = 0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref src, off + c);
+                        if (v > best)
+                        {
+                            best = v;
+                            bestIdx = c;
+                        }
+                    }
+
+                    result[r] = bestIdx;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    float best = float.NegativeInfinity;
+                    int bestIdx = 0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float v = Unsafe.Add(ref src, off + c);
+                        if (v > best)
+                        {
+                            best = v;
+                            bestIdx = c;
+                        }
+                    }
+
+                    result[r] = bestIdx;
+                }
+            }
+
+            return result;
+        }
+
         var ranked = engine.TensorWhere(engine.TensorIsNan(scores),
             Tensor<T>.CreateDefault(scores.Shape.ToArray(), AudioEngineOps.NegativeInfinityOrMin<T>()), scores);
         return engine.TensorArgMax(ranked, 1).ToArray();
@@ -125,6 +253,92 @@ internal static class DocumentTensorOps
     /// </summary>
     internal static (int[] Tokens, Tensor<T> Probabilities) GreedyWithProbabilities<T>(IEngine engine, Tensor<T> logits)
     {
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(logits) && logits.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rCount = logits.Shape[0];
+            int vocab = logits.Shape[1];
+            var toks = rCount == 0 ? Array.Empty<int>() : new int[rCount];
+            var probs = new Tensor<T>(new[] { rCount });
+            if (rCount == 0 || vocab == 0)
+                return (toks, probs);
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(probs.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * vocab;
+                    double best = double.NegativeInfinity;
+                    int bestIdx = 0;
+                    bool hasNan = false;
+                    for (int v = 0; v < vocab; v++)
+                    {
+                        double val = Unsafe.Add(ref src, off + v);
+                        if (double.IsNaN(val))
+                            hasNan = true;
+                        else if (val > best)
+                        {
+                            best = val;
+                            bestIdx = v;
+                        }
+                    }
+
+                    toks[r] = bestIdx;
+                    if (hasNan)
+                    {
+                        Unsafe.Add(ref dst, r) = 0.0;
+                    }
+                    else
+                    {
+                        double rowSumExp = 0.0;
+                        for (int v = 0; v < vocab; v++)
+                            rowSumExp += Math.Exp(Unsafe.Add(ref src, off + v) - best);
+                        Unsafe.Add(ref dst, r) = rowSumExp > 0.0 ? 1.0 / rowSumExp : 0.0;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(probs.AsWritableSpan()));
+                for (int r = 0; r < rCount; r++)
+                {
+                    int off = r * vocab;
+                    float best = float.NegativeInfinity;
+                    int bestIdx = 0;
+                    bool hasNan = false;
+                    for (int v = 0; v < vocab; v++)
+                    {
+                        float val = Unsafe.Add(ref src, off + v);
+                        if (float.IsNaN(val))
+                            hasNan = true;
+                        else if (val > best)
+                        {
+                            best = val;
+                            bestIdx = v;
+                        }
+                    }
+
+                    toks[r] = bestIdx;
+                    if (hasNan)
+                    {
+                        Unsafe.Add(ref dst, r) = 0.0f;
+                    }
+                    else
+                    {
+                        double rowSumExp = 0.0;
+                        for (int v = 0; v < vocab; v++)
+                            rowSumExp += (float)Math.Exp(Unsafe.Add(ref src, off + v) - best);
+                        Unsafe.Add(ref dst, r) = rowSumExp > 0.0 ? (float)(1.0 / rowSumExp) : 0.0f;
+                    }
+                }
+            }
+
+            return (toks, probs);
+        }
+
         int rows = logits.Shape[0];
         var shape = logits.Shape.ToArray();
         int[] tokens = RowArgMax(engine, logits);
@@ -197,6 +411,38 @@ internal static class DocumentTensorOps
         var numOps = MathHelper.GetNumericOperations<T>();
         if (count <= 0)
             return numOps.Zero;
+
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(values) && values.Length >= count
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            double sum = 0.0;
+            int cnt = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > 0.0) { sum += v; cnt++; }
+                }
+
+                double res = cnt > 0 ? sum / cnt : 0.0;
+                return Unsafe.As<double, T>(ref res);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                for (int i = 0; i < count; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > 0.0f) { sum += v; cnt++; }
+                }
+
+                float res = cnt > 0 ? (float)(sum / cnt) : 0.0f;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var head = count == values.Length ? values : engine.TensorSlice(values, new[] { 0 }, new[] { count });
         var positive = engine.TensorGreaterThan(head, numOps.Zero);
         int hits = engine.TensorCountNonzero(positive);
@@ -244,6 +490,29 @@ internal static class DocumentTensorOps
         int steps = labels.Length;
         if (steps == 0)
             return numOps.Zero;
+
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(scores) && scores.Shape[0] > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int cls = scores.Length / scores.Shape[0];
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                double sum = 0.0;
+                for (int t = 0; t < steps; t++)
+                    sum += Unsafe.Add(ref src, t * cls + labels[t]);
+                return Unsafe.As<double, T>(ref sum);
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                float sum = 0.0f;
+                for (int t = 0; t < steps; t++)
+                    sum += Unsafe.Add(ref src, t * cls + labels[t]);
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
         // Gathered at int positions t * classes + labels[t]: comparing an index ramp in T with the labels would
         // merge neighbouring ids once a vocabulary passes 2048 in Half.
         int rows = scores.Shape[0];
@@ -341,6 +610,156 @@ internal static class DocumentTensorOps
         int window = Math.Min(maxAnswerLength, seqLen);
         if (seqLen == 0 || output.Length == 0 || window <= 0)
             return (tokens, numOps.Zero);
+
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(output)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int cols = output.Length / seqLen;
+            int endCol = Math.Max(0, Math.Min(1, Math.Min(hidden, cols) - 1));
+            int w = Math.Min(Math.Min(hidden, vocab), cols);
+            int bStart = 0;
+            int bEnd = 0;
+            double bestScore = double.NegativeInfinity;
+            double maxS = double.NegativeInfinity;
+            double maxE = double.NegativeInfinity;
+            bool nanS = false;
+            bool nanE = false;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsSpan()));
+                for (int s = 0; s < seqLen; s++)
+                {
+                    double sv = Unsafe.Add(ref src, s * cols);
+                    double ev = Unsafe.Add(ref src, s * cols + endCol);
+                    if (double.IsNaN(sv)) nanS = true;
+                    else if (sv > maxS) maxS = sv;
+                    if (double.IsNaN(ev)) nanE = true;
+                    else if (ev > maxE) maxE = ev;
+                }
+
+                for (int s = 0; s < seqLen; s++)
+                {
+                    double sv = Unsafe.Add(ref src, s * cols);
+                    int eLim = Math.Min(seqLen, s + window);
+                    for (int e = s; e < eLim; e++)
+                    {
+                        double sc = sv + Unsafe.Add(ref src, e * cols + endCol);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bStart = s;
+                            bEnd = e;
+                        }
+                    }
+                }
+
+                if (w > 0)
+                {
+                    for (int t = bStart; t <= bEnd; t++)
+                    {
+                        int off = t * cols;
+                        double bestV = double.NegativeInfinity;
+                        int bestTok = 0;
+                        for (int c = 0; c < w; c++)
+                        {
+                            double val = Unsafe.Add(ref src, off + c);
+                            if (val > bestV) { bestV = val; bestTok = c; }
+                        }
+
+                        if (bestTok > 0)
+                            tokens.Add(bestTok);
+                    }
+                }
+
+                double sumS = 0.0;
+                double sumE = 0.0;
+                if (!nanS)
+                {
+                    for (int s = 0; s < seqLen; s++)
+                        sumS += Math.Exp(Unsafe.Add(ref src, s * cols) - maxS);
+                }
+
+                if (!nanE)
+                {
+                    for (int e = 0; e < seqLen; e++)
+                        sumE += Math.Exp(Unsafe.Add(ref src, e * cols + endCol) - maxE);
+                }
+
+                double pS = nanS ? double.NaN : Math.Exp(Unsafe.Add(ref src, bStart * cols) - maxS) / sumS;
+                double pE = nanE ? double.NaN : Math.Exp(Unsafe.Add(ref src, bEnd * cols + endCol) - maxE) / sumE;
+                double conf = pS * pE;
+                return (tokens, Unsafe.As<double, T>(ref conf));
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsSpan()));
+                for (int s = 0; s < seqLen; s++)
+                {
+                    float sv = Unsafe.Add(ref src, s * cols);
+                    float ev = Unsafe.Add(ref src, s * cols + endCol);
+                    if (float.IsNaN(sv)) nanS = true;
+                    else if (sv > maxS) maxS = sv;
+                    if (float.IsNaN(ev)) nanE = true;
+                    else if (ev > maxE) maxE = ev;
+                }
+
+                float bestF = float.NegativeInfinity;
+                for (int s = 0; s < seqLen; s++)
+                {
+                    float sv = Unsafe.Add(ref src, s * cols);
+                    int eLim = Math.Min(seqLen, s + window);
+                    for (int e = s; e < eLim; e++)
+                    {
+                        float sc = sv + Unsafe.Add(ref src, e * cols + endCol);
+                        if (sc > bestF)
+                        {
+                            bestF = sc;
+                            bStart = s;
+                            bEnd = e;
+                        }
+                    }
+                }
+
+                if (w > 0)
+                {
+                    for (int t = bStart; t <= bEnd; t++)
+                    {
+                        int off = t * cols;
+                        float bestV = float.NegativeInfinity;
+                        int bestTok = 0;
+                        for (int c = 0; c < w; c++)
+                        {
+                            float val = Unsafe.Add(ref src, off + c);
+                            if (val > bestV) { bestV = val; bestTok = c; }
+                        }
+
+                        if (bestTok > 0)
+                            tokens.Add(bestTok);
+                    }
+                }
+
+                double sumS = 0.0;
+                double sumE = 0.0;
+                if (!nanS)
+                {
+                    for (int s = 0; s < seqLen; s++)
+                        sumS += Math.Exp(Unsafe.Add(ref src, s * cols) - maxS);
+                }
+
+                if (!nanE)
+                {
+                    for (int e = 0; e < seqLen; e++)
+                        sumE += Math.Exp(Unsafe.Add(ref src, e * cols + endCol) - maxE);
+                }
+
+                float pS = nanS ? float.NaN : (float)(Math.Exp(Unsafe.Add(ref src, bStart * cols) - maxS) / sumS);
+                float pE = nanE ? float.NaN : (float)(Math.Exp(Unsafe.Add(ref src, bEnd * cols + endCol) - maxE) / sumE);
+                float conf = pS * pE;
+                return (tokens, Unsafe.As<float, T>(ref conf));
+            }
+        }
+
         int columns = output.Length / seqLen;
         var matrix = engine.Reshape(output, new[] { seqLen, columns });
         int endColumn = Math.Min(1, Math.Min(hidden, columns) - 1);
@@ -447,8 +866,8 @@ internal static class DocumentTensorOps
 
     /// <summary>
     /// Per-image standardization (the Pix2Struct image processor, also used by MatCha): each image of the batch
-    /// becomes <c>(x - mean) / max(std, 1 / sqrt(N))</c> with its own mean and population std over all its
-    /// <c>N</c> values. The floor keeps a flat page finite (it maps to zeros).
+    /// becomes <c>(x - mean) / max(std, 1 / sqrt(N))</c> with its own mean and unbiased (Bessel-corrected, N - 1) std over all
+    /// its <c>N</c> values, as transformers' Pix2StructImageProcessor computes it (<c>torch.std</c>'s default). The floor keeps a flat page finite (it maps to zeros).
     /// </summary>
     internal static Tensor<T> StandardizePerImage<T>(IEngine engine, Tensor<T> batch)
     {
@@ -456,6 +875,74 @@ internal static class DocumentTensorOps
         int n = batch.Length / Math.Max(1, images);
         if (images == 0 || n == 0)
             return batch;
+
+        if (IsDirectCpu<T>(engine) && IsDirectTensor(batch)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(batch.Shape.ToArray());
+            double invN = 1.0 / n;
+            double invVar = 1.0 / Math.Max(1, n - 1);
+            double floor = 1.0 / Math.Sqrt(n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(batch.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int img = 0; img < images; img++)
+                {
+                    int off = img * n;
+                    double sum = 0.0;
+                    for (int i = 0; i < n; i++)
+                        sum += Unsafe.Add(ref src, off + i);
+                    double meanVal = sum * invN;
+                    double corr = 0.0;
+                    for (int i = 0; i < n; i++)
+                        corr += Unsafe.Add(ref src, off + i) - meanVal;
+                    meanVal += corr * invN;
+                    double varSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = Unsafe.Add(ref src, off + i) - meanVal;
+                        varSum += d * d;
+                    }
+
+                    double stdVal = Math.Max(Math.Sqrt(varSum * invVar), floor);
+                    double invStd = 1.0 / stdVal;
+                    for (int i = 0; i < n; i++)
+                        Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - meanVal) * invStd;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(batch.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int img = 0; img < images; img++)
+                {
+                    int off = img * n;
+                    double sum = 0.0;
+                    for (int i = 0; i < n; i++)
+                        sum += Unsafe.Add(ref src, off + i);
+                    double meanVal = sum * invN;
+                    double corr = 0.0;
+                    for (int i = 0; i < n; i++)
+                        corr += Unsafe.Add(ref src, off + i) - meanVal;
+                    meanVal += corr * invN;
+                    double varSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = Unsafe.Add(ref src, off + i) - meanVal;
+                        varSum += d * d;
+                    }
+
+                    float meanF = (float)meanVal;
+                    float stdF = (float)Math.Max(Math.Sqrt(varSum * invVar), floor);
+                    float invStd = 1.0f / stdF;
+                    for (int i = 0; i < n; i++)
+                        Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - meanF) * invStd;
+                }
+            }
+
+            return result;
+        }
 
         // The two moments are reduced in double and only they are brought back to T: a Half running sum over a
         // page (thousands of values) stalls at 2048 and overflows at 65504, which would wreck the mean and std.
@@ -471,9 +958,92 @@ internal static class DocumentTensorOps
         mean = engine.TensorAdd(mean, correction);
         deviation = engine.TensorSubtract(deviation, engine.TensorBroadcastTo(correction, shape));
         var std = engine.TensorMax(
-            engine.TensorSqrt(engine.ReduceMean(engine.TensorMultiply(deviation, deviation), new[] { 1 }, keepDims: true)),
+            engine.TensorSqrt(engine.TensorMultiplyScalar(
+                engine.ReduceMean(engine.TensorMultiply(deviation, deviation), new[] { 1 }, keepDims: true),
+                n / (double)Math.Max(1, n - 1))),
             1.0 / Math.Sqrt(n));
         var centered = engine.TensorSubtract(flat, engine.TensorBroadcastTo(mean.Cast<T>(), shape));
         return engine.Reshape(engine.TensorDivide(centered, engine.TensorBroadcastTo(std.Cast<T>(), shape)), batch.Shape.ToArray());
+    }
+
+    /// <summary>
+    /// Geometric reading order of page boxes: boxes are grouped into text lines by vertical overlap (a box joins a
+    /// line when its vertical overlap with the line is at least half the smaller of the two heights), lines are read
+    /// top to bottom and boxes left to right within a line. Unlike fixed-height row bands, two boxes on one line stay
+    /// on one line wherever the line falls on the page and whatever its height.
+    /// </summary>
+    /// <param name="boxes">Row-major <c>(x1, y1, x2, y2)</c> per box, <c>4 * count</c> values.</param>
+    /// <param name="count">Number of boxes.</param>
+    /// <returns>The box indices in reading order.</returns>
+    internal static int[] GeometricReadingOrder(double[] boxes, int count)
+    {
+        if (boxes is null) throw new ArgumentNullException(nameof(boxes));
+        if (count < 0 || boxes.Length < 4 * count)
+            throw new ArgumentException($"Expected {4 * count} box values, got {boxes.Length}.", nameof(boxes));
+        if (count == 0) return Array.Empty<int>();
+
+        double X1(int i) => Math.Min(boxes[4 * i], boxes[4 * i + 2]);
+        double Y1(int i) => Math.Min(boxes[4 * i + 1], boxes[4 * i + 3]);
+        double Y2(int i) => Math.Max(boxes[4 * i + 1], boxes[4 * i + 3]);
+        double X2(int i) => Math.Max(boxes[4 * i], boxes[4 * i + 2]);
+
+        // Visit boxes top-down so each line is seeded by its highest box.
+        var visit = Enumerable.Range(0, count).OrderBy(Y1).ThenBy(X1).ThenBy(i => i).ToArray();
+        var lineTop = new List<double>();
+        var lineBottom = new List<double>();
+        var lineMembers = new List<List<int>>();
+        foreach (int i in visit)
+        {
+            double top = Y1(i), bottom = Y2(i), height = bottom - top;
+            int best = -1;
+            double bestOverlap = 0;
+            for (int l = 0; l < lineMembers.Count; l++)
+            {
+                double overlap = Math.Min(lineBottom[l], bottom) - Math.Max(lineTop[l], top);
+                double required = 0.5 * Math.Min(height, lineBottom[l] - lineTop[l]);
+                if (overlap > 0 && overlap >= required && overlap > bestOverlap)
+                {
+                    best = l;
+                    bestOverlap = overlap;
+                }
+            }
+
+            if (best < 0)
+            {
+                lineTop.Add(top);
+                lineBottom.Add(bottom);
+                lineMembers.Add(new List<int> { i });
+            }
+            else
+            {
+                lineTop[best] = Math.Min(lineTop[best], top);
+                lineBottom[best] = Math.Max(lineBottom[best], bottom);
+                lineMembers[best].Add(i);
+            }
+        }
+
+        return Enumerable.Range(0, lineMembers.Count)
+            .OrderBy(l => lineTop[l])
+            .ThenBy(l => l)
+            .SelectMany(l => lineMembers[l].OrderBy(X1).ThenBy(X2).ThenBy(i => i))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// <see cref="GeometricReadingOrder(double[], int)"/> for boxes held as <c>Vector&lt;T&gt;</c>
+    /// <c>(x1, y1, x2, y2)</c>; boxes are converted in one bulk cast rather than element by element. Entries without
+    /// four box values have no position on the page and follow the placed ones in their input order.
+    /// </summary>
+    internal static int[] GeometricReadingOrder<T>(IReadOnlyList<Vector<T>> boxes)
+    {
+        if (boxes is null) throw new ArgumentNullException(nameof(boxes));
+        if (boxes.Count == 0) return Array.Empty<int>();
+        var placed = Enumerable.Range(0, boxes.Count).Where(i => boxes[i] is { Length: >= 4 }).ToArray();
+        var unplaced = Enumerable.Range(0, boxes.Count).Where(i => boxes[i] is not { Length: >= 4 });
+        if (placed.Length == 0) return unplaced.ToArray();
+
+        var flat = placed.SelectMany(i => boxes[i].ToArray().Take(4)).ToArray();
+        var asDouble = new Tensor<T>(flat, new[] { placed.Length, 4 }).Cast<double>().ToArray();
+        return GeometricReadingOrder(asDouble, placed.Length).Select(k => placed[k]).Concat(unplaced).ToArray();
     }
 }

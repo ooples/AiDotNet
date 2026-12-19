@@ -154,8 +154,19 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// This relies on statistical inputs rather than raw market data. It tries to maximize return
     /// for a given level of risk.
     /// </para>
+    /// <para>
+    /// The base result is the closed-form mean-variance allocation of <see cref="AnalyticOptimizer"/> for the given
+    /// moments: the maximum-Sharpe (tangency) portfolio at a zero risk-free rate, w ∝ Σ⁻¹μ normalized to sum to 1
+    /// (Markowitz by default; short positions allowed). A model that allocates from market data does so through
+    /// <see cref="OptimizePortfolio"/>; a model whose method consumes the moments overrides this.
+    /// </para>
     /// </remarks>
-    public virtual Tensor<T> OptimizeWeights(Tensor<T> expectedReturns, Tensor<T> covariance) => new Tensor<T>(new[] { _numAssets });
+    public virtual Tensor<T> OptimizeWeights(Tensor<T> expectedReturns, Tensor<T> covariance)
+    {
+        int n = ValidateMoments(expectedReturns, covariance);
+        var weights = AnalyticOptimizer.Tangency(expectedReturns.Reshape(new[] { n }).ToVector(), covariance.ToMatrix(), NumOps.Zero);
+        return Tensor<T>.FromVector(weights);
+    }
 
     /// <summary>
     /// Computes the risk contribution of each asset to the total portfolio risk.
@@ -169,8 +180,20 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// This helps you see if one volatile stock is dominating your risk profile,
     /// even if you don't own much of it.
     /// </para>
+    /// <para>
+    /// The Euler decomposition of portfolio volatility: RC_i = w_i·(Σw)_i / √(wᵀΣw). The contributions sum to the
+    /// portfolio volatility; a zero-variance portfolio has zero contributions.
+    /// </para>
     /// </remarks>
-    public virtual Tensor<T> ComputeRiskContribution(Tensor<T> weights, Tensor<T> covariance) => new Tensor<T>(weights._shape);
+    public virtual Tensor<T> ComputeRiskContribution(Tensor<T> weights, Tensor<T> covariance)
+    {
+        var w = ValidateWeights(weights, covariance);
+        var covarianceTimesWeights = CovarianceTimes(covariance, w);
+        T volatility = NumOps.Sqrt(ClampNonNegative(Engine.TensorSum(Engine.TensorMultiply(w, covarianceTimesWeights))));
+        if (!NumOps.GreaterThan(volatility, NumOps.Zero))
+            return new Tensor<T>(new[] { w.Length });
+        return Engine.TensorDivideScalar(Engine.TensorMultiply(w, covarianceTimesWeights), volatility);
+    }
 
     /// <summary>
     /// Calculates the expected return of the portfolio.
@@ -183,8 +206,18 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// <b>For Beginners:</b> A simple weighted average. If you own 50% of Stock A (return 10%)
     /// and 50% of Stock B (return 20%), your expected return is 15%.
     /// </para>
+    /// <para>The portfolio's expected return wᵀμ.</para>
     /// </remarks>
-    public virtual T CalculateExpectedReturn(Tensor<T> weights, Tensor<T> expectedReturns) => NumOps.Zero;
+    public virtual T CalculateExpectedReturn(Tensor<T> weights, Tensor<T> expectedReturns)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (expectedReturns is null) throw new ArgumentNullException(nameof(expectedReturns));
+        if (expectedReturns.Length != weights.Length)
+            throw new ArgumentException(
+                $"expectedReturns has {expectedReturns.Length} entries for {weights.Length} weights.", nameof(expectedReturns));
+        return Engine.TensorSum(Engine.TensorMultiply(
+            weights.Reshape(new[] { weights.Length }), expectedReturns.Reshape(new[] { weights.Length })));
+    }
 
     /// <summary>
     /// Calculates the volatility (standard deviation) of the portfolio.
@@ -198,8 +231,13 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// Because assets can move in opposite directions (hedging), the portfolio volatility
     /// is usually less than the sum of individual volatilities.
     /// </para>
+    /// <para>The portfolio's volatility √(wᵀΣw).</para>
     /// </remarks>
-    public virtual T CalculateVolatility(Tensor<T> weights, Tensor<T> covariance) => NumOps.Zero;
+    public virtual T CalculateVolatility(Tensor<T> weights, Tensor<T> covariance)
+    {
+        var w = ValidateWeights(weights, covariance);
+        return NumOps.Sqrt(ClampNonNegative(Engine.TensorSum(Engine.TensorMultiply(w, CovarianceTimes(covariance, w)))));
+    }
 
     /// <summary>
     /// Calculates the Sharpe Ratio of the portfolio.
@@ -215,8 +253,54 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// It asks: "Is the extra return I'm getting worth the extra risk I'm taking?"
     /// A ratio > 1 is generally considered good.
     /// </para>
+    /// <para>The ex-ante Sharpe ratio (wᵀμ − r_f) / √(wᵀΣw).</para>
     /// </remarks>
-    public virtual T CalculateSharpeRatio(Tensor<T> weights, Tensor<T> expectedReturns, Tensor<T> covariance, T riskFreeRate) => NumOps.Zero;
+    /// <exception cref="ArgumentException">The portfolio has zero variance, so the ratio is undefined.</exception>
+    public virtual T CalculateSharpeRatio(Tensor<T> weights, Tensor<T> expectedReturns, Tensor<T> covariance, T riskFreeRate)
+    {
+        T volatility = CalculateVolatility(weights, covariance);
+        if (!NumOps.GreaterThan(volatility, NumOps.Zero))
+            throw new ArgumentException("The portfolio has zero variance under this covariance; its Sharpe ratio is undefined.", nameof(weights));
+        return NumOps.Divide(NumOps.Subtract(CalculateExpectedReturn(weights, expectedReturns), riskFreeRate), volatility);
+    }
+
+    /// <summary>Checks the moments and returns the number of assets.</summary>
+    private static int ValidateMoments(Tensor<T> expectedReturns, Tensor<T> covariance)
+    {
+        if (expectedReturns is null) throw new ArgumentNullException(nameof(expectedReturns));
+        int n = RequireSquare(covariance);
+        if (expectedReturns.Length != n)
+            throw new ArgumentException(
+                $"expectedReturns has {expectedReturns.Length} entries for a {n}x{n} covariance.", nameof(expectedReturns));
+        return n;
+    }
+
+    /// <summary>Checks the weights against the covariance and returns them as a rank-1 tensor.</summary>
+    private static Tensor<T> ValidateWeights(Tensor<T> weights, Tensor<T> covariance)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        int n = RequireSquare(covariance);
+        if (weights.Length != n)
+            throw new ArgumentException($"{weights.Length} weights for a {n}x{n} covariance.", nameof(weights));
+        return weights.Reshape(new[] { n });
+    }
+
+    private static int RequireSquare(Tensor<T> covariance)
+    {
+        if (covariance is null) throw new ArgumentNullException(nameof(covariance));
+        if (covariance.Rank != 2 || covariance.Shape[0] != covariance.Shape[1] || covariance.Shape[0] == 0)
+            throw new ArgumentException("covariance must be a non-empty square [assets, assets] matrix.", nameof(covariance));
+        return covariance.Shape[0];
+    }
+
+    /// <summary>Σw as a rank-1 tensor.</summary>
+    private Tensor<T> CovarianceTimes(Tensor<T> covariance, Tensor<T> weights)
+    {
+        int n = weights.Length;
+        return Engine.Reshape(Engine.TensorMatMul(covariance, Engine.Reshape(weights, new[] { n, 1 })), new[] { n });
+    }
+
+    private T ClampNonNegative(T value) => NumOps.GreaterThan(value, NumOps.Zero) ? value : NumOps.Zero;
 
     /// <summary>
     /// Gets metrics for portfolio optimizer evaluation.
@@ -276,6 +360,58 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
             current = layer.Forward(current);
         }
         return current;
+    }
+
+    /// <summary>
+    /// Scores every asset of a <c>[lookback, assets]</c> window (or each window of a <c>[batch, lookback, assets]</c>
+    /// batch) from its own token: <paramref name="assetTokens"/> turns a window into <c>[assets, features]</c>, the
+    /// layers run with the assets as the sequence axis, and the result is one score per asset, <c>[assets]</c> (or
+    /// <c>[batch, assets]</c>).
+    /// </summary>
+    /// <remarks>
+    /// The layers act on each token with shared weights and attend across assets without positions, so permuting
+    /// the assets permutes the scores the same way, and every token carries the window's most recent observations.
+    /// A trunk that embedded each time row instead scored the assets from the oldest row and tied each output to an
+    /// asset's column index (#3004).
+    /// </remarks>
+    protected Tensor<T> ScoreAssetTokens(Tensor<T> input, Func<Tensor<T>, Tensor<T>> assetTokens)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (assetTokens is null) throw new ArgumentNullException(nameof(assetTokens));
+        if (input.Rank == 2)
+            return ScoreWindow(input, assetTokens);
+        if (input.Rank != 3)
+            throw new ArgumentException(
+                $"Expected a [lookback, assets] window or a [batch, lookback, assets] batch; got rank {input.Rank}.",
+                nameof(input));
+
+        int batch = input.Shape[0];
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var window = Engine.Reshape(Engine.TensorNarrow(input, 0, b, 1).Contiguous(), new[] { input.Shape[1], input.Shape[2] });
+            rows[b] = ScoreWindow(window, assetTokens);
+        }
+
+        return Engine.TensorStack(rows, 0);
+    }
+
+    private Tensor<T> ScoreWindow(Tensor<T> window, Func<Tensor<T>, Tensor<T>> assetTokens)
+    {
+        var current = assetTokens(window);
+        foreach (var layer in Layers)
+            current = layer.Forward(current);
+
+        // The stack reads one token per asset and must emit one score per asset ([assets] or [assets, 1]): a custom
+        // head with several channels would otherwise be flattened and its channels read as other assets' scores.
+        int assets = window.Shape[1];
+        bool perAssetScore = current.Shape[0] == assets
+            && (current.Rank == 1 || (current.Rank == 2 && current.Shape[1] == 1));
+        if (!perAssetScore)
+            throw new InvalidOperationException(
+                $"The layer stack must map {assets} asset tokens to one score per asset ([{assets}] or [{assets}, 1]); " +
+                $"got [{string.Join(", ", current.Shape.ToArray())}].");
+        return Engine.Reshape(current, new[] { assets });
     }
 
     /// <summary>

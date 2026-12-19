@@ -60,7 +60,7 @@ public static class Gemma2ModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null,
                 attnLogitSoftcap: config.AttnLogitSoftcapping ?? 0.0, useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
             if (config.QueryPreAttnScalar is { } queryScalar)
                 attention.ConfigureQueryPreAttentionScalar(queryScalar);
 
@@ -87,7 +87,7 @@ public static class Gemma2ModelBuilder<T>
         var network = LlamaModelBuilder<T>.CreateImportNetwork(architecture);
 
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++) warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
 
         // ---- load pretrained weights ----

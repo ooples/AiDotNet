@@ -93,6 +93,9 @@ public static class LossFunctionFactory<T>
             LossType.ScaleInvariantDepth => new ScaleInvariantDepthLoss<T>(
                 GetDoubleParam(parameters, "lambda", 0.5)),
             LossType.Quantum => new QuantumLoss<T>(),
+            LossType.ScaleAndShiftInvariantDepth => new ScaleAndShiftInvariantLoss<T>(
+                GetDoubleParam(parameters, "alpha", 0.5),
+                GetIntParam(parameters, "scales", 4)),
             _ => throw new ArgumentException($"Unsupported loss type: {lossType}. " +
                 "PerceptualLoss, RealESRGANLoss, and RotationPredictionLoss require specialized constructors " +
                 "and cannot be created via the factory.")

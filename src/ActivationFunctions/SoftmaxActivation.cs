@@ -81,17 +81,8 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
             }
         }
 
-        // Use TensorPrimitivesHelper for SIMD-optimized Exp (5-10x speedup for float)
-        var expVector = TensorPrimitivesHelper<T>.Exp(input);
-
-        // Use TensorPrimitivesHelper for SIMD-optimized Sum (8-12x speedup for float)
-        T sum = TensorPrimitivesHelper<T>.Sum(expVector);
-
-        // Create sum vector for vectorized division
-        var sumVector = new Vector<T>(Enumerable.Repeat(sum, expVector.Length).ToArray());
-
-        // Use TensorPrimitivesHelper for SIMD-optimized Divide (5-10x speedup for float)
-        return TensorPrimitivesHelper<T>.Divide(expVector, sumVector);
+        // Shift by max(x) before exp so large logits cannot overflow to inf/inf = NaN (matches the tensor path).
+        return StableSoftmax(input);
     }
 
     private static bool TryActivateVectorDouble(Vector<T> input, out Vector<T> output)

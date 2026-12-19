@@ -102,7 +102,10 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
             if (string.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("Chatterbox watermarks its output as the release does: set ChatterboxOptions.WatermarkModelPath to "
                     + "perth_net_250000.pth.tar (from the resemble-perth package), or set ChatterboxOptions.Watermark to false.");
-            return _watermarker = PerthWatermarker<T>.Load(Engine, path!);
+            // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed, not
+            // whatever the thread holds or whichever other component was built first
+            BuildFromConstructionSequence("Chatterbox.Watermarker", () => _watermarker = PerthWatermarker<T>.Load(Engine, path!));
+            return _watermarker!;
         }
         set => _watermarker = value;
     }
@@ -185,6 +188,9 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
     public override TtsVoice<T> CreateVoice(Tensor<T> recording, int sampleRate, string? transcript = null)
     {
         if (recording is null) throw new ArgumentNullException(nameof(recording));
+        // The result outlives this call: build it outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and keep its tensors in storage of their own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var full = Resample(recording, sampleRate, _options.SampleRate);
         if (IsTurbo && full.Length <= 5 * _options.SampleRate)
             throw new ArgumentException("Chatterbox Turbo's reference recording must be longer than 5 seconds.", nameof(recording));
@@ -194,10 +200,10 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         var s3Voice = base.CreateVoice(decoderReference, _options.SampleRate, transcript: null);
         var voice = new TtsVoice<T>
         {
-            Reference = s3Voice.Reference,
-            ReferenceCodecTokens = s3Voice.ReferenceCodecTokens,
-            SpeakerEmbedding = s3Voice.SpeakerEmbedding,
-            ReferenceAudio = full,
+            Reference = ArenaOwnership.OwnedOrNull(s3Voice.Reference),
+            ReferenceCodecTokens = ArenaOwnership.OwnedOrNull(s3Voice.ReferenceCodecTokens),
+            SpeakerEmbedding = ArenaOwnership.OwnedOrNull(s3Voice.SpeakerEmbedding),
+            ReferenceAudio = ArenaOwnership.Owned(full),
         };
         if (HasPaperLayers) _t3VoiceConditions.Add(voice, PrepareT3VoiceCondition(full));
         return voice;
@@ -322,9 +328,13 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
             if (_teacherFlow is not null) return _teacherFlow;
             if (!IsTurbo) throw new InvalidOperationException("Only Turbo and Nano distill their flow.");
             var layers = new List<LayerBase<T>>();
-            _teacherFlow = new CosyVoiceFlow<T>(Engine, layers, FlowConfiguration with { MeanFlow = false }, new Random(_options.Seed ?? 0));
+            // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed, so
+            // the teacher's initial weights (used when no checkpoint replaces them) do not depend on whether the
+            // watermarker or the diacritizer was built first
+            BuildFromConstructionSequence("Chatterbox.TeacherFlow", () =>
+                _teacherFlow = new CosyVoiceFlow<T>(Engine, layers, FlowConfiguration with { MeanFlow = false }, new Random(_options.Seed ?? 0)));
             foreach (var layer in layers) layer.SetTrainingMode(false);
-            return _teacherFlow;
+            return _teacherFlow!;
         }
     }
 
@@ -559,6 +569,9 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
 
     private T3VoiceCondition PrepareT3VoiceCondition(Tensor<T> reference)
     {
+        // The condition is cached per voice across Generate calls: build it outside any caller's TensorArena, which
+        // would reissue an engine result's buffer after Reset/Dispose, and keep the embedding in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // prepare_conditionals first resamples the complete 24 kHz reference with librosa's default soxr_hq.
         // This deliberately differs from S3Gen's torchaudio resampler in base.CreateVoice.
         var reference16k = LibrosaResample(reference, _options.SampleRate, 16000);
@@ -566,7 +579,7 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         var prefix = Engine.TensorSlice(reference16k, new[] { 0 }, new[] { samples });
         int[] prompt = SpeechTokens(prefix, 16000).Take(_options.SpeechConditionPromptTokens).ToArray();
         Tensor<T> speaker;
-        using (new NoGradScope<T>()) speaker = VoiceEncoder.Embed(reference16k, 16000);
+        using (new NoGradScope<T>()) speaker = ArenaOwnership.Owned(VoiceEncoder.Embed(reference16k, 16000));
         return new T3VoiceCondition(speaker, prompt, _t3WeightsGeneration);
     }
 
@@ -665,7 +678,14 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
                 throw new InvalidOperationException("A multilingual Chatterbox needs the release's Cangjie5_TC.json: set "
                     + "ChatterboxOptions.CangjieMappingPath or call LoadPretrainedWeights.");
             var segmenter = new Lazy<Pkuseg>(() => Pkuseg.Load(_options.ChineseSegmenterPath ?? Pkuseg.DefaultModelDirectory()));
-            var hebrew = new Lazy<DictaDiacritizer>(() => DictaDiacritizer.Load(_options.HebrewDiacritizerPath ?? DictaDiacritizer.DefaultModelDirectory()));
+            var hebrew = new Lazy<DictaDiacritizer>(() =>
+            {
+                DictaDiacritizer? diacritizer = null;
+                // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed
+                BuildFromConstructionSequence("Chatterbox.HebrewDiacritizer", () =>
+                    diacritizer = DictaDiacritizer.Load(_options.HebrewDiacritizerPath ?? DictaDiacritizer.DefaultModelDirectory()));
+                return diacritizer!;
+            });
             var russian = new Lazy<RussianTextStresser>(() => RussianTextStresser.Load(_options.RussianStresserPath ?? RussianTextStresser.DefaultModelDirectory()));
             return _multilingualText = new ChatterboxMultilingualText(Tokenizer, cangjie!, () => segmenter.Value,
                 text => hebrew.Value.AddDiacritics(text), text => russian.Value.StressText(text));

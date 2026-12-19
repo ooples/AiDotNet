@@ -163,7 +163,12 @@ public sealed partial class DiffusionAttentionLayer<T> : LayerBase<T>, IShapeCon
     }
 
     /// <inheritdoc />
-    protected override void EnsureParametersMaterialized()
+    /// <remarks>
+    /// This is the layer's OWN materialization hook, the one a per-layer parameter read reaches. Allocating only on
+    /// the composite-wide EnsureParametersMaterialized left the first read of this layer empty, so a predictor's
+    /// chunk stream carried these weights later than its restore expected them.
+    /// </remarks>
+    protected override void EnsureInitialized()
     {
         if (_queryWeights.Length > 0) return;
         _queryWeights = AllocateLazyWeight([_queryDimension, _queryDimension]);

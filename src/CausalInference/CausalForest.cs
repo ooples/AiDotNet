@@ -85,40 +85,43 @@ public partial class CausalForest<T> : CausalModelBase<T>
                 NumFeatures = value.Length - 1;   // -1 for the intercept, as before
             }));
     }
+    // The forest's configuration. Not readonly: LoadAdditionalModelData restores it, because the bootstrap standard
+    // errors refit copies of this forest and a restored forest must refit the forest it was saved as.
+
     /// <summary>
     /// Number of trees in the forest.
     /// </summary>
-    private readonly int _numTrees;
+    private int _numTrees;
 
     /// <summary>
     /// Maximum depth of each tree.
     /// </summary>
-    private readonly int _maxDepth;
+    private int _maxDepth;
 
     /// <summary>
     /// Minimum samples required in a leaf node.
     /// </summary>
-    private readonly int _minSamplesLeaf;
+    private int _minSamplesLeaf;
 
     /// <summary>
     /// Number of features to consider at each split.
     /// </summary>
-    private readonly int? _maxFeatures;
+    private int? _maxFeatures;
 
     /// <summary>
     /// Whether to use honest estimation (separate data for structure vs estimation).
     /// </summary>
-    private readonly bool _honest;
+    private bool _honest;
 
     /// <summary>
     /// Fraction of data to use for tree building when honest=true.
     /// </summary>
-    private readonly double _honestFraction;
+    private double _honestFraction;
 
     /// <summary>
     /// Fraction of the rows each tree subsamples without replacement.
     /// </summary>
-    private readonly double _sampleFraction;
+    private double _sampleFraction;
 
     /// <summary>
     /// Random number generator for reproducibility.
@@ -129,6 +132,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// The trained causal trees.
     /// </summary>
     private List<CausalTree>? _trees;
+    // The ATE and ATT bootstrap standard errors of one (x, treatment, outcome), computed together from one set of
+    // refits and kept with a private copy of that data; cleared by Fit and by a restore.
+    private BootstrapErrors? _bootstrapErrors;
 
     /// <summary>
     /// Propensity score coefficients for overlap adjustment.
@@ -227,9 +233,23 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// both the structure and the estimation halves, which defeats honesty.
     /// </para>
     /// </remarks>
-    public void Fit(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
+    public void Fit(Matrix<T> x, Vector<int> treatment, Vector<T> outcome) => FitForest(x, treatment, outcome, null);
+
+    /// <summary>
+    /// A bootstrap resample repeats subjects, so the honest split partitions its subjects, not its rows: every copy of
+    /// a subject goes to the same side.
+    /// </summary>
+    private protected override void FitResample(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[] sourceRows)
+        => FitForest(x, treatment, outcome, sourceRows);
+
+    /// <summary>
+    /// Fits the forest. <paramref name="subjects"/>, when given, names the subject of each row (rows with the same
+    /// value are copies of one subject); null means every row is its own subject.
+    /// </summary>
+    private void FitForest(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[]? subjects)
     {
         ValidateCausalData(x, treatment, outcome);
+        _bootstrapErrors = null;
 
         NumFeatures = x.Columns;
         int n = x.Rows;
@@ -246,11 +266,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         _trees = new List<CausalTree>();
 
         int featuresPerSplit = _maxFeatures ?? (int)Math.Sqrt(NumFeatures);
-        var data = new TreeData(
-            Tensor<T>.FromMatrix(x),
-            treatment.AsTensor(),
-            Engine.TensorEquals(treatment.AsTensor(), 1).Cast<T>(),
-            outcome.AsTensor());
+        var data = new TreeData(x, treatment, outcome);
 
         // Every tree estimates a treated-minus-control contrast from each partition of its subsample, so each
         // partition needs room for both groups; a smaller one made every tree predict exactly zero.
@@ -267,7 +283,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
         for (int t = 0; t < _numTrees; t++)
         {
-            var (structureIndices, estimationIndices) = DrawUsableTreeSamples(data, n);
+            var (structureIndices, estimationIndices) = DrawUsableTreeSamples(data, n, subjects);
 
             CausalTree tree;
             if (_honest)
@@ -306,6 +322,45 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return (structure, estimation);
     }
 
+    /// <summary>
+    /// <see cref="DrawTreeSamples"/> over subjects instead of rows, for data in which a subject has several rows (a
+    /// bootstrap resample): subjects are drawn without replacement and each brings all its rows to one partition,
+    /// structure until it holds its <c>honestFraction</c> share of the subsample, estimation after. No subject is in
+    /// both, which is what honesty needs; splitting the rows instead could put one copy of a subject in each.
+    /// </summary>
+    /// <param name="subjects">The subject of each row; rows with the same value are copies of one subject.</param>
+    internal (int[] Structure, int[] Estimation) DrawSubjectTreeSamples(int[] subjects)
+    {
+        int n = subjects.Length;
+        int size = TreeSampleSize(n);
+        int structureSize = (int)(size * _honestFraction);
+
+        var rowsOf = new Dictionary<int, List<int>>();
+        var order = new List<int>();
+        for (int row = 0; row < n; row++)
+        {
+            if (!rowsOf.TryGetValue(subjects[row], out var rows))
+            {
+                rows = new List<int>();
+                rowsOf.Add(subjects[row], rows);
+                order.Add(subjects[row]);
+            }
+
+            rows.Add(row);
+        }
+
+        var structure = new List<int>(structureSize);
+        var estimation = new List<int>(size - structureSize);
+        for (int i = 0; i < order.Count && structure.Count + estimation.Count < size; i++)
+        {
+            int j = i + _random.Next(order.Count - i);
+            (order[i], order[j]) = (order[j], order[i]);
+            (structure.Count < structureSize ? structure : estimation).AddRange(rowsOf[order[i]]);
+        }
+
+        return (structure.ToArray(), estimation.ToArray());
+    }
+
     /// <summary>Rows each tree subsamples: <c>sampleFraction</c> of <paramref name="n"/>, at least one.</summary>
     private int TreeSampleSize(int n) => Math.Max(1, Math.Min(n, (int)(n * _sampleFraction)));
 
@@ -314,12 +369,15 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// with one group has no contrast to estimate; with imbalanced treatment a random subsample can miss the rarer
     /// group, so it is redrawn rather than silently estimated as zero.
     /// </summary>
-    private (Tensor<int> Structure, Tensor<int> Estimation) DrawUsableTreeSamples(TreeData data, int n)
+    private (int[] Structure, int[] Estimation) DrawUsableTreeSamples(TreeData data, int n, int[]? subjects)
     {
         const int maxDraws = 100;
         for (int draw = 0; draw < maxDraws; draw++)
         {
-            var samples = DrawTreeSamples(n);
+            // Without honesty there is one partition, so rows of one subject cannot end up on both sides of anything.
+            var samples = _honest && subjects is not null
+                ? DrawSubjectTreeSamples(subjects)
+                : ToArrays(DrawTreeSamples(n));
             if (HasBothGroups(data, samples.Structure) && (!_honest || HasBothGroups(data, samples.Estimation)))
                 return samples;
         }
@@ -329,11 +387,14 @@ public partial class CausalForest<T> : CausalModelBase<T>
             "partition. The treatment is too imbalanced for this sampleFraction; use more rows or a larger one.");
     }
 
+    private static (int[] Structure, int[] Estimation) ToArrays((Tensor<int> Structure, Tensor<int> Estimation) samples)
+        => (samples.Structure.ToArray(), samples.Estimation.ToArray());
+
     /// <summary>True when <paramref name="indices"/> holds at least one treated and one control row.</summary>
-    private bool HasBothGroups(TreeData data, Tensor<int> indices)
+    private static bool HasBothGroups(TreeData data, int[] indices)
     {
         if (indices.Length < 2) return false;
-        int treated = Engine.TensorCountNonzero(Engine.TensorIndexSelect(data.Treatment, indices, 0));
+        int treated = data.CountTreated(indices);
         return treated > 0 && treated < indices.Length;
     }
 
@@ -427,28 +488,48 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return mean.ToVector();
     }
 
-    /// <summary>The training data a tree is grown on, as tensors.</summary>
+    /// <summary>
+    /// The training data a tree is grown on, as flat double arrays. A tree is grown node by node over row subsets of a
+    /// few hundred rows; as tensors every node ran dozens of small engine operations (index selects, sorts, cumulative
+    /// sums, masks), and a refitting bootstrap grows thousands of trees, which took minutes. The values are T's exactly
+    /// (every T the forest supports converts to double without rounding), so splits compare the same numbers.
+    /// </summary>
     private sealed class TreeData
     {
-        public TreeData(Tensor<T> features, Tensor<int> treatment, Tensor<T> treated, Tensor<T> outcome)
+        public TreeData(Matrix<T> features, Vector<int> treatment, Vector<T> outcome)
         {
-            Features = features;
-            Treatment = treatment;
-            Treated = treated;
-            Outcome = outcome;
+            Rows = features.Rows;
+            Columns = features.Columns;
+            Features = Tensor<T>.FromMatrix(features).Cast<double>().ToArray();
+            Treatment = treatment.ToArray();
+            Outcome = outcome.AsTensor().Cast<double>().ToArray();
         }
 
-        /// <summary>[n, p] covariates.</summary>
-        public Tensor<T> Features { get; }
+        public int Rows { get; }
 
-        /// <summary>[n] 0/1 treatment as ints (for exact counts).</summary>
-        public Tensor<int> Treatment { get; }
+        public int Columns { get; }
 
-        /// <summary>[n] 1 for treated, 0 otherwise.</summary>
-        public Tensor<T> Treated { get; }
+        /// <summary>[n, p] covariates, row-major.</summary>
+        public double[] Features { get; }
+
+        /// <summary>[n] 0/1 treatment.</summary>
+        public int[] Treatment { get; }
 
         /// <summary>[n] outcomes.</summary>
-        public Tensor<T> Outcome { get; }
+        public double[] Outcome { get; }
+
+        public double Value(int row, int feature) => Features[(row * Columns) + feature];
+
+        public int CountTreated(int[] rows)
+        {
+            int treated = 0;
+            foreach (int row in rows)
+            {
+                if (Treatment[row] == 1) treated++;
+            }
+
+            return treated;
+        }
     }
 
     /// <summary>
@@ -456,8 +537,8 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     private CausalTree BuildHonestTree(
         TreeData data,
-        Tensor<int> structureIndices,
-        Tensor<int> estimationIndices,
+        int[] structureIndices,
+        int[] estimationIndices,
         int featuresPerSplit)
     {
         // Build tree structure using structure data
@@ -474,7 +555,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     private CausalTree BuildTree(
         TreeData data,
-        Tensor<int> indices,
+        int[] indices,
         int featuresPerSplit,
         int depth)
     {
@@ -488,7 +569,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         }
 
         // Count treated and control in this node
-        int numTreated = Engine.TensorCountNonzero(Engine.TensorIndexSelect(data.Treatment, indices, 0));
+        int numTreated = data.CountTreated(indices);
         if (numTreated < _minSamplesLeaf || count - numTreated < _minSamplesLeaf)
         {
             return MakeLeaf(tree, data, indices);
@@ -502,7 +583,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         }
 
         // Split the data
-        var (leftIndices, rightIndices) = Partition(data.Features, indices, bestFeature, bestThreshold);
+        var (leftIndices, rightIndices) = Partition(data, indices, bestFeature, bestThreshold);
         if (leftIndices.Length < _minSamplesLeaf || rightIndices.Length < _minSamplesLeaf)
         {
             return MakeLeaf(tree, data, indices);
@@ -521,7 +602,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     }
 
     /// <summary>Turns <paramref name="tree"/> into a leaf holding the effect of <paramref name="indices"/>.</summary>
-    private CausalTree MakeLeaf(CausalTree tree, TreeData data, Tensor<int> indices)
+    private CausalTree MakeLeaf(CausalTree tree, TreeData data, int[] indices)
     {
         tree.IsLeaf = true;
         tree.TreatmentEffect = EstimateLeafEffect(data, indices);
@@ -529,36 +610,33 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return tree;
     }
 
-    /// <summary>The rows of <paramref name="indices"/> with feature ≤ threshold, and the rest, in order.</summary>
-    private (Tensor<int> Left, Tensor<int> Right) Partition(Tensor<T> features, Tensor<int> indices, int feature, T threshold)
+    /// <summary>The rows of <paramref name="indices"/> with feature ≤ threshold (or NaN), and the rest, in order.</summary>
+    private (int[] Left, int[] Right) Partition(TreeData data, int[] indices, int feature, T threshold)
     {
-        var column = Engine.Reshape(
-            Engine.TensorIndexSelect(Engine.TensorIndexSelect(features, indices, 0), new Tensor<int>(new[] { feature }, new[] { 1 }), 1),
-            new[] { indices.Length });
-        var right = Engine.TensorGreaterThan(column, threshold);
-        var left = Engine.TensorEquals(right, NumOps.Zero);
-        return (RowsWhere(indices, left), RowsWhere(indices, right));
-    }
+        double cut = NumOps.ToDouble(threshold);
+        var left = new List<int>(indices.Length);
+        var right = new List<int>(indices.Length);
+        foreach (int row in indices)
+        {
+            if (data.Value(row, feature) > cut) right.Add(row);
+            else left.Add(row);
+        }
 
-    /// <summary>The entries of <paramref name="indices"/> where <paramref name="mask"/> is nonzero.</summary>
-    private Tensor<int> RowsWhere(Tensor<int> indices, Tensor<T> mask)
-    {
-        var coordinates = Engine.TensorNonzero(mask);
-        return Engine.TensorIndexSelect(indices, Engine.Reshape(coordinates, new[] { coordinates.Length }), 0);
+        return (left.ToArray(), right.ToArray());
     }
 
     /// <summary>
     /// Finds the best split that maximizes treatment effect heterogeneity.
     /// </summary>
     /// <remarks>
-    /// Every threshold of every candidate feature is scored at once: each feature's values are sorted, the treated
-    /// and control counts and outcome sums are prefix sums along the sort, and a threshold sits midway between
+    /// Every threshold of every candidate feature is scored: each feature's values are sorted (stably, NaN last), the
+    /// treated and control counts and outcome sums are prefix sums along the sort, and a threshold sits midway between
     /// consecutive distinct values. The gain is the size-weighted squared deviation of the child effects from the
-    /// parent's; the first best (in feature order, then ascending threshold) wins, as before.
+    /// parent's; the first best (in feature order, then ascending threshold) wins.
     /// </remarks>
     private (int Feature, T Threshold, bool Found) FindBestSplit(
         TreeData data,
-        Tensor<int> indices,
+        int[] indices,
         int featuresPerSplit)
     {
         int m = indices.Length;
@@ -571,119 +649,161 @@ public partial class CausalForest<T> : CausalModelBase<T>
         if (m < 2 || f == 0)
             return (-1, NumOps.Zero, false);
 
-        // Node data, outcomes scaled by their peak (the gain only has to be compared, and nothing squared overflows)
-        var nodeRows = Engine.TensorIndexSelect(data.Features, indices, 0);
-        var values = Engine.TensorTranspose(Engine.TensorIndexSelect(nodeRows, new Tensor<int>(selectedFeatures, new[] { f }), 1));
-        var nodeOutcome = Engine.TensorIndexSelect(data.Outcome, indices, 0);
-        var y = Engine.TensorDivideScalar(nodeOutcome, PeakMagnitude(nodeOutcome));
-        var treated = Engine.TensorIndexSelect(data.Treated, indices, 0);
-        var treatedInt = Engine.TensorIndexSelect(data.Treatment, indices, 0);
+        // Node outcomes scaled by their peak (the gain only has to be compared, and nothing squared overflows)
+        double peak = 0.0;
+        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.Outcome[row]));
+        if (!(peak > 0.0)) peak = 1.0;
+        var y = new double[m];
+        var treated = new int[m];
+        int totalTreated = 0;
+        for (int i = 0; i < m; i++)
+        {
+            y[i] = data.Outcome[indices[i]] / peak;
+            treated[i] = data.Treatment[indices[i]] == 1 ? 1 : 0;
+            totalTreated += treated[i];
+        }
 
         // Parent node treatment effect
-        T parentEffect = DifferenceInMeans(y, treated);
+        double parentEffect = DifferenceInMeans(y, treated);
 
-        // Sort each feature's values, carrying the treatment and outcome along
-        var order = Engine.TensorArgsort(values, 1, false);
-        var sorted = Engine.TensorGather(values, order, 1);
-        var tSorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(treated, new[] { 1, m }), new[] { f, m }), order, 1);
-        var tIntSorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(treatedInt, new[] { 1, m }), new[] { f, m }), order, 1);
-        var ySorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(y, new[] { 1, m }), new[] { f, m }), order, 1);
-
-        // Left child after position i holds sorted rows 0..i: exact integer counts, T outcome sums
         int k = m - 1;
-        var leftCount = Engine.TensorBroadcastTo(
-            new Tensor<int>(Enumerable.Range(1, k).ToArray(), new[] { 1, k }), new[] { f, k });
-        var leftTreatedCount = Engine.TensorNarrow(Engine.TensorCumSum(tIntSorted, 1), 1, 0, k);
-        var leftControlCount = Engine.TensorSubtract(leftCount, leftTreatedCount);
-        int totalTreated = Engine.TensorCountNonzero(treatedInt);
-        var rightTreatedCount = Engine.TensorSubtract(Tensor<int>.CreateDefault(new[] { f, k }, totalTreated), leftTreatedCount);
-        var rightControlCount = Engine.TensorSubtract(
-            Engine.TensorSubtract(Tensor<int>.CreateDefault(new[] { f, k }, m), leftCount), rightTreatedCount);
+        double invM = 1.0 / m;
+        double bestGain = double.NegativeInfinity;
+        int bestRow = -1;
+        double bestLower = 0.0, bestUpper = 0.0;
+        var values = new double[m];
+        var order = new int[m];
+        var sorted = new double[m];
+        for (int r = 0; r < f; r++)
+        {
+            int feature = selectedFeatures[r];
+            for (int i = 0; i < m; i++)
+            {
+                values[i] = data.Value(indices[i], feature);
+                order[i] = i;
+            }
 
-        var treatedY = Engine.TensorMultiply(tSorted, ySorted);
-        var cumTreatedY = Engine.TensorCumSum(treatedY, 1);
-        var cumY = Engine.TensorCumSum(ySorted, 1);
-        var totalTreatedY = Engine.TensorBroadcastTo(Engine.TensorNarrow(cumTreatedY, 1, k, 1), new[] { f, k });
-        var totalY = Engine.TensorBroadcastTo(Engine.TensorNarrow(cumY, 1, k, 1), new[] { f, k });
-        var leftTreatedY = Engine.TensorNarrow(cumTreatedY, 1, 0, k);
-        var leftControlY = Engine.TensorSubtract(Engine.TensorNarrow(cumY, 1, 0, k), leftTreatedY);
-        var rightTreatedY = Engine.TensorSubtract(totalTreatedY, leftTreatedY);
-        var rightControlY = Engine.TensorSubtract(Engine.TensorSubtract(totalY, leftTreatedY), Engine.TensorAdd(leftControlY, rightTreatedY));
+            // Ascending, NaN last, ties in position order: the engine's stable argsort.
+            Array.Sort(order, (a, b) =>
+            {
+                int byValue = CompareNaNLast(values[a], values[b]);
+                return byValue != 0 ? byValue : a.CompareTo(b);
+            });
+            for (int i = 0; i < m; i++) sorted[i] = values[order[i]];
 
-        var leftEffect = GroupDifference(leftTreatedY, leftTreatedCount, leftControlY, leftControlCount);
-        var rightEffect = GroupDifference(rightTreatedY, rightTreatedCount, rightControlY, rightControlCount);
+            // Left child after position i holds sorted rows 0..i
+            int leftTreatedCount = 0;
+            double cumTreatedY = 0.0, cumY = 0.0;
+            double totalTreatedY = 0.0, totalY = 0.0;
+            for (int i = 0; i < m; i++)
+            {
+                double yi = y[order[i]];
+                totalTreatedY += treated[order[i]] * yi;
+                totalY += yi;
+            }
 
-        // A threshold exists only between distinct values, with enough rows (and both groups) on each side
-        var distinct = Engine.TensorNotEquals(Engine.TensorNarrow(sorted, 1, 0, k), Engine.TensorNarrow(sorted, 1, 1, k));
-        var rightCount = Engine.TensorSubtract(Tensor<int>.CreateDefault(new[] { f, k }, m), leftCount);
-        var valid = Engine.TensorMultiply(distinct, Engine.TensorMultiply(
-            AtLeast(leftCount, _minSamplesLeaf), AtLeast(rightCount, _minSamplesLeaf)).Cast<T>());
-        valid = Engine.TensorMultiply(valid, Engine.TensorMultiply(
-            Engine.TensorMultiply(AtLeast(leftTreatedCount, 1), AtLeast(leftControlCount, 1)),
-            Engine.TensorMultiply(AtLeast(rightTreatedCount, 1), AtLeast(rightControlCount, 1))).Cast<T>());
+            for (int position = 0; position < k; position++)
+            {
+                int row = order[position];
+                leftTreatedCount += treated[row];
+                cumTreatedY += treated[row] * y[row];
+                cumY += y[row];
 
-        // Gain is weighted variance of treatment effects
-        T invM = NumOps.FromDouble(1.0 / m);
-        var leftShare = Engine.TensorMultiplyScalar(leftCount.Cast<T>(), invM);
-        var rightShare = Engine.TensorMultiplyScalar(rightCount.Cast<T>(), invM);
-        var gain = Engine.TensorAdd(
-            Engine.TensorMultiply(leftShare, Engine.TensorSquare(Engine.TensorSubtractScalar(leftEffect, parentEffect))),
-            Engine.TensorMultiply(rightShare, Engine.TensorSquare(Engine.TensorSubtractScalar(rightEffect, parentEffect))));
-        var scored = Engine.Reshape(
-            Engine.TensorWhere(valid, gain, Tensor<T>.CreateDefault(new[] { f, k }, NumOps.MinValue)), new[] { f * k });
+                int leftCount = position + 1;
+                int rightCount = m - leftCount;
+                int leftControlCount = leftCount - leftTreatedCount;
+                int rightTreatedCount = totalTreated - leftTreatedCount;
+                int rightControlCount = rightCount - rightTreatedCount;
+                if (sorted[position] == sorted[position + 1]
+                    || leftCount < _minSamplesLeaf || rightCount < _minSamplesLeaf
+                    || leftTreatedCount < 1 || leftControlCount < 1 || rightTreatedCount < 1 || rightControlCount < 1)
+                {
+                    continue;
+                }
 
-        T bestGain = Engine.TensorMaxValue(scored);
-        if (!NumOps.GreaterThan(bestGain, NumOps.Zero))
+                double leftTreatedY = cumTreatedY;
+                double leftControlY = cumY - leftTreatedY;
+                double rightTreatedY = totalTreatedY - leftTreatedY;
+                double rightControlY = (totalY - leftTreatedY) - (leftControlY + rightTreatedY);
+                double leftEffect = (leftTreatedY / leftTreatedCount) - (leftControlY / leftControlCount);
+                double rightEffect = (rightTreatedY / rightTreatedCount) - (rightControlY / rightControlCount);
+                double leftDeviation = leftEffect - parentEffect;
+                double rightDeviation = rightEffect - parentEffect;
+                double gain = (leftCount * invM * (leftDeviation * leftDeviation))
+                    + (rightCount * invM * (rightDeviation * rightDeviation));
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestRow = r;
+                    bestLower = sorted[position];
+                    bestUpper = sorted[position + 1];
+                }
+            }
+        }
+
+        if (bestRow < 0 || !(bestGain > 0.0))
             return (-1, NumOps.Zero, false);
 
-        var best = Engine.TensorNonzero(Engine.TensorEquals(scored, bestGain));
-        int flat = best[0, 0];
-        int row = flat / k;
-        int position = flat % k;
         // a/2 + b/2 cannot overflow; if rounding lands the midpoint on the upper value, Partition would route both
         // values left, so fall back to the lower one (scikit-learn's rule).
-        T lower = sorted[row, position], upper = sorted[row, position + 1];
+        T lower = NumOps.FromDouble(bestLower), upper = NumOps.FromDouble(bestUpper);
         T half = NumOps.FromDouble(0.5);
         T threshold = NumOps.Add(NumOps.Multiply(lower, half), NumOps.Multiply(upper, half));
         if (!NumOps.LessThan(threshold, upper))
             threshold = lower;
-        return (selectedFeatures[row], threshold, true);
+        return (selectedFeatures[bestRow], threshold, true);
     }
 
-    /// <summary>1 where <paramref name="counts"/> ≥ <paramref name="minimum"/>, as ints.</summary>
-    private Tensor<int> AtLeast(Tensor<int> counts, int minimum)
-        => Engine.TensorGreaterThan(counts, minimum - 1);
-
-    /// <summary>Treated mean minus control mean from sums and counts; 0 where either group is empty.</summary>
-    private Tensor<T> GroupDifference(Tensor<T> treatedSum, Tensor<int> treatedCount, Tensor<T> controlSum, Tensor<int> controlCount)
+    /// <summary>Ascending order with NaN after every number; -0 equals +0.</summary>
+    private static int CompareNaNLast(double a, double b)
     {
-        var tCount = treatedCount.Cast<T>();
-        var cCount = controlCount.Cast<T>();
-        var tHas = Engine.TensorGreaterThan(tCount, NumOps.Zero);
-        var cHas = Engine.TensorGreaterThan(cCount, NumOps.Zero);
-        var ones = Engine.TensorOnesLike(tCount);
-        var difference = Engine.TensorSubtract(
-            Engine.TensorDivide(treatedSum, Engine.TensorWhere(tHas, tCount, ones)),
-            Engine.TensorDivide(controlSum, Engine.TensorWhere(cHas, cCount, ones)));
-        return Engine.TensorMultiply(Engine.TensorMultiply(tHas, cHas), difference);
+        bool aNaN = double.IsNaN(a), bNaN = double.IsNaN(b);
+        if (aNaN || bNaN) return aNaN == bNaN ? 0 : (aNaN ? 1 : -1);
+        return a < b ? -1 : (a > b ? 1 : 0);
     }
 
     /// <summary>Treated mean minus control mean of <paramref name="y"/>; 0 when either group is empty.</summary>
-    private T DifferenceInMeans(Tensor<T> y, Tensor<T> treated)
+    private static double DifferenceInMeans(double[] y, int[] treated)
     {
-        var control = Engine.TensorSubtract(Engine.TensorOnesLike(treated), treated);
-        T treatedMean = WeightedMean(y, treated, out bool hasTreated);
-        T controlMean = WeightedMean(y, control, out bool hasControl);
-        return hasTreated && hasControl ? NumOps.Subtract(treatedMean, controlMean) : NumOps.Zero;
+        double treatedSum = 0.0, controlSum = 0.0;
+        int treatedCount = 0, controlCount = 0;
+        for (int i = 0; i < y.Length; i++)
+        {
+            if (treated[i] == 1)
+            {
+                treatedSum += y[i];
+                treatedCount++;
+            }
+            else
+            {
+                controlSum += y[i];
+                controlCount++;
+            }
+        }
+
+        return treatedCount > 0 && controlCount > 0
+            ? (treatedSum / treatedCount) - (controlSum / controlCount)
+            : 0.0;
     }
 
     /// <summary>
-    /// Estimates the treatment effect in a leaf node.
+    /// Estimates the treatment effect in a leaf node: the treated mean minus the control mean of its outcomes, each
+    /// taken over the outcomes scaled by their peak magnitude (so a narrow T's sums cannot overflow) and scaled back.
     /// </summary>
-    private T EstimateLeafEffect(TreeData data, Tensor<int> indices)
+    private T EstimateLeafEffect(TreeData data, int[] indices)
     {
-        return DifferenceInMeans(
-            Engine.TensorIndexSelect(data.Outcome, indices, 0), Engine.TensorIndexSelect(data.Treated, indices, 0));
+        double peak = 0.0;
+        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.Outcome[row]));
+        if (!(peak > 0.0)) peak = 1.0;
+        var y = new double[indices.Length];
+        var treated = new int[indices.Length];
+        for (int i = 0; i < indices.Length; i++)
+        {
+            y[i] = data.Outcome[indices[i]] / peak;
+            treated[i] = data.Treatment[indices[i]] == 1 ? 1 : 0;
+        }
+
+        return NumOps.FromDouble(peak * DifferenceInMeans(y, treated));
     }
 
     /// <summary>
@@ -693,13 +813,13 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// in such a leaf (or zeroing it) leaked the split-selecting outcomes into predictions.
     /// </summary>
     /// <param name="indices">Estimation rows reaching <paramref name="node"/>; they hold both groups.</param>
-    private void EstimateHonestly(CausalTree node, TreeData data, Tensor<int> indices)
+    private void EstimateHonestly(CausalTree node, TreeData data, int[] indices)
     {
         node.TreatmentEffect = EstimateLeafEffect(data, indices);
         node.NumSamples = indices.Length;
         if (node.IsLeaf) return;
 
-        var (leftIndices, rightIndices) = Partition(data.Features, indices, node.FeatureIndex, node.Threshold);
+        var (leftIndices, rightIndices) = Partition(data, indices, node.FeatureIndex, node.Threshold);
         if (node.Left is null || node.Right is null
             || !HasBothGroups(data, leftIndices) || !HasBothGroups(data, rightIndices))
         {
@@ -726,31 +846,6 @@ public partial class CausalForest<T> : CausalModelBase<T>
         }
     }
 
-    /// <summary>
-    /// Adds each row's prediction through a tree into <paramref name="sums"/> (rows routed left when the split
-    /// feature is ≤ the threshold; a missing child keeps the node's own effect).
-    /// </summary>
-    private Tensor<T> AccumulateTree(CausalTree tree, Tensor<T> features, Tensor<int> rows, Tensor<T> sums)
-    {
-        if (rows.Length == 0)
-        {
-            return sums;
-        }
-
-        if (tree.IsLeaf)
-        {
-            return Engine.TensorScatterAdd(sums, rows, Tensor<T>.CreateDefault(new[] { rows.Length }, tree.TreatmentEffect), 0);
-        }
-
-        var (leftRows, rightRows) = Partition(features, rows, tree.FeatureIndex, tree.Threshold);
-        sums = tree.Left is not null
-            ? AccumulateTree(tree.Left, features, leftRows, sums)
-            : Engine.TensorScatterAdd(sums, leftRows, Tensor<T>.CreateDefault(new[] { leftRows.Length }, tree.TreatmentEffect), 0);
-        return tree.Right is not null
-            ? AccumulateTree(tree.Right, features, rightRows, sums)
-            : Engine.TensorScatterAdd(sums, rightRows, Tensor<T>.CreateDefault(new[] { rightRows.Length }, tree.TreatmentEffect), 0);
-    }
-
     #region ICausalModel Implementation
 
     /// <summary>
@@ -774,11 +869,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T ate = Engine.Mean(EstimateCATEPerIndividual(x, treatment, outcome));
 
         // Bootstrap standard error
-        T se = CalculateBootstrapStandardError(
-            (xBoot, treatBoot, outBoot) => Engine.Mean(EstimateCATEPerIndividual(xBoot, treatBoot, outBoot)),
-            x, treatment, outcome, 50);
-
-        return (ate, se);
+        // Each resample regrows the forest (issue #2842): resampling the CATE of one fitted forest leaves out the
+        // forest's own estimation error
+        return (ate, BootstrapStandardErrors(x, treatment, outcome).Ate);
     }
 
     /// <summary>
@@ -803,11 +896,82 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T att = MeanOverTreated(EstimateCATEPerIndividual(x, treatment, outcome), treatment);
 
         // Bootstrap standard error
-        T se = CalculateBootstrapStandardError(
-            (xBoot, treatBoot, outBoot) => MeanOverTreated(EstimateCATEPerIndividual(xBoot, treatBoot, outBoot), treatBoot),
-            x, treatment, outcome, 50);
+        return (att, BootstrapStandardErrors(x, treatment, outcome).Att);
+    }
 
-        return (att, se);
+    /// <summary>
+    /// The refit-bootstrap standard errors of the ATE and the ATT over 50 resamples, from one set of refits shared by
+    /// both: each is what refitting for it alone gives (same seeded resamples, same forests), at half the cost. The
+    /// pair is kept with a private copy of the data it was computed from, so EstimateATE then EstimateATT on the same
+    /// values regrows the 50 forests once. The copy is compared by value, never by reference: data edited in place
+    /// after the first call, or new arrays with other values, are validated and refitted afresh.
+    /// </summary>
+    private BootstrapErrors BootstrapStandardErrors(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
+    {
+        // Every call validates its data, cached or not.
+        ValidateCausalData(x, treatment, outcome);
+
+        var cached = _bootstrapErrors;
+        if (cached is not null && cached.Matches(x, treatment, outcome))
+        {
+            return cached;
+        }
+
+        var errors = RefitBootstrapStandardErrors<CausalForest<T>>(
+            new Func<CausalForest<T>, Matrix<T>, Vector<int>, Vector<T>, T>[]
+            {
+                (model, xBoot, treatBoot, outBoot) => Engine.Mean(model.EstimateCATEPerIndividual(xBoot, treatBoot, outBoot)),
+                (model, xBoot, treatBoot, outBoot) =>
+                    model.MeanOverTreated(model.EstimateCATEPerIndividual(xBoot, treatBoot, outBoot), treatBoot),
+            },
+            x, treatment, outcome, 50);
+        _bootstrapErrors = new BootstrapErrors(x, treatment, outcome, errors[0], errors[1]);
+        return _bootstrapErrors;
+    }
+
+    /// <summary>
+    /// The ATE and ATT bootstrap standard errors of one dataset, with a private copy of its values: the caller's
+    /// matrix and vectors are mutable, so only their contents identify the data the errors belong to.
+    /// </summary>
+    private sealed class BootstrapErrors
+    {
+        private readonly int _columns;
+        private readonly T[] _x;
+        private readonly int[] _treatment;
+        private readonly T[] _outcome;
+
+        public BootstrapErrors(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, T ate, T att)
+        {
+            _columns = x.Columns;
+            // Cloned so the snapshot can never share storage with the caller's data.
+            _x = (T[])Tensor<T>.FromMatrix(x).ToArray().Clone();
+            _treatment = (int[])treatment.ToArray().Clone();
+            _outcome = (T[])outcome.ToArray().Clone();
+            Ate = ate;
+            Att = att;
+        }
+
+        public T Ate { get; }
+        public T Att { get; }
+
+        /// <summary>Whether the data holds exactly the values these errors were computed from.</summary>
+        public bool Matches(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
+            => x.Columns == _columns
+               && SameValues(_x, Tensor<T>.FromMatrix(x).ToArray())
+               && SameValues(_treatment, treatment.ToArray())
+               && SameValues(_outcome, outcome.ToArray());
+
+        private static bool SameValues<TValue>(TValue[] snapshot, TValue[] current)
+        {
+            if (snapshot.Length != current.Length) return false;
+            var comparer = EqualityComparer<TValue>.Default;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (!comparer.Equals(snapshot[i], current[i])) return false;
+            }
+
+            return true;
+        }
     }
 
     /// <summary>Mean of <paramref name="values"/> over the treated (0 when there are none).</summary>
@@ -860,16 +1024,48 @@ public partial class CausalForest<T> : CausalModelBase<T>
             throw new InvalidOperationException("Causal forest has no trees.");
         }
 
-        int n = x.Rows;
-        var features = Tensor<T>.FromMatrix(x);
-        var rows = new Tensor<int>(Enumerable.Range(0, n).ToArray(), new[] { n });
-        var sums = new Tensor<T>(new[] { n });
-        foreach (var tree in _trees)
+        // The trees read the input as a flat row-major array, so a narrower matrix would route each row by the next
+        // row's values and a wider one by the wrong columns.
+        if (x.Columns != NumFeatures)
         {
-            sums = AccumulateTree(tree, features, rows, sums);
+            throw new ArgumentException(
+                $"The forest was fitted on {NumFeatures} feature(s) but the input has {x.Columns} column(s).",
+                nameof(x));
         }
 
-        return Engine.TensorDivideScalar(sums, NumOps.FromDouble(_trees.Count)).ToVector();
+        var sums = SumOfTreeEffects(_trees, x);
+        return Engine.TensorDivideScalar(new Tensor<T>(sums, new[] { x.Rows }), NumOps.FromDouble(_trees.Count)).ToVector();
+    }
+
+    /// <summary>
+    /// Each row's leaf effects summed over <paramref name="trees"/> in order: a row goes right where its split feature
+    /// is above the threshold and left otherwise (NaN included), and a node missing that child predicts its own effect.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks one root-to-leaf path per tree, a few comparisons; partitioning row-index tensors at every node and scatter-adding a copy of the running sums per leaf made prediction a fifth of every bootstrap refit.")]
+    private T[] SumOfTreeEffects(List<CausalTree> trees, Matrix<T> x)
+    {
+        int n = x.Rows;
+        int p = x.Columns;
+        var values = Tensor<T>.FromMatrix(x).ToArray();
+        var sums = new T[n];
+        for (int i = 0; i < n; i++) sums[i] = NumOps.Zero;
+        foreach (var tree in trees)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                var node = tree;
+                while (!node.IsLeaf)
+                {
+                    var child = NumOps.GreaterThan(values[(i * p) + node.FeatureIndex], node.Threshold) ? node.Right : node.Left;
+                    if (child is null) break;
+                    node = child;
+                }
+
+                sums[i] = NumOps.Add(sums[i], node.TreatmentEffect);
+            }
+        }
+
+        return sums;
     }
 
     /// <summary>
@@ -890,10 +1086,55 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        return PredictTreatmentEffect(input);
+        // Train takes [treatment | covariates]; Predict accepts that layout or the covariates alone, as the other
+        // causal models do. Passed through whole, the treatment column shifted every split onto its neighbour.
+        return PredictTreatmentEffect(ExtractCovariates(input));
     }
 
     #endregion
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The configuration and seed: the bootstrap standard errors refit copies of this forest, so a forest loaded into
+    /// a default-constructed instance must refit with the settings and resamples it was saved with.
+    /// </remarks>
+    protected override Dictionary<string, object> GetAdditionalModelData()
+    {
+        var data = base.GetAdditionalModelData();
+        data["NumTrees"] = _numTrees;
+        data["MaxDepth"] = _maxDepth;
+        data["MinSamplesLeaf"] = _minSamplesLeaf;
+        // Nullable values are written as an empty string when unset, as the meta-learners write their seed.
+        data["MaxFeatures"] = _maxFeatures.HasValue ? _maxFeatures.Value : (object)string.Empty;
+        data["Honest"] = _honest;
+        data["HonestFraction"] = _honestFraction;
+        data["SampleFraction"] = _sampleFraction;
+        data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        return data;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A legacy payload without a setting keeps this instance's value for it.</remarks>
+    protected override void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        base.LoadAdditionalModelData(modelDataObj);
+        _bootstrapErrors = null;
+        if (modelDataObj["NumTrees"] is { } numTrees) _numTrees = numTrees.ToObject<int>();
+        if (modelDataObj["MaxDepth"] is { } maxDepth) _maxDepth = maxDepth.ToObject<int>();
+        if (modelDataObj["MinSamplesLeaf"] is { } minSamplesLeaf) _minSamplesLeaf = minSamplesLeaf.ToObject<int>();
+        if (modelDataObj["MaxFeatures"] is { } maxFeatures)
+        {
+            _maxFeatures = maxFeatures.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? maxFeatures.ToObject<int>() : null;
+        }
+
+        if (modelDataObj["Honest"] is { } honest) _honest = honest.ToObject<bool>();
+        if (modelDataObj["HonestFraction"] is { } honestFraction) _honestFraction = honestFraction.ToObject<double>();
+        if (modelDataObj["SampleFraction"] is { } sampleFraction) _sampleFraction = sampleFraction.ToObject<double>();
+        if (modelDataObj["RandomSeed"] is { } seed)
+        {
+            RestoreRandomSeed(seed.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seed.ToObject<int>() : null);
+        }
+    }
 
     #region IFullModel Implementation
 

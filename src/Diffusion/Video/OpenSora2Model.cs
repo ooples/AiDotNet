@@ -111,14 +111,8 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new FlowMatchingScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -144,9 +138,9 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2048,
-            numLayers: 32,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 2048,
+            numLayers: PredictorSize.NumLayers ?? 32,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
             seed: seed);
@@ -154,9 +148,9 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 4,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 4,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.18215,
@@ -180,4 +174,16 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (Open-Sora 2.0: flow matching with velocity prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.VPrediction
+        };
 }

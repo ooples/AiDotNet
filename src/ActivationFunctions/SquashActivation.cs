@@ -124,11 +124,11 @@ public class SquashActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Vector<T> Activate(Vector<T> input)
     {
+        // v * (|v|^2 / (1 + |v|^2)) / |v| simplifies to v * |v| / (1 + |v|^2): no division by |v|, so the
+        // zero vector maps to the zero vector (as in the scalar and tensor paths) instead of 0/0 = NaN.
         T normSquared = input.DotProduct(input);
         T norm = NumOps.Sqrt(normSquared);
-        T scale = NumOps.Divide(normSquared, NumOps.Add(NumOps.One, normSquared));
-
-        return input.Multiply(NumOps.Divide(scale, norm));
+        return input.Multiply(NumOps.Divide(norm, NumOps.Add(NumOps.One, normSquared)));
     }
 
     /// <summary>

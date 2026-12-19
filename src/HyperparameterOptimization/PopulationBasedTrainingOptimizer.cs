@@ -167,6 +167,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Performs the exploit and explore phase.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     private void ExploitAndExplore(HyperparameterSearchSpace searchSpace)
     {
         if (_population == null) return;
@@ -303,12 +304,14 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
 
     private int PerturbInteger(int value, IntegerDistribution dist)
     {
-        int range = dist.Max - dist.Min;
-        int perturbation = (int)Math.Ceiling(range * _perturbFactor);
+        // Move by whole grid steps so the result stays on the declared step grid (Min + k * Step)
+        int gridSteps = dist.GridSteps;
+        int perturbation = (int)Math.Ceiling(gridSteps * _perturbFactor);
         int delta = _random.Next(-perturbation, perturbation + 1);
-        int newValue = value + delta;
+        int step = Math.Max(1, dist.Step);
+        int current = dist.SnapToGrid(value);
 
-        return Math.Max(dist.Min, Math.Min(dist.Max, newValue));
+        return dist.SnapToGrid(current + (double)delta * step);
     }
 
     private object PerturbCategorical(object value, CategoricalDistribution dist)
@@ -351,6 +354,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Gets the current population state.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public List<PopulationMemberInfo> GetPopulationState()
     {
         lock (SyncLock)
@@ -371,6 +375,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Gets the best member of the population.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public PopulationMemberInfo? GetBestMember()
     {
         lock (SyncLock)

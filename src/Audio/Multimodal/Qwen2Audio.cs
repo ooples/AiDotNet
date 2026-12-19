@@ -60,6 +60,7 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
     #region Fields
 
     private readonly Qwen2AudioOptions _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly ITokenizer _tokenizer;
     private bool _useNativeMode;
@@ -82,13 +83,25 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>
     /// Creates a Qwen2-Audio model in ONNX inference mode.
     /// </summary>
-    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options = null)
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, string modelPath, Qwen2AudioOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new Qwen2AudioOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LMHiddenDim, "Qwen2AudioOptions.LMHiddenDim", "Qwen2Audio");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -98,14 +111,25 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>
     /// Creates a Qwen2-Audio model in native training mode.
     /// </summary>
-    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+    public Qwen2Audio(NeuralNetworkArchitecture<T> architecture, Qwen2AudioOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new Qwen2AudioOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LMHiddenDim, "Qwen2AudioOptions.LMHiddenDim", "Qwen2Audio");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         // The paper rate from this model's own options. Built bare, AdamW would use its
@@ -243,18 +267,13 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
         return AudioEngineOps.FitLength(Engine, audioEmbed, _options.NumLatentTokens * _options.AdapterDim / _options.NumLatentTokens).Clone();
     }
 
-    private Tensor<T> EncodePrompt(string prompt)
-    {
-        var embedding = new Tensor<T>([_options.LMHiddenDim]);
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.LMHiddenDim; i++)
-        {
-            double val = Math.Sin((hash + i) * 0.1) * 0.5;
-            embedding[i] = NumOps.FromDouble(val);
-        }
-        return embedding;
-    }
+    /// <summary>
+    /// The prompt's <c>[LMHiddenDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// Qwen2-Audio's prompt is Qwen text: its tokenizer and its LM's token embeddings; pass a conditioner of that kind whose pooled width is <see cref="Qwen2AudioOptions.LMHiddenDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.LMHiddenDim, "Qwen2Audio",
+            "Qwen-7B's tokenizer and token embeddings (Qwen2TextConditioner)");
 
     private Tensor<T> CombineModalEmbeddings(Tensor<T> audioEmbed, Tensor<T> textEmbed)
     {

@@ -22,7 +22,9 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// 1. Fit PCA on training data to find principal components
 /// 2. Project each point onto these components
 /// 3. Reconstruct the point from the projection
-/// 4. Measure reconstruction error (anomaly score)
+/// 4. Score = T^2 / median(training T^2) + SPE / median(training SPE): Hotelling's T^2 in the retained
+///    components (unitless) and the squared reconstruction error SPE (squared feature units), each made
+///    unitless by its training median, so a change of units does not change the anomalies
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -59,6 +61,9 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _explainedVariance;
     private Vector<T> FittedExplainedVariance => _explainedVariance ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
+    // Training-set scales of [T^2, SPE] each statistic is divided by before they are added
+    [Buffer]
+    private Vector<T>? _statisticScales;
 
     /// <summary>
     /// Gets the number of components used.
@@ -129,6 +134,12 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
         _components = engine.TensorSlice(eigenvectors, new[] { 0, 0 }, new[] { _fittedComponents, d }).ToMatrix();
         _explainedVariance = engine.TensorSlice(eigenvalues, new[] { 0 }, new[] { _fittedComponents }).ToVector();
 
+        // Scale of each statistic: its training median (the mean if the median is 0, the mean eigenvalue if
+        // both are 0), so T^2 (unitless) and SPE (squared feature units) are added as unitless ratios
+        var (t2, spe) = Statistics(X);
+        T meanEigenvalue = NumOps.Divide(engine.TensorSum(eigenvalues), NumOps.FromDouble(d));
+        _statisticScales = new Vector<T>(new[] { Scale(t2, NumOps.One), Scale(spe, meanEigenvalue) });
+
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
@@ -145,6 +156,19 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
 
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
     {
+        var scales = _statisticScales ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
+        var (t2, spe) = Statistics(X);
+
+        // Hotelling's T^2 and SPE (Q) are separate monitoring statistics in different units; each is divided by
+        // its training scale, so the sum, and the anomalies, do not depend on the units of the features.
+        var engine = Engine;
+        return engine.TensorAdd(engine.TensorDivideScalar(t2, scales[0]), engine.TensorDivideScalar(spe, scales[1])).ToVector();
+    }
+
+    // Hotelling's T^2 (squared Mahalanobis distance in the retained components) and SPE / Q (squared
+    // reconstruction error) of every row.
+    private (Tensor<T> T2, Tensor<T> Spe) Statistics(Matrix<T> X)
+    {
         ValidateInput(X);
 
         var engine = Engine;
@@ -160,22 +184,32 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
         int k = _fittedComponents;
         var significant = engine.TensorGreaterThan(explained, NumOps.FromDouble(EigenvalueFloor));
         var reconstructed = engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(projected, significant), components);
-
-        // Reconstruction error (residual from unretained components)
-        var reconstructionError = engine.ReduceSum(
+        var spe = engine.ReduceSum(
             engine.TensorSquare(engine.TensorSubtract(centered, reconstructed)), new[] { 1 }, false);
 
-        // Mahalanobis distance in PCA space (distance along retained components, weighted by inverse
-        // eigenvalues, over the eigenvalues above the floor). This catches outliers that lie far from the
-        // mean along principal component directions, even when reconstruction error is low.
+        // T^2 over the eigenvalues above the floor
         var inverse = engine.TensorWhere(significant,
             engine.TensorReciprocal(engine.TensorWhere(significant, explained, Tensor<T>.CreateOnes(new[] { k }))),
             Tensor<T>.CreateZeros(new[] { k }));
-        var mahalanobis = engine.ReduceSum(
+        var t2 = engine.ReduceSum(
             AnomalyTensorOps.MultiplyRow(engine.TensorSquare(projected), inverse), new[] { 1 }, false);
+        return (t2, spe);
+    }
 
-        // Combined score: Hotelling's T² (Mahalanobis in PC space) + SPE/Q (reconstruction error).
-        return engine.TensorAdd(mahalanobis, reconstructionError).ToVector();
+    // Median of the training values (even count: mean of the two middle values); their mean when the median is
+    // not positive; the fallback when both are 0.
+    private T Scale(Tensor<T> values, T fallback)
+    {
+        var engine = Engine;
+        int n = values.Length;
+        T median = AnomalyTensorOps.ColumnMedians(engine.Reshape(values, new[] { n, 1 })).ToVector()[0];
+        if (NumOps.GreaterThan(median, NumOps.Zero))
+        {
+            return median;
+        }
+
+        T mean = engine.TensorMean(values);
+        return NumOps.GreaterThan(mean, NumOps.Zero) ? mean : fallback;
     }
 
     private int DetermineComponents(Tensor<T> eigenvalues)

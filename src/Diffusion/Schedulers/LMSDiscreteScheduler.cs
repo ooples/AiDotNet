@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -36,7 +37,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class LMSDiscreteScheduler<T> : NoiseSchedulerBase<T>
+public sealed class LMSDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
@@ -60,6 +61,15 @@ public sealed class LMSDiscreteScheduler<T> : NoiseSchedulerBase<T>
         ComputeSigmas();
         _derivativeHistory.Clear();
     }
+
+    /// <inheritdoc />
+    /// <remarks>The sample lives in k-diffusion sigma space, so unit Gaussian noise is scaled to sigma_max.</remarks>
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas, Config.TimestepSpacing);
+
+    /// <inheritdoc />
+    /// <remarks>Returns sample / sqrt(sigma_t^2 + 1), the variance-preserving input the denoiser was trained on.</remarks>
+    public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
+        => SchedulerTensorOps.ScaleSigmaSpaceModelInput(sample, _sigmas, timestep, TrainTimesteps, FindTimestepIndex);
 
     private void ComputeSigmas()
     {

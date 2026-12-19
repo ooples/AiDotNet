@@ -51,6 +51,127 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             ParameterAvailability.Fit);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Adds a restore step that runs after the fitted dimensions in the saved state have been restored and before
+    /// the parameter vector is distributed, so a detector whose weights are sized by <c>Fit</c> can be loaded into a
+    /// freshly constructed instance. See <see cref="PrepareFittedShapesForRestore"/>.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
+        {
+            // The restored generator already holds the saved continuation; weight allocation below may draw
+            // from it, and those draws are thrown away when the saved parameters are poured in. Put the
+            // continuation back so a fresh load and a load into a fitted instance continue identically.
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+            PrepareFittedShapesForRestore();
+            restoreContinuation();
+        });
+
+        if (ScoringVersion > 0)
+        {
+            // Written so a later load can tell which scoring the saved threshold was calibrated with; the value is
+            // checked in Deserialize before anything is restored, so restoring it installs nothing.
+            state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
+        }
+    }
+
+    private const string ScoringVersionStateName = "AnomalyDetectorBase.$scoringVersion";
+
+    /// <summary>
+    /// The version of the scoring algorithm a saved threshold is calibrated against; 0 for a detector that does not
+    /// version its scoring.
+    /// </summary>
+    /// <remarks>
+    /// A detector whose scores change meaning (a different algorithm, or fitted state that now means something
+    /// else) raises this, and a checkpoint written with another version, or with none, is refused on load instead of
+    /// comparing the new scores against a threshold the old ones calibrated.
+    /// </remarks>
+    private protected virtual int ScoringVersion => 0;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// For a detector that versions its scoring, a checkpoint whose scoring version differs from the current one
+    /// (including a checkpoint saved before the version was recorded) is refused with an
+    /// <see cref="System.IO.InvalidDataException"/> before any state is restored: its threshold was calibrated on
+    /// scores the current algorithm no longer computes, so the detector must be refitted.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        if (data is not null && ScoringVersion > 0)
+        {
+            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
+            if (isThisModelsState && saved != ScoringVersion)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"{GetType().Name}: this checkpoint was saved with scoring version {saved ?? 0}, and this version " +
+                    $"scores with version {ScoringVersion}. Its threshold was calibrated on scores that are no longer " +
+                    "computed, so it would mislabel points. Refit the detector on the training data and save it again.");
+            }
+        }
+
+        base.Deserialize(data!);
+    }
+
+    // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
+    // layout only (magic, type name, parameter count, parameters, then the name-framed state block); whether the
+    // payload is this model's state at all is left to ModelBase.Deserialize, which reports a mismatch itself.
+    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState)
+    {
+        isThisModelsState = false;
+        try
+        {
+            using var stream = new System.IO.MemoryStream(data, writable: false);
+            using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8);
+            if (reader.ReadInt32() != ModelSerializationMagic) return null;
+            if (!string.Equals(reader.ReadString(), liveType, StringComparison.Ordinal)) return null;
+            int parameterCount = reader.ReadInt32();
+            if (parameterCount < 0) return null;
+            isThisModelsState = true;
+
+            long stateStart = stream.Position + 8L * parameterCount;
+            if (stateStart >= stream.Length) return null;
+            stream.Position = stateStart;
+            int entries = reader.ReadInt32();
+            for (int i = 0; i < entries; i++)
+            {
+                string name = reader.ReadString();
+                int length = reader.ReadInt32();
+                if (length < 0) return null;
+                if (string.Equals(name, ScoringVersionStateName, StringComparison.Ordinal))
+                    return length >= sizeof(int) ? reader.ReadInt32() : null;
+                stream.Position += length;
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException || ex is FormatException || ex is ArgumentException)
+        {
+            // Truncated or malformed: ModelBase.Deserialize reports it.
+            isThisModelsState = false;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Allocates the parameter storage that <c>Fit</c> sizes from the data, when it does not exist yet.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Runs during deserialization, after the saved fitted dimensions (such as the input width) have been restored and
+    /// before the saved parameter values are poured in. A neural detector allocates its weight matrices here with the
+    /// restored shapes; their initial values are then overwritten by the saved parameters. The default does nothing,
+    /// which is right for detectors whose state is entirely declared.
+    /// </para>
+    /// <para><b>For Beginners:</b> Loading a saved detector into a brand-new object needs empty "slots" of the right
+    /// size to copy the saved numbers into. This method creates those slots.</para>
+    /// </remarks>
+    protected virtual void PrepareFittedShapesForRestore()
+    {
+    }
+
     /// <summary>
     /// Provides hardware-accelerated tensor/vector operations (SIMD, GPU when available).
     /// </summary>
@@ -183,30 +304,41 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     /// <param name="scores">The anomaly scores from the training data.</param>
     /// <remarks>
-    /// Sets the threshold at the (1 - contamination) percentile of scores, so that
-    /// approximately <c>contamination * 100</c>% of training samples will be
-    /// classified as anomalies (those with scores above the threshold).
+    /// Sets the threshold at the (1 - contamination) percentile of the training scores with linear
+    /// interpolation between order statistics (numpy <c>percentile</c>, as pyod's
+    /// <c>threshold_ = percentile(decision_scores_, 100 * (1 - contamination))</c>). Because
+    /// <see cref="Predict"/> labels <c>score &gt; threshold</c> strictly, so (with distinct scores) the
+    /// same training rows are flagged as pyod's <c>labels_</c>: for example 5 of 100 at contamination
+    /// 0.05 and 22 of 220 at 0.1, rather than one row fewer.
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
-        // Sort scores to find the percentile
         var sortedScores = scores.ToArray();
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
-
-        // Find the index corresponding to the (1 - contamination) percentile
-        // Higher scores = more anomalous, so we want the top contamination% to be anomalies
-        // Use Ceiling to ensure at least one outlier can be detected on small datasets
-        int numOutliers = (int)Math.Ceiling(_contamination * sortedScores.Length);
-        // Ensure at least 1 outlier when dataset has more than 1 sample
-        if (numOutliers == 0 && sortedScores.Length > 1)
+        int n = sortedScores.Length;
+        if (n == 0)
         {
-            numOutliers = 1;
+            return;
         }
 
-        int thresholdIndex = sortedScores.Length - numOutliers;
-        thresholdIndex = Math.Max(0, Math.Min(thresholdIndex, sortedScores.Length - 1));
+        // numpy.percentile(..., method="linear"): position (q / 100) * (n - 1) between order statistics, with
+        // q = 100 (1 - contamination) exactly as pyod. No floor on the contamination is needed: for any
+        // contamination > 0 the interpolated threshold lies below the largest distinct training score, so the
+        // most extreme row is still flagged, and a floor would move the threshold below the configured percentile.
+        double position = (1.0 - _contamination) * (n - 1);
+        position = Math.Max(0.0, Math.Min(position, n - 1));
+        int lower = (int)Math.Floor(position);
+        int upper = Math.Min(lower + 1, n - 1);
+        double fraction = position - lower;
+        if (fraction <= 0.0 || upper == lower)
+        {
+            _threshold = sortedScores[lower];
+            return;
+        }
 
-        _threshold = sortedScores[thresholdIndex];
+        double lo = NumOps.ToDouble(sortedScores[lower]);
+        double hi = NumOps.ToDouble(sortedScores[upper]);
+        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
     }
 
     // === ModelBase abstract implementations ===
@@ -217,6 +349,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     public override void Train(Matrix<T> input, Vector<T> expectedOutput)
     {
+        // Fitting is not a step of the caller's training loop: the fitted detector outlives the call, and an engine
+        // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase
+        // does for a structure search).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         Fit(input);
     }
 

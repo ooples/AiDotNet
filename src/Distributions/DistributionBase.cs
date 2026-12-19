@@ -95,12 +95,12 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (count <= 0)
             throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive.");
 
-        var samples = new Vector<T>(count);
+        var samples = new T[count];
         for (int i = 0; i < count; i++)
         {
             samples[i] = Sample(random);
         }
-        return samples;
+        return new Vector<T>(samples);
     }
 
     /// <inheritdoc/>
@@ -122,13 +122,14 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
     }
 
     /// <summary>
-    /// Computes the standard normal CDF using the error function approximation.
+    /// Computes the standard normal CDF from the complementary error function.
     /// </summary>
     /// <param name="x">The value at which to compute the CDF.</param>
     /// <returns>The standard normal CDF at x.</returns>
     protected static double StandardNormalCdf(double x)
     {
-        return 0.5 * (1.0 + Erf(x / Math.Sqrt(2.0)));
+        // erfc-based, so the lower tail keeps its relative accuracy far from the mean.
+        return StatisticalSpecialFunctions.NormalCdf(x);
     }
 
     /// <summary>
@@ -141,55 +142,22 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (p <= 0) return double.NegativeInfinity;
         if (p >= 1) return double.PositiveInfinity;
 
-        // Rational approximation for central region
-        if (p > 0.5)
-        {
-            return -StandardNormalInverseCdf(1.0 - p);
-        }
-
-        double t = Math.Sqrt(-2.0 * Math.Log(p));
-
-        // Coefficients for rational approximation
-        const double c0 = 2.515517;
-        const double c1 = 0.802853;
-        const double c2 = 0.010328;
-        const double d1 = 1.432788;
-        const double d2 = 0.189269;
-        const double d3 = 0.001308;
-
-        return -(t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t));
+        // Wichura's AS 241, accurate to about 1e-16.
+        return StatisticalSpecialFunctions.InverseNormal(p);
     }
 
     /// <summary>
-    /// Computes the error function using a polynomial approximation.
+    /// Computes the error function to double precision.
     /// </summary>
     /// <param name="x">The input value.</param>
     /// <returns>The error function value.</returns>
     protected static double Erf(double x)
     {
-        // Approximation with maximum error < 1.5e-7
-        double sign = x < 0 ? -1.0 : 1.0;
-        x = Math.Abs(x);
-
-        const double a1 = 0.254829592;
-        const double a2 = -0.284496736;
-        const double a3 = 1.421413741;
-        const double a4 = -1.453152027;
-        const double a5 = 1.061405429;
-        const double p = 0.3275911;
-
-        double t = 1.0 / (1.0 + p * x);
-        double t2 = t * t;
-        double t3 = t2 * t;
-        double t4 = t3 * t;
-        double t5 = t4 * t;
-
-        double y = 1.0 - (a1 * t + a2 * t2 + a3 * t3 + a4 * t4 + a5 * t5) * Math.Exp(-x * x);
-        return sign * y;
+        return StatisticalSpecialFunctions.Erf(x);
     }
 
     /// <summary>
-    /// Computes the log of the gamma function using Stirling's approximation.
+    /// Computes the log of the gamma function (Lanczos, double precision).
     /// </summary>
     /// <param name="x">The input value.</param>
     /// <returns>The log gamma value.</returns>
@@ -198,29 +166,7 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (x <= 0)
             throw new ArgumentOutOfRangeException(nameof(x), "Argument must be positive.");
 
-        // Lanczos approximation coefficients
-        double[] coefficients =
-        [
-            76.18009172947146,
-            -86.50532032941677,
-            24.01409824083091,
-            -1.231739572450155,
-            0.1208650973866179e-2,
-            -0.5395239384953e-5
-        ];
-
-        double y = x;
-        double tmp = x + 5.5;
-        tmp -= (x + 0.5) * Math.Log(tmp);
-
-        double ser = 1.000000000190015;
-        for (int j = 0; j < 6; j++)
-        {
-            y += 1.0;
-            ser += coefficients[j] / y;
-        }
-
-        return -tmp + Math.Log(2.5066282746310005 * ser / x);
+        return StatisticalSpecialFunctions.LogGamma(x);
     }
 
     /// <summary>
@@ -294,60 +240,7 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (x < 0 || x > 1)
             throw new ArgumentOutOfRangeException(nameof(x), "x must be in [0, 1].");
 
-        if (x == 0) return 0;
-        if (x == 1) return 1;
-
-        double bt = Math.Exp(LogGamma(a + b) - LogGamma(a) - LogGamma(b) +
-            a * Math.Log(x) + b * Math.Log(1 - x));
-
-        if (x < (a + 1) / (a + b + 2))
-        {
-            return bt * BetaContinuedFraction(a, b, x) / a;
-        }
-        else
-        {
-            return 1 - bt * BetaContinuedFraction(b, a, 1 - x) / b;
-        }
+        return StatisticalSpecialFunctions.RegularizedIncompleteBeta(a, b, x);
     }
 
-    private static double BetaContinuedFraction(double a, double b, double x)
-    {
-        const int maxIterations = 100;
-        const double epsilon = 3e-7;
-
-        double qab = a + b;
-        double qap = a + 1;
-        double qam = a - 1;
-        double c = 1;
-        double d = 1 - qab * x / qap;
-        if (Math.Abs(d) < 1e-30) d = 1e-30;
-        d = 1 / d;
-        double h = d;
-
-        for (int m = 1; m <= maxIterations; m++)
-        {
-            int m2 = 2 * m;
-            double aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-            d = 1 + aa * d;
-            if (Math.Abs(d) < 1e-30) d = 1e-30;
-            c = 1 + aa / c;
-            if (Math.Abs(c) < 1e-30) c = 1e-30;
-            d = 1 / d;
-            h *= d * c;
-
-            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-            d = 1 + aa * d;
-            if (Math.Abs(d) < 1e-30) d = 1e-30;
-            c = 1 + aa / c;
-            if (Math.Abs(c) < 1e-30) c = 1e-30;
-            d = 1 / d;
-            double del = d * c;
-            h *= del;
-
-            if (Math.Abs(del - 1) < epsilon)
-                return h;
-        }
-
-        throw new InvalidOperationException("Beta continued fraction did not converge.");
-    }
 }

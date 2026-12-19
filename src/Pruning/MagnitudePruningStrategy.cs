@@ -164,73 +164,26 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
         if (targetSparsity < 0 || targetSparsity > 1)
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
-        // Separate zero and non-zero scores
-        // Zero scores indicate already-pruned weights (from previous pruning rounds)
-        var zeroScores = new List<int>();
-        var nonZeroScores = new List<(int idx, T score)>();
-
-        for (int i = 0; i < importanceScores.Length; i++)
+        // Prune exactly round(sparsity * n) of the smallest-magnitude weights, the same budget as the
+        // Matrix and Tensor overloads and torch's l1_unstructured. Already-zero weights sort first, so
+        // they are counted inside that budget rather than pruned on top of it.
+        int n = importanceScores.Length;
+        int numToPrune = PruningCounts.ToPrune(n, targetSparsity);
+        double[] scores = n == 0 ? Array.Empty<double>() : importanceScores.AsTensor().Cast<double>().ToArray();
+        var order = new int[n];
+        for (int i = 0; i < n; i++)
+            order[i] = i;
+        Array.Sort(order, (a, b) =>
         {
-            if (_numOps.Equals(importanceScores[i], _numOps.Zero))
-            {
-                zeroScores.Add(i);
-            }
-            else
-            {
-                nonZeroScores.Add((i, importanceScores[i]));
-            }
-        }
+            int c = scores[a].CompareTo(scores[b]);
+            return c != 0 ? c : a.CompareTo(b);
+        });
 
-        // Sort non-zero scores by importance (ascending, so smallest are first)
-        nonZeroScores.Sort((a, b) => _numOps.ToDouble(a.score).CompareTo(_numOps.ToDouble(b.score)));
-
-        var keepIndices = new bool[importanceScores.Length];
+        var keepIndices = new bool[n];
         ArrayPolyfill.Fill(keepIndices, true);
-
-        // Mark already-zero weights as pruned (they stay pruned)
-        foreach (int idx in zeroScores)
+        for (int i = 0; i < numToPrune; i++)
         {
-            keepIndices[idx] = false;
-        }
-
-        // For iterative pruning: targetSparsity applies to REMAINING non-zero weights
-        // This allows users to prune "X% more" in each round
-        // Example: 25% sparsity in round 1, then 33% of remaining = ~50% total
-        int numToPruneFromNonZero = (int)Math.Round(nonZeroScores.Count * targetSparsity);
-
-        // Prune the smallest non-zero weights
-        for (int i = 0; i < numToPruneFromNonZero && i < nonZeroScores.Count; i++)
-        {
-            keepIndices[nonZeroScores[i].idx] = false;
-        }
-
-        // Special case: if ALL weights are zero, handle based on targetSparsity
-        if (nonZeroScores.Count == 0)
-        {
-            if (targetSparsity > 0)
-            {
-                // Honor the sparsity target by marking some as "pruned" (they're already zero anyway)
-                int numToPrune = (int)Math.Round(importanceScores.Length * targetSparsity);
-                // All weights are zero - just mark the first numToPrune as pruned
-                for (int i = 0; i < numToPrune && i < zeroScores.Count; i++)
-                {
-                    keepIndices[zeroScores[i]] = false;
-                }
-                // Reset the remaining to "kept" to achieve target sparsity
-                for (int i = numToPrune; i < zeroScores.Count; i++)
-                {
-                    keepIndices[zeroScores[i]] = true;
-                }
-            }
-            else
-            {
-                // targetSparsity == 0 means keep all weights (no pruning)
-                // Set all zero-score indices to kept so nothing remains pruned
-                foreach (int idx in zeroScores)
-                {
-                    keepIndices[idx] = true;
-                }
-            }
+            keepIndices[order[i]] = false;
         }
 
         var mask = new PruningMask<T>(keepIndices);
@@ -262,7 +215,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
         int totalElements = importanceScores.Rows * importanceScores.Columns;
-        int numToPrune = (int)(totalElements * targetSparsity);
+        int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Flatten scores and find threshold
         var flatScores = new List<(int row, int col, T score)>();
@@ -311,7 +264,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
         var flatScores = importanceScores.ToVector();
         int totalElements = flatScores.Length;
-        int numToPrune = (int)(totalElements * targetSparsity);
+        int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Create indexed list of scores
         var indexedScores = new List<(int idx, T score)>();

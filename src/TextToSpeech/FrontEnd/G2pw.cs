@@ -97,12 +97,9 @@ internal sealed class G2pwModel<T>
 
     private Tensor<T> Rows(BiasFreeLinearLayer<T> holder, int rows, int[] ids)
     {
-        var index = new Tensor<int>(new[] { ids.Length });
         for (int i = 0; i < ids.Length; i++)
-        {
             if (ids[i] < 0 || ids[i] >= rows) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {ids[i]} is outside [0, {rows}).");
-            index[i] = ids[i];
-        }
+        var index = new Tensor<int>((int[])ids.Clone(), new[] { ids.Length });
         var table = _engine.Reshape(Lfm2Network<T>.Paged(holder.Weights), new[] { rows, Target });
         return _engine.TensorIndexSelect(table, index, 0);
     }
@@ -122,27 +119,27 @@ internal sealed class G2pwModel<T>
         var ids = new int[1, length];
         for (int j = 0; j < length; j++) ids[0, j] = inputIds[j];
         var hidden = _engine.Reshape(Bert.Encode(ids), new[] { length, c.Bert.Hidden });
-        var positionIndex = new Tensor<int>(new[] { n });
-        for (int i = 0; i < n; i++) positionIndex[i] = positions[i];
+        var positionIndex = new Tensor<int>((int[])positions.Clone(), new[] { n });
         var selected = _engine.TensorIndexSelect(hidden, positionIndex, 0);
 
-        var mask = new Tensor<T>(new[] { n, c.Labels });
+        var maskValues = new double[n * c.Labels];
         for (int i = 0; i < n; i++)
         {
             if (phonemeMasks[i].Length != c.Labels) throw new ArgumentException($"Each phoneme mask has {c.Labels} entries.", nameof(phonemeMasks));
-            for (int j = 0; j < c.Labels; j++) mask[i, j] = NumOps.FromDouble(phonemeMasks[i][j]);
+            phonemeMasks[i].AsSpan().CopyTo(maskValues.AsSpan(i * c.Labels, c.Labels));
         }
+        var mask = new Tensor<T>(ConversionsHelper.FromDoubles<T>(maskValues), new[] { n, c.Labels });
 
         // The POS-dependent terms index by the joint classifier's prediction (teacher POS only in training).
         int[] predictedPos = new int[n];
         if (c.PosLinear || c.SecondOrder)
         {
-            var posLogits = PosClassifier.Forward(selected);
+            var posLogits = ConversionsHelper.ToDoubles<T>(PosClassifier.Forward(selected).ToArray());
             for (int i = 0; i < n; i++)
             {
                 int best = 0;
                 for (int j = 1; j < c.PosTags; j++)
-                    if (NumOps.GreaterThan(posLogits[i, j], posLogits[i, best])) best = j;
+                    if (posLogits[i * c.PosTags + j] > posLogits[i * c.PosTags + best]) best = j;
                 predictedPos[i] = best;
             }
         }
@@ -312,11 +309,13 @@ internal sealed class G2pwConverter<T>
                 var first = members[0].p;
                 var probabilities = _model.Probabilities(first.InputIds, members.Select(m => m.p.Position).ToArray(),
                     members.Select(m => m.p.CharId).ToArray(), members.Select(m => m.p.Mask).ToArray());
+                var scores = ConversionsHelper.ToDoubles<T>(probabilities.ToArray());
+                int width = probabilities.Shape[1];
                 for (int k = 0; k < members.Count; k++)
                 {
                     int best = 0;
                     for (int j = 1; j < _labels.Count; j++)
-                        if (NumOps.GreaterThan(probabilities[k, j], probabilities[k, best])) best = j;
+                        if (scores[k * width + j] > scores[k * width + best]) best = j;
                     var query = items[members[k].i];
                     results[query.Sentence][query.ResultQuery] = ToPinyin(_labels[best]);
                 }

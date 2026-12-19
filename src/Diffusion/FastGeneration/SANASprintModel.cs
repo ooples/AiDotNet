@@ -114,15 +114,15 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
     {
         _predictor = predictor ?? new SiTPredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2048,
-            numLayers: 20,
-            numHeads: 32,
+            hiddenSize: PredictorSize.HiddenSize ?? 2048,
+            numLayers: PredictorSize.NumLayers ?? 20,
+            numHeads: PredictorSize.NumHeads ?? 32,
             seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.41407, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.41407, seed: seed);
     }
 
 

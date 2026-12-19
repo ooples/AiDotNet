@@ -110,6 +110,12 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     private int _numFeatures;
 
     /// <summary>
+    /// Number of original feature columns the meta-learner was trained on after the base-model predictions (the
+    /// feature count with <see cref="SuperLearnerOptions.IncludeOriginalFeatures"/>, otherwise zero).
+    /// </summary>
+    private int _metaOriginalFeatureCount;
+
+    /// <summary>
     /// Configuration options.
     /// </summary>
     private readonly SuperLearnerOptions _options;
@@ -158,8 +164,16 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
         int n = x.Rows;
         int numModels = _baseModels.Count;
 
+        if (_options.IncludeOriginalFeatures && !MetaLearnerFitsFeatureCoefficients)
+        {
+            throw new InvalidOperationException(
+                $"IncludeOriginalFeatures needs a meta-learner that fits a coefficient per column (Ridge, LinearRegression "
+                + $"or Lasso, as scikit-learn's StackingRegressor with passthrough=True); {_options.MetaLearnerType} "
+                + "combines the base models with weights that sum to one and has no coefficient for a raw feature.");
+        }
+
         // Generate cross-validation fold indices
-        var foldIndices = GenerateFoldIndices(n);
+        var foldIndices = GenerateFoldIndices(y);
 
         // Collect out-of-fold predictions for meta-training
         var metaFeatures = new Matrix<T>(n, numModels);
@@ -218,6 +232,16 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
         if (_options.NormalizeBasePredictions)
         {
             metaFeatures = NormalizeMetaFeatures(metaFeatures);
+        }
+
+        // With IncludeOriginalFeatures the meta-learner sees the original features after the base-model
+        // predictions, as scikit-learn's StackingRegressor(passthrough=True) does.
+        _metaOriginalFeatureCount = 0;
+        if (_options.IncludeOriginalFeatures && x.Columns > 0)
+        {
+            metaFeatures = Engine.TensorConcatenate(
+                new[] { Tensor<T>.FromMatrix(metaFeatures), Tensor<T>.FromMatrix(x) }, 1).ToMatrix();
+            _metaOriginalFeatureCount = x.Columns;
         }
 
         // Train meta-learner
@@ -280,6 +304,19 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
             basePredictions = NormalizeMetaFeaturesForPrediction(basePredictions);
         }
 
+        if (_metaOriginalFeatureCount > 0)
+        {
+            if (input.Columns != _metaOriginalFeatureCount)
+            {
+                throw new ArgumentException(
+                    $"The input has {input.Columns} features but the model was trained on {_metaOriginalFeatureCount}.",
+                    nameof(input));
+            }
+
+            basePredictions = Engine.TensorConcatenate(
+                new[] { Tensor<T>.FromMatrix(basePredictions), Tensor<T>.FromMatrix(input) }, 1).ToMatrix();
+        }
+
         // Combine using meta-weights
         return RegressionEngineOps2.AddScalar(
             Engine.MatrixVectorMultiply(basePredictions, _metaWeights), _metaIntercept);
@@ -314,24 +351,48 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
             return new Vector<T>(0);
         }
 
-        var absWeights = Engine.Abs(_metaWeights);
-        T sum = _metaWeights.Length == 0 ? NumOps.Zero : Engine.Sum(absWeights);
+        // Only the base-model weights are contributions; coefficients on original features are not.
+        int modelWeights = Math.Max(0, _metaWeights.Length - _metaOriginalFeatureCount);
+        var baseWeights = modelWeights == _metaWeights.Length ? _metaWeights : _metaWeights.GetSubVector(0, modelWeights);
+        var absWeights = Engine.Abs(baseWeights);
+        T sum = baseWeights.Length == 0 ? NumOps.Zero : Engine.Sum(absWeights);
 
         T epsilon = NumOps.FromDouble(1e-10);
         if (NumOps.LessThan(sum, epsilon))
         {
-            T equalWeight = NumOps.Divide(NumOps.One, NumOps.FromDouble(_metaWeights.Length));
-            return Engine.Fill(_metaWeights.Length, equalWeight);
+            T equalWeight = NumOps.Divide(NumOps.One, NumOps.FromDouble(baseWeights.Length));
+            return Engine.Fill(baseWeights.Length, equalWeight);
         }
 
         return Engine.Divide(absWeights, sum);
     }
 
     /// <summary>
-    /// Generates fold indices for cross-validation.
+    /// Whether the configured meta-learner fits a free coefficient per meta-feature column, so it can take the
+    /// original features alongside the base-model predictions.
     /// </summary>
-    private int[] GenerateFoldIndices(int n)
+    private bool MetaLearnerFitsFeatureCoefficients => _options.MetaLearnerType is SuperLearnerMetaLearner.Ridge
+        or SuperLearnerMetaLearner.LinearRegression or SuperLearnerMetaLearner.Lasso;
+
+    /// <summary>
+    /// Assigns every sample a cross-validation fold.
+    /// </summary>
+    /// <remarks>
+    /// Without stratification the samples are shuffled and dealt round-robin into the folds. With
+    /// <see cref="SuperLearnerOptions.UseStratifiedFolds"/> the folds are stratified on binned targets: the samples are
+    /// ordered by target (ties in random order) and cut into consecutive bins of NumFolds samples, and each bin deals
+    /// one sample to each fold in random order. That is scikit-learn's StratifiedKFold over the bin labels, so every
+    /// fold spans the whole target range; for a target with a few repeated values (class labels) each fold gets each
+    /// value in proportion.
+    /// </remarks>
+    internal int[] GenerateFoldIndices(Vector<T> y)
     {
+        int n = y.Length;
+        int numFolds = _options.NumFolds;
+        // K-fold cross-validation needs at least two folds (each fold trains on the others). Zero would also never
+        // advance the stratified binning loop below.
+        if (numFolds < 2)
+            throw new InvalidOperationException($"SuperLearnerOptions.NumFolds must be at least 2; it is {numFolds}.");
         var indices = Enumerable.Range(0, n).ToArray();
 
         // Shuffle
@@ -341,11 +402,38 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
             (indices[i], indices[j]) = (indices[j], indices[i]);
         }
 
-        // Assign fold indices
         var foldIndices = new int[n];
-        for (int i = 0; i < n; i++)
+        if (!_options.UseStratifiedFolds)
         {
-            foldIndices[indices[i]] = i % _options.NumFolds;
+            for (int i = 0; i < n; i++)
+            {
+                foldIndices[indices[i]] = i % numFolds;
+            }
+
+            return foldIndices;
+        }
+
+        // Positions in the shuffled order, sorted by target; the stable sort keeps the shuffle as the tie order.
+        var byTarget = RegressionEngineOps.StableAscendingOrder(RegressionEngineOps2.Gather(y, indices));
+        var folds = new int[numFolds];
+        for (int start = 0; start < n; start += numFolds)
+        {
+            for (int f = 0; f < numFolds; f++)
+            {
+                folds[f] = f;
+            }
+
+            for (int f = numFolds - 1; f > 0; f--)
+            {
+                int j = _random.Next(f + 1);
+                (folds[f], folds[j]) = (folds[j], folds[f]);
+            }
+
+            int count = Math.Min(numFolds, n - start);
+            for (int b = 0; b < count; b++)
+            {
+                foldIndices[indices[byTarget[start + b]]] = folds[b];
+            }
         }
 
         return foldIndices;

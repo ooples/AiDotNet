@@ -45,15 +45,16 @@ public sealed class ControlNetEncoderParameterLayoutTests
                 inputChannels: 3, latentChannels: 16, baseChannels: 8,
                 channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 1),
             seed: 1);
-        // A fresh model's only values are the zero convolutions, and a fresh copy's are zero too: counts and
+        // The ControlNet's zero layers hold zeros in the source and in a fresh copy alike: counts and
         // zeros agree whether or not anything was shared. Give the source values a copy can only have by
         // taking them from it.
-        var sourceConv = model.ControlEncoder.ZeroConvolutions[0];
+        var sourceConv = model.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters(); // the zero layer allocates on first use
         var marked = Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f);
         sourceConv.SetParameters(marked);
 
         var copy = (ControlNetFluxModel<float>)AiDotNet.Models.CloneEngine.CopyConfiguration(model);
-        var copyConv = copy.ControlEncoder.ZeroConvolutions[0];
+        var copyConv = copy.ControlNet.ControlInputEmbedding;
         Assert.NotSame(sourceConv, copyConv);
         Assert.All(copyConv.GetParameters().ToArray(), value => Assert.Equal(0f, value));
 
@@ -90,12 +91,13 @@ public sealed class ControlNetEncoderParameterLayoutTests
                 inputChannels: 3, latentChannels: 16, baseChannels: 8,
                 channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 1),
             seed: 1);
-        var sourceConv = model.ControlEncoder.ZeroConvolutions[0];
+        var sourceConv = model.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters(); // the zero layer allocates on first use
         var marked = Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f);
         sourceConv.SetParameters(marked);
 
         var clone = Assert.IsType<ControlNetFluxModel<float>>(model.Clone());
-        var cloneConv = clone.ControlEncoder.ZeroConvolutions[0];
+        var cloneConv = clone.ControlNet.ControlInputEmbedding;
 
         Assert.NotSame(sourceConv, cloneConv);
         Assert.Equal(marked.ToArray(), cloneConv.GetParameters().ToArray());
@@ -144,6 +146,64 @@ public sealed class ControlNetEncoderParameterLayoutTests
             inputChannels: 3, latentChannels: 16, baseChannels: 8,
             channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed),
         seed: seed);
+
+    /// <summary>
+    /// The FLUX ControlNet copies the transformer's blocks and holds more than int.MaxValue parameters at full size,
+    /// so the model's chunk stream (Clone, SaveState) must carry it per layer, never as one flat vector, which
+    /// overflowed in Vector.Concatenate. A small model checks the per-layer chunks restore the same values.
+    /// </summary>
+    [Fact]
+    public void ParameterChunks_CarryTheTransformerControlNetPerLayer()
+    {
+        static ControlNetFluxModel<float> Build(int seed) => new ControlNetFluxModel<float>(
+            predictor: new FluxDoubleStreamPredictor<float>(
+                inputChannels: 16, hiddenSize: 64, numJointLayers: 1, numSingleLayers: 1,
+                numHeads: 4, contextDim: 32, seed: seed),
+            vae: new StandardVAE<float>(
+                inputChannels: 3, latentChannels: 16, baseChannels: 8,
+                channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed),
+            seed: seed);
+
+        var source = Build(1);
+        var sourceConv = source.ControlNet.ControlInputEmbedding;
+        sourceConv.MaterializeParameters();
+        sourceConv.SetParameters(Ramp(checked((int)sourceConv.ParameterCount), offset: 0.25f));
+
+        var controlChunks = source.ControlNet.GetParameterChunks().ToList();
+        Assert.True(controlChunks.Count > 1, "The ControlNet must stream one chunk per layer, not one flat vector.");
+        Assert.Equal(source.ControlNet.ParameterCount, controlChunks.Sum(c => (long)c.Length));
+        Assert.Equal(
+            source.ControlNet.GetParameters().ToArray(),
+            controlChunks.SelectMany(c => c.ToVector().ToArray()).ToArray());
+
+        var target = Build(2);
+        target.SetParameterChunks(source.GetParameterChunks());
+
+        Assert.Equal(source.ControlNet.GetParameters().ToArray(), target.ControlNet.GetParameters().ToArray());
+        Assert.Equal(sourceConv.GetParameters().ToArray(), target.ControlNet.ControlInputEmbedding.GetParameters().ToArray());
+
+        // A checkpoint written before the ControlNet streamed per layer holds it as ONE flat chunk; it still loads.
+        var stream = source.GetParameterChunks().ToList();
+        int start = -1;
+        for (int k = 0; k + controlChunks.Count <= stream.Count && start < 0; k++)
+        {
+            bool match = true;
+            for (int j = 0; j < controlChunks.Count && match; j++)
+                match = stream[k + j].Length == controlChunks[j].Length
+                    && stream[k + j].ToVector().ToArray().SequenceEqual(controlChunks[j].ToVector().ToArray());
+            if (match) start = k;
+        }
+        Assert.True(start >= 0, "The control chunks must appear contiguously in the model's stream.");
+        var flatControl = source.ControlNet.GetParameters();
+        var legacy = stream.Take(start)
+            .Append(new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { flatControl.Length }, flatControl))
+            .Concat(stream.Skip(start + controlChunks.Count))
+            .ToList();
+        var legacyTarget = Build(3);
+        legacyTarget.SetParameterChunks(legacy);
+        Assert.Equal(source.ControlNet.GetParameters().ToArray(), legacyTarget.ControlNet.GetParameters().ToArray());
+        Assert.Equal(source.GetParameters().ToArray(), legacyTarget.GetParameters().ToArray());
+    }
 
     private static AiDotNet.Tensors.LinearAlgebra.Vector<float> Ramp(int length, float offset)
     {

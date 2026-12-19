@@ -187,12 +187,12 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
             architecture: architecture,
             inputChannels: channels,
             outputChannels: channels,
-            baseChannels: 128,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 2, 2],
-            numResBlocks: 2,
-            attentionResolutions: [1],  // Attention at 16×16 (after first downsample)
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: [2],  // Attention at 16×16 (downsampling factor 2)
             contextDim: 0,  // No cross-attention (unconditional DDPM)
-            numHeads: 4,
+            numHeads: PredictorSize.NumHeads ?? 4,
             inputHeight: imageSize,
             seed: seed);
     }
@@ -276,7 +276,8 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
         if (noisySample.Rank != 4 || _unet.InputChannels != noisySample.Shape[1])
         {
             var steps = new int[timesteps.Length];
-            for (int b = 0; b < steps.Length; b++) steps[b] = (int)NumOps.ToDouble(timesteps[b]);
+            var stepValues = ConversionsHelper.ToDoubles<T>(timesteps.ToArray());
+            for (int b = 0; b < steps.Length; b++) steps[b] = (int)stepValues[b];
             return PredictTrainingNoise(noisySample, steps, isBatched: true, input, expectedOutput);
         }
 

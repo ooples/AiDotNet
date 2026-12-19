@@ -18,4 +18,11 @@ public class TemporalFusionTransformerTests : TimeSeriesModelTestBase
             Epochs = 20,
             MaxTrainingTimeSeconds = 10
         });
+
+    public override ReferenceExemption? ReferenceExemption => new(
+        "No library in the reference venv (statsmodels/scipy/sklearn/numpy) implements the Temporal Fusion Transformer; "
+        + "the exact-answer tests set known weights (GRNs reduced to LayerNorm plus GLU constants, constant softmax "
+        + "variable selection, uniform attention) and check PredictSingle against the hand-computed forward pass, "
+        + "also after a GetParameters/SetParameters copy.",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.TemporalFusionTransformerExactAnswerTests));
 }

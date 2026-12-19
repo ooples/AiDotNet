@@ -68,6 +68,20 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
 {
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The per-label classifiers are created by training, so a freshly constructed instance had none and loading
+    /// left it unfitted ("Model must be trained before making predictions"). They are now saved as typed children,
+    /// built on load, and the parameter registry is re-pointed at them before the parameter vector is restored.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareChildList<IClassifier<T>>(
+            "BinaryRelevance.LabelClassifiers", () => _labelClassifiers, list => _labelClassifiers = list);
+        state.DeclareAfterRestore("BinaryRelevance.$labelClassifiers", InvalidateParameterComponents);
+    }
+
+    /// <inheritdoc />
     /// <remarks>One independent binary classifier per label, in label order -- the order the hand-written concatenation walked them. Returning early when the array is null keeps registration from latching before training has built them: the base only marks the job done once something was actually registered.</remarks>
     protected override void RegisterComponents()
     {
@@ -103,7 +117,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// <summary>
     /// The trained binary classifiers, one per label.
     /// </summary>
-    private IClassifier<T>[]? _labelClassifiers;
+    private List<IClassifier<T>>? _labelClassifiers;
 
     #endregion
 
@@ -163,7 +177,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     protected override void TrainMultiLabelCore(Matrix<T> x, Matrix<T> y)
     {
-        _labelClassifiers = new IClassifier<T>[NumLabels];
+        _labelClassifiers = new List<IClassifier<T>>(new IClassifier<T>[NumLabels]);
 
         for (int labelIndex = 0; labelIndex < NumLabels; labelIndex++)
         {
@@ -216,7 +230,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
                 var labelProbs = probabilisticClassifier.PredictProbabilities(input);
 
                 // Assuming binary classification, column 1 is probability of class 1 (label present)
-                columns[labelIndex] = labelProbs.GetColumn(labelProbs.Columns > 1 ? 1 : 0);
+                columns[labelIndex] = PositiveClassProbability.Extract(classifier, labelProbs);
             }
             else
             {
@@ -271,13 +285,13 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override Vector<T> ComputeGradients(Matrix<T> input, Matrix<T> target, ILossFunction<T>? lossFunction = null)
     {
-        if (_labelClassifiers is null || _labelClassifiers.Length == 0)
+        if (_labelClassifiers is null || _labelClassifiers.Count == 0)
         {
             return new Vector<T>(0);
         }
 
         var allGradients = new List<Tensor<T>>();
-        for (int labelIndex = 0; labelIndex < NumLabels && labelIndex < _labelClassifiers.Length; labelIndex++)
+        for (int labelIndex = 0; labelIndex < NumLabels && labelIndex < _labelClassifiers.Count; labelIndex++)
         {
             var classifier = _labelClassifiers[labelIndex];
 
@@ -308,7 +322,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        if (_labelClassifiers is null || _labelClassifiers.Length == 0)
+        if (_labelClassifiers is null || _labelClassifiers.Count == 0)
         {
             return;
         }

@@ -12,81 +12,39 @@ namespace AiDotNet.LoRA.Adapters;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <remarks>
 /// <para>
-/// LoHa uses element-wise Hadamard products (⊙) instead of matrix multiplication for adaptation.
-/// Instead of computing ΔW = B * A like standard LoRA, LoHa computes:
-/// ΔW = sum over rank of (A[i] ⊙ B[i])
-///
-/// This formulation can capture element-wise patterns that matrix multiplication may miss,
-/// making it particularly effective for:
-/// - Convolutional layers (local spatial patterns)
-/// - Element-wise transformations
-/// - Fine-grained weight adjustments
+/// LoHa (FedPara, Hyeon-Woo et al. 2022; LyCORIS; peft <c>LoHaConfig</c>) combines two low-rank
+/// products with an element-wise Hadamard product (⊙):
+/// <c>ΔW = ((A1 B1) ⊙ (A2 B2)) * alpha / r</c>
+/// with <c>A1, A2: input × r</c> and <c>B1, B2: r × output</c> (input-major, like <see cref="DenseLayer{T}"/>).
+/// The Hadamard product of two rank-r matrices has rank up to r², so LoHa reaches a higher effective
+/// rank than LoRA for the same <c>2r(input + output)</c> trainable values.
 /// </para>
-/// <para><b>Mathematical Formulation:</b>
-///
-/// Standard LoRA: ΔW = B * A where B is rank×output, A is input×rank
-/// LoHa: ΔW = Σ(A[i] ⊙ B[i]) where A[i] and B[i] are both input×output
-///
-/// The Hadamard product (⊙) performs element-wise multiplication, allowing each element
-/// of the weight matrix to be adjusted independently across the rank dimensions.
+/// <para><b>Initialization:</b> as in peft, A1, B1 and A2 are drawn from N(0, 0.1²) and B2 starts at
+/// zero, so <c>ΔW = 0</c> and the wrapped layer starts exactly equal to the base layer.
 /// </para>
-/// <para><b>For Beginners:</b> LoHa is a variant of LoRA that uses element-wise multiplication
-/// instead of matrix multiplication. Think of it this way:
-///
-/// - Standard LoRA: Learns "row and column patterns" that combine via matrix multiply
-/// - LoHa: Learns "pixel-by-pixel patterns" that combine via element-wise multiply
-///
-/// LoHa is especially good when:
-/// 1. You need to capture local, element-wise patterns (like in images)
-/// 2. The weight matrix has spatial structure (like convolutional filters)
-/// 3. You want each weight to be adjusted somewhat independently
-///
-/// Trade-offs compared to LoRA:
-/// - More parameters: Both A and B must be full-sized (input×output) per rank dimension
-/// - Different expressiveness: Better for element-wise patterns, different from matrix patterns
-/// - Better for CNNs: The element-wise nature matches convolutional structure better
+/// <para><b>For Beginners:</b> LoHa is a variant of LoRA. Standard LoRA learns one low-rank update
+/// <c>A B</c>; LoHa learns two of them and multiplies them element by element. That product can
+/// express richer weight changes (higher rank) with the same small number of trainable values.
 ///
 /// Example: A 100×100 weight matrix with rank=8
-/// - Standard LoRA: 8×100 + 100×8 = 1,600 parameters
-/// - LoHa: 2 × 8 × 100 × 100 = 160,000 parameters (each rank has 2 full-sized matrices)
-///
-/// LoHa uses MORE parameters than LoRA but models element-wise weight interactions via Hadamard products.
+/// - Standard LoRA: 8×100 + 100×8 = 1,600 parameters (rank ≤ 8)
+/// - LoHa: 2 × 8 × (100 + 100) = 3,200 parameters (rank ≤ 64)
 /// </para>
 /// </remarks>
 [AutoParameters]
 public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
 {
     /// <summary>
-    /// Low-rank matrices A with dimensions (rank, inputSize, outputSize).
-    /// Each A[i] is a full-sized matrix for the i-th rank dimension.
+    /// Left factors of the two Hadamard terms, A1 and A2, each [inputSize, rank].
     /// </summary>
     [TrainableParameter]
     private readonly Tensor<T>[] _matricesA;
 
     /// <summary>
-    /// Low-rank matrices B with dimensions (rank, inputSize, outputSize).
-    /// Each B[i] is a full-sized matrix for the i-th rank dimension.
+    /// Right factors of the two Hadamard terms, B1 and B2, each [rank, outputSize] (B2 is zero at init).
     /// </summary>
     [TrainableParameter]
     private readonly Tensor<T>[] _matricesB;
-
-    /// <summary>
-    /// Gradients for matrices A computed during backpropagation.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>[]? _matricesAGradient;
-
-    /// <summary>
-    /// Gradients for matrices B computed during backpropagation.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>[]? _matricesBGradient;
-
-    /// <summary>
-    /// Stored input from the forward pass, needed for gradient computation.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastInput;
 
     /// <summary>
     /// Computed scaling factor (alpha / rank) used during forward pass.
@@ -97,7 +55,7 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
     /// Initializes a new LoHa adapter wrapping an existing layer.
     /// </summary>
     /// <param name="baseLayer">The layer to adapt with LoHa.</param>
-    /// <param name="rank">The rank of the low-rank decomposition.</param>
+    /// <param name="rank">The rank of each of the two low-rank factors.</param>
     /// <param name="alpha">The LoHa scaling factor (defaults to rank if negative).</param>
     /// <param name="freezeBaseLayer">Whether to freeze the base layer's parameters during training.</param>
     /// <exception cref="ArgumentNullException">Thrown when baseLayer is null.</exception>
@@ -107,12 +65,9 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
     ///
     /// Parameters:
     /// - baseLayer: The layer you want to make more efficient to fine-tune
-    /// - rank: How many element-wise patterns to learn (more = more flexibility, more parameters)
+    /// - rank: The rank of each low-rank factor (the update can reach rank × rank)
     /// - alpha: How strong the LoHa adaptation is (typically same as rank)
     /// - freezeBaseLayer: Whether to lock the original layer's weights (usually true for efficiency)
-    ///
-    /// The adapter creates 2×rank full-sized matrices (A and B for each rank dimension),
-    /// which are combined using element-wise Hadamard products during forward/backward passes.
     /// </para>
     /// </remarks>
     public LoHaAdapter(ILayer<T> baseLayer, int rank, double alpha = -1, bool freezeBaseLayer = true)
@@ -135,235 +90,87 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
         // Calculate scaling
         _scaling = NumOps.Divide(_loraLayer.Alpha, NumOps.FromDouble(rank));
 
-        // Initialize LoHa matrices (rank sets of full-sized matrices)
-        _matricesA = new Tensor<T>[rank];
-        _matricesB = new Tensor<T>[rank];
-
-        for (int r = 0; r < rank; r++)
+        // peft LoHa init: w1a, w1b, w2a ~ N(0, 0.1^2), w2b = 0, so ΔW = 0 at init.
+        T std = NumOps.FromDouble(0.1);
+        _matricesA = new[]
         {
-            // Initialize A[r] with random values (Gaussian with std = 1/sqrt(rank))
-            _matricesA[r] = new Tensor<T>([inputSize, outputSize]);
-            T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(rank)));
-            for (int i = 0; i < inputSize; i++)
-            {
-                for (int j = 0; j < outputSize; j++)
-                {
-                    _matricesA[r][i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-                }
-            }
+            OwnedRandomNormal(new[] { inputSize, rank }, std),
+            OwnedRandomNormal(new[] { inputSize, rank }, std),
+        };
+        _matricesB = new[]
+        {
+            OwnedRandomNormal(new[] { rank, outputSize }, std),
+            new Tensor<T>([rank, outputSize]),
+        };
 
-            // Initialize B[r] to zero (so LoHa has no effect initially); fresh tensors are zero-filled
-            _matricesB[r] = new Tensor<T>([inputSize, outputSize]);
+        // The base capability declaration excludes the unused standard LoRA child; the generated
+        // parameter surface owns the factors in order A1, A2, B1, B2.
+    }
 
-
-        }
-
-        // The base capability declaration excludes the unused standard LoRA child. The generated
-        // collection surface owns both matrix arrays in stable rank order, with no shadow vector
-        // or constructor-time runtime registration to keep synchronized.
+    /// <summary>
+    /// A freshly allocated tensor (owned by this adapter) filled with N(0, std^2) values.
+    /// </summary>
+    private Tensor<T> OwnedRandomNormal(int[] shape, T std)
+    {
+        var owned = new Tensor<T>(shape);
+        Engine.TensorRandomNormal<T>(shape, NumOps.Zero, std).AsSpan().CopyTo(owned.AsWritableSpan());
+        return owned;
     }
 
     /// <summary>
     /// Performs the forward pass through both base layer and LoHa adaptation.
     /// </summary>
     /// <param name="input">Input tensor.</param>
-    /// <returns>Sum of base layer output and LoHa delta (computed via Hadamard products).</returns>
-    /// <remarks>
-    /// <para>
-    /// The forward pass computes:
-    /// 1. base_output = base_layer(input)
-    /// 2. loha_delta = sum over rank of (input * A[i] ⊙ B[i]) * scaling
-    /// 3. output = base_output + loha_delta
-    ///
-    /// The Hadamard product (⊙) multiplies corresponding elements, allowing element-wise adaptations.
-    /// </para>
-    /// <para><b>For Beginners:</b> This runs the input through the original layer and adds a correction.
-    ///
-    /// The correction is computed by:
-    /// 1. Transforming input through each A[i] matrix (one per rank dimension)
-    /// 2. Multiplying element-wise with corresponding B[i] matrix (Hadamard product)
-    /// 3. Summing all rank contributions together
-    /// 4. Scaling by alpha/rank
-    ///
-    /// This element-wise approach lets LoHa learn fine-grained adjustments to each weight independently.
-    /// </para>
-    /// </remarks>
+    /// <returns>base_layer(input) + input × ΔW.</returns>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        SaveForBackward(ref _lastInput, input);
-
-        // Forward through base layer
         Tensor<T> baseOutput = _baseLayer.Forward(input);
-
-        // Compute LoHa delta using Hadamard products
         Tensor<T> lohaDelta = ComputeLoHaDelta(input);
-
-        // Sum the outputs: base + loha_delta
-        Tensor<T> result = Engine.TensorAdd(baseOutput, lohaDelta);
-
-        return result;
+        return Engine.TensorAdd(baseOutput, lohaDelta);
     }
 
     /// <summary>
-    /// Computes the LoHa delta using Hadamard products across all rank dimensions.
+    /// Computes <c>input × ΔW</c> for an input of shape [batchSize, inputSize].
     /// </summary>
-    /// <param name="input">Input tensor of shape [batchSize, inputSize].</param>
-    /// <returns>LoHa delta tensor of shape [batchSize, outputSize].</returns>
-    /// <remarks>
-    /// <para>
-    /// Computes: delta = scaling * sum over rank of (input * A[i]) ⊙ B[i]
-    ///
-    /// For each rank dimension i:
-    /// 1. Multiply input by A[i] matrix: intermediate[i] = input * A[i]
-    /// 2. Apply Hadamard product with B[i]: result[i] = intermediate[i] ⊙ B[i]
-    /// 3. Sum all results and scale: delta = scaling * sum(result[i])
-    /// </para>
-    /// </remarks>
     private Tensor<T> ComputeLoHaDelta(Tensor<T> input)
     {
         int batchSize = input.Shape[0];
         int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
-        // View input as [batchSize, inputSize]
         Tensor<T> inputTensor = Engine.Reshape(input, [batchSize, inputSize]);
-
-        // First compute ΔW = Σ_r (A[r] ⊙ B[r]) in weight space
-        Tensor<T> deltaTensor = SumHadamardProducts(inputSize, outputSize);
-
-        // Apply ΔW to input: output = input × ΔW — vectorized Engine.TensorMatMul
-        var deltaResultTensor = Engine.TensorMatMul(inputTensor, deltaTensor);
-        // Apply scaling
-        deltaResultTensor = Engine.TensorMultiplyScalar(deltaResultTensor, _scaling);
-
-        // Return result as tensor [batchSize, outputSize]
-        return deltaResultTensor.Reshape(batchSize, outputSize);
+        Tensor<T> delta = Engine.TensorMatMul(inputTensor, ComputeDeltaWeights());
+        return delta.Reshape(batchSize, outputSize);
     }
 
     /// <summary>
-    /// Computes Σ_r (A[r] ⊙ B[r]) as an [inputSize, outputSize] tensor, accumulated in rank order.
+    /// The input-major weight delta <c>((A1 B1) ⊙ (A2 B2)) * scaling</c>, shape [inputSize, outputSize].
     /// </summary>
-    private Tensor<T> SumHadamardProducts(int inputSize, int outputSize)
+    private Tensor<T> ComputeDeltaWeights()
     {
-        Tensor<T> sum = new Tensor<T>([inputSize, outputSize]);
-        for (int r = 0; r < Rank; r++)
-        {
-            sum = Engine.TensorAdd(sum, Engine.TensorMultiply(_matricesA[r], _matricesB[r]));
-        }
-
-        return sum;
+        Tensor<T> first = Engine.TensorMatMul(_matricesA[0], _matricesB[0]);
+        Tensor<T> second = Engine.TensorMatMul(_matricesA[1], _matricesB[1]);
+        return Engine.TensorMultiplyScalar(Engine.TensorMultiply(first, second), _scaling);
     }
 
     /// <summary>
-    /// Computes gradients for LoHa matrices A and B using Hadamard product gradient rules.
-    /// </summary>
-    /// <param name="outputGradient">Gradient flowing back from next layer.</param>
-    /// <returns>Input gradient from LoHa path.</returns>
-    private Tensor<T> ComputeLoHaGradients(Tensor<T> outputGradient)
-    {
-        var lastInput = _lastInput ?? throw new InvalidOperationException("_lastInput has not been initialized.");
-        int batchSize = lastInput.Shape[0];
-        int inputSize = lastInput.Shape.Length > 1 ? _lastInput.Shape[1] : _lastInput.Length;
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-
-        // View as matrices
-        Tensor<T> inputTensorBW = Engine.Reshape(lastInput, [batchSize, inputSize]);
-        Tensor<T> gradTensorBW = Engine.Reshape(outputGradient, [batchSize, outputSize]);
-
-        // Initialize gradients
-        _matricesAGradient = new Tensor<T>[Rank];
-        _matricesBGradient = new Tensor<T>[Rank];
-        for (int r = 0; r < Rank; r++)
-        {
-            _matricesAGradient[r] = new Tensor<T>([inputSize, outputSize]);
-            _matricesBGradient[r] = new Tensor<T>([inputSize, outputSize]);
-        }
-
-        // Compute input^T @ grad once — shared across all ranks
-        var inputT = inputTensorBW.Transpose(new[] { 1, 0 });
-        var inputTGrad = Engine.TensorMatMul(inputT, gradTensorBW); // [inputSize, outputSize]
-
-        // Accumulate input gradient using deltaWeights computed per-rank
-        var inputGradTensor = new Tensor<T>(new[] { batchSize, inputSize });
-
-        for (int r = 0; r < Rank; r++)
-        {
-            // dB[r] = (input^T @ grad) ⊙ A[r] * scaling — vectorized
-            var aTensor = _matricesA[r];
-            var bGrad = Engine.TensorMultiply(inputTGrad, aTensor);
-            bGrad = Engine.TensorMultiplyScalar(bGrad, _scaling);
-            _matricesBGradient[r] = bGrad;
-
-            // dA[r] = (input^T @ grad) ⊙ B[r] * scaling — vectorized
-            var bTensor = _matricesB[r];
-            var aGrad = Engine.TensorMultiply(inputTGrad, bTensor);
-            aGrad = Engine.TensorMultiplyScalar(aGrad, _scaling);
-            _matricesAGradient[r] = aGrad;
-
-            // Input gradient: grad @ (A[r] ⊙ B[r])^T * scaling — vectorized
-            var hadamard = Engine.TensorMultiply(aTensor, bTensor);
-            var hadamardT = hadamard.Transpose(new[] { 1, 0 });
-            var rankInputGrad = Engine.TensorMatMul(gradTensorBW, hadamardT);
-            rankInputGrad = Engine.TensorMultiplyScalar(rankInputGrad, _scaling);
-            inputGradTensor = Engine.TensorAdd(inputGradTensor, rankInputGrad);
-        }
-
-        // Return input gradient tensor directly
-        return inputGradTensor.Reshape(batchSize, inputSize);
-    }
-
-
-    /// <summary>
-    /// Updates parameters using the specified learning rate.
+    /// Updates the base layer when it is not frozen. The LoHa factors are registered trainable
+    /// tensors and are updated by the optimizer from their tape gradients.
     /// </summary>
     /// <param name="learningRate">The learning rate for parameter updates.</param>
     public override void UpdateParameters(T learningRate)
     {
-        if (_matricesAGradient == null || _matricesBGradient == null)
-        {
-            return;
-        }
-
-        // Update all A and B matrices
-        for (int r = 0; r < Rank; r++)
-        {
-            // A[r] -= learningRate * dA[r], B[r] -= learningRate * dB[r]
-            Engine.TensorSubtractInPlace(_matricesA[r], Engine.TensorMultiplyScalar(_matricesAGradient[r], learningRate));
-            Engine.TensorSubtractInPlace(_matricesB[r], Engine.TensorMultiplyScalar(_matricesBGradient[r], learningRate));
-        }
-
-        // Update base layer if not frozen
         if (!_freezeBaseLayer)
         {
             _baseLayer.UpdateParameters(learningRate);
         }
-
     }
 
     /// <summary>
     /// Merges the LoHa adaptation into the base layer and returns the merged layer.
     /// </summary>
-    /// <returns>A new DenseLayer with LoHa weights merged into the base layer's weights.</returns>
+    /// <returns>A new DenseLayer/FullyConnectedLayer with ΔW added to the base weights.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the base layer type is not DenseLayer or FullyConnectedLayer.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method computes the full LoHa weight delta by summing all Hadamard products:
-    /// ΔW = scaling * sum over rank of (A[i] ⊙ B[i])
-    ///
-    /// The delta is then added to the base layer's weights to create a merged layer.
-    /// </para>
-    /// <para><b>For Beginners:</b> This "bakes in" your LoHa adaptation to create a regular Dense layer.
-    ///
-    /// The merging process:
-    /// 1. Computes the full weight delta from all A[i] and B[i] matrices using Hadamard products
-    /// 2. Adds this delta to the base layer's existing weights
-    /// 3. Copies biases unchanged (LoHa doesn't modify biases)
-    /// 4. Creates a new DenseLayer with the merged weights
-    ///
-    /// After merging, you have a single layer that includes all the learned adaptations,
-    /// making inference faster and simpler.
-    /// </para>
-    /// </remarks>
     public override ILayer<T> MergeToOriginalLayer()
     {
         // Support both DenseLayer and FullyConnectedLayer
@@ -378,36 +185,25 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
         int inputSize = GetInputShape()[0];
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
-        // Compute LoHa weight delta: sum over rank of (A[r] ⊙ B[r]) * scaling ([inputSize, outputSize])
-        Matrix<T> lohaDelta = Engine.TensorMultiplyScalar(SumHadamardProducts(inputSize, outputSize), _scaling).ToMatrix();
+        Matrix<T> lohaDelta = ComputeDeltaWeights().ToMatrix();
 
-        // Get base layer parameters
         Vector<T> baseParams = _baseLayer.GetParameters();
         int weightCount = inputSize * outputSize;
 
-        // Merge weights. FullyConnectedLayer stores its weights output-major ([output, input]) and
-        // DenseLayer input-major, so FullyConnectedLayer uses the transpose. Biases are kept unchanged.
+        // FullyConnectedLayer stores its weights output-major ([output, input]) and DenseLayer
+        // input-major, so FullyConnectedLayer uses the transpose. Biases are kept unchanged.
         bool isOutputMajor = _baseLayer is FullyConnectedLayer<T>;
         Vector<T> mergedParams = AddFlatWeightsToParameters(
             baseParams, isOutputMajor ? lohaDelta.Transpose() : lohaDelta, weightCount);
 
-        // Use helper method to clone base layer and preserve activation function
         return CreateMergedLayerWithClone(mergedParams);
     }
 
     /// <summary>
-    /// Resets the internal state of both the base layer and LoHa adapter.
+    /// Resets the internal state of the base layer.
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This clears the memory of the adapter and base layer.
-    /// It's useful when starting to process a completely new, unrelated batch of data.
-    /// </para>
-    /// </remarks>
     public override void ResetState()
     {
         _baseLayer.ResetState();
-        _lastInput = null;
-        _matricesAGradient = null;
-        _matricesBGradient = null;
     }
 }

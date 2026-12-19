@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -106,7 +106,8 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _metaSGDOptions;
-    private readonly PerParameterOptimizer<T, TInput, TOutput> _optimizer;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private PerParameterOptimizer<T, TInput, TOutput> _optimizer;
 
     /// <summary>
     /// Initializes a new instance of the MetaSGDAlgorithm class.
@@ -173,6 +174,15 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             throw new ArgumentException("Meta-SGD configuration is invalid. Check all parameters.", nameof(options));
         }
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Creates the per-parameter optimizer sized to the meta-model's parameter count, warm-started if enabled.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_optimizer))]
+    private void SizeForMetaModel()
+    {
         // Initialize per-parameter optimizer with learned coefficients
         var numParams = ParamModel.GetParameters().Length;
         _optimizer = new PerParameterOptimizer<T, TInput, TOutput>(numParams, _metaSGDOptions, Engine);
@@ -182,6 +192,14 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         {
             InitializeOptimizer();
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <summary>
@@ -587,9 +605,6 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     private const double ExponentialFinalFraction = 0.01;
     private const double CyclicalMinimumFraction = 0.1;
 
-    // Relative finite-difference step of the Hessian-vector product: h = HessianProbeScale (1 + |at|) / |v|.
-    private const double HessianProbeScale = 1e-5;
-
     // Starting value of every learned momentum coefficient (the common SGD-momentum default).
     private const double InitialMomentum = 0.9;
 
@@ -838,29 +853,6 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
                 a.Rate = Engine.Add(a.Rate, Engine.Multiply(lambdaU, g));
                 return Engine.Multiply(lambdaU, c.Rate);
         }
-    }
-
-    /// <summary>
-    /// H v at <paramref name="at"/> by a central difference of support gradients, with a step scaled to the
-    /// parameter and direction norms.
-    /// </summary>
-    private Vector<T> HessianVectorProduct(
-        IFullModel<T, TInput, TOutput> model, Vector<T> at, Vector<T> v, TInput input, TOutput target)
-    {
-        T vNorm = Engine.Norm(v);
-        if (NumOps.Equals(vNorm, NumOps.Zero)) return new Vector<T>(v.Length);
-
-        T h = NumOps.Divide(
-            NumOps.Multiply(NumOps.FromDouble(HessianProbeScale), NumOps.Add(NumOps.One, Engine.Norm(at))), vNorm);
-        var offset = Engine.Multiply(v, h);
-
-        var parameters = InterfaceGuard.Parameterizable(model);
-        parameters.SetParameters(Engine.Add(at, offset));
-        var gradientPlus = ComputeGradients(model, input, target).Clone();
-        parameters.SetParameters(Engine.Subtract(at, offset));
-        var gradientMinus = ComputeGradients(model, input, target).Clone();
-
-        return Engine.Divide(Engine.Subtract(gradientPlus, gradientMinus), NumOps.Multiply(NumOps.FromDouble(2), h));
     }
 
     /// <summary>The per-parameter optimizer holding the learned coefficients (for tests and inspection).</summary>

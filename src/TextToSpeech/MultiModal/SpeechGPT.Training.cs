@@ -189,8 +189,12 @@ public partial class SpeechGPT<T>
         var random = TrainingRandom;
         int start = random.Next(codes.Length - frames + 1);
         var segment = codes.Skip(start).Take(frames).ToArray();
-        var real = new Tensor<T>(new[] { frames * hop });
-        for (int i = 0; i < real.Length; i++) real[i] = start * hop + i < recording.Length ? recording.GetFlat(start * hop + i) : Ops.Zero;
+        // The segment's samples, zero-padded past the recording's end.
+        var segmentSamples = new T[frames * hop];
+        int available = Math.Max(0, Math.Min(segmentSamples.Length, recording.Length - start * hop));
+        if (available > 0) recording.ToArray().AsSpan(start * hop, available).CopyTo(segmentSamples);
+        segmentSamples.AsSpan(available).Fill(Ops.Zero);
+        var real = new Tensor<T>(segmentSamples, new[] { frames * hop });
 
         // The discriminators learn from the vocoder's output computed without gradients.
         _trainedGroup = "discriminator";

@@ -178,7 +178,6 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
                 numGatingLayers: _options.NumGatingLayers,
                 leafDimension: _options.LeafDimension,
                 temperature: _options.Temperature,
-                initScale: _options.InitScale,
                 useBatchNorm: _options.UseBatchNorm,
                 dropoutRate: _options.DropoutRate));
         }
@@ -246,14 +245,14 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     /// <summary>
-    /// Gets the learned feature importance from the soft decision trees.
+    /// Gets the learned feature importance: the GFLU feature masks averaged over the stages.
     /// </summary>
     /// <returns>Feature importance dictionary mapping feature indices to importance scores.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> GANDALF learns which features are important during training.
-    /// This method aggregates feature importance scores from all soft decision trees,
-    /// showing which input features matter most for predictions.
+    /// Each GFLU stage learns a softmax mask over the input features; averaging the masks
+    /// over the stages shows which input features matter most for predictions.
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> GetFeatureImportance()
@@ -261,38 +260,20 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         var importance = new Dictionary<string, T>();
         int numFeatures = Architecture.CalculatedInputSize;
 
-        // Initialize with zeros
-        var featureScores = new Vector<T>(numFeatures);
-        featureScores.Fill(NumOps.Zero);
-
-        // Aggregate importance from all SoftTreeLayers
-        int treeCount = 0;
-        foreach (var layer in Layers)
+        // GANDALF's importance: the GFLU feature masks averaged over the stages. (This looked for SoftTreeLayers,
+        // which the GFLU backbone does not have, so it always reported a uniform importance.)
+        var gflu = Layers.OfType<GandalfGFLULayer<T>>().FirstOrDefault();
+        if (gflu is not null)
         {
-            if (layer is SoftTreeLayer<T> treeLayer)
-            {
-                var treeImportance = treeLayer.GetFeatureImportance();
-                // The first min(numFeatures, length) scores, zero-padded to numFeatures.
-                int shared = Math.Min(numFeatures, treeImportance.Length);
-                var contribution = new Vector<T>(treeImportance.Take(shared)
-                    .Concat(Enumerable.Repeat(NumOps.Zero, numFeatures - shared)));
-                featureScores = Engine.Add(featureScores, contribution);
-                treeCount++;
-            }
-        }
-
-        // Average across trees (or return uniform if no trees found)
-        if (treeCount > 0)
-        {
-            var averaged = Engine.Divide(featureScores, NumOps.FromDouble(treeCount)).ToArray();
+            var averaged = gflu.FeatureImportance().ToArray();
             for (int f = 0; f < numFeatures; f++)
             {
-                importance[$"feature_{f}"] = averaged[f];
+                importance[$"feature_{f}"] = f < averaged.Length ? averaged[f] : NumOps.Zero;
             }
         }
         else
         {
-            // Return uniform importance if no trees
+            // Return uniform importance without a GFLU backbone
             var uniformValue = NumOps.FromDouble(1.0 / numFeatures);
             for (int f = 0; f < numFeatures; f++)
             {

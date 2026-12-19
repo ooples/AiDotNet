@@ -73,9 +73,22 @@ public partial class MusicStructureAnalyzer<T> : AudioNeuralNetworkBase<T>
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
+        ConfigureFrontEnd();
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
+    }
+
+    /// <summary>
+    /// Builds the log-mel front end from the options the layers are sized for (NumMels, FftSize, HopLength). The base
+    /// default kept n_fft 2048, hop 512 and 80 mels whatever the options said, so the network and its features
+    /// disagreed.
+    /// </summary>
+    private void ConfigureFrontEnd()
+    {
+        NumMels = _options.NumMels;
+        MelSpec = new AiDotNet.Diffusion.Audio.MelSpectrogram<T>(
+            sampleRate: _options.SampleRate, nMels: _options.NumMels, nFft: _options.FftSize, hopLength: _options.HopLength);
     }
 
     /// <summary>
@@ -104,6 +117,7 @@ public partial class MusicStructureAnalyzer<T> : AudioNeuralNetworkBase<T>
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate, EnableGradientClipping = true, MaxGradientNorm = 1.0 });
         base.SampleRate = _options.SampleRate;
+        ConfigureFrontEnd();
         InitializeLayers();
     }
 

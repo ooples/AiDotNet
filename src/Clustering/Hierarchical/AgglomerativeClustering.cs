@@ -184,8 +184,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         // Compute cluster centers
         ComputeClusterCenters(x);
 
-        // Merge degenerate clusters (handles single natural cluster split into K)
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
         IsTrained = true;
     }
@@ -380,6 +379,8 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     {
         if (Labels is null || NumClusters <= 0)
         {
+            // No clusters: no centers, rather than the previous fit's
+            ClusterCenters = null;
             return;
         }
 

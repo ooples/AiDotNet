@@ -121,6 +121,11 @@ public abstract class TabNetBase<T>
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options ?? new TabNetOptions<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
         InputDim = inputDim;
         OutputDim = outputDim;
 
@@ -665,6 +670,17 @@ public abstract class TabNetBase<T>
     public void SetTrainingMode(bool isTraining)
     {
         _isTraining = isTraining;
+        // The initial ghost batch norm normalizes the raw input; left in training mode it would keep
+        // using the current batch's statistics at inference and make a row's prediction batch-dependent.
+        _initialBN.SetTrainingMode(isTraining);
+        foreach (var fc in _sharedFCLayers)
+        {
+            fc.SetTrainingMode(isTraining);
+        }
+        foreach (var bn in _sharedBNLayers)
+        {
+            bn.SetTrainingMode(isTraining);
+        }
         foreach (var ft in _featureTransformers)
         {
             ft.SetTrainingMode(isTraining);

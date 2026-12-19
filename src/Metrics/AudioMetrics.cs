@@ -58,26 +58,35 @@ public class WordErrorRate
     /// </summary>
     /// <param name="hypotheses">Array of predicted transcriptions.</param>
     /// <param name="references">Array of ground truth transcriptions.</param>
-    /// <returns>Average WER across all pairs.</returns>
+    /// <returns>The corpus WER: the summed edit operations over the summed reference word count, as jiwer and
+    /// Hugging Face <c>evaluate</c> report it, so a long utterance weighs by its length rather than counting as much
+    /// as a one-word one. With no reference words, 0 when the hypotheses are empty too, otherwise 1.</returns>
     public double ComputeBatch(string[] hypotheses, string[] references)
     {
+        if (hypotheses is null) throw new ArgumentNullException(nameof(hypotheses));
+        if (references is null) throw new ArgumentNullException(nameof(references));
         if (hypotheses.Length != references.Length)
         {
             throw new ArgumentException("Number of hypotheses must match number of references");
         }
 
-        if (hypotheses.Length == 0)
-        {
-            return 0.0;
-        }
-
-        double totalWer = 0.0;
+        long errors = 0;
+        long referenceWords = 0;
         for (int i = 0; i < hypotheses.Length; i++)
         {
-            totalWer += Compute(hypotheses[i], references[i]);
+            var hypWords = TokenizeWords(hypotheses[i]);
+            var refWords = TokenizeWords(references[i]);
+            var (substitutions, insertions, deletions) = ComputeEditOperations(hypWords, refWords);
+            errors += substitutions + insertions + deletions;
+            referenceWords += refWords.Length;
         }
 
-        return totalWer / hypotheses.Length;
+        if (referenceWords == 0)
+        {
+            return errors == 0 ? 0.0 : 1.0;
+        }
+
+        return (double)errors / referenceWords;
     }
 
     /// <summary>
@@ -105,7 +114,8 @@ public class WordErrorRate
     }
 
     /// <summary>
-    /// Tokenizes a string into words.
+    /// Tokenizes a string into whitespace-separated words. Words compare case-sensitively, as jiwer's default and
+    /// <see cref="TextRecognitionMetrics.WordErrorRate(string, string)"/> do; normalize case beforehand to ignore it.
     /// </summary>
     private static string[] TokenizeWords(string text)
     {
@@ -114,7 +124,7 @@ public class WordErrorRate
             return Array.Empty<string>();
         }
 
-        return text.ToLowerInvariant()
+        return text
             .Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
     }
 
@@ -149,7 +159,7 @@ public class WordErrorRate
         {
             for (int j = 1; j <= n; j++)
             {
-                if (reference[i - 1].Equals(hypothesis[j - 1], StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(reference[i - 1], hypothesis[j - 1], StringComparison.Ordinal))
                 {
                     // Words match - no operation needed
                     dp[i, j] = dp[i - 1, j - 1];
@@ -229,27 +239,41 @@ public class CharacterErrorRate
     }
 
     /// <summary>
-    /// Computes CER for a batch of hypothesis-reference pairs.
+    /// Computes the corpus CER of a batch of hypothesis-reference pairs: the summed edit distance over the summed
+    /// reference length (jiwer's <c>cer</c>, <see cref="TextRecognitionMetrics.CharacterErrorRate(IReadOnlyList{string}, IReadOnlyList{string})"/>).
+    /// With no reference characters, 0 when the hypotheses are empty too, otherwise 1.
     /// </summary>
     public double ComputeBatch(string[] hypotheses, string[] references, bool ignoreWhitespace = false)
     {
+        if (hypotheses is null) throw new ArgumentNullException(nameof(hypotheses));
+        if (references is null) throw new ArgumentNullException(nameof(references));
         if (hypotheses.Length != references.Length)
         {
             throw new ArgumentException("Number of hypotheses must match number of references");
         }
 
-        if (hypotheses.Length == 0)
-        {
-            return 0.0;
-        }
-
-        double totalCer = 0.0;
+        long distance = 0;
+        long referenceLength = 0;
         for (int i = 0; i < hypotheses.Length; i++)
         {
-            totalCer += Compute(hypotheses[i], references[i], ignoreWhitespace);
+            string hyp = hypotheses[i] ?? string.Empty;
+            string refText = references[i] ?? string.Empty;
+            if (ignoreWhitespace)
+            {
+                hyp = RemoveWhitespace(hyp);
+                refText = RemoveWhitespace(refText);
+            }
+
+            distance += ComputeLevenshteinDistance(hyp, refText);
+            referenceLength += refText.Length;
         }
 
-        return totalCer / hypotheses.Length;
+        if (referenceLength == 0)
+        {
+            return distance == 0 ? 0.0 : 1.0;
+        }
+
+        return (double)distance / referenceLength;
     }
 
     private static string RemoveWhitespace(string text)

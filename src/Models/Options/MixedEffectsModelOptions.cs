@@ -111,6 +111,22 @@ public class MixedEffectsModelOptions
     /// Groups with fewer observations than this are handled specially or excluded.
     /// </remarks>
     public int MinObservationsPerGroup { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the input column that holds each row's group label, for <c>Train(x, y)</c> and <c>Predict(x)</c>.
+    /// </summary>
+    /// <value>Default is null: no group column.</value>
+    /// <remarks>
+    /// <para>
+    /// When set, that column of the input matrix is the grouping factor (whole-number labels) and the remaining columns
+    /// are the fixed-effect features, so <c>Train(x, y)</c> fits the random effects per group and <c>Predict(x)</c> adds
+    /// each row's group effect (a group not seen in training gets none). When null, the two-argument methods have no
+    /// group memberships, so the model has no random effects and fits its fixed part alone; pass the groups explicitly
+    /// to <c>Train(x, y, groupIndices)</c> and <c>Predict(x, groupIndices)</c> instead.
+    /// </para>
+    /// <para><b>For Beginners:</b> put the group id (school, patient, firm) in one column and give its index here.</para>
+    /// </remarks>
+    public int? GroupColumnIndex { get; set; }
 }
 
 /// <summary>

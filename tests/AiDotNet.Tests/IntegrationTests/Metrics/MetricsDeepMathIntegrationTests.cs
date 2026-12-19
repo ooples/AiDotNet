@@ -390,11 +390,11 @@ public class MetricsDeepMathIntegrationTests
         var wer = new WordErrorRate();
         // Pair 1: "a b" vs "a b" => WER = 0
         // Pair 2: "a" vs "b" => WER = 1
-        // Average = 0.5
+        // Corpus-level WER (jiwer.wer): total edits / total reference words = (0 + 1) / (2 + 1) = 1/3.
         var result = wer.ComputeBatch(
             new[] { "a b", "a" },
             new[] { "a b", "b" });
-        Assert.Equal(0.5, result, Tolerance);
+        Assert.Equal(1.0 / 3.0, result, Tolerance);
     }
 
     #endregion

@@ -1,0 +1,235 @@
+using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.LinearAlgebra;
+
+namespace AiDotNet.AnomalyDetection.Linear;
+
+/// <summary>
+/// The FastMCD robust location and covariance estimate of scikit-learn's <c>MinCovDet</c> (raw FastMCD
+/// estimate, consistency correction and reweighting), shared by <see cref="MCDDetector{T}"/> and
+/// <see cref="EllipticEnvelopeDetector{T}"/> so both report the same robust Mahalanobis distances.
+/// </summary>
+/// <remarks>
+/// Reference: Rousseeuw, P.J., Van Driessen, K. (1999). "A Fast Algorithm for the Minimum Covariance
+/// Determinant Estimator." Technometrics 41(3); Croux and Haesbroeck (1999) and Pison et al. (2002) for the
+/// consistency factors.
+/// </remarks>
+internal static class MinimumCovarianceDeterminant
+{
+    // scikit-learn's fast_mcd for n <= 500: 30 random starts, of which the best 10 are refined
+    internal const int CandidateCount = 30;
+
+    private const int RefinedCount = 10;
+
+    private static IEngine Engine => AiDotNetEngine.Current;
+
+    /// <summary>
+    /// Support size h: scikit-learn's int(support_fraction * n), at least d + 1 for a full-rank covariance.
+    /// </summary>
+    internal static int SupportSize(int n, int d, double supportFraction) => Math.Max(d + 1, (int)(n * supportFraction));
+
+    /// <summary>
+    /// FastMCD's random starts: <see cref="CandidateCount"/> random h-subsets of the n rows drawn from
+    /// <paramref name="random"/>.
+    /// </summary>
+    internal static int[][] RandomStarts(int n, int h, Random random)
+    {
+        var starts = new int[CandidateCount][];
+        for (int trial = 0; trial < CandidateCount; trial++)
+        {
+            starts[trial] = Enumerable.Range(0, n).OrderBy(_ => random.NextDouble()).Take(h).ToArray();
+        }
+
+        return starts;
+    }
+
+    /// <summary>
+    /// The reweighted, consistency-corrected MCD location ([d]) and covariance ([d, d]) of
+    /// <paramref name="data"/> ([n, d]) from the given starting h-subsets, as scikit-learn's
+    /// <c>MinCovDet(support_fraction).fit</c> computes <c>location_</c> and <c>covariance_</c>.
+    /// </summary>
+    internal static (Tensor<T> Location, Tensor<T> Covariance) Estimate<T>(Tensor<T> data, double supportFraction,
+        int[][] starts, string owner)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = data.Shape[0];
+        int d = data.Shape[1];
+        int h = SupportSize(n, d, supportFraction);
+
+        // Raw MCD estimate (scikit-learn's fast_mcd): location and maximum-likelihood covariance of the support
+        var (rawLocation, rawCovariance) = d == 1 ? UnivariateMcd(data, h) : FastMcd(data, h, starts, owner);
+
+        // Consistency correction (MinCovDet.correct_covariance): the raw covariance times c(h / n), so the raw
+        // squared distances are divided by it
+        var rawDistances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(data, rawLocation),
+            AnomalyTensorOps.InvertCovariance(rawCovariance, owner));
+        var corrected = engine.TensorDivideScalar(rawDistances, numOps.FromDouble(ConsistencyFactor(d, (double)h / n)));
+
+        // Reweighting (MinCovDet.reweight_covariance): the rows whose corrected squared distance is below the
+        // chi-square(d) 97.5% quantile give the final location and maximum-likelihood covariance, times c(0.975)
+        T cutoff = numOps.FromDouble(FiniteQuantile(d, 0.975, owner));
+        int kept = (int)Math.Round(numOps.ToDouble(engine.TensorSum(engine.TensorLessThan(corrected, cutoff))));
+        var keptRows = engine.TensorSlice(AnomalyTensorOps.StableOrder(corrected, descending: false), new[] { 0 }, new[] { kept });
+        var (location, reweighted) = MeanCovariance(data, keptRows);
+        return (location, engine.TensorMultiplyScalar(reweighted, numOps.FromDouble(ConsistencyFactor(d, 0.975))));
+    }
+
+    // Consistency factor of an MCD covariance that keeps the fraction alpha of a normal sample (Croux and
+    // Haesbroeck 1999, eq. 4.2; Pison et al. 2002, section 3; scikit-learn's _consistency_factor):
+    // c(alpha) = alpha / F_{chi2(d + 2)}(F^-1_{chi2(d)}(alpha)); 1 when every point is kept.
+    private static double ConsistencyFactor(int d, double alpha)
+    {
+        if (alpha >= 1)
+        {
+            return 1.0;
+        }
+
+        double quantile = FiniteQuantile(d, alpha, nameof(ConsistencyFactor));
+        double factor = alpha / StatisticsHelper<double>.CalculateChiSquareCDF(d + 2, quantile);
+        if (double.IsNaN(factor) || double.IsInfinity(factor) || factor <= 0)
+        {
+            throw new InvalidOperationException(
+                $"The MCD consistency factor for {d} features at fraction {alpha} is not finite ({factor}).");
+        }
+
+        return factor;
+    }
+
+    // The chi-square(d) quantile at probability p, or an error naming the cause when it is not finite (rather than a
+    // NaN cutoff that silently rejects every row and later surfaces as a misleading singular covariance).
+    private static double FiniteQuantile(int d, double p, string owner)
+    {
+        double quantile = StatisticsHelper<double>.CalculateInverseChiSquareCDF(d, p);
+        if (double.IsNaN(quantile) || double.IsInfinity(quantile) || quantile <= 0)
+        {
+            throw new InvalidOperationException(
+                $"{owner}: the chi-square({d}) quantile at {p} is not finite ({quantile}), so the MCD reweighting " +
+                "cutoff cannot be computed.");
+        }
+
+        return quantile;
+    }
+
+    // scikit-learn's fast_mcd for n <= 500: the random h-subsets refined by two C-steps, the 10 with the smallest
+    // covariance determinant refined until the determinant stops decreasing (at most 30 C-steps), and the one
+    // with the smallest determinant kept (the first on ties).
+    private static (Tensor<T> location, Tensor<T> covariance) FastMcd<T>(Tensor<T> data, int h, int[][] starts, string owner)
+    {
+        int trials = starts.Length;
+        if (trials == 0)
+        {
+            throw new ArgumentException("FastMCD needs at least one starting subset.", nameof(starts));
+        }
+
+        var locations = new Tensor<T>[trials];
+        var covariances = new Tensor<T>[trials];
+        var logDets = new double[trials];
+
+        for (int trial = 0; trial < trials; trial++)
+        {
+            var (location, covariance) = MeanCovariance(data, Tensor<int>.FromVector(Vector<int>.Wrap(starts[trial]), new[] { h }));
+            (locations[trial], covariances[trial], logDets[trial]) =
+                CSteps(data, h, location, covariance, LogDeterminant(covariance), 2, owner);
+        }
+
+        var ranked = Enumerable.Range(0, trials).OrderBy(i => logDets[i]).Take(RefinedCount).ToArray();
+        (Tensor<T> location, Tensor<T> covariance)? best = null;
+        double bestLogDet = double.PositiveInfinity;
+        foreach (int candidate in ranked)
+        {
+            // From initial estimates the first C-step is always taken (scikit-learn's _c_step)
+            var (location, covariance) = MeanCovariance(data, NearestSupport(data, h, locations[candidate], covariances[candidate], owner));
+            var (refinedLocation, refinedCovariance, logDet) = CSteps(data, h, location, covariance, LogDeterminant(covariance), 30, owner);
+            if (best is null || logDet < bestLogDet)
+            {
+                best = (refinedLocation, refinedCovariance);
+                bestLogDet = logDet;
+            }
+        }
+
+        return best ?? throw new InvalidOperationException("FastMCD produced no candidate estimate.");
+    }
+
+    // C-steps (Rousseeuw and Van Driessen 1999): move to the h rows nearest the current estimate while that
+    // lowers the covariance determinant, at most maxSteps times. A singular covariance (log-determinant
+    // -infinity) cannot be lowered and stops the search.
+    private static (Tensor<T> location, Tensor<T> covariance, double logDet) CSteps<T>(
+        Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance, double logDet, int maxSteps, string owner)
+    {
+        for (int step = 0; step < maxSteps && !double.IsNegativeInfinity(logDet); step++)
+        {
+            var (nextLocation, nextCovariance) = MeanCovariance(data, NearestSupport(data, h, location, covariance, owner));
+            double nextLogDet = LogDeterminant(nextCovariance);
+            if (!(nextLogDet < logDet))
+            {
+                break;
+            }
+
+            (location, covariance, logDet) = (nextLocation, nextCovariance, nextLogDet);
+        }
+
+        return (location, covariance, logDet);
+    }
+
+    // The h rows with the smallest squared Mahalanobis distance to (location, covariance), by index on ties.
+    private static Tensor<int> NearestSupport<T>(Tensor<T> data, int h, Tensor<T> location, Tensor<T> covariance, string owner)
+    {
+        var distances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(data, location),
+            AnomalyTensorOps.InvertCovariance(covariance, owner));
+        return Engine.TensorSlice(AnomalyTensorOps.StableOrder(distances, descending: false), new[] { 0 }, new[] { h });
+    }
+
+    // scikit-learn's exact univariate MCD: the location is the mean of the midpoints of the shortest windows
+    // of h sorted values, the support the h values nearest it, the covariance their (maximum-likelihood) variance.
+    private static (Tensor<T> location, Tensor<T> covariance) UnivariateMcd<T>(Tensor<T> data, int h)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = data.Shape[0];
+        if (h >= n)
+        {
+            return MeanCovariance(data, AnomalyTensorOps.Range(n));
+        }
+
+        var (sorted, _) = engine.TensorSort(engine.Reshape(data, new[] { n }), 0, false);
+        var upper = engine.TensorSlice(sorted, new[] { h }, new[] { n - h });
+        var lower = engine.TensorSlice(sorted, new[] { 0 }, new[] { n - h });
+        var widths = engine.TensorSubtract(upper, lower);
+        var shortest = engine.TensorEquals(widths, engine.Fill(n - h, engine.TensorMinValue(widths)).AsTensor());
+        var midpoints = engine.TensorMultiplyScalar(engine.TensorAdd(upper, lower), numOps.FromDouble(0.5));
+        T location = numOps.Divide(engine.TensorSum(engine.TensorMultiply(midpoints, shortest)), engine.TensorSum(shortest));
+
+        var locationTensor = engine.Fill(1, location).AsTensor();
+        var deviations = engine.TensorAbs(engine.TensorSubtractScalar(engine.Reshape(data, new[] { n }), location));
+        var support = engine.TensorSlice(AnomalyTensorOps.StableOrder(deviations, descending: false), new[] { 0 }, new[] { h });
+        var (_, covariance) = MeanCovariance(data, support);
+        return (locationTensor, covariance);
+    }
+
+    // Mean and maximum-likelihood covariance (divisor = number of rows, scikit-learn's empirical_covariance)
+    // of the selected rows. No ridge: a singular covariance is reported by InvertCovariance.
+    private static (Tensor<T> mean, Tensor<T> covariance) MeanCovariance<T>(Tensor<T> data, Tensor<int> indices)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int count = indices.Length;
+        var subset = engine.TensorGather(data, indices, 0);
+        var mean = engine.ReduceMean(subset, new[] { 0 }, false);
+        return (mean, AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(subset, mean), numOps.FromDouble(count)));
+    }
+
+    // log det of a covariance from its Cholesky factor, 2 sum(log L_ii); -infinity when it is not positive definite.
+    private static double LogDeterminant<T>(Tensor<T> covariance)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariance);
+        if (info.ToArray()[0] != 0)
+        {
+            return double.NegativeInfinity;
+        }
+
+        return 2.0 * numOps.ToDouble(engine.TensorSum(engine.TensorLog(LinalgDispatch<T>.Diagonal(factor))));
+    }
+}

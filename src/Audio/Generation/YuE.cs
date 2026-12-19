@@ -62,6 +62,7 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
     #region Fields
 
     private readonly YuEOptions _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -92,13 +93,25 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Constructors
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>
     /// Creates a YuE model in ONNX inference mode.
     /// </summary>
-    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options = null)
+    public YuE(NeuralNetworkArchitecture<T> architecture, string modelPath, YuEOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new YuEOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.SemanticDim, "YuEOptions.SemanticDim", "YuE");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -107,14 +120,25 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>
     /// Creates a YuE model in native training mode.
     /// </summary>
-    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+    public YuE(NeuralNetworkArchitecture<T> architecture, YuEOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new YuEOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.SemanticDim, "YuEOptions.SemanticDim", "YuE");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -295,18 +319,13 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Private Helpers
 
-    private Tensor<T> EncodeStylePrompt(string prompt)
-    {
-        var embedding = new Tensor<T>([_options.SemanticDim]);
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.SemanticDim; i++)
-        {
-            double val = Math.Sin((hash + i) * 0.1) * 0.5;
-            embedding[i] = NumOps.FromDouble(val);
-        }
-        return embedding;
-    }
+    /// <summary>
+    /// The prompt's <c>[SemanticDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// YuE's stage-1 LLaMA-architecture LM reads the genre tags as text tokens of its SentencePiece tokenizer; pass a conditioner of that kind whose pooled width is <see cref="YuEOptions.SemanticDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodeStylePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.SemanticDim, "YuE",
+            "the stage-1 LLaMA-architecture LM's own token embeddings over its SentencePiece tokenizer (mm_tokenizer_v0.2_hf)");
 
     private Tensor<T> GenerateSemanticTokens(Tensor<T> conditioning, double durationSeconds, int? seed)
     {

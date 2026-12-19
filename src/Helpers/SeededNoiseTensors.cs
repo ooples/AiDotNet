@@ -71,6 +71,22 @@ internal static class SeededNoiseTensors
     }
 
     /// <summary>
+    /// Writes <c>FromDouble(random.NextGaussian())</c> into each element of <paramref name="destination"/>, in order:
+    /// the draw of <see cref="AiDotNet.Extensions.RandomExtensions.NextGaussian(Random)"/> (the sine branch, with
+    /// <c>u1</c> floored at <see cref="double.Epsilon"/>), converted once per element straight into the destination.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Draws each element from a sequential seeded Random stream; the Box-Muller step dominates.")]
+    internal static void WriteNextGaussian<T>(Span<T> destination, Random random)
+    {
+        if (random is null) throw new ArgumentNullException(nameof(random));
+        var ops = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = ops.FromDouble(AiDotNet.Extensions.RandomExtensions.NextGaussian(random));
+        }
+    }
+
+    /// <summary>
     /// One standard normal draw by the Box-Muller step (the cosine of <c>u2</c> unless <c>branch</c> and <c>secondUniform</c> say otherwise): two uniforms from <paramref name="random"/>, in order,
     /// and <c>sqrt(-2 ln u1) * cos(2 pi u2)</c>.
     /// </summary>

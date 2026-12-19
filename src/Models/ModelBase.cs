@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -170,6 +173,23 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     protected virtual void RegisterState(ModelStateRegistry<T> state)
     {
     }
+
+    /// <summary>
+    /// Declare here state that decides the layout every other entry restores into, such as a wrapped inner model
+    /// whose width sizes the model's own buffers.
+    /// </summary>
+    /// <param name="state">The registry to declare into.</param>
+    /// <remarks>
+    /// <para>These entries are registered, written and restored before the generated state and
+    /// <see cref="RegisterState"/>. A restore can therefore rebuild layout-dependent members here and still have
+    /// the generated entries and the parameter vector land in members of the saved size, instead of the rebuild
+    /// overwriting values that were restored a moment earlier.</para>
+    /// <para><b>For Beginners:</b> Most models never need this. It exists for models whose shape depends on another
+    /// saved model, so that shape is put back first and everything else is loaded into it.</para>
+    /// </remarks>
+    protected virtual void RegisterLayoutState(ModelStateRegistry<T> state)
+    {
+    }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -190,6 +210,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
             if (!_stateRegistered)
             {
                 _stateRegistered = true;
+                RegisterLayoutState(_stateRegistry);
                 RegisterGeneratedState(_stateRegistry);
                 RegisterState(_stateRegistry);
             }
@@ -582,11 +603,77 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
                 nameof(gradients));
         }
 
-        // Vectorized SGD: params = params - lr * gradients
-        var scaledGradients = Engine.Multiply(gradients, learningRate);
-        parameters = Engine.Subtract(parameters, scaledGradients);
+        // Vectorized SGD: params = params - lr * gradients (in-place when T is double/float to avoid two full-size allocations)
+        if (parameters.Length > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ApplyGradientsDouble(parameters.AsWritableSpan(), gradients.AsSpan(), Unsafe.As<T, double>(ref learningRate));
+            }
+            else if (typeof(T) == typeof(float))
+            {
+                ApplyGradientsFloat(parameters.AsWritableSpan(), gradients.AsSpan(), Unsafe.As<T, float>(ref learningRate));
+            }
+            else
+            {
+                var scaledGradients = Engine.Multiply(gradients, learningRate);
+                parameters = Engine.Subtract(parameters, scaledGradients);
+            }
+        }
 
         SetParameters(parameters);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("in-place SIMD SGD update on contiguous spans avoids two temporary Vector<T> allocations")]
+    private static void ApplyGradientsDouble(Span<T> parameters, ReadOnlySpan<T> gradients, double lr)
+    {
+        int n = parameters.Length;
+        ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(parameters));
+        ref double gRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradients));
+        int i = 0;
+#if !AIDN_LEGACY_TFM
+        var pSpan = MemoryMarshal.CreateSpan(ref pRef, n);
+        var gSpan = MemoryMarshal.CreateReadOnlySpan(ref gRef, n);
+        int width = System.Numerics.Vector<double>.Count;
+        var lrVec = new System.Numerics.Vector<double>(lr);
+        for (; i + width <= n; i += width)
+        {
+            var p = new System.Numerics.Vector<double>(pSpan.Slice(i));
+            var g = new System.Numerics.Vector<double>(gSpan.Slice(i));
+            (p - lrVec * g).CopyTo(pSpan.Slice(i));
+        }
+#endif
+        for (; i < n; i++)
+        {
+            ref double pElem = ref Unsafe.Add(ref pRef, i);
+            pElem -= lr * Unsafe.Add(ref gRef, i);
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("in-place SIMD SGD update on contiguous spans avoids two temporary Vector<T> allocations")]
+    private static void ApplyGradientsFloat(Span<T> parameters, ReadOnlySpan<T> gradients, float lr)
+    {
+        int n = parameters.Length;
+        ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(parameters));
+        ref float gRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradients));
+        int i = 0;
+#if !AIDN_LEGACY_TFM
+        var pSpan = MemoryMarshal.CreateSpan(ref pRef, n);
+        var gSpan = MemoryMarshal.CreateReadOnlySpan(ref gRef, n);
+        int width = System.Numerics.Vector<float>.Count;
+        var lrVec = new System.Numerics.Vector<float>(lr);
+        for (; i + width <= n; i += width)
+        {
+            var p = new System.Numerics.Vector<float>(pSpan.Slice(i));
+            var g = new System.Numerics.Vector<float>(gSpan.Slice(i));
+            (p - lrVec * g).CopyTo(pSpan.Slice(i));
+        }
+#endif
+        for (; i < n; i++)
+        {
+            ref float pElem = ref Unsafe.Add(ref pRef, i);
+            pElem -= lr * Unsafe.Add(ref gRef, i);
+        }
     }
 
     // --- IModelSerializer ---
@@ -631,7 +718,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         // byte past the capacity doubled a buffer that was already the size of the parameters. A stream that ends
         // exactly at its capacity hands its own buffer back instead of copying it.
         string typeName = GetType().FullName ?? GetType().Name;
-        byte[] declaredState = WriteDeclaredState();
+        byte[] declaredState = State.Count > 0 ? WriteDeclaredState() : Array.Empty<byte>();
         long payloadBytes = SerializedPayloadBytes(typeName, parameters.Length, declaredState.Length);
         byte[]? exactBuffer = payloadBytes <= MaxExactPayloadBytes ? new byte[(int)payloadBytes] : null;
         using var stream = exactBuffer is null ? new MemoryStream() : new MemoryStream(exactBuffer, 0, exactBuffer.Length, writable: true, publiclyVisible: false);
@@ -640,19 +727,14 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         writer.Write(ModelSerializationMagic);
         writer.Write(typeName);
         writer.Write(parameters.Length);
-        // Convert in bounded blocks: Half is not IConvertible, and a full double copy can be very large.
-        const int SerializationBlockSize = 16384;
-        for (int start = 0; start < parameters.Length;)
-        {
-            int count = Math.Min(SerializationBlockSize, parameters.Length - start);
-            var values = new Tensor<T>(parameters.AsSpan().Slice(start, count).ToArray(), [count]).Cast<double>();
-            foreach (double value in values) writer.Write(value);
-            start += count;
-        }
+        WriteParametersAsDoubles(writer, stream, exactBuffer, parameters.AsSpan());
 
         // Whatever the model declared that the parameter vector does not carry: a retained training
         // set, fitted knots, kernel centres, an ensemble's children.
-        writer.Write(declaredState);
+        if (declaredState.Length > 0)
+        {
+            writer.Write(declaredState);
+        }
 
         writer.Flush();
         if (exactBuffer is null) return stream.ToArray();
@@ -671,6 +753,158 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     /// <summary>The parameter vector restored from the doubles the serialization payload stores.</summary>
     private static Vector<T> ParametersFromPayload(double[] payload) =>
         payload.Length == 0 ? new Vector<T>(0) : new Tensor<double>(payload, new[] { payload.Length }).Cast<T>().ToVector();
+
+    [AiDotNet.Attributes.ScalarKernel("bulk little-endian byte copy for double/float avoids per-block Tensor allocation and per-element BinaryWriter.Write")]
+    private static void WriteParametersAsDoubles(BinaryWriter writer, MemoryStream stream, byte[]? exactBuffer, ReadOnlySpan<T> parameters)
+    {
+        int total = parameters.Length;
+        if (total == 0) return;
+
+        const int SerializationBlockSize = 16384;
+        if (typeof(T) == typeof(double))
+        {
+            ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(parameters));
+#if !AIDN_LEGACY_TFM
+            if (BitConverter.IsLittleEndian)
+            {
+                writer.Flush();
+                var srcDoubles = MemoryMarshal.CreateReadOnlySpan(ref srcRef, total);
+                var srcBytes = MemoryMarshal.AsBytes(srcDoubles);
+                if (exactBuffer is not null)
+                {
+                    int pos = (int)stream.Position;
+                    srcBytes.CopyTo(exactBuffer.AsSpan(pos));
+                    stream.Position = pos + srcBytes.Length;
+                }
+                else
+                {
+                    stream.Write(srcBytes);
+                }
+                return;
+            }
+#endif
+            for (int i = 0; i < total; i++) writer.Write(Unsafe.Add(ref srcRef, i));
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(parameters));
+#if !AIDN_LEGACY_TFM
+            if (BitConverter.IsLittleEndian)
+            {
+                writer.Flush();
+                int chunkCap = Math.Min(SerializationBlockSize, total);
+                double[] rented = ArrayPool<double>.Shared.Rent(chunkCap);
+                try
+                {
+                    for (int start = 0; start < total;)
+                    {
+                        int count = Math.Min(chunkCap, total - start);
+                        for (int i = 0; i < count; i++) rented[i] = Unsafe.Add(ref srcRef, start + i);
+                        var chunkBytes = MemoryMarshal.AsBytes(rented.AsSpan(0, count));
+                        if (exactBuffer is not null)
+                        {
+                            int pos = (int)stream.Position;
+                            chunkBytes.CopyTo(exactBuffer.AsSpan(pos));
+                            stream.Position = pos + chunkBytes.Length;
+                        }
+                        else
+                        {
+                            stream.Write(chunkBytes);
+                        }
+                        start += count;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(rented);
+                }
+                return;
+            }
+#endif
+            for (int i = 0; i < total; i++) writer.Write((double)Unsafe.Add(ref srcRef, i));
+            return;
+        }
+
+        // Convert in bounded blocks: Half is not IConvertible, and a full double copy can be very large.
+        for (int start = 0; start < total;)
+        {
+            int count = Math.Min(SerializationBlockSize, total - start);
+            var values = new Tensor<T>(parameters.Slice(start, count).ToArray(), [count]).Cast<double>();
+            foreach (double value in values) writer.Write(value);
+            start += count;
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("bulk little-endian byte copy for double/float avoids intermediate double[] block, Tensor<double>.Cast, and per-element BinaryReader.ReadDouble")]
+    private static void ReadParametersFromDoubles(BinaryReader reader, MemoryStream stream, byte[] data, Span<T> destination)
+    {
+        int total = destination.Length;
+        if (total == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+#if !AIDN_LEGACY_TFM
+            if (BitConverter.IsLittleEndian)
+            {
+                long byteCountLong = (long)total * sizeof(double);
+                if (byteCountLong > stream.Length - stream.Position)
+                {
+                    throw new EndOfStreamException();
+                }
+                int pos = (int)stream.Position;
+                int byteCount = (int)byteCountLong;
+                var dstBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref dstRef, total));
+                data.AsSpan(pos, byteCount).CopyTo(dstBytes);
+                stream.Position = pos + byteCount;
+                return;
+            }
+#endif
+            for (int i = 0; i < total; i++) Unsafe.Add(ref dstRef, i) = reader.ReadDouble();
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(destination));
+#if !AIDN_LEGACY_TFM
+            if (BitConverter.IsLittleEndian)
+            {
+                long byteCountLong = (long)total * sizeof(double);
+                if (byteCountLong > stream.Length - stream.Position)
+                {
+                    throw new EndOfStreamException();
+                }
+                int pos = (int)stream.Position;
+                int byteCount = (int)byteCountLong;
+                var srcDoubles = MemoryMarshal.Cast<byte, double>(data.AsSpan(pos, byteCount));
+                for (int i = 0; i < total; i++) Unsafe.Add(ref dstRef, i) = (float)srcDoubles[i];
+                stream.Position = pos + byteCount;
+                return;
+            }
+#endif
+            for (int i = 0; i < total; i++) Unsafe.Add(ref dstRef, i) = (float)reader.ReadDouble();
+            return;
+        }
+
+        // Decode in bounded blocks straight into the parameter vector.
+        const int DeserializationBlockSize = 16384;
+        var block = new double[Math.Min(total, DeserializationBlockSize)];
+        for (int start = 0; start < total;)
+        {
+            int length = Math.Min(DeserializationBlockSize, total - start);
+            for (int i = 0; i < length; i++)
+            {
+                block[i] = reader.ReadDouble();
+            }
+
+            var decoded = length == block.Length ? block : block.AsSpan(0, length).ToArray();
+            ParametersFromPayload(decoded).AsSpan().CopyTo(destination.Slice(start, length));
+            start += length;
+        }
+    }
 
     /// <inheritdoc/>
     public virtual void Deserialize(byte[] data)
@@ -703,23 +937,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
 
         int count = reader.ReadInt32();
         var parameters = new Vector<T>(count);
-
-        // Decode in bounded blocks straight into the parameter vector. Reading the whole payload into a double[]
-        // and converting that at once held two more copies of the parameters alive.
-        const int DeserializationBlockSize = 16384;
-        var block = new double[Math.Min(count, DeserializationBlockSize)];
-        for (int start = 0; start < count;)
-        {
-            int length = Math.Min(DeserializationBlockSize, count - start);
-            for (int i = 0; i < length; i++)
-            {
-                block[i] = reader.ReadDouble();
-            }
-
-            var decoded = length == block.Length ? block : block.AsSpan(0, length).ToArray();
-            ParametersFromPayload(decoded).AsSpan().CopyTo(parameters.AsWritableSpan().Slice(start, length));
-            start += length;
-        }
+        ReadParametersFromDoubles(reader, stream, data, parameters.AsWritableSpan());
 
         // Restore STRUCTURE before pouring the flat parameter vector into it. A fitted tree can have
         // one constant in its constructor-created shell and two after its declared node graph is
@@ -744,10 +962,15 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
             reader.BaseStream.Position = declaredStatePosition;
             State.ReadAfterParameters(reader);
         }
+        else
+        {
+            // A payload older than every declared entry still owes its layout migrations.
+            State.RestoreAbsentAfterParameters();
+        }
     }
 
     /// <summary>Identifies a model state payload written by <see cref="Serialize"/>.</summary>
-    private const int ModelSerializationMagic = unchecked((int)0xA1D00DE1);
+    internal const int ModelSerializationMagic = unchecked((int)0xA1D00DE1);
 
     /// <inheritdoc/>
     public virtual void SaveModel(string filePath)

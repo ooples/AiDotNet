@@ -203,6 +203,8 @@ namespace AiDotNetTests.UnitTests.Agentic.Local
 
             public int EosTokenId { get; }
 
+            public IReadOnlyList<int> StopTokenIds => EosTokenId >= 0 ? new[] { EosTokenId } : Array.Empty<int>();
+
             public IReadOnlyList<int> Encode(string text)
             {
                 var ids = text

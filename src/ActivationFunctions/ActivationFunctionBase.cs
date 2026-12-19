@@ -41,6 +41,12 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     protected abstract bool SupportsScalarOperations();
 
     /// <summary>
+    /// Whether this exact type carries <see cref="BatchElementwiseActivationAttribute"/>: a batch of samples can be
+    /// activated, back-propagated and differentiated as one flat vector with each sample's result unchanged.
+    /// </summary>
+    internal bool IsBatchElementwise => GetType().IsDefined(typeof(BatchElementwiseActivationAttribute), inherit: false);
+
+    /// <summary>
     /// Applies the activation function to a single input value.
     /// </summary>
     /// <param name="input">The input value.</param>
@@ -80,9 +86,19 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </summary>
     /// <param name="input">The input vector.</param>
     /// <returns>A new vector with the activation function applied to each element.</returns>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans without allocating a Func<T, T> delegate per call")]
     public virtual Vector<T> Activate(Vector<T> input)
     {
-        return input.Transform(Activate);
+        int length = input.Length;
+        var result = new Vector<T>(length);
+        var src = input.AsSpan();
+        var dst = result.AsWritableSpan();
+        for (int i = 0; i < length; i++)
+        {
+            dst[i] = Activate(src[i]);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -99,7 +115,7 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </remarks>
     public virtual Matrix<T> Derivative(Vector<T> input)
     {
-        return Matrix<T>.CreateDiagonal(input.Transform(Derivative));
+        return ScalarDiagonalJacobian(input);
     }
 
     /// <summary>
@@ -114,15 +130,19 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// activation function to every single value in the tensor.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans")]
     public virtual Tensor<T> Activate(Tensor<T> input)
     {
         // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
         Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
         try
         {
-            for (int i = 0; i < input.Length; i++)
+            var srcTensor = input.IsContiguous ? input : input.Contiguous();
+            var src = srcTensor.AsSpan();
+            var dst = output.AsWritableSpan();
+            for (int i = 0; i < src.Length; i++)
             {
-                output[i] = Activate(input[i]);
+                dst[i] = Activate(src[i]);
             }
         }
         catch
@@ -139,12 +159,25 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </summary>
     /// <param name="input">The input tensor.</param>
     /// <returns>A new tensor containing derivatives for each input element.</returns>
+    [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Derivative(T) over contiguous spans with pooled uninitialized output")]
     public virtual Tensor<T> Derivative(Tensor<T> input)
     {
-        Tensor<T> output = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length; i++)
+        // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
+        Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
+        try
         {
-            output[i] = Derivative(input[i]);
+            var srcTensor = input.IsContiguous ? input : input.Contiguous();
+            var src = srcTensor.AsSpan();
+            var dst = output.AsWritableSpan();
+            for (int i = 0; i < src.Length; i++)
+            {
+                dst[i] = Derivative(src[i]);
+            }
+        }
+        catch
+        {
+            TensorAllocator.Return(output);
+            throw;
         }
 
         return output;
@@ -160,7 +193,7 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     {
         // Default: element-wise product of derivative and output gradient (Hadamard product)
         var derivative = Derivative(input);
-        return derivative.PointwiseMultiply(outputGradient);
+        return Engine.TensorMultiply(derivative, outputGradient);
     }
 
     /// <summary>
@@ -263,6 +296,83 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
         var oneMinusGate = engine.TensorAddScalar(engine.TensorNegate(gate), NumOps.One);
         var slope = engine.TensorMultiply(clamped, engine.TensorMultiply(gate, oneMinusGate));
         return engine.TensorAdd(engine.Sigmoid(x), slope);
+    }
+
+    /// <summary>
+    /// Normalizes exponentials of already max-shifted logits into a probability vector:
+    /// <c>exp(z) / sum(exp(z))</c>, where every <c>z</c> is at most zero.
+    /// </summary>
+    /// <remarks>
+    /// Callers shift by the maximum logit (or, for softmin, by the minimum) first, so the largest exponent is
+    /// exactly zero: <c>exp</c> cannot overflow and the sum is at least one, which keeps the vector overloads
+    /// finite for logits of any magnitude and identical to the unshifted formula for ordinary inputs.
+    /// </remarks>
+    private protected static Vector<T> NormalizeShiftedExponentials(Vector<T> shifted)
+    {
+        if (NumOps.ToDouble(NumOps.MaxValue) < float.MaxValue)
+        {
+            return NormalizeShiftedExponentialsInFloat(shifted);
+        }
+
+        var expValues = TensorPrimitivesHelper<T>.Exp(shifted);
+        T sum = TensorPrimitivesHelper<T>.Sum(expValues);
+        return TensorPrimitivesHelper<T>.Divide(expValues, Broadcast(sum, expValues.Length));
+    }
+
+    /// <summary>
+    /// Numerically stable softmax of a vector: <c>exp(x - max(x)) / sum(exp(x - max(x)))</c>.
+    /// </summary>
+    private protected static Vector<T> StableSoftmax(Vector<T> logits)
+    {
+        if (logits.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        T max = TensorPrimitivesHelper<T>.Max(logits);
+        return NormalizeShiftedExponentials(TensorPrimitivesHelper<T>.Subtract(logits, Broadcast(max, logits.Length)));
+    }
+
+    /// <summary>
+    /// Numerically stable softmin of a vector, <c>softmax(-x)</c>: <c>exp(min(x) - x) / sum(exp(min(x) - x))</c>.
+    /// </summary>
+    private protected static Vector<T> StableSoftmin(Vector<T> logits)
+    {
+        if (logits.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        T min = TensorPrimitivesHelper<T>.Min(logits);
+        return NormalizeShiftedExponentials(TensorPrimitivesHelper<T>.Subtract(Broadcast(min, logits.Length), logits));
+    }
+
+    /// <summary>
+    /// <see cref="NormalizeShiftedExponentials"/> for element types narrower than float (Half's largest value is
+    /// 65504). Every maximal logit contributes exp(0) = 1, so the sum of a vector with more than 65504 elements is
+    /// not representable in such a type: it overflows to infinity and every probability collapses to 1/inf = 0.
+    /// The exponentials, sum and division run in float and only the probabilities are converted back.
+    /// </summary>
+    private static Vector<T> NormalizeShiftedExponentialsInFloat(Vector<T> shifted)
+    {
+        var wide = new Vector<float>(shifted.Length);
+        NumOps.ToFloatSpan(shifted.AsSpan(), wide.AsWritableSpan());
+        var expValues = TensorPrimitivesHelper<float>.Exp(wide);
+        float sum = TensorPrimitivesHelper<float>.Sum(expValues);
+        var sums = new Vector<float>(expValues.Length);
+        sums.AsWritableSpan().Fill(sum);
+        var probabilities = TensorPrimitivesHelper<float>.Divide(expValues, sums);
+
+        var result = new Vector<T>(probabilities.Length);
+        NumOps.FromFloatSpan(probabilities.AsSpan(), result.AsWritableSpan());
+        return result;
+    }
+
+    private static Vector<T> Broadcast(T value, int length)
+    {
+        var result = new Vector<T>(length);
+        result.AsWritableSpan().Fill(value);
+        return result;
     }
 
     /// <summary>
@@ -460,4 +570,17 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     }
 
     #endregion
+}
+
+/// <summary>
+/// Marks a deterministic element-wise activation: Activate(Vector), Backward(Tensor, Tensor) and the vector Jacobian act
+/// on each element alone, so activating or back-propagating a batch as one flat vector gives every sample exactly its
+/// own result, and the Jacobian's diagonal is the scalar Derivative. Element-wise is not enough on its own: a stochastic
+/// activation (RReLU draws its slopes) or one whose Backward does not follow its input's shape (Sign) would differ.
+/// Read with inherit: false; the batched multilayer perceptron and neural network regression rely on it and fall back to
+/// per-sample training otherwise.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+internal sealed class BatchElementwiseActivationAttribute : Attribute
+{
 }

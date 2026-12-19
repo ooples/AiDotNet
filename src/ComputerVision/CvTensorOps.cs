@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -34,6 +39,14 @@ internal static class CvTensorOps<T>
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private static INumericOperations<T> NumOps => MathHelper.GetNumericOperations<T>();
+
+    private static bool IsDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectTensor(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
     /// Nearest-neighbour resize of an NCHW tensor using <c>src = min(dst * in / out, in - 1)</c>
@@ -72,6 +85,116 @@ internal static class CvTensorOps<T>
         int srcH = x.Shape[2];
         int srcW = x.Shape[3];
 
+        if (IsDirectCpu() && IsDirectTensor(x) && x.Rank == 4 && srcH > 0 && srcW > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int c = x.Shape[1];
+            int nc = n * c;
+            var result = new Tensor<T>(new[] { n, c, targetH, targetW });
+            if (nc == 0 || targetH == 0 || targetW == 0)
+                return result;
+
+            var ixBuf = ArrayPool<int>.Shared.Rent((targetW + targetH) * 2);
+            var wBuf = ArrayPool<double>.Shared.Rent((targetW + targetH) * 2);
+            try
+            {
+                int x1Off = targetW;
+                int y0Off = targetW * 2;
+                int y1Off = targetW * 2 + targetH;
+                double invDstW = 1.0 / targetW;
+                double invDstH = 1.0 / targetH;
+
+                for (int i = 0; i < targetW; i++)
+                {
+                    long scaled = (long)i * srcW;
+                    int i0 = (int)(scaled / targetW);
+                    ixBuf[i] = i0;
+                    ixBuf[x1Off + i] = Math.Min(i0 + 1, srcW - 1);
+                    double wHi = (scaled - ((long)i0 * targetW)) * invDstW;
+                    wBuf[i] = 1.0 - wHi;
+                    wBuf[x1Off + i] = wHi;
+                }
+
+                for (int i = 0; i < targetH; i++)
+                {
+                    long scaled = (long)i * srcH;
+                    int i0 = (int)(scaled / targetH);
+                    ixBuf[y0Off + i] = i0;
+                    ixBuf[y1Off + i] = Math.Min(i0 + 1, srcH - 1);
+                    double wHi = (scaled - ((long)i0 * targetH)) * invDstH;
+                    wBuf[y0Off + i] = 1.0 - wHi;
+                    wBuf[y1Off + i] = wHi;
+                }
+
+                int srcPlane = srcH * srcW;
+                int dstPlane = targetH * targetW;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int p = 0; p < nc; p++)
+                    {
+                        int sp = p * srcPlane;
+                        int dp = p * dstPlane;
+                        for (int dy = 0; dy < targetH; dy++)
+                        {
+                            int r0 = sp + ixBuf[y0Off + dy] * srcW;
+                            int r1 = sp + ixBuf[y1Off + dy] * srcW;
+                            double wy0v = wBuf[y0Off + dy];
+                            double wy1v = wBuf[y1Off + dy];
+                            int dr = dp + dy * targetW;
+                            for (int dx = 0; dx < targetW; dx++)
+                            {
+                                int c0 = ixBuf[dx];
+                                int c1 = ixBuf[x1Off + dx];
+                                double wx0v = wBuf[dx];
+                                double wx1v = wBuf[x1Off + dx];
+                                double topV = wx0v * Unsafe.Add(ref src, r0 + c0) + wx1v * Unsafe.Add(ref src, r0 + c1);
+                                double botV = wx0v * Unsafe.Add(ref src, r1 + c0) + wx1v * Unsafe.Add(ref src, r1 + c1);
+                                Unsafe.Add(ref dst, dr + dx) = wy0v * topV + wy1v * botV;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int p = 0; p < nc; p++)
+                    {
+                        int sp = p * srcPlane;
+                        int dp = p * dstPlane;
+                        for (int dy = 0; dy < targetH; dy++)
+                        {
+                            int r0 = sp + ixBuf[y0Off + dy] * srcW;
+                            int r1 = sp + ixBuf[y1Off + dy] * srcW;
+                            float wy0v = (float)wBuf[y0Off + dy];
+                            float wy1v = (float)wBuf[y1Off + dy];
+                            int dr = dp + dy * targetW;
+                            for (int dx = 0; dx < targetW; dx++)
+                            {
+                                int c0 = ixBuf[dx];
+                                int c1 = ixBuf[x1Off + dx];
+                                float wx0v = (float)wBuf[dx];
+                                float wx1v = (float)wBuf[x1Off + dx];
+                                float topV = wx0v * Unsafe.Add(ref src, r0 + c0) + wx1v * Unsafe.Add(ref src, r0 + c1);
+                                float botV = wx0v * Unsafe.Add(ref src, r1 + c0) + wx1v * Unsafe.Add(ref src, r1 + c1);
+                                Unsafe.Add(ref dst, dr + dx) = wy0v * topV + wy1v * botV;
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(ixBuf);
+                ArrayPool<double>.Shared.Return(wBuf);
+            }
+
+            return result;
+        }
+
         var (x0, x1, wx0, wx1) = BilinearTaps(srcW, targetW);
         var (y0, y1, wy0, wy1) = BilinearTaps(srcH, targetH);
 
@@ -98,11 +221,110 @@ internal static class CvTensorOps<T>
     /// Implemented by replicating the last row and column when the extent is odd, then pooling in
     /// floor mode. A replicated cell duplicates a value already inside the same window, so it can
     /// never change that window's maximum - which is exactly "max over the in-bounds cells".
+    /// Like the engine's pool, the maximum starts at the window's first cell and only a strictly greater cell
+    /// replaces it, so a NaN first cell propagates, a later NaN never wins, and an all -inf window stays -inf.
     /// </remarks>
     public static Tensor<T> MaxPool2x2Ceil(Tensor<T> x)
     {
         int h = x.Shape[2];
         int w = x.Shape[3];
+        if (IsDirectCpu() && IsDirectTensor(x) && x.Rank == 4 && h > 0 && w > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int c = x.Shape[1];
+            int outH = (h + 1) >> 1;
+            int outW = (w + 1) >> 1;
+            var result = new Tensor<T>(new[] { n, c, outH, outW });
+            int nc = n * c;
+            if (nc == 0)
+                return result;
+            int srcPlane = h * w;
+            int dstPlane = outH * outW;
+            int fullH = h >> 1;
+            int fullW = w >> 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int p = 0; p < nc; p++)
+                {
+                    int sp = p * srcPlane;
+                    int dp = p * dstPlane;
+                    for (int oh = 0; oh < outH; oh++)
+                    {
+                        int r0 = sp + (oh << 1) * w;
+                        int r1 = oh < fullH ? r0 + w : r0;
+                        int dr = dp + oh * outW;
+                        for (int ow = 0; ow < fullW; ow++)
+                        {
+                            int c0 = ow << 1;
+                            double v0 = Unsafe.Add(ref src, r0 + c0);
+                            double v1 = Unsafe.Add(ref src, r0 + c0 + 1);
+                            double v2 = Unsafe.Add(ref src, r1 + c0);
+                            double v3 = Unsafe.Add(ref src, r1 + c0 + 1);
+                            double m = v0;
+                            if (v1 > m) m = v1;
+                            if (v2 > m) m = v2;
+                            if (v3 > m) m = v3;
+                            Unsafe.Add(ref dst, dr + ow) = m;
+                        }
+
+                        if ((w & 1) != 0)
+                        {
+                            int c0 = fullW << 1;
+                            double v0 = Unsafe.Add(ref src, r0 + c0);
+                            double v2 = Unsafe.Add(ref src, r1 + c0);
+                            double m = v0;
+                            if (v2 > m) m = v2;
+                            Unsafe.Add(ref dst, dr + fullW) = m;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int p = 0; p < nc; p++)
+                {
+                    int sp = p * srcPlane;
+                    int dp = p * dstPlane;
+                    for (int oh = 0; oh < outH; oh++)
+                    {
+                        int r0 = sp + (oh << 1) * w;
+                        int r1 = oh < fullH ? r0 + w : r0;
+                        int dr = dp + oh * outW;
+                        for (int ow = 0; ow < fullW; ow++)
+                        {
+                            int c0 = ow << 1;
+                            float v0 = Unsafe.Add(ref src, r0 + c0);
+                            float v1 = Unsafe.Add(ref src, r0 + c0 + 1);
+                            float v2 = Unsafe.Add(ref src, r1 + c0);
+                            float v3 = Unsafe.Add(ref src, r1 + c0 + 1);
+                            float m = v0;
+                            if (v1 > m) m = v1;
+                            if (v2 > m) m = v2;
+                            if (v3 > m) m = v3;
+                            Unsafe.Add(ref dst, dr + ow) = m;
+                        }
+
+                        if ((w & 1) != 0)
+                        {
+                            int c0 = fullW << 1;
+                            float v0 = Unsafe.Add(ref src, r0 + c0);
+                            float v2 = Unsafe.Add(ref src, r1 + c0);
+                            float m = v0;
+                            if (v2 > m) m = v2;
+                            Unsafe.Add(ref dst, dr + fullW) = m;
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var padded = x;
         if (h % 2 == 1)
         {
@@ -155,6 +377,143 @@ internal static class CvTensorOps<T>
     /// </summary>
     public static Tensor<T> BatchStatisticsNorm(Tensor<T> x, double epsilon)
     {
+        if (IsDirectCpu() && IsDirectTensor(x) && x.Rank == 4
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int c = x.Shape[1];
+            int h = x.Shape[2];
+            int w = x.Shape[3];
+            int hw = h * w;
+            int count = n * hw;
+            var result = new Tensor<T>(new[] { n, c, h, w });
+            if (c == 0 || count == 0)
+                return result;
+
+            var stats = ArrayPool<double>.Shared.Rent(c * 2);
+            try
+            {
+                Array.Clear(stats, 0, c * 2);
+                double invCount = 1.0 / count;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    int idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double s = stats[ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                s += Unsafe.Add(ref src, idx);
+                            stats[ch] = s;
+                        }
+                    }
+
+                    for (int ch = 0; ch < c; ch++)
+                        stats[ch] *= invCount;
+
+                    idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double m = stats[ch];
+                            double vs = stats[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                            {
+                                double d = Unsafe.Add(ref src, idx) - m;
+                                vs += d * d;
+                            }
+
+                            stats[c + ch] = vs;
+                        }
+                    }
+
+                    for (int ch = 0; ch < c; ch++)
+                        stats[c + ch] = 1.0 / Math.Sqrt(stats[c + ch] * invCount + epsilon);
+
+                    idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double m = stats[ch];
+                            double invS = stats[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                Unsafe.Add(ref dst, idx) = (Unsafe.Add(ref src, idx) - m) * invS;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    int idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double s = stats[ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                s += Unsafe.Add(ref src, idx);
+                            stats[ch] = s;
+                        }
+                    }
+
+                    for (int ch = 0; ch < c; ch++)
+                        stats[ch] *= invCount;
+
+                    idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            double m = stats[ch];
+                            double vs = stats[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                            {
+                                double d = Unsafe.Add(ref src, idx) - m;
+                                vs += d * d;
+                            }
+
+                            stats[c + ch] = vs;
+                        }
+                    }
+
+                    for (int ch = 0; ch < c; ch++)
+                        stats[c + ch] = 1.0 / Math.Sqrt(stats[c + ch] * invCount + epsilon);
+
+                    idx = 0;
+                    for (int bi = 0; bi < n; bi++)
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            // The variance pass centred on the double mean, so the output does too; only
+                            // the normalized value is rounded to float.
+                            double m = stats[ch];
+                            double invS = stats[c + ch];
+                            int end = idx + hw;
+                            for (; idx < end; idx++)
+                                Unsafe.Add(ref dst, idx) = (float)((Unsafe.Add(ref src, idx) - m) * invS);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(stats);
+            }
+
+            return result;
+        }
+
         var axes = new[] { 0, 2, 3 };
         var mean = Engine.ReduceMean(x, axes, true);
         var centered = Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, Dims(x)));
@@ -249,7 +608,38 @@ internal static class CvTensorOps<T>
     /// such a comparison unblocks future keys in long sequences.
     /// </remarks>
     internal static Tensor<T> CausalMask(int lq, int lk)
-        => Engine.Reshape(Engine.TensorTriu(Fill(new[] { lq, lk }, NumOps.FromDouble(-1e30)), 1), new[] { 1, 1, lq, lk });
+    {
+        if (IsDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Tensor<T>(new[] { 1, 1, lq, lk });
+            if (lq == 0 || lk == 0)
+                return result;
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < lq; i++)
+                {
+                    int row = i * lk;
+                    for (int j = i + 1; j < lk; j++)
+                        Unsafe.Add(ref dst, row + j) = -1e30;
+                }
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < lq; i++)
+                {
+                    int row = i * lk;
+                    for (int j = i + 1; j < lk; j++)
+                        Unsafe.Add(ref dst, row + j) = -1e30f;
+                }
+            }
+
+            return result;
+        }
+
+        return Engine.Reshape(Engine.TensorTriu(Fill(new[] { lq, lk }, NumOps.FromDouble(-1e30)), 1), new[] { 1, 1, lq, lk });
+    }
 
     private static Tensor<T> SplitHeads(Tensor<T> x, int numHeads, int headDim)
     {
@@ -376,6 +766,89 @@ internal static class CvTensorOps<T>
         }
 
         return Engine.TensorConcatenate(flat, 1);
+    }
+
+    /// <summary>
+    /// <see cref="ConcatenateOutputs"/> of a forward pass that handles one image, run on each image of
+    /// <paramref name="input"/> in turn: row <c>b</c> of the result is exactly the single-image prediction of image
+    /// <c>b</c>.
+    /// </summary>
+    /// <remarks>
+    /// A two-stage detector's RoI head classifies one image's proposals per pass. Running it on a batch used to pool
+    /// and classify only image 0's RoIs and return a single row, so every later image's detections were lost
+    /// (#2988). A batch of one is passed straight through.
+    /// </remarks>
+    internal static Tensor<T> ConcatenateOutputsPerImage(Tensor<T> input, Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forward)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        int batch = input.Shape[0];
+        if (input.Shape.Length != 4 || batch <= 1)
+            return ConcatenateOutputs(forward(input));
+
+        var imageShape = input.Shape.ToArray();
+        imageShape[0] = 1;
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var start = new int[imageShape.Length];
+            start[0] = b;
+            var image = Engine.TensorSlice(input, start, imageShape);
+            var row = ConcatenateOutputs(forward(image));
+            rows[b] = Engine.Reshape(row, new[] { 1, row.Length });
+        }
+
+        return Engine.TensorConcatenate(rows, 0);
+    }
+
+    /// <summary>
+    /// <see cref="ConcatenateTrainableOutputs(IReadOnlyList{Tensor{T}}, IReadOnlyCollection{int}, Tensor{T}?, out int)"/>
+    /// of a forward pass that handles one image, run on each image in turn, so a raw training step sees exactly the
+    /// <c>[batch, perImage]</c> layout <see cref="ConcatenateOutputsPerImage"/> gives <c>Predict</c>.
+    /// </summary>
+    /// <remarks>
+    /// Running a one-image forward on the whole batch trained image 0's RoI heads beside every image's RPN maps, a
+    /// <c>[1, C + batch * R]</c> layout no <c>Predict</c> output has. Each image keeps its own data-output masking and
+    /// padding exclusion; <paramref name="predictionCount"/> sums the images' prediction positions. A batch of one is
+    /// passed straight through.
+    /// </remarks>
+    internal static Tensor<T> ConcatenateTrainableOutputsPerImage(Tensor<T> input,
+        Func<Tensor<T>, IReadOnlyList<Tensor<T>>> forward, IReadOnlyCollection<int> dataOutputs, Tensor<T>? target,
+        out int predictionCount)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        int batch = input.Shape[0];
+        if (input.Shape.Length != 4 || batch <= 1)
+            return ConcatenateTrainableOutputs(forward(input), dataOutputs, target, out predictionCount);
+
+        // A target in Predict's layout has one row per image; any other target leaves the masked positions at zero.
+        bool rowTargets = target is not null && target.Rank == 2 && target.Shape[0] == batch;
+        var imageShape = input.Shape.ToArray();
+        imageShape[0] = 1;
+        var rows = new Tensor<T>[batch];
+        predictionCount = 0;
+        for (int b = 0; b < batch; b++)
+        {
+            var start = new int[imageShape.Length];
+            start[0] = b;
+            var outputs = forward(Engine.TensorSlice(input, start, imageShape));
+
+            Tensor<T>? imageTarget = null;
+            if (rowTargets && target is not null)
+            {
+                var targetRow = Engine.TensorSlice(target, new[] { b, 0 }, new[] { 1, target.Shape[1] });
+                var layout = ConcatenateOutputs(outputs).Shape.ToArray();
+                if (targetRow.Length == layout.Aggregate(1, (a, d) => a * d))
+                    imageTarget = Engine.Reshape(targetRow, layout);
+            }
+
+            var row = ConcatenateTrainableOutputs(outputs, dataOutputs, imageTarget, out int imagePredictions);
+            predictionCount += imagePredictions;
+            rows[b] = Engine.Reshape(row, new[] { 1, row.Length });
+        }
+
+        return Engine.TensorConcatenate(rows, 0);
     }
 
     /// <summary>
@@ -554,8 +1027,10 @@ internal static class CvTensorOps<T>
 
     /// <summary>
     /// Swin patch merging on a <c>[N, H, W, C]</c> map: zero-pads odd sides to even, then
-    /// concatenates each 2x2 quad's tokens along channels in the order (r0,c0), (r0,c1), (r1,c0),
-    /// (r1,c1), giving <c>[N, (H/2)*(W/2), 4C]</c> with quads in row-major order.
+    /// concatenates each 2x2 quad's tokens along channels in Swin's order x0 = (r0,c0), x1 = (r1,c0),
+    /// x2 = (r0,c1), x3 = (r1,c1) (Liu et al. 2021; transformers <c>SwinPatchMerging</c>), giving
+    /// <c>[N, (H/2)*(W/2), 4C]</c> with quads in row-major order. The channel order is what a reference
+    /// checkpoint's merge LayerNorm and reduction weights are laid out for.
     /// </summary>
     public static Tensor<T> PatchMerge2x2(Tensor<T> x)
     {
@@ -563,7 +1038,7 @@ internal static class CvTensorOps<T>
         var padded = ZeroPadBottomRight(x, h & 1, w & 1);
         int newH = (h + (h & 1)) / 2, newW = (w + (w & 1)) / 2;
         var quads = Engine.Reshape(padded, new[] { n, newH, 2, newW, 2, c });
-        var ordered = Engine.TensorPermute(quads, new[] { 0, 1, 3, 2, 4, 5 });    // [N, newH, newW, 2, 2, C]
+        var ordered = Engine.TensorPermute(quads, new[] { 0, 1, 3, 4, 2, 5 });    // [N, newH, newW, col, row, C]
         return Engine.Reshape(ordered, new[] { n, newH * newW, 4 * c });
     }
 
@@ -575,6 +1050,40 @@ internal static class CvTensorOps<T>
     public static Tensor<T> ZeroPadBottomRight(Tensor<T> x, int padH, int padW)
     {
         int n = x.Shape[0], h = x.Shape[1], w = x.Shape[2], c = x.Shape[3];
+        if (padH == 0 && padW == 0)
+            return x;
+
+        if (IsDirectCpu() && IsDirectTensor(x) && x.Rank == 4)
+        {
+            int newH = h + padH;
+            int newW = w + padW;
+            var result = new Tensor<T>(new[] { n, newH, newW, c });
+            if (n == 0 || h == 0 || w == 0 || c == 0)
+                return result;
+            var src = x.AsSpan();
+            var dst = result.AsWritableSpan();
+            int rowElems = w * c;
+            int dstRowStride = newW * c;
+            int srcImgStride = h * rowElems;
+            int dstImgStride = newH * dstRowStride;
+            for (int bi = 0; bi < n; bi++)
+            {
+                int sb = bi * srcImgStride;
+                int db = bi * dstImgStride;
+                if (padW == 0)
+                {
+                    src.Slice(sb, srcImgStride).CopyTo(dst.Slice(db, srcImgStride));
+                }
+                else
+                {
+                    for (int row = 0; row < h; row++)
+                        src.Slice(sb + row * rowElems, rowElems).CopyTo(dst.Slice(db + row * dstRowStride, rowElems));
+                }
+            }
+
+            return result;
+        }
+
         var padded = x;
         if (padH > 0)
         {
@@ -933,6 +1442,32 @@ internal static class CvTensorOps<T>
         if (values.Length == 0)
         {
             return NumOps.Zero;
+        }
+
+        if (IsDirectCpu() && IsDirectTensor(values)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = values.Length;
+            if (typeof(T) == typeof(double))
+            {
+                double invRoot = 1.0 / Math.Sqrt(n);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                    sum += Unsafe.Add(ref src, i) * invRoot;
+                double res = sum * invRoot;
+                return Unsafe.As<double, T>(ref res);
+            }
+            else
+            {
+                float invRoot = (float)(1.0 / Math.Sqrt(n));
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                float sum = 0.0f;
+                for (int i = 0; i < n; i++)
+                    sum += Unsafe.Add(ref src, i) * invRoot;
+                float res = sum * invRoot;
+                return Unsafe.As<float, T>(ref res);
+            }
         }
 
         if (typeof(T) == typeof(Half))

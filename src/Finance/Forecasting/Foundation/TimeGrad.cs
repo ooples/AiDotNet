@@ -151,8 +151,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -177,8 +176,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+    ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -586,8 +584,9 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
     /// Samples forecast paths (Rasul et al. 2021, Algorithm 2), <c>[samples, batch, ForecastHorizon]</c> in the
     /// series' own scale. Autoregressive over the horizon: the RNN reads the context plus the values sampled so far,
     /// and each step runs the reverse chain x_{k-1} = (x_k - beta_k / sqrt(1 - alphaBar_k) eps_theta) / sqrt(alpha_k)
-    /// + sqrt(beta~_k) z from x_N ~ N(0, I). Paths of every series run as one batch. Seeded from Seed, so a seeded
-    /// model forecasts reproducibly.
+    /// + sqrt(beta~_k) z from x_N ~ N(0, I). Paths of every series run as one batch, each series drawing from its own
+    /// generator seeded from Seed, so a seeded model forecasts reproducibly and a row's forecast does not depend on
+    /// the other rows.
     /// </summary>
     private double[,,] SampleForecasts(Tensor<T> input, out int batch)
     {
@@ -605,7 +604,12 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
             for (int t = 0; t < _contextLength; t++) values[p, t] = context[b, t] / scales[b];
         }
 
-        var random = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
+        // One generator per series, each started as a single-series forecast starts it: path p of row b draws only
+        // from row b's generator, in the same order as when the row is forecast alone, so a row's paths do not
+        // depend on the batch it sits in. One shared generator interleaved every row's draws (#3004).
+        var randoms = new Random[batch];
+        for (int b = 0; b < batch; b++)
+            randoms[b] = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
         bool wasTraining = IsTrainingMode;
         if (wasTraining) SetTrainingMode(false);
         try
@@ -630,7 +634,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
                     condition = network.AdvanceHistory(Engine, previous, hiddenStates, cellStates);
                 }
 
-                for (int p = 0; p < paths; p++) x[p] = StandardNormal(random);
+                for (int p = 0; p < paths; p++) x[p] = StandardNormal(randoms[p % batch]);
                 for (int k = _numDiffusionSteps - 1; k >= 0; k--)
                 {
                     var noisy = new Tensor<T>(new[] { paths, TargetDimension });
@@ -649,7 +653,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
                     for (int p = 0; p < paths; p++)
                     {
                         double mean = inverseSqrtAlpha * (x[p] - noiseCoefficient * NumOps.ToDouble(eps[p]));
-                        x[p] = k > 0 ? mean + sigma * StandardNormal(random) : mean;
+                        x[p] = k > 0 ? mean + sigma * StandardNormal(randoms[p % batch]) : mean;
                     }
                 }
 

@@ -198,10 +198,11 @@ internal sealed class FireRedTtsGpt<T>
         {
             var logits = AudioHead.Forward(FinalNorm.Forward(last));                                       // [n, V]
             var next = new int[n];
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+            int width = logits.Shape[1];
             for (int b = 0; b < n; b++)
             {
-                var row = new double[c.AudioTokens];
-                for (int v = 0; v < row.Length; v++) row[v] = NumOps.ToDouble(logits[b, v]);
+                var row = scores.AsSpan(b * width, c.AudioTokens).ToArray();
                 if (decoding.SemanticOnly) row[c.StartAudio] = double.NegativeInfinity;
                 int token = SelectToken(row, seen[b], decoding, random);
                 if (finished[b]) token = c.StopAudio;
@@ -327,16 +328,17 @@ internal sealed class FireRedTtsGpt<T>
             source.ReadChunks("text_head.weight", new[] { textRows, d }, (start, values) =>
             {
                 var span = w.AsWritableSpan();
-                for (int k = 0; k < values.Length; k++)
+                var converted = new T[values.Length];
+                ConversionsHelper.FromDoubles<T>(values, converted);
+                for (int k = 0; k < converted.Length; k++)
                 {
                     int o = (start + k) / d, i = (start + k) % d;
-                    span[i * outputs + o] = NumOps.FromDouble(values[k]);
+                    span[i * outputs + o] = converted[k];
                 }
             });
             source.ReadChunks("text_head.bias", new[] { textRows }, (start, values) =>
             {
-                var span = b.AsWritableSpan();
-                for (int k = 0; k < values.Length; k++) span[start + k] = NumOps.FromDouble(values[k]);
+                ConversionsHelper.FromDoubles<T>(values, b.AsWritableSpan().Slice(start, values.Length));
             });
             _engine.InvalidatePersistentTensor(w);
             _engine.InvalidatePersistentTensor(b);

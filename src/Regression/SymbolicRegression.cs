@@ -1,5 +1,6 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Results;
 using AiDotNet.Preprocessing;
 
 namespace AiDotNet.Regression;
@@ -132,7 +133,11 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// apply the exact same transformations to new data during predictions.
     /// </para>
     /// </remarks>
-    private readonly PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
+    private PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
+
+    // The fitted pipeline as JSON: generated model state persists it, and a restored instance rebuilds its pipeline
+    // from it on first use, so a model persisted directly keeps the preprocessing its expression was fitted on.
+    private string? _fittedPipelineJson;
 
     /// <summary>
     /// The component that detects when a satisfactory model has been found.
@@ -177,29 +182,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     private readonly IOutlierRemoval<T, Matrix<T>, Vector<T>> _outlierRemoval;
 
-
-    /// <summary>
-    /// The optimizer used to evolve and improve symbolic models.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The optimizer implements the evolutionary algorithm that generates, selects, and evolves
-    /// symbolic expressions. It typically uses genetic programming techniques like mutation,
-    /// crossover, and selection to find optimal expressions.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the engine that powers the formula discovery process.
-    /// 
-    /// The optimizer:
-    /// - Creates generations of candidate formulas
-    /// - Tests how well each formula performs
-    /// - Keeps the best formulas for the next generation
-    /// - Combines successful formulas to create new ones
-    /// - Occasionally introduces random changes to explore new possibilities
-    /// 
-    /// It mimics natural evolution, but for mathematical formulas instead of organisms.
-    /// </para>
-    /// </remarks>
-    private readonly IOptimizer<T, Matrix<T>, Vector<T>> _optimizer;
 
     /// <summary>
     /// The best symbolic model found during the optimization process.
@@ -247,6 +229,12 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Gets the best symbolic model discovered during optimization.
     /// </summary>
+    /// <remarks>
+    /// This is the bare expression, fitted on the training data AFTER the constructor's preprocessing pipeline: when a
+    /// pipeline is configured it reads transformed features (and their column order), so pass it pipeline output, or
+    /// call <see cref="Predict"/> on this model, which applies the fitted pipeline to raw inputs first. Without a
+    /// pipeline it reads raw inputs, as before.
+    /// </remarks>
     public IFullModel<T, Matrix<T>, Vector<T>>? BestModel => _bestModel;
 
     /// <summary>
@@ -312,18 +300,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? preprocessingPipeline = null)
         : base(options, regularization)
     {
-        _olsIntercept = NumOps.Zero;
         _options = options ?? new SymbolicRegressionOptions();
-        var dummyModel = new VectorModel<T>(Vector<T>.Empty());
-        _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(
-            dummyModel,
-            new GeneticAlgorithmOptimizerOptions<T, Matrix<T>, Vector<T>>
-            {
-                PopulationSize = _options.PopulationSize,
-                MaxGenerations = _options.MaxGenerations,
-                MutationRate = _options.MutationRate,
-                CrossoverRate = _options.CrossoverRate
-            });
         _fitnessCalculator = fitnessCalculator ?? new RSquaredFitnessCalculator<T, Matrix<T>, Vector<T>>();
         _fitDetector = fitDetector ?? new DefaultFitDetector<T, Matrix<T>, Vector<T>>();
         _outlierRemoval = outlierRemoval ?? new NoOutlierRemoval<T, Matrix<T>, Vector<T>>();
@@ -331,198 +308,431 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         _bestFitness = _fitnessCalculator.IsHigherScoreBetter ? NumOps.MinValue : NumOps.MaxValue;
     }
 
-    /// <summary>
-    /// Optimizes the symbolic regression model using the provided input data and target values.
-    /// </summary>
-    /// <param name="x">The input feature matrix, where rows represent observations and columns represent features.</param>
-    /// <param name="y">The target values vector containing the actual output values to predict.</param>
-    /// <remarks>
-    /// <para>
-    /// This method implements the core optimization for symbolic regression. It:
-    /// 1. Preprocesses the data (normalization, feature selection, outlier removal)
-    /// 2. Splits the data into training, validation, and test sets
-    /// 3. Uses the genetic algorithm optimizer to evolve symbolic models
-    /// 4. Stores the best model found during the optimization process
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the best formula to describe your data.
-    /// 
-    /// The process works like this:
-    /// 
-    /// 1. First, it cleans and prepares your data
-    /// 2. Then it divides your data into portions for different purposes:
-    ///    - Training data: Used to create and improve formulas
-    ///    - Validation data: Used to check formulas during development
-    ///    - Test data: Used for a final check of the best formula
-    /// 3. Next, it runs the genetic algorithm to evolve better and better formulas
-    /// 4. Finally, it saves the best formula it found
-    /// 
-    /// This is where the magic happens - the AI explores thousands of possible
-    /// mathematical relationships to find the one that best describes your data.
-    /// </para>
-    /// </remarks>
-    /// <summary>Symbolic regression doesn't benefit from optimizer parameter injection.</summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
-    private bool _useOLS;
+    /// <summary>Koza's (1992) tournament size for selecting parents.</summary>
+    private const int TournamentSize = 7;
+
+    /// <summary>Depth range of the ramped half-and-half initial population (Koza 1992: 2 to 6).</summary>
+    private const int MinInitialDepth = 2, MaxInitialDepth = 6;
+
+    /// <summary>Koza's (1992) depth limit on offspring; a deeper child is replaced by a copy of its parent.</summary>
+    private const int MaxTreeDepth = 17;
+
+    /// <summary>Largest depth of the random subtree a mutation grafts in.</summary>
+    private const int MutationSubtreeDepth = 4;
+
+    /// <summary>
+    /// The best expression in prefix order, two entries per node: <c>(int)ExpressionNodeType</c> and the node value
+    /// (the constant, or the feature index of a variable). It is what persists; <see cref="BestModel"/> is rebuilt from it.
+    /// </summary>
     [AiDotNet.Attributes.Buffer]
-    private Vector<T>? _olsCoefficients;
+    private Vector<T>? _expressionCode;
 
-
-    private T _olsIntercept;
-
-
-
-    /// <inheritdoc />
-    protected override void ExtractModelParameters()
+    /// <summary>One node of an evolving expression, in the vocabulary of <see cref="ExpressionTree{T, TInput, TOutput}"/>.</summary>
+    private sealed class GpNode
     {
-        if (_useOLS) return;
-        base.ExtractModelParameters();
+        public ExpressionNodeType Type;
+        public double Value;
+        public GpNode? Left, Right;
+
+        public GpNode Clone() => new GpNode { Type = Type, Value = Value, Left = Left?.Clone(), Right = Right?.Clone() };
+
+        public int Depth => 1 + Math.Max(Left?.Depth ?? 0, Right?.Depth ?? 0);
+
+        public void Collect(List<GpNode> nodes)
+        {
+            nodes.Add(this);
+            Left?.Collect(nodes);
+            Right?.Collect(nodes);
+        }
     }
 
-    /// <inheritdoc />
-    public override IEnumerable<int> GetActiveFeatureIndices()
+    private static readonly ExpressionNodeType[] Functions =
     {
-        if (_useOLS && _olsCoefficients is not null)
-            return Enumerable.Range(0, _olsCoefficients.Length);
-        return base.GetActiveFeatureIndices();
-    }
+        ExpressionNodeType.Add, ExpressionNodeType.Subtract, ExpressionNodeType.Multiply, ExpressionNodeType.Divide
+    };
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Evolves an expression by genetic programming (Koza 1992) with linear scaling (Keijzer 2003).
+    /// </summary>
+    /// <param name="x">The training features.</param>
+    /// <param name="y">The training targets.</param>
+    /// <remarks>
+    /// <para>
+    /// Expressions are trees over the function set {+, -, *, /} (unprotected division: a non-finite expression has
+    /// the worst fitness) and the terminals x_0 .. x_(d-1) and ephemeral random constants uniform on [-1, 1]. The
+    /// initial population of <see cref="SymbolicRegressionOptions.PopulationSize"/> is ramped half-and-half over
+    /// depths 2 to 6. An expression's fitness is the mean squared error of <c>a + b f(x)</c> with a and b the least-
+    /// squares intercept and slope of y on f(x) (linear scaling, which makes the search invariant to the target's
+    /// offset and scale).
+    /// </para>
+    /// <para>
+    /// Each generation keeps its best expression and fills the rest by tournament selection (size 7): with
+    /// probability <see cref="SymbolicRegressionOptions.CrossoverRate"/> a child swaps a random subtree of one parent
+    /// for one of another; otherwise, with probability <see cref="SymbolicRegressionOptions.MutationRate"/>, a random
+    /// subtree is replaced by a new random tree of depth at most 4; otherwise the parent is copied. A child deeper
+    /// than 17 is replaced by its parent. Evolution stops after <see cref="SymbolicRegressionOptions.MaxGenerations"/>
+    /// generations, or once the best expression's mean squared error divided by the variance of y falls to
+    /// <see cref="SymbolicRegressionOptions.FitnessThreshold"/>. The model is the best expression, scaled:
+    /// <c>a + b * f(x)</c>.
+    /// </para>
+    /// </remarks>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
-        // Use OLS for reliable predictions
-        _useOLS = true;
-        var xWithInt = x.AddConstantColumn(NumOps.One);
-        var xTx = xWithInt.Transpose().Multiply(xWithInt);
-        var xTy = xWithInt.Transpose().Multiply(y);
-        xTx = RegressionEngineOps2.AddDiagonal(xTx, NumOps.FromDouble(1e-10));
-        var solution = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, MatrixDecompositionType.Cholesky);
-        _olsIntercept = solution[0];
-        _olsCoefficients = solution.Slice(1, x.Columns);
-        SupportVectors = x;
-        Alphas = new Vector<T>(x.Rows);
-        B = NumOps.Zero;
-        if (_useOLS) return;
+        // The constructor's components act on the training data and on the evolved model, as in the other regressions:
+        // outlier removal first, then the preprocessing pipeline (fitted here, applied again in Predict).
+        var (cleanX, cleanY) = _outlierRemoval.RemoveOutliers(x, y);
+        var trainX = _preprocessingPipeline is null ? cleanX : _preprocessingPipeline.FitTransform(cleanX);
+        _fittedPipelineJson = _preprocessingPipeline?.ToJson();
+        Evolve(trainX, cleanY);
 
-        // Preprocess the data using the pipeline if configured
-        var preprocessedX = _preprocessingPipeline is not null
-            ? _preprocessingPipeline.FitTransform(x)
-            : x;
-        var preprocessedY = y;
+        // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
+        // expression was fitted to.
+        var evaluation = RegressionEvaluation<T>.Evaluate(Expression().Predict(trainX), trainX, cleanY);
+        _bestFitness = _fitnessCalculator.CalculateFitnessScore(evaluation);
+        FitDetection = _fitDetector.DetectFit(evaluation);
+    }
 
-        // Split the data into training, validation, and test sets
-        int totalSamples = preprocessedX.Rows;
-        int trainSize = (int)(totalSamples * 0.7);  // 70% training
-        int valSize = (int)(totalSamples * 0.15);    // 15% validation
-        int testSize = totalSamples - trainSize - valSize;
+    /// <summary>The fit detector's diagnosis of the last trained expression on its training data.</summary>
+    internal FitDetectorResult<T>? FitDetection { get; private set; }
 
-        var XTrain = preprocessedX.GetSubMatrix(0, trainSize, 0, preprocessedX.Columns);
-        var yTrain = preprocessedY.SubVector(0, trainSize);
-        var XVal = preprocessedX.GetSubMatrix(trainSize, valSize, 0, preprocessedX.Columns);
-        var yVal = preprocessedY.SubVector(trainSize, valSize);
-        var XTest = preprocessedX.GetSubMatrix(trainSize + valSize, testSize, 0, preprocessedX.Columns);
-        var yTest = preprocessedY.SubVector(trainSize + valSize, testSize);
+    private Matrix<T> Preprocess(Matrix<T> x)
+    {
+        // A restored model carries its fitted pipeline as JSON only; rebuild it once before the first transform.
+        if (_fittedPipelineJson is { Length: > 0 } json && _preprocessingPipeline is not { IsFitted: true })
+            _preprocessingPipeline = PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json);
+        return _preprocessingPipeline is null ? x : _preprocessingPipeline.Transform(x);
+    }
 
-        // Recreate the optimizer with proper dimensions based on actual input data
-        // The optimizer was initially created with an empty model in the constructor,
-        // but now we know the actual feature count from the training data
-        int featureCount = XTrain.Columns;
-        var properlyDimensionedModel = new VectorModel<T>(new Vector<T>(featureCount));
-        var optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(
-            properlyDimensionedModel,
-            new GeneticAlgorithmOptimizerOptions<T, Matrix<T>, Vector<T>>
+    private void Evolve(Matrix<T> x, Vector<T> y)
+    {
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
+        int features = x.Columns;
+        var random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        double meanY = target.Average();
+        double varianceY = target.Sum(v => (v - meanY) * (v - meanY)) / target.Length;
+
+        int size = Math.Max(2, _options.PopulationSize);
+        var population = new GpNode[size];
+        for (int i = 0; i < size; i++)
+        {
+            int depth = MinInitialDepth + i % (MaxInitialDepth - MinInitialDepth + 1);
+            population[i] = RandomTree(random, features, depth, full: i % 2 == 0);
+        }
+
+        var fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
+        for (int generation = 0; generation < _options.MaxGenerations; generation++)
+        {
+            int elite = ArgMin(fitness);
+            if (fitness[elite] <= _options.FitnessThreshold * varianceY)
             {
-                PopulationSize = _options.PopulationSize,
-                MaxGenerations = _options.MaxGenerations,
-                MutationRate = _options.MutationRate,
-                CrossoverRate = _options.CrossoverRate
-            });
+                break;
+            }
 
-        // Optimize the model
-        var optimizationResult = optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(XTrain, yTrain, XVal, yVal, XTest, yTest));
-        _bestFitness = optimizationResult.BestFitnessScore;
-        _bestModel = optimizationResult.BestSolution ?? throw new InvalidOperationException("Optimization result does not contain a valid symbolic model.");
+            var next = new GpNode[size];
+            next[0] = population[elite].Clone();
+            for (int i = 1; i < size; i++)
+            {
+                var parent = population[Tournament(random, fitness)];
+                double draw = random.NextDouble();
+                GpNode child;
+                if (draw < _options.CrossoverRate)
+                {
+                    var donor = population[Tournament(random, fitness)];
+                    child = Replace(parent, RandomNode(random, parent), RandomNode(random, donor).Clone());
+                }
+                else if (draw < _options.CrossoverRate + _options.MutationRate)
+                {
+                    child = Replace(parent, RandomNode(random, parent),
+                        RandomTree(random, features, 1 + random.Next(MutationSubtreeDepth), full: false));
+                }
+                else
+                {
+                    child = parent.Clone();
+                }
+
+                next[i] = child.Depth > MaxTreeDepth ? parent.Clone() : child;
+            }
+
+            population = next;
+            fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
+        }
+
+        int best = ArgMin(fitness);
+        var (_, intercept, slope) = Fitness(population[best], columns, target);
+
+        // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
+        // as in ridge/lasso), and a is refitted to the shrunk slope.
+        var bestValues = Evaluate(population[best], columns, target.Length);
+        double meanF = bestValues.Average();
+        double shrunk = NumOps.ToDouble(Regularization.Regularize(new Vector<T>(new[] { NumOps.FromDouble(slope) }))[0]);
+        if (!double.IsNaN(shrunk) && !double.IsInfinity(shrunk) && shrunk != slope)
+        {
+            slope = shrunk;
+            intercept = meanY - slope * meanF;
+        }
+
+        var scaled = new GpNode
+        {
+            Type = ExpressionNodeType.Add,
+            Left = new GpNode { Type = ExpressionNodeType.Constant, Value = intercept },
+            Right = new GpNode
+            {
+                Type = ExpressionNodeType.Multiply,
+                Left = new GpNode { Type = ExpressionNodeType.Constant, Value = slope },
+                Right = population[best]
+            }
+        };
+
+        _expressionCode = Encode(scaled);
+        _bestModel = Decode(_expressionCode);
+    }
+
+    private static int ArgMin(double[] values)
+    {
+        int best = 0;
+        for (int i = 1; i < values.Length; i++)
+        {
+            if (values[i] < values[best]) best = i;
+        }
+
+        return best;
+    }
+
+    /// <summary>The index of the fittest of <see cref="TournamentSize"/> uniformly drawn individuals (the first drawn on ties).</summary>
+    private static int Tournament(Random random, double[] fitness)
+    {
+        int best = random.Next(fitness.Length);
+        for (int k = 1; k < TournamentSize; k++)
+        {
+            int candidate = random.Next(fitness.Length);
+            if (fitness[candidate] < fitness[best]) best = candidate;
+        }
+
+        return best;
+    }
+
+    /// <summary>A random tree of the given depth: "full" fills every branch to it, "grow" may stop early.</summary>
+    private static GpNode RandomTree(Random random, int features, int depth, bool full)
+    {
+        bool terminal = depth <= 1 || (!full && random.NextDouble() < features / (double)(features + Functions.Length));
+        if (terminal)
+        {
+            return random.NextDouble() < 0.5
+                ? new GpNode { Type = ExpressionNodeType.Variable, Value = random.Next(features) }
+                : new GpNode { Type = ExpressionNodeType.Constant, Value = random.NextDouble() * 2.0 - 1.0 };
+        }
+
+        return new GpNode
+        {
+            Type = Functions[random.Next(Functions.Length)],
+            Left = RandomTree(random, features, depth - 1, full),
+            Right = RandomTree(random, features, depth - 1, full)
+        };
+    }
+
+    private static GpNode RandomNode(Random random, GpNode tree)
+    {
+        var nodes = new List<GpNode>();
+        tree.Collect(nodes);
+        return nodes[random.Next(nodes.Count)];
+    }
+
+    /// <summary>A copy of <paramref name="tree"/> with the subtree <paramref name="target"/> replaced.</summary>
+    private static GpNode Replace(GpNode tree, GpNode target, GpNode replacement)
+    {
+        if (ReferenceEquals(tree, target)) return replacement;
+        return new GpNode
+        {
+            Type = tree.Type,
+            Value = tree.Value,
+            Left = tree.Left is null ? null : Replace(tree.Left, target, replacement),
+            Right = tree.Right is null ? null : Replace(tree.Right, target, replacement)
+        };
+    }
+
+    /// <summary>The expression's value on every row.</summary>
+    private static double[] Evaluate(GpNode node, double[][] columns, int rows)
+    {
+        switch (node.Type)
+        {
+            case ExpressionNodeType.Constant:
+            {
+                var constant = new double[rows];
+                for (int i = 0; i < rows; i++) constant[i] = node.Value;
+                return constant;
+            }
+            case ExpressionNodeType.Variable:
+                return columns[(int)node.Value];
+        }
+
+        var left = Evaluate(node.Left!, columns, rows);
+        var right = Evaluate(node.Right!, columns, rows);
+        var result = new double[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            result[i] = node.Type switch
+            {
+                ExpressionNodeType.Add => left[i] + right[i],
+                ExpressionNodeType.Subtract => left[i] - right[i],
+                ExpressionNodeType.Multiply => left[i] * right[i],
+                // gplearn's protected division (Koza 1992): 1 when |denominator| <= 0.001.
+                _ => Math.Abs(right[i]) > ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold ? left[i] / right[i] : 1.0
+            };
+        }
+
+        return result;
     }
 
     /// <summary>
-    /// Predicts target values for a matrix of input features.
+    /// Linear-scaling fitness (Keijzer 2003): the mean squared error of <c>a + b f(x)</c> for the least-squares a and b,
+    /// or +infinity when the expression is not finite on every row.
     /// </summary>
-    /// <param name="X">The input feature matrix for which to make predictions.</param>
-    /// <returns>A vector of predicted values, one for each row in the input matrix.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method makes predictions for multiple input samples by:
-    /// 1. Applying the best symbolic model to each row of the input matrix
-    /// 2. Returning a vector of predicted values
-    /// </para>
-    /// <para><b>For Beginners:</b> This method uses your discovered formula to make predictions.
-    /// 
-    /// Once the system has found the best formula:
-    /// - This method takes new data points
-    /// - It plugs each data point into the formula
-    /// - It calculates and returns the predicted results
-    /// 
-    /// For example, if your formula determined plant growth based on sunlight and water,
-    /// you could use this method to predict how much a plant would grow with specific
-    /// amounts of sunlight and water.
-    /// </para>
-    /// </remarks>
+    private static (double Mse, double Intercept, double Slope) Fitness(GpNode tree, double[][] columns, double[] y)
+    {
+        int n = y.Length;
+        var f = Evaluate(tree, columns, n);
+        double meanF = 0.0, meanY = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            if (double.IsNaN(f[i]) || double.IsInfinity(f[i])) return (double.PositiveInfinity, meanY, 0.0);
+            meanF += f[i];
+            meanY += y[i];
+        }
+
+        meanF /= n;
+        meanY /= n;
+        double covariance = 0.0, variance = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            covariance += (f[i] - meanF) * (y[i] - meanY);
+            variance += (f[i] - meanF) * (f[i] - meanF);
+        }
+
+        double slope = variance > 0.0 && !double.IsInfinity(variance) ? covariance / variance : 0.0;
+        double intercept = meanY - slope * meanF;
+        double mse = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double r = y[i] - intercept - slope * f[i];
+            mse += r * r;
+        }
+
+        mse /= n;
+        return (double.IsNaN(mse) || double.IsInfinity(mse) ? double.PositiveInfinity : mse, intercept, slope);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Serializes one expression node per entry in prefix order; a tree walk has no array form.")]
+    private Vector<T> Encode(GpNode root)
+    {
+        var nodes = new List<GpNode>();
+        root.Collect(nodes);
+        var code = new List<T>(2 * nodes.Count);
+        foreach (var node in nodes)
+        {
+            code.Add(NumOps.FromDouble((int)node.Type));
+            code.Add(NumOps.FromDouble(node.Value));
+        }
+
+        return new Vector<T>(code);
+    }
+
+    /// <summary>Rebuilds the <see cref="ExpressionTree{T, TInput, TOutput}"/> from its prefix code.</summary>
+    private static ExpressionTree<T, Matrix<T>, Vector<T>> Decode(Vector<T> code)
+    {
+        int position = 0;
+        var values = DecisionTreeRegression<T>.ToDoubles(code);
+        ExpressionTree<T, Matrix<T>, Vector<T>> Read()
+        {
+            var type = (ExpressionNodeType)(int)values[position];
+            double value = values[position + 1];
+            position += 2;
+            if (type is ExpressionNodeType.Constant or ExpressionNodeType.Variable)
+            {
+                return new ExpressionTree<T, Matrix<T>, Vector<T>>(type, MathHelper.GetNumericOperations<T>().FromDouble(value));
+            }
+
+            var node = new ExpressionTree<T, Matrix<T>, Vector<T>>(type);
+            node.SetLeft(Read());
+            node.SetRight(Read());
+            return node;
+        }
+
+        return Read();
+    }
+
+    private ExpressionTree<T, Matrix<T>, Vector<T>> Expression()
+    {
+        if (_bestModel is ExpressionTree<T, Matrix<T>, Vector<T>> tree) return tree;
+        if (_expressionCode is null || _expressionCode.Length == 0)
+        {
+            throw new InvalidOperationException("The model has not been trained.");
+        }
+
+        var decoded = Decode(_expressionCode);
+        _bestModel = decoded;
+        return decoded;
+    }
+
+    /// <inheritdoc/>
+    protected override void ExtractModelParameters()
+    {
+        // The model is the evolved expression; there are no support vectors or dual coefficients to extract.
+    }
+
+    /// <summary>
+    /// The features the expression depends on. A variable under a multiplication by a constant whose magnitude is at most
+    /// <see cref="SymbolicRegressionOptions.ActiveCoefficientTolerance"/> (including the scaling slope) is not counted.
+    /// </summary>
+    public override IEnumerable<int> GetActiveFeatureIndices()
+    {
+        if (_expressionCode is null) return Enumerable.Empty<int>();
+        var active = new SortedSet<int>();
+        CollectActive(Expression(), active);
+        return active;
+    }
+
+    private void CollectActive(ExpressionTree<T, Matrix<T>, Vector<T>>? node, SortedSet<int> active)
+    {
+        if (node is null) return;
+        if (node.Type == ExpressionNodeType.Variable)
+        {
+            active.Add(NumOps.ToInt32(node.Value));
+            return;
+        }
+
+        if (node.Type == ExpressionNodeType.Multiply && (Negligible(node.Left) || Negligible(node.Right)))
+        {
+            return;
+        }
+
+        CollectActive(node.Left, active);
+        CollectActive(node.Right, active);
+    }
+
+    private bool Negligible(ExpressionTree<T, Matrix<T>, Vector<T>>? node)
+        => node is not null && node.Type == ExpressionNodeType.Constant
+            && Math.Abs(NumOps.ToDouble(node.Value)) <= _options.ActiveCoefficientTolerance;
+
+    /// <summary>
+    /// Predicts by evaluating the evolved expression on every row.
+    /// </summary>
+    /// <param name="X">The rows to predict.</param>
+    /// <returns>The predictions.</returns>
     public override Vector<T> Predict(Matrix<T> X)
     {
-        // OLS path
-        if (_useOLS && _olsCoefficients is not null)
-        {
-            return RegressionEngineOps2.LinearPredict(X, _olsCoefficients, _olsIntercept);
-        }
-
-        return _bestModel?.Predict(X) ?? Vector<T>.Empty();
+        return Expression().Predict(Preprocess(X));
     }
 
-    /// <summary>
-    /// Predicts a target value for a single input feature vector.
-    /// </summary>
-    /// <param name="input">The input feature vector for which to make a prediction.</param>
-    /// <returns>The predicted value for the input vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements prediction for a single input sample. It:
-    /// 1. Applies regularization to the input vector
-    /// 2. Evaluates the best symbolic model with the regularized input
-    /// </para>
-    /// <para><b>For Beginners:</b> This method predicts a value for a single data point.
-    /// 
-    /// Think of it like this:
-    /// 1. It first applies regularization to your input (which helps ensure stable predictions)
-    /// 2. It then plugs the values into your discovered formula
-    /// 3. It calculates and returns the result
-    /// 
-    /// This is useful when you want to make a prediction for just one specific case,
-    /// rather than a whole batch of data.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override T PredictSingle(Vector<T> input)
     {
-        // OLS path
-        if (_useOLS && _olsCoefficients is not null)
-        {
-            return RegressionEngineOps2.LinearPredictSingle(input, _olsCoefficients, _olsIntercept);
-        }
-
-        if (_bestModel == null)
-        {
-            throw new InvalidOperationException("The model has not been optimized yet. Please call OptimizeModel first.");
-        }
-
-        Vector<T> regularizedInput = Regularization.Regularize(input);
-        return _bestModel.Predict(Matrix<T>.FromVector(regularizedInput))[0];
+        if (_preprocessingPipeline is null && _fittedPipelineJson is not { Length: > 0 }) return Expression().Evaluate(input);
+        return Expression().Predict(Preprocess(Matrix<T>.FromRowVectors(new List<Vector<T>> { input })))[0];
     }
+
 
     /// <summary>
     /// Returns the type identifier for this regression model.
@@ -581,7 +791,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             fitnessCalculator: _fitnessCalculator,
             fitDetector: _fitDetector,
             outlierRemoval: _outlierRemoval,
-            preprocessingPipeline: _preprocessingPipeline);
+            // Each instance owns its fitted pipeline: training the copy must not refit the source's transformers.
+            preprocessingPipeline: _preprocessingPipeline?.DeepCopy());
 
         // Copy the best model found (if any)
         if (_bestModel != null)

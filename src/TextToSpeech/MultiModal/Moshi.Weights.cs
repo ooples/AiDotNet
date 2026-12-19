@@ -80,7 +80,7 @@ public partial class Moshi<T>
             state.DeclareDoubleVector($"MimiCodebook{q}.Usage", () => new Vector<double>(b.Usage),
                 v => { if (v is not null) b.Load(b.Sum, v.ToArray(), epsilon, b.Initialized); });
             state.DeclareDoubleVector($"MimiCodebook{q}.Initialized", () => new Vector<double>(new[] { b.Initialized ? 1.0 : 0.0 }),
-                v => { if (v is not null) b.Initialized = v[0] != 0; });
+                v => { if (v is not null) b.Initialized = v.ToArray()[0] != 0; });
             q++;
         }
     }

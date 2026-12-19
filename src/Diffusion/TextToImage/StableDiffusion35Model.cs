@@ -199,7 +199,13 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 3.0 (stable-diffusion-3.5 scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0)
+            {
+                // StableDiffusion3Pipeline calls set_timesteps(N) without sigmas, so the scheduler builds its own grid
+                // linspace(1, sigma_min, N) (sigma_min the shifted training sigma of 1 / 1000) and shifts it.
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+            },
             architecture)
     {
         _conditioner = conditioner;
@@ -221,15 +227,18 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
     {
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
             variant: _variant,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         // 16-channel VAE (same as SD3)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: SD35_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

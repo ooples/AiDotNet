@@ -448,7 +448,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// True when the regularization was chosen by the caller (options or <see cref="SetRegularization"/>) rather than
     /// left at the options' default. See <c>GradientBasedOptimizerOptions.RegularizationExplicitlySet</c>.
     /// </summary>
-    internal bool RegularizationExplicitlyConfigured { get; private set; }
+    internal bool RegularizationExplicitlyConfigured
+    {
+        // The default L2 is shared with the options, so a strength a caller sets on it after construction counts too.
+        get => _regularizationExplicitlyConfigured
+            || (Regularization is not null
+                && GradientBasedOptimizerOptions<T, TInput, TOutput>.DefaultRegularizationWasChanged(Regularization));
+        private set => _regularizationExplicitlyConfigured = value;
+    }
+
+    private bool _regularizationExplicitlyConfigured;
 
     /// <summary>
     /// The global-norm threshold this optimizer's own tape step clips gradients to, on top of whatever the network
@@ -511,6 +520,21 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Pre-clip global squared norm of the most recent tape Step's gradients, or null when that step computed none.
     private double? _lastStepGradientNormSq;
 
+    // Pending GPU-side global gradient norm handle from the most recent tape clip (read lazily on demand).
+    private AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? _lastDeviceGradientNorm;
+
+    // Whether _lastDeviceGradientNorm still describes the gradients the update consumes. A clip-ahead norm does not
+    // when the caller regularizes after the clip, so the step must keep scanning those gradients for anomalies.
+    private bool _lastDeviceGradientNormDescribesUpdate;
+
+    // The gradient dictionary whose clip produced _lastDeviceGradientNorm. A step keeps a pending handle only when it
+    // consumes that same dictionary: a clip-ahead that made no handle (clipping off, or by value) must not let the
+    // previous step's norm stand in for its gradients.
+    private object? _lastDeviceGradientNormOwner;
+
+    /// <summary>True while a device norm handle (and the device buffers it holds) is pending on this optimizer.</summary>
+    internal bool HasPendingDeviceGradientNorm => _lastDeviceGradientNorm is not null;
+
     /// <summary>
     /// The global L2 norm of the most recent tape <see cref="Step(TapeStepContext{T})"/>'s gradients, before any
     /// clipping, or null when that step did not compute one.
@@ -521,7 +545,82 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <see cref="ComputeGradientNormEveryStep"/> is set. A non-finite norm is reported as is.
     /// </remarks>
     internal double? LastStepGradientNorm =>
-        _lastStepGradientNormSq is double sq ? Math.Sqrt(sq) : null;
+        TryGetLastGradientNorm(allowDeviceRead: true);
+
+    internal double? TryGetLastGradientNorm(bool allowDeviceRead)
+    {
+        if (_lastStepGradientNormSq is double sq)
+            return Math.Sqrt(sq);
+        if (allowDeviceRead && _lastDeviceGradientNorm is { } dn)
+            return dn.TotalNorm;
+        return null;
+    }
+
+    private void SetLastDeviceGradientNorm(
+        AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle, bool describesUpdate = false, object? owner = null)
+    {
+        if (!ReferenceEquals(_lastDeviceGradientNorm, handle))
+        {
+            _lastDeviceGradientNorm?.Dispose();
+            _lastDeviceGradientNorm = handle;
+        }
+        _lastDeviceGradientNormDescribesUpdate = handle is not null && describesUpdate;
+        _lastDeviceGradientNormOwner = handle is not null ? owner : null;
+    }
+
+    private protected bool TryCheckClippedDeviceNormFinite(out bool isFinite)
+    {
+        if (_lastDeviceGradientNorm is { } dn && _lastDeviceGradientNormDescribesUpdate)
+        {
+            double norm = dn.TotalNorm;
+            isFinite = !double.IsNaN(norm) && !double.IsInfinity(norm);
+            // Step's finally publishes this cache as the step's norm, so write it here rather than into the field it
+            // overwrites.
+            TapeClipNormThreadCache.LastPreClipNormSq = norm * norm;
+            SetLastDeviceGradientNorm(null);
+            return true;
+        }
+        isFinite = true;
+        return false;
+    }
+
+    private protected void ApplyTapeGlobalNormGradientClippingDeferred(
+        TapeStepContext<T> context, double maxNorm, bool normDescribesUpdate = true)
+    {
+        TapeClipNormThreadCache.LastPostClipNormSq = null;
+        if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
+        // The same clippable set ApplyTapeGlobalNormGradientClipping uses: every non-empty dense gradient plus the
+        // values of each sparse embedding gradient (duplicate-row sparse gradients are materialized into the dense
+        // map by the collector), so the deferred device norm and the host fallback clip the same tensors.
+        CollectSparseClippableGradients(context, out var sparseValues);
+
+        if (typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
+            && (AnyTapeGradientHasPendingGpuData(context)
+                || (sparseValues is not null && AnyGradientHasPendingGpuData(sparseValues))))
+        {
+            var deviceGrads = new List<Tensor<float>>(context.Gradients.Count + (sparseValues?.Count ?? 0));
+            foreach (var kvp in context.Gradients)
+                if (kvp.Value is { Length: > 0 } g) deviceGrads.Add((Tensor<float>)(object)g);
+            if (sparseValues is not null)
+            {
+                for (int i = 0; i < sparseValues.Count; i++)
+                    deviceGrads.Add((Tensor<float>)(object)sparseValues[i]);
+            }
+
+            var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
+            if (deviceNorm is not null)
+            {
+                // Keep the device norm handle lazy: zero host readback and zero cuStreamSynchronize
+                // unless a caller explicitly requests the norm or checks finiteness.
+                SetLastDeviceGradientNorm(deviceNorm, normDescribesUpdate, context.Gradients);
+                return;
+            }
+        }
+
+        SetLastDeviceGradientNorm(null);
+        ApplyTapeGlobalNormGradientClipping(context, maxNorm);
+    }
 
     /// <summary>
     /// When true, a tape step whose clipping options would not reduce the global gradient norm reduces it anyway so
@@ -1029,7 +1128,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             TapeClipNormThreadCache.LastPostClipNormSq = null;
             try
             {
-                ApplyTapeGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm);
+                // Without canReuseNormInStep the caller may change the gradients after this clip (regularization),
+                // so the device norm cannot stand in for the step's anomaly scan.
+                ApplyTapeGlobalNormGradientClippingDeferred(
+                    context, GradientOptions.MaxGradientNorm, normDescribesUpdate: canReuseNormInStep);
                 _clippedAheadPreClipNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 if (canReuseNormInStep)
                 {
@@ -1058,7 +1160,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         switch (GradientOptions.GradientClippingMethod)
         {
             case GradientClippingMethod.ByNorm:
-                ApplyTapeGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm);
+                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
                 break;
             case GradientClippingMethod.ByValue:
                 ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
@@ -1519,6 +1621,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     #region DataLoader Integration
 
+    // The row count of the training set the latest batcher was built over; null before any.
+    private int? _fitTrainingSetExamples;
+    // Identity of the training set the current fit runs over. Held weakly: the optimizer outlives its fits, and a
+    // strong reference would keep the last training set (XTrain, YTrain and the rest) alive with it.
+    private WeakReference<object>? _fitInputData;
+    private object? _fitToken;
+
+    // The current fit's training inputs (weakly held: the caller owns the data), handed to the model with the
+    // training-set size so an objective defined over the whole training set can read it.
+    private WeakReference<object>? _fitTrainingInput;
+
+    private object? FitTrainingInput => _fitTrainingInput is not null && _fitTrainingInput.TryGetTarget(out var input) ? input : null;
+
     /// <summary>
     /// Creates a data batcher for the given optimization input data using configured sampling options.
     /// </summary>
@@ -1549,7 +1664,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         int batchSize,
         int epoch = 0)
     {
-        return new OptimizationDataBatcher<T, TInput, TOutput>(
+        var batcher = new OptimizationDataBatcher<T, TInput, TOutput>(
             inputData,
             batchSize,
             shuffle: GradientOptions.ShuffleData,
@@ -1557,6 +1672,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             seed: GradientOptions.Seed,
             sampler: GradientOptions.DataSampler,
             epoch: epoch);
+        // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
+        // training set starts a new fit, so a data-parallel total derived from it is computed again once.
+        object? previousInputData = null;
+        _fitInputData?.TryGetTarget(out previousInputData);
+        if (!ReferenceEquals(inputData, previousInputData) || _fitTrainingSetExamples != batcher.DataSize)
+        {
+            _fitInputData = new WeakReference<object>(inputData);
+            _fitToken = new object();
+        }
+
+        _fitTrainingSetExamples = batcher.DataSize;
+        _fitTrainingInput = inputData.XTrain is { } xTrain ? new WeakReference<object>(xTrain) : null;
+        return batcher;
     }
 
     /// <summary>
@@ -2013,7 +2141,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TInput X,
         TOutput y)
     {
-        string cacheKey = GenerateGradientCacheKey(solution, X, y);
+        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
+        // A neural network trains with only the regularization its caller chose, on every path: its own step, the
+        // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
+        bool applyRegularization = RegularizationExplicitlyConfigured
+            || solution is not NeuralNetworks.NeuralNetworkBase<T>;
+        // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
+        // optimizers sharing a cache (copied options) must not hand an unregularized gradient to one that regularizes,
+        // nor one regularized at another strength.
+        string cacheKey = GenerateGradientCacheKey(solution, X, y) + RegularizationCacheKeySuffix(applyRegularization);
         var cachedGradient = GradientCache.GetCachedGradient(cacheKey);
         if (cachedGradient != null)
         {
@@ -2193,6 +2329,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // got past its first batch step).
         Vector<T> Regularize(Vector<T> g)
         {
+            if (!applyRegularization) return g;
             if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
                 return regBase.Regularize(g, parameters);
             // External IRegularization implementations: route through the
@@ -2791,6 +2928,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }
@@ -3000,6 +3138,21 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             + $"_{GradientOptions.GetType().Name}_{modelIdentity:X8}_{xIdentity:X8}_{yIdentity:X8}_{paramFingerprint:X16}";
     }
 
+    /// <summary>The part of the gradient-cache key that names the regularization a cached gradient carries.</summary>
+    private string RegularizationCacheKeySuffix(bool applyRegularization)
+    {
+        if (!applyRegularization || Regularization is null) return "_reg-none";
+        int identity = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Regularization);
+        if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
+        {
+            var options = regBase.GetOptions();
+            return FormattableString.Invariant(
+                $"_reg-{Regularization.GetType().Name}-{identity:X8}-{options.Type}-{options.Strength:R}-{options.L1Ratio:R}");
+        }
+
+        return $"_reg-{Regularization.GetType().Name}-{identity:X8}";
+    }
+
     /// <summary>
     /// Computes a fast fingerprint of the model's current parameter state for
     /// gradient cache invalidation. Returns 0 for non-parameterizable models
@@ -3204,6 +3357,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientCache.ClearCache();
         ClearSerializedTapeState();
         DisposeCachedGpuGradBuffers();
+        SetLastDeviceGradientNorm(null);
+        _lastStepGradientNormSq = null;
 
         // Fused training keeps this optimizer's moments inside the compiled plan, and a restored checkpoint may still
         // be waiting to be imported into the next plan. A reset must clear both: release the live plan so the next
@@ -4310,6 +4465,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadNormSq = null;
         _clippedAheadPreClipNormSq = null;
         _lastStepGradientNormSq = null;
+        // A previous step's unread device norm must not be reported for, or vouch for, this step's gradients: keep it
+        // only when the clip-ahead of this very dictionary produced it.
+        if (!matchedClippedAhead || !ReferenceEquals(_lastDeviceGradientNormOwner, context.Gradients))
+            SetLastDeviceGradientNorm(null);
         context = WithSparseLeavesAsValueViews(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
         _stepNoGrad = new NoGradScope<T>();
@@ -4412,9 +4571,26 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private long _lrGroupPolicyEpoch = -1;
     private bool _lrGroupHasAnyPolicy;
 
-    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor)>? CaptureLearningRateGroups(TapeStepContext<T> context)
+    private WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>? _steppingNetwork;
+
+    /// <summary>
+    /// Records the network about to be stepped. A network that trains with an optimizer it was handed directly
+    /// (constructed with no model) calls this, so its layers' learning-rate policies are found; otherwise they are
+    /// looked up on <see cref="OptimizerBase{T, TInput, TOutput}.Model"/>.
+    /// </summary>
+    internal void NoteSteppingNetwork(AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network)
     {
-        if (Model is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return null;
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var current) && ReferenceEquals(current, network))
+            return;
+        _steppingNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
+    }
+
+    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? CaptureLearningRateGroups(TapeStepContext<T> context)
+    {
+        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
+        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
+        network ??= Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        if (network is null) return null;
 
         long policyEpoch = LayerBase<T>.LearningRatePolicyEpoch;
         if (policyEpoch == 0)
@@ -4436,7 +4612,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         double baseRate = GetCurrentLearningRate();
-        List<(LayerBase<T>, Vector<T>, double)>? groups = null;
+        List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>? groups = null;
         bool foundAnyDeclaringLayer = false;
         // Each entry carries the factor already applied by its nearest declaring ancestor, so a nested
         // declaration is applied relative to it and the nearest declaration wins.
@@ -4449,21 +4625,29 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
 
             double effective = inherited;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue)
+            var segments = owner.OwnParameterLearningRateSegments;
+            var segmentCaps = owner.OwnParameterMaxLearningRates;
+            bool hasSegments = segments is { Count: > 0 } || segmentCaps is { Count: > 0 };
+            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue || hasSegments)
             {
                 foundAnyDeclaringLayer = true;
-                effective = owner.LearningRateScale;
-                if (owner.MaxLearningRate is { } cap && baseRate > 0)
-                    effective = Math.Min(effective, cap / baseRate);
+                if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue)
+                {
+                    effective = owner.LearningRateScale;
+                    if (owner.MaxLearningRate is { } cap && baseRate > 0)
+                        effective = Math.Min(effective, cap / baseRate);
+                }
+
                 double relative = effective / inherited;
-                if (relative != 1.0 && owner.ParameterCount > 0)
+                if ((relative != 1.0 || hasSegments) && owner.ParameterCount > 0)
                 {
                     // Through the layer's own parameter surface rather than tensor identity: the trainer may
                     // hand the optimizer views over a flat parameter buffer, which are different objects from
                     // the layer's tensors but the same storage. GetParameters/SetParameters read and write
                     // that live storage whichever way it is represented.
-                    groups ??= new List<(LayerBase<T>, Vector<T>, double)>();
-                    groups.Add((owner, owner.GetParameters(), relative));
+                    groups ??= new List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>();
+                    groups.Add((owner, owner.GetParameters(), relative,
+                        hasSegments ? CapSegments(WithSegmentCaps(segments, segmentCaps, effective, baseRate), effective, owner.MaxLearningRate, baseRate) : null));
                 }
             }
 
@@ -4480,14 +4664,74 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return groups;
     }
 
+    /// <summary>
+    /// Appends a segment for each of the layer's <see cref="LayerBase{T}.OwnParameterMaxLearningRates"/> caps whose
+    /// factor keeps that slice's final rate (<c>baseRate * effective * factor</c>) at or below its cap.
+    /// </summary>
+    private static IReadOnlyList<(int Offset, int Length, double Factor)> WithSegmentCaps(
+        IReadOnlyList<(int Offset, int Length, double Factor)>? segments,
+        IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? caps, double effective, double baseRate)
+    {
+        var combined = new List<(int Offset, int Length, double Factor)>();
+        if (segments is not null) combined.AddRange(segments);
+        if (caps is null || baseRate <= 0 || effective <= 0) return combined;
+        foreach (var (offset, length, cap) in caps)
+            combined.Add((offset, length, Math.Min(1.0, cap / (baseRate * effective))));
+        return combined;
+    }
+
+    /// <summary>
+    /// Applies the layer's <see cref="LayerBase{T}.MaxLearningRate"/> to each segment's final rate
+    /// (<c>baseRate * effective * segmentFactor</c>), so a segment multiplier (LoRA+'s B factor) cannot lift a
+    /// parameter past the cap that covers every trainable parameter of the layer. Uncapped segments keep their ratio.
+    /// </summary>
+    private static IReadOnlyList<(int Offset, int Length, double Factor)> CapSegments(
+        IReadOnlyList<(int Offset, int Length, double Factor)> segments, double effective, double? maxLearningRate, double baseRate)
+    {
+        if (maxLearningRate is not { } cap || baseRate <= 0 || effective <= 0) return segments;
+        double capFactor = cap / baseRate;
+        var capped = new (int Offset, int Length, double Factor)[segments.Count];
+        for (int i = 0; i < capped.Length; i++)
+        {
+            var (offset, length, factor) = segments[i];
+            capped[i] = (offset, length, Math.Min(effective * factor, capFactor) / effective);
+        }
+
+        return capped;
+    }
+
     /// <summary>Rescales each group's change from the base-rate step to its own rate, outermost first.</summary>
-    private void ApplyLearningRateGroups(List<(LayerBase<T> Layer, Vector<T> Before, double Factor)>? groups)
+    private void ApplyLearningRateGroups(List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? groups)
     {
         if (groups is null) return;
-        foreach (var (layer, before, factor) in groups)
+        foreach (var (layer, before, factor, segments) in groups)
         {
-            layer.SetParameters(RescaleChange(before, layer.GetParameters(), factor));
+            var after = layer.GetParameters();
+            layer.SetParameters(segments is null
+                ? RescaleChange(before, after, factor)
+                : RescaleChange(before, after, factor, segments));
         }
+    }
+
+    /// <summary>
+    /// Returns before + f * (after - before) with f = factor, multiplied by each segment's own factor inside it.
+    /// </summary>
+    private Vector<T> RescaleChange(Vector<T> before, Vector<T> after, double factor,
+        IReadOnlyList<(int Offset, int Length, double Factor)> segments)
+    {
+        var factors = new double[after.Length];
+        for (int i = 0; i < factors.Length; i++)
+            factors[i] = factor;
+        foreach (var (offset, length, segmentFactor) in segments)
+        {
+            int end = Math.Min(factors.Length, offset + length);
+            for (int i = Math.Max(0, offset); i < end; i++)
+                factors[i] = factor * segmentFactor;
+        }
+
+        var factorTensor = new Tensor<double>(new[] { factors.Length }, new Vector<double>(factors)).Cast<T>();
+        var change = Engine.TensorSubtract(after.AsTensor(), before.AsTensor());
+        return Engine.TensorAdd(before.AsTensor(), Engine.TensorMultiply(change, factorTensor)).ToVector();
     }
 
     /// <summary>Returns before + factor * (after - before).</summary>
@@ -5639,32 +5883,35 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// are clipped in place and the optimizer's sparse step still runs (a dense [vocab, dim] table is never built).
     /// A parameter whose sparse rows repeat is densified first, since its gradient row is their sum.
     /// </summary>
-    private static List<Tensor<T>> ClippableGradients(TapeStepContext<T> context)
+    private static void CollectSparseClippableGradients(
+        TapeStepContext<T> context,
+        out List<Tensor<T>>? sparseValues)
     {
-        var duplicated = new List<Tensor<T>>();
-        var sparseValues = new List<Tensor<T>>();
-        foreach (var param in context.Parameters)
+        List<Tensor<T>>? duplicated = null;
+        sparseValues = null;
+        var parameters = context.Parameters;
+        for (int i = 0; i < parameters.Count; i++)
         {
+            var param = parameters[i];
             if (!SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param)) continue;
             var sparse = DifferentiableOps.GetSparseEmbeddingGradsFor(param);
             if (sparse is null) continue;
             if (SparseEmbeddingOptimizerHelpers.HasDuplicateRows(sparse))
             {
-                duplicated.Add(param);
+                (duplicated ??= new List<Tensor<T>>()).Add(param);
                 continue;
             }
 
-            foreach (var contribution in sparse)
-                if (contribution.NumIndices > 0 && contribution.Values is { Length: > 0 } values) sparseValues.Add(values);
+            for (int j = 0; j < sparse.Count; j++)
+            {
+                var contribution = sparse[j];
+                if (contribution.NumIndices > 0 && contribution.Values is { Length: > 0 } values)
+                    (sparseValues ??= new List<Tensor<T>>()).Add(values);
+            }
         }
 
-        if (duplicated.Count > 0)
+        if (duplicated is not null)
             SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(duplicated, context.Gradients, AiDotNetEngine.Current);
-        var grads = new List<Tensor<T>>(context.Gradients.Count + sparseValues.Count);
-        foreach (var kvp in context.Gradients)
-            if (kvp.Value is { Length: > 0 } grad) grads.Add(grad);
-        grads.AddRange(sparseValues);
-        return grads;
     }
 
     protected static void ApplyTapeGlobalNormGradientClipping(
@@ -5677,7 +5924,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // overwrites every gradient element with NaN, distorting the next
         // optimizer step instead of being a no-op.
         if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
-        var grads = ClippableGradients(context);
+        CollectSparseClippableGradients(context, out var sparseValues);
 
         // GPU engine: when any gradient is pending on device, run clip_grad_norm_ on the device with no host read.
         // When every gradient is already host-current (!HasPendingGpuData, e.g. CPU engine or post-AllReduce host
@@ -5685,23 +5932,40 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // sync, or waking PersistentParallelExecutor worker threads.
         if (typeof(T) == typeof(float)
             && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
-            && AnyGradientHasPendingGpuData(grads))
+            && (AnyTapeGradientHasPendingGpuData(context)
+                || (sparseValues is not null && AnyGradientHasPendingGpuData(sparseValues))))
         {
-            var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
-            using var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
-            if (deviceNorm is not null && deviceNorm.IsFinite)
+            var deviceGrads = new List<Tensor<float>>(context.Gradients.Count + (sparseValues?.Count ?? 0));
+            foreach (var kvp in context.Gradients)
+                if (kvp.Value is { Length: > 0 } g) deviceGrads.Add((Tensor<float>)(object)g);
+            if (sparseValues is not null)
             {
-                double devSq = deviceNorm.TotalNormSquared;
-                TapeClipNormThreadCache.LastPreClipNormSq = devSq;
-                double devNorm = Math.Sqrt(devSq);
-                if (devNorm > maxNorm && devNorm > 0.0)
+                for (int i = 0; i < sparseValues.Count; i++)
+                    deviceGrads.Add((Tensor<float>)(object)sparseValues[i]);
+            }
+            using var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
+            if (deviceNorm is not null)
+            {
+                if (deviceNorm.IsFinite)
                 {
-                    double devScale = maxNorm / (devNorm + 1e-6);
-                    TapeClipNormThreadCache.LastPostClipNormSq = devSq * devScale * devScale;
+                    double devSq = deviceNorm.TotalNormSquared;
+                    TapeClipNormThreadCache.LastPreClipNormSq = devSq;
+                    double devNorm = Math.Sqrt(devSq);
+                    if (devNorm > maxNorm && devNorm > 0.0)
+                    {
+                        double devScale = maxNorm / (devNorm + 1e-6);
+                        TapeClipNormThreadCache.LastPostClipNormSq = devSq * devScale * devScale;
+                    }
+                    else
+                    {
+                        TapeClipNormThreadCache.LastPostClipNormSq = devSq;
+                    }
                 }
                 else
                 {
-                    TapeClipNormThreadCache.LastPostClipNormSq = devSq;
+                    // TryClipGradNorm already left gradients unscaled on device; do not download all gradients to CPU.
+                    TapeClipNormThreadCache.LastPreClipNormSq = double.PositiveInfinity;
+                    TapeClipNormThreadCache.LastPostClipNormSq = double.PositiveInfinity;
                 }
                 return;
             }
@@ -5709,9 +5973,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         var numOps = MathHelper.GetNumericOperations<T>();
 
         Training.ScaledNormAccumulator normAcc = default;
-        foreach (var grad in grads)
+        foreach (var kvp in context.Gradients)
         {
-            normAcc.IncludeTensor(grad, numOps);
+            if (kvp.Value is { Length: > 0 } grad)
+                normAcc.IncludeTensor(grad, numOps);
+        }
+        if (sparseValues is not null)
+        {
+            for (int i = 0; i < sparseValues.Count; i++)
+                normAcc.IncludeTensor(sparseValues[i], numOps);
         }
         double globalNormSq = normAcc.NormSquaredOrPosInf;
         TapeClipNormThreadCache.LastPreClipNormSq = globalNormSq;
@@ -5730,7 +6000,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             typeof(T) == typeof(float) ? AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine : null;
         IDirectGpuBackend? gpuBackend = gpuEngine?.GetBackend();
         List<Tensor<float>>? syncedGpuGrads = null;
-        foreach (var grad in grads)
+        int totalGradCount = context.Gradients.Count + (sparseValues?.Count ?? 0);
+
+        void ScaleSingleGradient(Tensor<T> grad)
         {
             if (!grad.HasPendingGpuData && TryScaleHostSimd(grad, scale))
             {
@@ -5743,14 +6015,25 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                         && syncedGpuBuf.Size >= gf.Length
                         && gf._gpuBufferVersion == gf.GpuCacheVersion)
                     {
-                        (syncedGpuGrads ??= new List<Tensor<float>>(grads.Count)).Add(gf);
+                        (syncedGpuGrads ??= new List<Tensor<float>>(totalGradCount)).Add(gf);
                     }
                 }
-                continue;
+                return;
             }
             var span = grad.Data.Span;
             for (int i = 0; i < span.Length; i++)
                 span[i] = numOps.FromDouble(numOps.ToDouble(span[i]) * scale);
+        }
+
+        foreach (var kvp in context.Gradients)
+        {
+            if (kvp.Value is { Length: > 0 } grad)
+                ScaleSingleGradient(grad);
+        }
+        if (sparseValues is not null)
+        {
+            for (int i = 0; i < sparseValues.Count; i++)
+                ScaleSingleGradient(sparseValues[i]);
         }
 
         if (syncedGpuGrads is { Count: > 0 } && gpuEngine is not null && gpuBackend is not null)
@@ -5976,6 +6259,100 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 #endif
 
+    internal static bool TryClampHostSimd(Tensor<T> tensor, double minValue, double maxValue)
+    {
+        if (tensor.HasPendingGpuData || !tensor.IsContiguous)
+        {
+            return false;
+        }
+
+        if ((object)tensor is Tensor<float> tf)
+        {
+            if (tf.Length == 0)
+            {
+                return true;
+            }
+
+            Span<float> span = tf.AsWritableSpan();
+            ClampFloatSimd(span, (float)minValue, (float)maxValue);
+            tf.IncrementVersion();
+            return true;
+        }
+
+        if ((object)tensor is Tensor<double> td)
+        {
+            if (td.Length == 0)
+            {
+                return true;
+            }
+
+            Span<double> span = td.AsWritableSpan();
+            ClampDoubleSimd(span, minValue, maxValue);
+            td.IncrementVersion();
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ClampFloatSimd(Span<float> span, float minVal, float maxVal)
+    {
+        int length = span.Length;
+        int i = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+        {
+            int width = System.Numerics.Vector<float>.Count;
+            int simdLen = length - (length % width);
+            var vecs = System.Runtime.InteropServices.MemoryMarshal.Cast<float, System.Numerics.Vector<float>>(span.Slice(0, simdLen));
+            var vMin = new System.Numerics.Vector<float>(minVal);
+            var vMax = new System.Numerics.Vector<float>(maxVal);
+            for (int v = 0; v < vecs.Length; v++)
+            {
+                var cur = vecs[v];
+                var clamped = System.Numerics.Vector.Min(System.Numerics.Vector.Max(cur, vMin), vMax);
+                vecs[v] = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.Equals(cur, cur), clamped, cur);
+            }
+
+            i = simdLen;
+        }
+
+        for (; i < length; i++)
+        {
+            float val = span[i];
+            if (val < minVal) span[i] = minVal;
+            else if (val > maxVal) span[i] = maxVal;
+        }
+    }
+
+    private static void ClampDoubleSimd(Span<double> span, double minVal, double maxVal)
+    {
+        int length = span.Length;
+        int i = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+        {
+            int width = System.Numerics.Vector<double>.Count;
+            int simdLen = length - (length % width);
+            var vecs = System.Runtime.InteropServices.MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(span.Slice(0, simdLen));
+            var vMin = new System.Numerics.Vector<double>(minVal);
+            var vMax = new System.Numerics.Vector<double>(maxVal);
+            for (int v = 0; v < vecs.Length; v++)
+            {
+                var cur = vecs[v];
+                var clamped = System.Numerics.Vector.Min(System.Numerics.Vector.Max(cur, vMin), vMax);
+                vecs[v] = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.Equals(cur, cur), clamped, cur);
+            }
+
+            i = simdLen;
+        }
+
+        for (; i < length; i++)
+        {
+            double val = span[i];
+            if (val < minVal) span[i] = minVal;
+            else if (val > maxVal) span[i] = maxVal;
+        }
+    }
+
     /// <summary>
     /// PyTorch <c>clip_grad_value_</c>-style element-wise clamp across
     /// every gradient in the tape step's
@@ -5989,16 +6366,49 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TapeStepContext<T> context, double maxValue)
     {
         if (maxValue <= 0.0 || double.IsNaN(maxValue) || double.IsInfinity(maxValue)) return;
-        var grads = ClippableGradients(context);
-        var numOps = MathHelper.GetNumericOperations<T>();
+        CollectSparseClippableGradients(context, out var sparseValues);
 
-        // clip_grad_value_ as one engine clamp per gradient, written back into each gradient tensor (on the
-        // device for a GPU engine, so nothing is downloaded and re-uploaded).
-        var engine = AiDotNetEngine.Current;
-        T lo = numOps.FromDouble(-maxValue), hi = numOps.FromDouble(maxValue);
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        foreach (var grad in grads)
-            engine.TensorCopy(engine.TensorClamp(grad, lo, hi), grad);   // in place: callers hold the tensor
+        double minValue = -maxValue;
+        IEngine? engine = null;
+        INumericOperations<T>? numOps = null;
+        AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>? noGrad = null;
+        try
+        {
+            void ClampSingleGradient(Tensor<T> grad)
+            {
+                if (!grad.HasPendingGpuData && TryClampHostSimd(grad, minValue, maxValue))
+                {
+                    return;
+                }
+
+                // Device-resident, strided, or non-float/double fallback: one engine clamp per gradient,
+                // written back into each gradient tensor (on the device for a GPU engine).
+                if (engine is null || numOps is null)
+                {
+                    engine = AiDotNetEngine.Current;
+                    numOps = MathHelper.GetNumericOperations<T>();
+                    noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                }
+                T lo = numOps.FromDouble(minValue);
+                T hi = numOps.FromDouble(maxValue);
+                engine.TensorCopy(engine.TensorClamp(grad, lo, hi), grad);
+            }
+
+            foreach (var kvp in context.Gradients)
+            {
+                if (kvp.Value is { Length: > 0 } grad)
+                    ClampSingleGradient(grad);
+            }
+            if (sparseValues is not null)
+            {
+                for (int i = 0; i < sparseValues.Count; i++)
+                    ClampSingleGradient(sparseValues[i]);
+            }
+        }
+        finally
+        {
+            noGrad?.Dispose();
+        }
     }
 
     /// <summary>
@@ -6011,7 +6421,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>
     /// The squared norm of the sparse embedding gradients the step has not densified (the second gradient form the
-    /// clip also covers, see <see cref="ClippableGradients"/>), without changing the gradients the optimizer receives.
+    /// clip also covers, see <see cref="CollectSparseClippableGradients"/>), without changing the gradients the optimizer receives.
     /// Rows that occur once contribute their value rows; a parameter whose rows repeat is coalesced (summed per row)
     /// on a local dense copy before squaring, since its gradient row is the sum of its contributions.
     /// </summary>
@@ -6309,6 +6719,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _gpuState = null;
         _gpuStateInitialized = false;
         DisposeCachedGpuBuffersCore();
+        SetLastDeviceGradientNorm(null);
     }
 
     private readonly Dictionary<Tensor<T>, (IGpuBuffer Buffer, IDirectGpuBackend Backend)> _cachedGpuGradBuffers =

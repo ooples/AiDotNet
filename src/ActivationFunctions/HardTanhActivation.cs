@@ -41,6 +41,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.General)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = true, IsDifferentiable = false, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class HardTanhActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

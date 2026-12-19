@@ -1,5 +1,4 @@
 using System;
-using System.Numerics;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
@@ -48,7 +47,7 @@ namespace AiDotNet.Audio.Features;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("An Efficient Algorithm for the Calculation of a Constant Q Transform", "https://doi.org/10.1121/1.404385", Year = 1992, Authors = "Judith C. Brown, Miller S. Puckette")]
-public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
+public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 {
     // NumOps inherited from ModelBase
     private readonly int _sampleRate;
@@ -59,7 +58,13 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     private readonly int _numBins;
     private readonly double[] _frequencies;
     private readonly int[] _windowLengths;
-    private readonly Complex[,] _kernelBank;
+    private readonly int _frameLength;
+    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
+    [Scratch]
+    private readonly Tensor<double> _kernelReal;
+    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
+    [Scratch]
+    private readonly Tensor<double> _kernelImag;
     private readonly double _q;
 
     /// <summary>
@@ -125,43 +130,49 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
             _windowLengths[k] = (int)Math.Ceiling(_q * sampleRate / _frequencies[k]);
         }
 
-        // Build the CQT kernel bank
-        _kernelBank = BuildKernelBank(windowType);
+        // Build the CQT kernel bank: every bin's kernel centred in one frame of the longest window's length.
+        _frameLength = MaxWindowLength(_windowLengths);
+        (_kernelReal, _kernelImag) = BuildKernelBank(windowType);
     }
 
-    private Complex[,] BuildKernelBank(WindowType windowType)
+    private static int MaxWindowLength(int[] windowLengths)
     {
-        // Find maximum window length
-        int maxWindowLength = 0;
-        for (int k = 0; k < _numBins; k++)
-        {
-            if (_windowLengths[k] > maxWindowLength)
-                maxWindowLength = _windowLengths[k];
-        }
+        int max = 0;
+        foreach (int length in windowLengths) max = Math.Max(max, length);
+        return max;
+    }
 
-        // Create kernel bank
-        var kernelBank = new Complex[_numBins, maxWindowLength];
+    /// <summary>
+    /// The kernel bank as <c>[frameLength, numBins]</c> real and imaginary matrices. Bin k's kernel (window of length
+    /// N_k times the complex sinusoid at f_k, divided by N_k) sits at offset <c>frameLength/2 - N_k/2</c>, so every bin's
+    /// window is centred on the same instant, the frame centre (Brown and Puckette 1992; librosa.cqt with center=True).
+    /// The sinusoid's phase is measured from that centre.
+    /// </summary>
+    private (Tensor<double> Real, Tensor<double> Imag) BuildKernelBank(WindowType windowType)
+    {
+        int frameLength = _frameLength;
+        var real = new double[frameLength * _numBins];
+        var imag = new double[frameLength * _numBins];
 
         for (int k = 0; k < _numBins; k++)
         {
             int N = _windowLengths[k];
+            int half = N / 2;
+            int offset = frameLength / 2 - half;
             double freq = _frequencies[k];
             double[] window = CreateWindow(N, windowType);
+            double normalizer = 1.0 / N;
 
             for (int n = 0; n < N; n++)
             {
-                // Complex sinusoid * window, normalized
-                double phase = 2.0 * Math.PI * freq * n / _sampleRate;
-                double normalizer = 1.0 / N;
-                double windowValue = window[n];
-
-                kernelBank[k, n] = new Complex(
-                    Math.Cos(phase) * windowValue * normalizer,
-                    -Math.Sin(phase) * windowValue * normalizer);
+                double phase = 2.0 * Math.PI * freq * (n - half) / _sampleRate;
+                int row = (offset + n) * _numBins + k;
+                real[row] = Math.Cos(phase) * window[n] * normalizer;
+                imag[row] = -Math.Sin(phase) * window[n] * normalizer;
             }
         }
 
-        return kernelBank;
+        return (new Tensor<double>(real, new[] { frameLength, _numBins }), new Tensor<double>(imag, new[] { frameLength, _numBins }));
     }
 
     private static double[] CreateWindow(int length, WindowType windowType)
@@ -188,90 +199,107 @@ public class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     /// <summary>
     /// Computes the Constant-Q Transform of an audio signal.
     /// </summary>
-    /// <param name="audio">Input audio waveform.</param>
-    /// <returns>CQT magnitude spectrogram with shape [time_frames, num_bins].</returns>
+    /// <param name="audio">Input audio waveform: <c>[samples]</c>, or <c>[..., samples]</c> with the time axis last
+    /// (for example <c>[channels, samples]</c>).</param>
+    /// <returns>CQT magnitude spectrogram with shape <c>[time_frames, num_bins]</c> (<c>[..., time_frames, num_bins]</c>
+    /// for batched input).</returns>
+    /// <remarks>
+    /// Frame <c>t</c> is centred on sample <c>t * hopLength</c> and every bin's window is centred on that sample, with
+    /// zeros outside the signal, as <c>librosa.cqt</c> (center=True) frames it: there are
+    /// <c>1 + samples / hopLength</c> frames.
+    /// </remarks>
     public Tensor<T> Transform(Tensor<T> audio)
     {
-        int numSamples = audio.Shape[0];
-        int numFrames = (numSamples - _windowLengths[_numBins - 1]) / _hopLength + 1;
-        numFrames = Math.Max(1, numFrames);
-
-        var result = new Tensor<T>([numFrames, _numBins]);
-
-        // Convert audio to double for processing
-        var audioDouble = new double[numSamples];
-        for (int i = 0; i < numSamples; i++)
-        {
-            audioDouble[i] = NumOps.ToDouble(audio[i]);
-        }
-
-        // For each time frame
-        for (int frame = 0; frame < numFrames; frame++)
-        {
-            int frameStart = frame * _hopLength;
-
-            // For each frequency bin
-            for (int k = 0; k < _numBins; k++)
-            {
-                int windowLen = _windowLengths[k];
-
-                // Compute inner product with kernel
-                Complex sum = Complex.Zero;
-                for (int n = 0; n < windowLen && (frameStart + n) < numSamples; n++)
-                {
-                    int sampleIdx = frameStart + n;
-                    sum += audioDouble[sampleIdx] * _kernelBank[k, n];
-                }
-
-                // Store magnitude
-                result[frame, k] = NumOps.FromDouble(sum.Magnitude);
-            }
-        }
-
-        return result;
+        var (real, imag, leading) = Analyze(audio);
+        var magnitude = Engine.TensorSqrt(Engine.TensorAdd(Engine.TensorMultiply(real, real), Engine.TensorMultiply(imag, imag)));
+        return Engine.Reshape(magnitude, OutputShape(leading, real.Shape[0] / Batch(leading))).Cast<T>();
     }
 
     /// <summary>
     /// Computes the complex CQT (with phase information).
     /// </summary>
-    /// <param name="audio">Input audio waveform.</param>
-    /// <returns>Complex CQT with shape [time_frames, num_bins, 2] where last dim is [real, imag].</returns>
+    /// <param name="audio">Input audio waveform, time axis last (see <see cref="Transform"/>).</param>
+    /// <returns>Complex CQT with shape [time_frames, num_bins, 2] (<c>[..., time_frames, num_bins, 2]</c> for batched
+    /// input) where last dim is [real, imag]; the phase is measured at the frame centre.</returns>
     public Tensor<T> TransformComplex(Tensor<T> audio)
     {
-        int numSamples = audio.Shape[0];
-        int numFrames = (numSamples - _windowLengths[_numBins - 1]) / _hopLength + 1;
-        numFrames = Math.Max(1, numFrames);
+        var (real, imag, leading) = Analyze(audio);
+        int frames = real.Shape[0] / Batch(leading);
+        var shape = OutputShape(leading, frames);
+        var withComponent = new int[shape.Length + 1];
+        shape.CopyTo(withComponent, 0);
+        withComponent[shape.Length] = 1;
+        var stacked = Engine.TensorConcatenate(new[] { Engine.Reshape(real, withComponent), Engine.Reshape(imag, withComponent) }, shape.Length);
+        return stacked.Cast<T>();
+    }
 
-        var result = new Tensor<T>([numFrames, _numBins, 2]);
+    private static int Batch(int[] leading)
+    {
+        int batch = 1;
+        foreach (int d in leading) batch *= d;
+        return batch;
+    }
 
-        var audioDouble = new double[numSamples];
-        for (int i = 0; i < numSamples; i++)
+    private int[] OutputShape(int[] leading, int frames)
+    {
+        var shape = new int[leading.Length + 2];
+        leading.CopyTo(shape, 0);
+        shape[leading.Length] = frames;
+        shape[leading.Length + 1] = _numBins;
+        return shape;
+    }
+
+    // The real and imaginary CQT [batch * frames, bins] of audio [..., samples], and its leading (batch) dimensions.
+    private (Tensor<double> Real, Tensor<double> Imag, int[] Leading) Analyze(Tensor<T> audio)
+    {
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank < 1) throw new ArgumentException("Audio must have at least one (time) axis.", nameof(audio));
+        var inputShape = audio.Shape.ToArray();
+        int numSamples = inputShape[inputShape.Length - 1];
+        if (numSamples < 1) throw new ArgumentException("Audio must contain at least one sample.", nameof(audio));
+        var leading = new int[inputShape.Length - 1];
+        Array.Copy(inputShape, leading, leading.Length);
+        int batch = Batch(leading);
+
+        int frameLength = _frameLength;
+        int pad = frameLength / 2;
+        int numFrames = 1 + numSamples / _hopLength;
+        int paddedLength = pad + numSamples + frameLength;
+        var samples = audio.Cast<double>().AsSpan();
+        var padded = new double[paddedLength];
+        int totalFrames = checked(batch * numFrames);
+        int numBins = _numBins;
+        var realOut = new double[checked(totalFrames * numBins)];
+        var imagOut = new double[realOut.Length];
+
+        // Overlapping windows are materialized one bounded block at a time (at most MaxFrameBlockElements doubles),
+        // so long recordings never need a [frames, frameLength] intermediate for the whole signal.
+        int blockFrames = Math.Max(1, Math.Min(numFrames, MaxFrameBlockElements / frameLength));
+        var block = new double[blockFrames * frameLength];
+        for (int b = 0; b < batch; b++)
         {
-            audioDouble[i] = NumOps.ToDouble(audio[i]);
-        }
-
-        for (int frame = 0; frame < numFrames; frame++)
-        {
-            int frameStart = frame * _hopLength;
-
-            for (int k = 0; k < _numBins; k++)
+            Array.Clear(padded, 0, padded.Length);
+            samples.Slice(b * numSamples, numSamples).CopyTo(padded.AsSpan(pad, numSamples));
+            for (int start = 0; start < numFrames; start += blockFrames)
             {
-                int windowLen = _windowLengths[k];
-                Complex sum = Complex.Zero;
+                int count = Math.Min(blockFrames, numFrames - start);
+                var blockData = count == blockFrames ? block : new double[count * frameLength];
+                for (int t = 0; t < count; t++)
+                    padded.AsSpan((start + t) * _hopLength, frameLength).CopyTo(blockData.AsSpan(t * frameLength, frameLength));
 
-                for (int n = 0; n < windowLen && (frameStart + n) < numSamples; n++)
-                {
-                    int sampleIdx = frameStart + n;
-                    sum += audioDouble[sampleIdx] * _kernelBank[k, n];
-                }
-
-                result[frame, k, 0] = NumOps.FromDouble(sum.Real);
-                result[frame, k, 1] = NumOps.FromDouble(sum.Imaginary);
+                var frameMatrix = new Tensor<double>(blockData, new[] { count, frameLength });
+                int offset = (b * numFrames + start) * numBins;
+                Engine.TensorMatMul(frameMatrix, _kernelReal).AsSpan().CopyTo(realOut.AsSpan(offset, count * numBins));
+                Engine.TensorMatMul(frameMatrix, _kernelImag).AsSpan().CopyTo(imagOut.AsSpan(offset, count * numBins));
             }
         }
 
-        return result;
+        var outShape = new[] { totalFrames, numBins };
+        return (new Tensor<double>(realOut, outShape), new Tensor<double>(imagOut, outShape), leading);
     }
+
+    // Upper bound on the doubles held by one block of framed windows (4M doubles = 32 MB).
+    private const int MaxFrameBlockElements = 1 << 22;
 
     /// <summary>
     /// Computes CQT with power spectrum (magnitude squared).

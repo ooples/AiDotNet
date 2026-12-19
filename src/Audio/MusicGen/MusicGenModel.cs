@@ -113,8 +113,62 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         _suppliedOptimizer = optimizer;
         _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
         base.SampleRate = _options.Codec.SampleRate;
-        InitializeLayers();
+        if (_options.ChromaWindow < 2 || (_options.ChromaWindow & (_options.ChromaWindow - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The chroma FFT window must be a power of two, at least two.");
+        if (_options.ChromaHop <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The chroma hop must be positive.");
+        // The networks are built, and their weights allocated and initialized, on first use (EnsureBuilt): the
+        // paper-size language model and text encoder hold hundreds of millions of weights, and a caller that only
+        // reads the options or configures the model should not pay for them.
     }
+
+    /// <summary>
+    /// Builds the networks on first use, from the construction seed sequence, so the weights are the ones an
+    /// eager build would have drawn. Idempotent.
+    /// </summary>
+    private void EnsureBuilt()
+    {
+        if (_codec is not null) return;
+        ThrowIfDisposed();
+        try
+        {
+            BuildFromConstructionSequence(InitializeLayers);
+        }
+        catch
+        {
+            // A failed build leaves nothing behind, so a retry starts from empty lists instead of appending a second set.
+            _lmLayers.Clear();
+            _textLayers.Clear();
+            ClearLayers();
+            _core = null;
+            _textEncoder = null;
+            _projection = null;
+            _melodyProjection = null;
+            _codec = null;
+            throw;
+        }
+
+        InvalidateParameterCountCache();
+    }
+
+    /// <inheritdoc />
+    protected override void EnsureParametersReady() => EnsureBuilt();
+
+    /// <summary>
+    /// The model reads T5 token ids, indices into the text encoder's <see cref="MusicGenOptions.TextVocabularySize"/>
+    /// embedding rows.
+    /// </summary>
+    /// <remarks>
+    /// The base answer walks the built layers, and the networks are built on first use, so before a forward it saw no
+    /// layers and reported a continuous input. A caller that asked for the contract first (and generated input from it)
+    /// then had its continuous values rejected by the forward's own check. The domain depends only on the options, so
+    /// it is declared from them and the question builds nothing.
+    /// </remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) =>
+        LayerInputDomain.Indices(_options.TextVocabularySize);
+
+    /// <summary>Whether the networks have been built, for tests.</summary>
+    internal bool IsBuiltForTests => _codec is not null;
 
     // ------------------------------------------------------------------ configuration
 
@@ -138,7 +192,14 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     public new int SampleRate => _options.Codec.SampleRate;
 
     /// <summary>The codec's frames per second (50).</summary>
-    public double FrameRate => (double)SampleRate / _hopLength;
+    public double FrameRate
+    {
+        get
+        {
+            EnsureBuilt();
+            return (double)SampleRate / _hopLength;
+        }
+    }
 
     /// <inheritdoc />
     public double MaxDurationSeconds => _options.DurationSeconds;
@@ -158,7 +219,14 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <inheritdoc />
     public new bool IsOnnxMode => false;
 
-    private MusicGenCore<T> Core => _core ?? throw new InvalidOperationException("The language model is not built.");
+    private MusicGenCore<T> Core
+    {
+        get
+        {
+            EnsureBuilt();
+            return _core ?? throw new InvalidOperationException("The language model is not built.");
+        }
+    }
 
     /// <summary>The language model, for tests.</summary>
     internal MusicGenCore<T> CoreForTests => Core;
@@ -184,19 +252,38 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <summary>The prefix of token ids and a melody, for tests.</summary>
     internal Tensor<T> MelodyConditionForTests(Tensor<T>? tokens, Tensor<T>? melody) =>
         Condition(tokens, melody is null ? null : Chroma(melody), false, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
-    private T5Seq2Seq<T> TextEncoder => _textEncoder ?? throw new InvalidOperationException("The text encoder is not built.");
-    private DenseLayer<T> Projection => _projection ?? throw new InvalidOperationException("The text projection is not built.");
-    private AudioCodecLayer<T> Codec => _codec ?? throw new InvalidOperationException("The codec is not built.");
+    private T5Seq2Seq<T> TextEncoder
+    {
+        get
+        {
+            EnsureBuilt();
+            return _textEncoder ?? throw new InvalidOperationException("The text encoder is not built.");
+        }
+    }
+
+    private DenseLayer<T> Projection
+    {
+        get
+        {
+            EnsureBuilt();
+            return _projection ?? throw new InvalidOperationException("The text projection is not built.");
+        }
+    }
+
+    private AudioCodecLayer<T> Codec
+    {
+        get
+        {
+            EnsureBuilt();
+            return _codec ?? throw new InvalidOperationException("The codec is not built.");
+        }
+    }
 
     /// <inheritdoc />
     protected override void InitializeLayers()
     {
-        if (_core is not null) return;
+        if (_codec is not null) return;
         var o = _options;
-        if (o.ChromaWindow < 2 || (o.ChromaWindow & (o.ChromaWindow - 1)) != 0)
-            throw new ArgumentOutOfRangeException(nameof(o.ChromaWindow), "The chroma FFT window must be a power of two, at least two.");
-        if (o.ChromaHop <= 0)
-            throw new ArgumentOutOfRangeException(nameof(o.ChromaHop), "The chroma hop must be positive.");
         var (d, heads, layers) = Dimensions;
         var initialization = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Architecture.RandomSeed ?? o.Seed ?? 0);
         _core = new MusicGenCore<T>(Engine, _lmLayers, new MusicGenConfiguration(o.ResolveDelays().Length, o.Codec.CodebookSize, d,
@@ -241,7 +328,9 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         Layers.Add(_projection);
         if (_melodyProjection is not null) Layers.Add(_melodyProjection);
         Layers.AddRange(_lmLayers);
-        Layers.Add(_codec);
+        // The frozen codec is not a sequential layer: the parameter walk reaches it through _codec, as AudioLM's and
+        // Bark's do. Listed here, a clone rebuilt it from the serialized layer list, which needs EnCodec to have a
+        // parameterless constructor it does not have, so Clone threw.
     }
 
     /// <inheritdoc />
@@ -255,6 +344,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
 
     private IEnumerable<LayerBase<T>> TrainableLayers()
     {
+        EnsureBuilt();
         foreach (var layer in _lmLayers) yield return layer;
         if (_projection is not null) yield return _projection;
         if (_melodyProjection is not null) yield return _melodyProjection;
@@ -269,13 +359,16 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         var ids = _tokenizer.Encode(text ?? throw new ArgumentNullException(nameof(text)));
         int length = Math.Min(ids.Length, _options.MaxTextLength);
         var tensor = new Tensor<T>(new[] { length });
+        var idValues = new double[length];
         for (int i = 0; i < length; i++)
         {
             if (ids[i] >= _options.TextVocabularySize)
                 throw new ArgumentException($"T5's tokenizer produced id {ids[i]}, beyond the text encoder's {_options.TextVocabularySize} " +
                     "embedding rows; set TextVocabularySize to at least 32100.", nameof(text));
-            tensor[i] = NumOps.FromDouble(ids[i]);
+            idValues[i] = ids[i];
         }
+
+        ConversionsHelper.FromDoubles<T>(idValues, tensor.AsWritableSpan());
         return tensor;
     }
 
@@ -298,9 +391,12 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         }
         else
         {
-            var oneHot = new Tensor<T>(new[] { frames, MusicGenChroma.Bins });
+            int bins = MusicGenChroma.Bins;
+            var values = new double[frames * bins];
             for (int f = 0; f < frames; f++)
-                for (int c = 0; c < MusicGenChroma.Bins; c++) oneHot[f, c] = NumOps.FromDouble(chroma[f, c]);
+                for (int c = 0; c < bins; c++) values[f * bins + c] = chroma[f, c];
+            var oneHot = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { frames, bins });
+            EnsureBuilt();
             melody = (_melodyProjection ?? throw new InvalidOperationException("The melody projection is not built.")).Forward(oneHot);
         }
         return Engine.TensorConcatenate(new[] { text, melody }, 0);
@@ -309,7 +405,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     /// <summary>The one-hot chromagram of a waveform (§2.3).</summary>
     private double[,] Chroma(Tensor<T> audio)
     {
-        var values = audio.ToVector().ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        var values = ConversionsHelper.ToDoubles<T>(audio.ToVector().ToArray());
         // Several channels [C, samples] are mixed down to mono, as audiocraft's convert_audio does.
         int channels = audio.Rank == 2 ? audio.Shape[0] : 1, length = values.Length / channels;
         var flat = new double[length];
@@ -384,10 +480,11 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             if (codes.Rank != 2 || codes.Shape[1] != k)
                 throw new ArgumentException($"MusicGen codes are [frames, {k}], got [{string.Join(", ", codes.Shape)}].", nameof(codes));
             var byCodebook = new int[k, codes.Shape[0]];
+            var codeValues = ConversionsHelper.ToDoubles<T>(codes.ToArray());
             for (int f = 0; f < codes.Shape[0]; f++)
                 for (int q = 0; q < k; q++)
                 {
-                    int code = (int)Math.Round(NumOps.ToDouble(codes[f, q]));
+                    int code = (int)Math.Round(codeValues[f * k + q]);
                     if (code < 0 || code >= n) throw new ArgumentOutOfRangeException(nameof(codes), $"Codes lie in [0, {n}).");
                     byCodebook[q, f] = code;
                 }
@@ -588,16 +685,24 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         if (_ema is null)
         {
             _ema = new Dictionary<Tensor<T>, double[]>(TensorReferenceComparer<Tensor<T>>.Instance);
-            foreach (var p in parameters) _ema[p] = p.ToVector().ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            foreach (var p in parameters) _ema[p] = ConversionsHelper.ToDoubles<T>(p.ToVector().ToArray());
             _emaCount = 0;
         }
         _emaCount = _emaCount * _options.EmaDecay + 1;
         double w = 1 / _emaCount;
+        // Convert in fixed-size chunks through one reusable buffer, so an update allocates no model-sized arrays.
+        const int ChunkSize = 4096;
+        var current = new double[ChunkSize];
         foreach (var p in parameters)
         {
             var shadow = _ema[p];
-            var span = p.AsSpan();
-            for (int i = 0; i < shadow.Length; i++) shadow[i] = shadow[i] * (1 - w) + NumOps.ToDouble(span[i]) * w;
+            var values = p.AsSpan();
+            for (int start = 0; start < shadow.Length; start += ChunkSize)
+            {
+                int length = Math.Min(ChunkSize, shadow.Length - start);
+                ConversionsHelper.ToDoubles<T>(values.Slice(start, length), current.AsSpan(0, length));
+                for (int i = 0; i < length; i++) shadow[start + i] = shadow[start + i] * (1 - w) + current[i] * w;
+            }
         }
     }
 
@@ -610,7 +715,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         {
             var span = p.AsWritableSpan();
             saved.Add((p, span.ToArray()));
-            for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(shadow[i]);
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(shadow, 0, span.Length), span);
             Engine.InvalidatePersistentTensor(p);
         }
         try

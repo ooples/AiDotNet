@@ -37,7 +37,20 @@ namespace AiDotNet.AutoML
         /// <param name="state">The registry to declare into.</param>
         protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
         {
+            // The selected model, with its concrete type, so a fresh instance can rebuild it on load.
+            state.DeclareChild<IFullModel<T, TInput, TOutput>>(
+                "AutoMLModelBase.BestModel", () => BestModel, model => BestModel = model, CreateBestModelForRestore);
         }
+
+        /// <summary>
+        /// Builds an empty best model of the recorded type so a freshly constructed instance can restore one, or
+        /// returns null to construct it by the default convention.
+        /// </summary>
+        /// <param name="recordedType">The concrete type the saved best model was written as.</param>
+        /// <remarks>
+        /// Override when the best model needs something only this instance holds, such as a search space.
+        /// </remarks>
+        protected virtual IFullModel<T, TInput, TOutput>? CreateBestModelForRestore(Type recordedType) => null;
         /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
         /// <param name="state">The registry to declare into.</param>
         /// <remarks>
@@ -152,6 +165,16 @@ namespace AiDotNet.AutoML
         /// </summary>
         public virtual void SetSearchSpace(Dictionary<string, ParameterRange> searchSpace)
         {
+            if (searchSpace is null)
+            {
+                throw new ArgumentNullException(nameof(searchSpace));
+            }
+
+            foreach (var kvp in searchSpace)
+            {
+                AutoMLParameterSampler.Validate(kvp.Key, kvp.Value);
+            }
+
             lock (_lock)
             {
                 _searchSpace.Clear();
@@ -414,6 +437,28 @@ namespace AiDotNet.AutoML
             // the optimizer-evaluator P0. NeuralBatchHelper dispatches NN
             // models to PredictInBatches; everything else falls through.
             var predictions = NeuralBatchHelper.PredictMaybeBatched(model, inputs);
+            return EvaluatePredictionsDirectly(model, inputs, targets, predictions);
+        }
+
+        /// <summary>
+        /// Scores already-computed predictions with the optimization metric, exactly as
+        /// <see cref="EvaluateModelAsync"/> scores a model's predictions (no extra Predict call).
+        /// </summary>
+        private protected double EvaluatePredictions(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions)
+        {
+            return ExtractMetricFromEvaluation(EvaluatePredictionsDirectly(model, inputs, targets, predictions));
+        }
+
+        private ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions)
+        {
             var inputSize = InputHelper<T, TInput>.GetInputSize(inputs);
             var predictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
 
@@ -751,40 +796,58 @@ namespace AiDotNet.AutoML
         }
 
         /// <summary>
-        /// Serializes the model to bytes
+        /// Serializes the search result: the selected model, with its concrete type, and the search's own state.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The best model travels as a typed child of this model's declared state, so the payload can be loaded into a
+        /// freshly constructed instance of the same AutoML type: <see cref="Deserialize"/> rebuilds the selected model
+        /// from its recorded type. Earlier versions returned the selected model's own bytes, which a fresh instance had
+        /// no model to load into.
+        /// </para>
+        /// </remarks>
         public virtual byte[] Serialize()
         {
             ModelPersistenceGuard.EnforceBeforeSerialize();
             if (BestModel == null)
                 throw new InvalidOperationException("No best model to serialize.");
 
-            using (ModelPersistenceGuard.InternalOperation())
-            {
-                return BestModel.Serialize();
-            }
+            return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
         }
 
         /// <summary>
-        /// Deserializes the model from bytes
+        /// Restores a search result written by <see cref="Serialize"/>, constructing the selected model when this
+        /// instance has none yet.
         /// </summary>
+        /// <remarks>
+        /// A payload in the earlier format (the selected model's own bytes) is still accepted when this instance
+        /// already holds a model of the right type.
+        /// </remarks>
         public virtual void Deserialize(byte[] data)
         {
-            // Strips and applies any declared-state trailer, so the body below reads the payload
-            // exactly as it did before this existed.
             ModelPersistenceGuard.EnforceBeforeDeserialize();
-            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+            if (data is null) throw new ArgumentNullException(nameof(data));
+
+            // Restores the declared state, which includes the selected model, and strips the envelope.
+            var legacyPayload = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+            if (legacyPayload.Length == 0)
+            {
+                if (BestModel == null)
+                    throw new InvalidDataException("The AutoML payload does not contain a selected model.");
+                return;
+            }
+
             if (BestModel == null)
             {
                 throw new InvalidOperationException(
-                    "Cannot deserialize model: BestModel is null. " +
-                    "Initialize BestModel by running SearchAsync first, or use ModelLoader.Load " +
-                    "to load the underlying model type directly.");
+                    "Cannot deserialize model: the payload holds only the selected model's bytes, in the format " +
+                    "written before the selected model's type was recorded, and this instance has no model to load " +
+                    "them into. Load it with the selected model's type directly, or re-save it with this version.");
             }
 
             using (ModelPersistenceGuard.InternalOperation())
             {
-                BestModel.Deserialize(data);
+                BestModel.Deserialize(legacyPayload);
             }
         }
 

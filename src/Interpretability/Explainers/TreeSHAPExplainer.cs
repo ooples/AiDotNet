@@ -45,13 +45,6 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
     private readonly T _expectedValue;
     private GPUExplainerHelper<T>? _gpuHelper;
 
-    // Preallocated arrays for the path-based algorithm
-    // These are reused across calls for efficiency
-    private readonly int[] _featureIndices;
-    private readonly double[] _zeroFractions;
-    private readonly double[] _oneFractions;
-    private readonly double[] _pweights;
-
     /// <inheritdoc/>
     public string MethodName => "TreeSHAP";
 
@@ -101,13 +94,6 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
         _numFeatures = numFeatures > 0 ? numFeatures : throw new ArgumentException("Number of features must be positive.", nameof(numFeatures));
         _expectedValue = expectedValue;
         _featureNames = featureNames;
-
-        // Preallocate path arrays (max depth = numFeatures + 1)
-        int maxPathLength = _numFeatures + 2;
-        _featureIndices = new int[maxPathLength];
-        _zeroFractions = new double[maxPathLength];
-        _oneFractions = new double[maxPathLength];
-        _pweights = new double[maxPathLength];
     }
 
     /// <summary>
@@ -138,13 +124,6 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
         _numFeatures = numFeatures > 0 ? numFeatures : throw new ArgumentException("Number of features must be positive.", nameof(numFeatures));
         _expectedValue = expectedValue;
         _featureNames = featureNames;
-
-        // Preallocate path arrays
-        int maxPathLength = _numFeatures + 2;
-        _featureIndices = new int[maxPathLength];
-        _zeroFractions = new double[maxPathLength];
-        _oneFractions = new double[maxPathLength];
-        _pweights = new double[maxPathLength];
     }
 
     /// <summary>
@@ -248,279 +227,158 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
     }
 
     /// <summary>
-    /// Computes exact TreeSHAP values for a single tree using the Lundberg O(TLD²) algorithm.
+    /// One element of the unique feature path of TreeSHAP.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This implements the core TreeSHAP algorithm from the Lundberg paper.
-    /// The algorithm works by:
-    ///
-    /// 1. Recursively traversing the tree, tracking "paths" of features used
-    /// 2. At each node, computing the fraction of training samples going each direction
-    /// 3. Using combinatorial weights (Shapley kernel) to properly attribute contributions
-    ///
-    /// The key insight is that we track two quantities:
-    /// - zeroFraction: what happens when a feature is "missing" (marginalized over training data)
-    /// - oneFraction: what happens when a feature is "known" (using the instance's value)
-    ///
-    /// The difference between these, weighted by the Shapley kernel, gives exact SHAP values.
-    /// </para>
-    /// </remarks>
+    private struct PathElement
+    {
+        public int FeatureIndex;
+        public double ZeroFraction;
+        public double OneFraction;
+        public double Weight;
+    }
+
+    /// <summary>
+    /// Exact TreeSHAP for one tree: Algorithm 2 of Lundberg, Erion and Lee (2018), "Consistent Individualized Feature
+    /// Attribution for Tree Ensembles" (EXTEND, UNWIND and the unwound sum), as shap's tree_shap_recursive runs it.
+    /// The values add up to f(x) minus the cover-weighted mean leaf value of the tree.
+    /// </summary>
     private double[] ComputeTreeSHAP(DecisionTreeNode<T> tree, Vector<T> instance)
     {
         var shapValues = new double[_numFeatures];
-
-        // Initialize the path with the root
-        _pweights[0] = 1.0;
-
-        // Start recursive computation
-        TreeSHAPRecursive(tree, instance, shapValues, 0);
-
+        double[] x = instance.AsTensor().Cast<double>().ToArray();
+        TreeShapRecursive(tree, x, shapValues, new PathElement[1], 0, 1.0, 1.0, -1);
         return shapValues;
     }
 
-    /// <summary>
-    /// Recursive TreeSHAP computation following the exact Lundberg algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the heart of the TreeSHAP algorithm. As we traverse
-    /// the tree, we maintain a "path" that tracks:
-    /// - Which features have been used in decisions
-    /// - The fraction of training samples that took each branch
-    /// - Permutation weights for computing exact Shapley values
-    ///
-    /// At each leaf, we "unwind" the path to compute each feature's contribution.
-    /// The algorithm ensures that contributions are computed exactly according to
-    /// the Shapley value formula from game theory.
-    /// </para>
-    /// </remarks>
-    private void TreeSHAPRecursive(
+    private void TreeShapRecursive(
         DecisionTreeNode<T> node,
-        Vector<T> instance,
+        double[] x,
         double[] shapValues,
-        int pathLength)
+        PathElement[] parentPath,
+        int uniqueDepth,
+        double parentZeroFraction,
+        double parentOneFraction,
+        int parentFeatureIndex)
     {
-        if (node.IsLeaf)
+        // Each node works on its own copy of the path, one element longer than its parent's.
+        var path = new PathElement[uniqueDepth + 1];
+        Array.Copy(parentPath, path, Math.Min(uniqueDepth, parentPath.Length));
+        ExtendPath(path, uniqueDepth, parentZeroFraction, parentOneFraction, parentFeatureIndex);
+
+        if (node.IsLeaf || (node.Left is null && node.Right is null))
         {
-            // At a leaf, unwind the path to compute SHAP contributions
             double leafValue = NumOps.ToDouble(node.Prediction);
-            UnwindPath(shapValues, pathLength, leafValue);
+            for (int i = 1; i <= uniqueDepth; i++)
+            {
+                double weight = UnwoundPathSum(path, uniqueDepth, i);
+                var element = path[i];
+                shapValues[element.FeatureIndex] += weight * (element.OneFraction - element.ZeroFraction) * leafValue;
+            }
+
             return;
         }
 
-        // Get split information
         int splitFeature = node.FeatureIndex;
-        double splitValue = NumOps.ToDouble(node.SplitValue);
-        double instanceValue = NumOps.ToDouble(instance[splitFeature]);
+        bool goesLeft = x[splitFeature] <= NumOps.ToDouble(node.SplitValue);
+        var hot = goesLeft ? node.Left : node.Right;
+        var cold = goesLeft ? node.Right : node.Left;
+        double total = node.LeftSampleCount + node.RightSampleCount;
+        double leftFraction = total > 0 ? node.LeftSampleCount / total : 0.5;
+        double hotZeroFraction = goesLeft ? leftFraction : 1.0 - leftFraction;
+        double coldZeroFraction = 1.0 - hotZeroFraction;
 
-        // Calculate the fraction of training samples going each direction
-        int totalSamples = node.LeftSampleCount + node.RightSampleCount;
-        double leftCover = totalSamples > 0 ? (double)node.LeftSampleCount / totalSamples : 0.5;
-        double rightCover = 1.0 - leftCover;
-
-        // Determine which way this instance goes
-        bool goesLeft = instanceValue <= splitValue;
-
-        // Check if this feature has been used before in the path
-        int hotIndex = FindFeatureInPath(splitFeature, pathLength);
-
-        if (hotIndex >= 0)
+        // A feature already on the path is unwound first and re-extended with the product of its fractions.
+        double incomingZeroFraction = 1.0, incomingOneFraction = 1.0;
+        int pathIndex = 1;
+        while (pathIndex <= uniqueDepth && path[pathIndex].FeatureIndex != splitFeature) pathIndex++;
+        if (pathIndex <= uniqueDepth)
         {
-            // Feature already in path - just update fractions
-            // (This handles the case of a feature being split on multiple times)
-            if (goesLeft)
+            incomingZeroFraction = path[pathIndex].ZeroFraction;
+            incomingOneFraction = path[pathIndex].OneFraction;
+            UnwindPath(path, uniqueDepth, pathIndex);
+            uniqueDepth--;
+        }
+
+        // A branch with zero zero-fraction and zero one-fraction contributes nothing to any attribution, and entering it
+        // would let a later UNWIND of a repeated feature divide 0 by 0: skip it. A zero-cover hot branch still carries
+        // the instance (one-fraction nonzero) and is entered.
+        double hotZero = hotZeroFraction * incomingZeroFraction, coldZero = coldZeroFraction * incomingZeroFraction;
+        if (hot is not null && (hotZero != 0.0 || incomingOneFraction != 0.0))
+            TreeShapRecursive(hot, x, shapValues, path, uniqueDepth + 1, hotZero, incomingOneFraction, splitFeature);
+        if (cold is not null && coldZero != 0.0)
+            TreeShapRecursive(cold, x, shapValues, path, uniqueDepth + 1, coldZero, 0.0, splitFeature);
+    }
+
+    /// <summary>EXTEND: appends a feature to the path and updates the permutation weights.</summary>
+    private static void ExtendPath(PathElement[] path, int uniqueDepth, double zeroFraction, double oneFraction, int featureIndex)
+    {
+        path[uniqueDepth] = new PathElement
+        {
+            FeatureIndex = featureIndex,
+            ZeroFraction = zeroFraction,
+            OneFraction = oneFraction,
+            Weight = uniqueDepth == 0 ? 1.0 : 0.0,
+        };
+
+        for (int i = uniqueDepth - 1; i >= 0; i--)
+        {
+            path[i + 1].Weight += oneFraction * path[i].Weight * (i + 1) / (uniqueDepth + 1);
+            path[i].Weight = zeroFraction * path[i].Weight * (uniqueDepth - i) / (uniqueDepth + 1);
+        }
+    }
+
+    /// <summary>UNWIND: removes the feature at <paramref name="pathIndex"/>, undoing its EXTEND.</summary>
+    private static void UnwindPath(PathElement[] path, int uniqueDepth, int pathIndex)
+    {
+        double oneFraction = path[pathIndex].OneFraction;
+        double zeroFraction = path[pathIndex].ZeroFraction;
+        double nextOnePortion = path[uniqueDepth].Weight;
+
+        for (int i = uniqueDepth - 1; i >= 0; i--)
+        {
+            if (oneFraction != 0)
             {
-                _zeroFractions[hotIndex] *= leftCover;
-                _oneFractions[hotIndex] *= 1.0;
+                double previous = path[i].Weight;
+                path[i].Weight = nextOnePortion * (uniqueDepth + 1) / ((i + 1) * oneFraction);
+                nextOnePortion = previous - path[i].Weight * zeroFraction * (uniqueDepth - i) / (uniqueDepth + 1);
             }
             else
             {
-                _zeroFractions[hotIndex] *= rightCover;
-                _oneFractions[hotIndex] *= 1.0;
-            }
-
-            // Recurse down both branches
-            if (node.Left is not null)
-            {
-                TreeSHAPRecursive(node.Left, instance, shapValues, pathLength);
-            }
-            if (node.Right is not null)
-            {
-                TreeSHAPRecursive(node.Right, instance, shapValues, pathLength);
-            }
-
-            // Restore fractions
-            if (goesLeft)
-            {
-                _zeroFractions[hotIndex] /= leftCover;
-            }
-            else
-            {
-                _zeroFractions[hotIndex] /= rightCover;
+                path[i].Weight = path[i].Weight * (uniqueDepth + 1) / (zeroFraction * (uniqueDepth - i));
             }
         }
-        else
+
+        for (int i = pathIndex; i < uniqueDepth; i++)
         {
-            // New feature in path - extend path and recurse
-            int newPathLength = pathLength + 1;
-
-            // Store old path weights for restoration
-            var oldPweights = new double[newPathLength];
-            for (int i = 0; i < newPathLength; i++)
-            {
-                oldPweights[i] = _pweights[i];
-            }
-
-            // Set up path element for this feature
-            _featureIndices[pathLength] = splitFeature;
-
-            // Left branch: feature in coalition with left fraction
-            if (node.Left is not null)
-            {
-                _zeroFractions[pathLength] = leftCover;
-                _oneFractions[pathLength] = goesLeft ? 1.0 : 0.0;
-
-                // Extend path (update permutation weights)
-                ExtendPath(pathLength);
-
-                TreeSHAPRecursive(node.Left, instance, shapValues, newPathLength);
-
-                // Restore path weights
-                for (int i = 0; i < newPathLength; i++)
-                {
-                    _pweights[i] = oldPweights[i];
-                }
-            }
-
-            // Right branch: feature in coalition with right fraction
-            if (node.Right is not null)
-            {
-                _zeroFractions[pathLength] = rightCover;
-                _oneFractions[pathLength] = goesLeft ? 0.0 : 1.0;
-
-                // Extend path
-                ExtendPath(pathLength);
-
-                TreeSHAPRecursive(node.Right, instance, shapValues, newPathLength);
-
-                // Restore path weights
-                for (int i = 0; i < newPathLength; i++)
-                {
-                    _pweights[i] = oldPweights[i];
-                }
-            }
+            path[i].FeatureIndex = path[i + 1].FeatureIndex;
+            path[i].ZeroFraction = path[i + 1].ZeroFraction;
+            path[i].OneFraction = path[i + 1].OneFraction;
         }
     }
 
-    /// <summary>
-    /// Finds a feature in the current path.
-    /// </summary>
-    /// <returns>Index in path if found, -1 otherwise.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A feature can appear multiple times in a tree (at different depths).
-    /// This method checks if we've already encountered this feature in our current path.
-    /// </para>
-    /// </remarks>
-    private int FindFeatureInPath(int featureIndex, int pathLength)
+    /// <summary>The total permutation weight of the path with the feature at <paramref name="pathIndex"/> unwound.</summary>
+    private static double UnwoundPathSum(PathElement[] path, int uniqueDepth, int pathIndex)
     {
-        for (int i = 0; i < pathLength; i++)
+        double oneFraction = path[pathIndex].OneFraction;
+        double zeroFraction = path[pathIndex].ZeroFraction;
+        double nextOnePortion = path[uniqueDepth].Weight;
+        double total = 0;
+
+        for (int i = uniqueDepth - 1; i >= 0; i--)
         {
-            if (_featureIndices[i] == featureIndex)
-                return i;
-        }
-        return -1;
-    }
-
-    /// <summary>
-    /// Extends the path by updating permutation weights.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When we add a new feature to our path, we need to update the
-    /// "permutation weights" that are used to compute exact Shapley values. The Shapley
-    /// value formula involves summing over all possible orderings of features, weighted
-    /// by 1/(n * C(n-1, k)) where n is total features and k is coalition size.
-    ///
-    /// This method efficiently updates these weights as we traverse the tree, avoiding
-    /// the need to explicitly enumerate all permutations.
-    /// </para>
-    /// </remarks>
-    private void ExtendPath(int pathLength)
-    {
-        // Update permutation weights according to Lundberg algorithm
-        // pweight[i] = (i+1) / (pathLength+1) * pweight[i]
-        // for i from pathLength down to 0
-
-        double newWeight = _pweights[pathLength] * _zeroFractions[pathLength];
-        _pweights[pathLength + 1] = newWeight;
-
-        for (int i = pathLength; i >= 1; i--)
-        {
-            _pweights[i] = _pweights[i - 1] * _oneFractions[pathLength] * (double)i / (pathLength + 1);
-            _pweights[i] += _pweights[i] * _zeroFractions[pathLength] * (double)(pathLength + 1 - i) / (pathLength + 1);
-        }
-
-        _pweights[0] = _pweights[0] * _oneFractions[pathLength] / (pathLength + 1);
-    }
-
-    /// <summary>
-    /// Unwinds the path at a leaf to compute SHAP contributions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When we reach a leaf (final prediction), we need to figure out
-    /// how much each feature in our path contributed to getting this prediction value.
-    ///
-    /// We "unwind" the path, computing the marginal contribution of each feature using
-    /// the permutation weights we've accumulated. The contribution of feature i is:
-    ///
-    /// sum over all permutations of: (value_with_feature - value_without_feature) * permutation_weight
-    ///
-    /// This is exactly what the Shapley value formula computes, but done efficiently
-    /// by tracking weights as we traverse the tree.
-    /// </para>
-    /// </remarks>
-    private void UnwindPath(double[] shapValues, int pathLength, double leafValue)
-    {
-        // For each feature in the path, compute its contribution
-        for (int i = 0; i < pathLength; i++)
-        {
-            int featureIndex = _featureIndices[i];
-
-            if (featureIndex >= 0 && featureIndex < shapValues.Length)
+            if (oneFraction != 0)
             {
-                // Compute the weighted difference between "with feature" and "without feature"
-                double oneEffect = 0.0;
-                double zeroEffect = 0.0;
-
-                // Sum over path elements to get the expected contribution
-                for (int j = 0; j <= pathLength; j++)
-                {
-                    double weight = _pweights[j];
-                    if (j <= i)
-                    {
-                        // Feature was in coalition at this point
-                        oneEffect += weight;
-                    }
-                    else
-                    {
-                        // Feature was not in coalition
-                        zeroEffect += weight;
-                    }
-                }
-
-                // The contribution is proportional to (oneEffect - zeroEffect)
-                // This represents the marginal contribution of this feature
-                double contribution = leafValue * ((_oneFractions[i] - _zeroFractions[i]) / Math.Max(0.0001, oneEffect + zeroEffect));
-
-                // Weight by the path weight at this position
-                contribution *= _pweights[i + 1];
-
-                shapValues[featureIndex] += contribution;
+                double weight = nextOnePortion * (uniqueDepth + 1) / ((i + 1) * oneFraction);
+                total += weight;
+                nextOnePortion = path[i].Weight - weight * zeroFraction * ((uniqueDepth - i) / (double)(uniqueDepth + 1));
+            }
+            else if (zeroFraction != 0)
+            {
+                total += path[i].Weight / zeroFraction / ((uniqueDepth - i) / (double)(uniqueDepth + 1));
             }
         }
+
+        return total;
     }
 
     /// <summary>

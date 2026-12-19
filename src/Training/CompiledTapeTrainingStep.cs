@@ -1466,6 +1466,20 @@ public static partial class CompiledTapeTrainingStep<T>
 
     public static void Invalidate()
     {
+        // The data-parallel engagement belongs to the dropped lifecycle's plan: detach its exchange and forget it, so
+        // the next DDP step agrees on engagement again and configures a fresh plan instead of continuing the old one.
+        // (A new batch shape does not come through here; it carries the engagement forward to the new plan.)
+        // Forgotten first and detached BEFORE the cache is invalidated: invalidating the cache disposes its plans, and
+        // detaching from a disposed plan threw ObjectDisposedException, which left the engagement in place so every
+        // later Invalidate on the thread threw again. A plan already disposed elsewhere has no exchange left to detach.
+        var engagedUpdate = CurrentState.distributedCompiledUpdate as DistributedCompiledUpdate;
+        CurrentState.distributedCompiledUpdate = null;
+        if (engagedUpdate?.Plan is CompiledTrainingPlan<T> engagedPlan)
+        {
+            try { engagedPlan.SetGradientExchange(null); }
+            catch (ObjectDisposedException) { }
+        }
+
         _cache?.Invalidate();
         _cachedParameters = null;
         _cachedLayerSetIdentities = null;
@@ -1497,12 +1511,6 @@ public static partial class CompiledTapeTrainingStep<T>
         CurrentState.distributedGradMap = null;
         CurrentState.distributedReplayDisagreementReason = null;
         CurrentState.distributedReplayEvaluated = false;
-        // The data-parallel engagement belongs to the dropped lifecycle's plan: detach its exchange and forget it, so
-        // the next DDP step agrees on engagement again and configures a fresh plan instead of continuing the old one.
-        // (A new batch shape does not come through here; it carries the engagement forward to the new plan.)
-        if (CurrentState.distributedCompiledUpdate is DistributedCompiledUpdate engaged)
-            (engaged.Plan as CompiledTrainingPlan<T>)?.SetGradientExchange(null);
-        CurrentState.distributedCompiledUpdate = null;
         _shapeSwitchFrom = null;
         _retiringCache?.Invalidate();
         _retiringCache = null;
@@ -3035,8 +3043,8 @@ public static partial class CompiledTapeTrainingStep<T>
 
             var paramSpan = parameters[i].Data.Span;
             var gradSpan = gradients[i].AsSpan();
-            for (int j = 0; j < paramSpan.Length; j++)
-                paramSpan[j] = numOps.Subtract(paramSpan[j], numOps.Multiply(learningRate, gradSpan[j]));
+            // p <- p + g * (-lr), one vectorized pass.
+            numOps.MultiplyAdd(paramSpan, gradSpan.Slice(0, paramSpan.Length), numOps.Negate(learningRate), paramSpan);
         }
     }
 

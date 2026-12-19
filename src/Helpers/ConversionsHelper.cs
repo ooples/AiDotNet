@@ -39,6 +39,224 @@ public static class ConversionsHelper
     }
 
     /// <summary>
+    /// Writes each element of <paramref name="source"/> converted to <typeparamref name="T"/> into
+    /// <paramref name="destination"/>; the value of each element is <c>FromDouble(source[i])</c>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a buffer once; float and double take direct loops, other types the numeric conversion of each element.")]
+    internal static void FromDoubles<T>(ReadOnlySpan<double> source, Span<T> destination)
+    {
+        if (destination.Length < source.Length)
+            throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            source.CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)), source.Length));
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)), source.Length);
+            for (int i = 0; i < source.Length; i++) singles[i] = (float)source[i];
+            return;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++) destination[i] = numOps.FromDouble(source[i]);
+    }
+
+    /// <summary>
+    /// Writes each element of <paramref name="source"/> as a double into <paramref name="destination"/>; the value of
+    /// each element is <c>ToDouble(source[i])</c>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Converts a buffer once; float and double take direct loops, other types the numeric conversion of each element.")]
+    internal static void ToDoubles<T>(ReadOnlySpan<T> source, Span<double> destination)
+    {
+        if (destination.Length < source.Length)
+            throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length)
+                .CopyTo(destination);
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 0; i < singles.Length; i++) destination[i] = singles[i];
+            return;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++) destination[i] = numOps.ToDouble(source[i]);
+    }
+
+    /// <summary>The elements of <paramref name="source"/> as doubles (<c>ToDouble(source[i])</c>).</summary>
+    internal static double[] ToDoubles<T>(ReadOnlySpan<T> source)
+    {
+        var result = new double[source.Length];
+        ToDoubles(source, result);
+        return result;
+    }
+
+    /// <summary>The largest staging buffer, in elements, that chunked conversions allocate at a time.</summary>
+    internal const int ConversionChunkSize = 64 * 1024;
+
+    /// <summary>
+    /// Fills <paramref name="destination"/> in order with <c>FromDouble(sample())</c>, drawing the samples in
+    /// consecutive chunks of at most <see cref="ConversionChunkSize"/> doubles so the staging buffer stays bounded however
+    /// large the destination is. The samples are drawn in the same order as a per-element loop would draw them.
+    /// </summary>
+    internal static void FillFromSamples<T>(Span<T> destination, Func<double> sample)
+    {
+        var buffer = new double[Math.Min(destination.Length, ConversionChunkSize)];
+        for (int offset = 0; offset < destination.Length; offset += buffer.Length)
+        {
+            int count = Math.Min(buffer.Length, destination.Length - offset);
+            for (int i = 0; i < count; i++) buffer[i] = sample();
+            FromDoubles<T>(new ReadOnlySpan<double>(buffer, 0, count), destination.Slice(offset, count));
+        }
+    }
+
+    /// <summary>
+    /// The index of the first element of <paramref name="source"/> that is NaN or infinite, or -1 when every element
+    /// is finite.
+    /// </summary>
+    /// <remarks>
+    /// float and double are scanned directly. Every other type uses its own <c>IsNaN</c>/<c>IsInfinity</c>, because a
+    /// double image is not faithful for all of them (a complex value with a nonzero imaginary part has no double
+    /// value, and its conversion throws).
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Scans a buffer once; float and double take direct loops, other types keep their own finiteness predicates.")]
+    internal static int IndexOfNonFinite<T>(ReadOnlySpan<T> source)
+    {
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 0; i < doubles.Length; i++)
+            {
+                if (double.IsNaN(doubles[i]) || double.IsInfinity(doubles[i])) return i;
+            }
+
+            return -1;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 0; i < singles.Length; i++)
+            {
+                if (float.IsNaN(singles[i]) || float.IsInfinity(singles[i])) return i;
+            }
+
+            return -1;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (numOps.IsNaN(source[i]) || numOps.IsInfinity(source[i])) return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The index of the largest element of <paramref name="source"/>; the first such index on a tie, and 0 for an
+    /// empty span.
+    /// </summary>
+    /// <remarks>
+    /// float and double compare directly. Every other type compares with its own <c>GreaterThan</c>, so a type with
+    /// more precision than double (decimal) keeps values that round to the same double apart.
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Scans a buffer once; float and double take direct loops, other types keep their own ordering.")]
+    internal static int ArgMax<T>(ReadOnlySpan<T> source)
+    {
+        int best = 0;
+#if NET
+        if (typeof(T) == typeof(double))
+        {
+            var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 1; i < doubles.Length; i++)
+            {
+                if (doubles[i] > doubles[best]) best = i;
+            }
+
+            return best;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var singles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)), source.Length);
+            for (int i = 1; i < singles.Length; i++)
+            {
+                if (singles[i] > singles[best]) best = i;
+            }
+
+            return best;
+        }
+#endif
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 1; i < source.Length; i++)
+        {
+            if (numOps.GreaterThan(source[i], source[best])) best = i;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Whether every element of <paramref name="source"/> lies in [<paramref name="min"/>, <paramref name="max"/>],
+    /// compared in <typeparamref name="T"/> itself (no double rounding).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Scans a buffer once with the numeric type's own ordering.")]
+    internal static bool AllInRange<T>(ReadOnlySpan<T> source, T min, T max)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (!numOps.GreaterThanOrEquals(source[i], min) || !numOps.LessThanOrEquals(source[i], max)) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The elements of <paramref name="source"/> as doubles, laid out as consecutive 8-byte doubles in the machine's
+    /// byte order: the same bytes as concatenating <c>BitConverter.GetBytes(ToDouble(source[i]))</c> over the buffer.
+    /// </summary>
+    internal static byte[] ToDoubleBytes<T>(ReadOnlySpan<T> source)
+    {
+        var doubles = ToDoubles(source);
+        var bytes = new byte[doubles.Length * sizeof(double)];
+        Buffer.BlockCopy(doubles, 0, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    /// <summary>
     /// Converts an input of generic type to a Matrix.
     /// </summary>
     /// <typeparam name="T">The numeric type used for calculations (e.g., double, float).</typeparam>

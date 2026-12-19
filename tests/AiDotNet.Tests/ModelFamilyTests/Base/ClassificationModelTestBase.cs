@@ -115,6 +115,30 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // no out-of-range. This catches silent type coercion bugs.
     // =====================================================
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(60000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+        var (trainX, trainY) = GenerateData(TrainSamples, Features, NumClasses, rng);
+
+        model.Train(ToT(trainX), ToT(trainY));
+        model.Predict(ToT(trainX));
+
+        var failure = ArenaResidency.Describe(model);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(60000)]
     public async Task Predictions_ShouldBeValidClassLabels()
     {
@@ -1034,15 +1058,80 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         var rng = ModelTestHelpers.CreateSeededRandom();
         var (trainX, trainY) = GenerateData(TrainSamples, Features, NumClasses, rng);
         var (testX, _) = GenerateData(TestSamples, Features, NumClasses, rng);
+
+        // Balanced class weights are n / (K n_c), exactly 1 on equal-sized classes, so the class-weight switch is
+        // probed on a 3:1 imbalanced subset where it must reweight the loss.
+        if (string.Equals(option, "UseClassWeights", StringComparison.Ordinal))
+            (trainX, trainY) = SubsampleToImbalance(trainX, trainY);
+
         var x = ToT(trainX);
         var y = ToT(trainY);
         var probeX = ToT(testX);
 
+        // Domain-adaptive classifiers align the source to an unlabeled target domain; their alignment options act only
+        // when one is supplied, so the probe trains every candidate with a shifted copy of the source inputs as target.
+        var targetX = ToT(ShiftedTargetDomain(trainX));
+
         var probe = new OptionSensitivityProbe<IFullModel<T, Matrix<T>, Vector<T>>>(
             CreateModel,
             model => ObserveClassifier(model, probeX),
-            model => model.Train(x, y));
+            model =>
+            {
+                if (model is AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T> adaptive)
+                    adaptive.SetTargetDomainData(targetX);
+                model.Train(x, y);
+            });
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+    }
+
+    /// <summary>
+    /// Keeps every class-0 row and one row in three of every other class, giving a 3:1 class imbalance.
+    /// </summary>
+    private static (Matrix<double> X, Vector<double> Y) SubsampleToImbalance(Matrix<double> x, Vector<double> y)
+    {
+        var kept = new List<int>();
+        var seenPerClass = new Dictionary<int, int>();
+        for (int i = 0; i < y.Length; i++)
+        {
+            int label = (int)Math.Round(y[i]);
+            seenPerClass.TryGetValue(label, out int seen);
+            seenPerClass[label] = seen + 1;
+            if (label == 0 || seen % 3 == 0)
+                kept.Add(i);
+        }
+
+        var subX = new Matrix<double>(kept.Count, x.Columns);
+        var subY = new Vector<double>(kept.Count);
+        for (int r = 0; r < kept.Count; r++)
+        {
+            for (int c = 0; c < x.Columns; c++)
+                subX[r, c] = x[kept[r], c];
+            subY[r] = y[kept[r]];
+        }
+
+        return (subX, subY);
+    }
+
+    /// <summary>
+    /// A covariate-shifted copy of the source inputs: each feature is offset by one source standard deviation
+    /// and scaled by 1.5 about its mean, so both the first and second moments differ from the source.
+    /// </summary>
+    private static Matrix<double> ShiftedTargetDomain(Matrix<double> source)
+    {
+        var target = new Matrix<double>(source.Rows, source.Columns);
+        for (int c = 0; c < source.Columns; c++)
+        {
+            double mean = 0.0;
+            for (int r = 0; r < source.Rows; r++) mean += source[r, c];
+            mean /= Math.Max(1, source.Rows);
+            double variance = 0.0;
+            for (int r = 0; r < source.Rows; r++) variance += (source[r, c] - mean) * (source[r, c] - mean);
+            double std = Math.Sqrt(variance / Math.Max(1, source.Rows - 1));
+            for (int r = 0; r < source.Rows; r++)
+                target[r, c] = mean + std + 1.5 * (source[r, c] - mean);
+        }
+
+        return target;
     }
 
     /// <summary>

@@ -207,14 +207,10 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
         KandinskyVersion version = KandinskyVersion.V3_0,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(version),
+            // kandinsky-3: squared-cosine (squaredcos_cap_v2) betas; kandinsky-2-2-decoder: linear 0.00085 to 0.012.
+            // Both predict epsilon and clip the sample.
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions(version)).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -247,12 +243,13 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: KANDINSKY_IMAGE_EMBEDDING_DIM,
             outputChannels: KANDINSKY_IMAGE_EMBEDDING_DIM,
-            baseChannels: 384,
+            baseChannels: PredictorSize.BaseChannels ?? 384,
             channelMultipliers: [1, 2, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [2, 1],
             contextDim: KANDINSKY_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Decoder: Latent diffusion U-Net (~1.2B parameters)
         // Generates images conditioned on image embeddings from the prior
@@ -260,21 +257,22 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: KANDINSKY_LATENT_CHANNELS,
             outputChannels: KANDINSKY_LATENT_CHANNELS,
-            baseChannels: 384,
+            baseChannels: PredictorSize.BaseChannels ?? 384,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: KANDINSKY_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // MoVQ-GAN: Vector-quantized GAN decoder
         // Same latent structure as SD VAE but uses vector quantization
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: KANDINSKY_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }
@@ -368,4 +366,33 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The noise process of the version's checkpoint: kandinsky-community/kandinsky-3 uses squared-cosine
+    /// (squaredcos_cap_v2) betas and kandinsky-2-2-decoder linear betas 0.00085 to 0.012, both over 1000 steps with
+    /// epsilon prediction and sample clipping.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions(KandinskyVersion version) => version == KandinskyVersion.V2_2
+        ? new DiffusionModelOptions<T>
+            {
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.Linear,
+                PredictionType = DiffusionPredictionType.Epsilon,
+                ClipSample = true,
+                TimestepSpacing = TimestepSpacing.Leading,
+                StepsOffset = 1
+            }
+        : new DiffusionModelOptions<T>
+            {
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.SquaredCosine,
+                PredictionType = DiffusionPredictionType.Epsilon,
+                ClipSample = true,
+                TimestepSpacing = TimestepSpacing.Leading,
+                StepsOffset = 1
+            };
 }

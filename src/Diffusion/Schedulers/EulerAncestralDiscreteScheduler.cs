@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -36,8 +37,12 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class EulerAncestralDiscreteScheduler<T> : NoiseSchedulerBase<T>
+public sealed class EulerAncestralDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers keeps this scheduler's linspace timesteps fractional and interpolates sigma.</remarks>
+    private protected override bool InterpolatesFractionalTimesteps => true;
+
     /// <summary>
     /// Sigma values (noise levels) for each inference timestep.
     /// </summary>
@@ -75,6 +80,15 @@ public sealed class EulerAncestralDiscreteScheduler<T> : NoiseSchedulerBase<T>
         base.SetTimesteps(inferenceSteps);
         ComputeSigmas();
     }
+
+    /// <inheritdoc />
+    /// <remarks>The sample lives in k-diffusion sigma space, so unit Gaussian noise is scaled to sigma_max.</remarks>
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas, Config.TimestepSpacing);
+
+    /// <inheritdoc />
+    /// <remarks>Returns sample / sqrt(sigma_t^2 + 1), the variance-preserving input the denoiser was trained on.</remarks>
+    public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
+        => SchedulerTensorOps.ScaleSigmaSpaceModelInput(sample, _sigmas, timestep, TrainTimesteps, FindTimestepIndex);
 
     /// <summary>
     /// Computes sigma values from the alpha cumulative product schedule.

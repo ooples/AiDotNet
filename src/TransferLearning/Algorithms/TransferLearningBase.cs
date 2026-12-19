@@ -107,6 +107,35 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The input width the source model was trained on, which is what its <c>Predict</c> reads and what a feature
+    /// mapper must produce for it: the source training data's columns when they are at hand, else the model's
+    /// declared input shape. A model that declares neither falls back to the highest active feature index + 1 (the
+    /// active-feature count is smaller than the width whenever a feature goes unused).
+    /// </summary>
+    /// <param name="sourceModel">The trained source model.</param>
+    /// <param name="sourceDataColumns">The source training data's column count, when the caller has that data.</param>
+    protected static int SourceInputWidth(object sourceModel, int? sourceDataColumns = null)
+    {
+        if (sourceDataColumns is int columns && columns > 0) return columns;
+        if (sourceModel is IModelShape shapeModel)
+        {
+            var shape = shapeModel.GetInputShape();
+            if (shape.Length > 0 && shape[shape.Length - 1] > 0) return shape[shape.Length - 1];
+        }
+
+        if (sourceModel is IFeatureAware featureAware)
+        {
+            int width = 0;
+            foreach (int index in featureAware.GetActiveFeatureIndices()) width = Math.Max(width, index + 1);
+            if (width > 0) return width;
+        }
+
+        throw new InvalidOperationException(
+            "The source model's input width cannot be determined: it declares no input shape and no active features. "
+            + "Use the Transfer overload that takes the source training data.");
+    }
+
+    /// <summary>
     /// Computes a confidence score for transfer learning success.
     /// </summary>
     /// <param name="sourceData">Source domain data.</param>
@@ -182,14 +211,10 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
         }
         else if (data is Tensor<T> tensor)
         {
-            int cols = tensor.Shape[1];
-            var row = new Vector<T>(cols);
-            for (int j = 0; j < cols; j++)
-            {
-                row[j] = tensor[rowIndex, j];
-            }
-            return row;
+            // The row is the slice at rowIndex along the first dimension.
+            return new Vector<T>(tensor.GetSlice(rowIndex).ToArray());
         }
+
         throw new ArgumentException($"Unsupported input type: {typeof(TInput).Name}");
     }
 
@@ -198,20 +223,23 @@ public abstract class TransferLearningBase<T, TInput, TOutput>
     /// </summary>
     protected Vector<T> ComputeCentroid(TInput data)
     {
-        int batchSize = InputHelper<T, TInput>.GetBatchSize(data);
-        int inputSize = InputHelper<T, TInput>.GetInputSize(data);
-
-        var centroid = new Vector<T>(inputSize);
-        for (int j = 0; j < inputSize; j++)
+        // Column means of the [batch, features] data, reduced by the engine.
+        Matrix<T> matrix = data switch
         {
-            T sum = NumOps.Zero;
-            for (int i = 0; i < batchSize; i++)
-            {
-                sum = NumOps.Add(sum, InputHelper<T, TInput>.GetElement(data, i, j));
-            }
-            centroid[j] = NumOps.Divide(sum, NumOps.FromDouble(batchSize));
+            Matrix<T> m => m,
+            Tensor<T> t when t.Rank == 2 => t.ToMatrix(),
+            _ => throw new ArgumentException($"Unsupported input type for a centroid: {typeof(TInput).Name}. Expected a Matrix<T> or a rank-2 Tensor<T>.")
+        };
+
+        if (matrix.Rows == 0)
+        {
+            // An empty batch has no mean; the old fold divided zero by zero.
+            var nan = new T[matrix.Columns];
+            if (nan.Length > 0) nan.AsSpan().Fill(NumOps.Divide(NumOps.Zero, NumOps.Zero));
+            return new Vector<T>(nan);
         }
-        return centroid;
+
+        return AiDotNetEngine.Current.ReduceMean(Tensor<T>.FromMatrix(matrix), new[] { 0 }, false).ToVector();
     }
 
     /// <summary>

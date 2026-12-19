@@ -38,6 +38,7 @@ namespace AiDotNet.LossFunctions;
 [LossCategory(LossCategory.Regression)]
 [LossTask(LossTask.Regression)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = true, IsSymmetric = true, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class MeanSquaredErrorLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

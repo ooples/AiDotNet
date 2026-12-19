@@ -133,7 +133,8 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
             {
                 TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 1.0, BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 6.0 (Lumina-Image-2.0 scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 6.0),
             architecture)
     {
         _conditioner = conditioner;
@@ -148,10 +149,15 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(FlagDiTPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new FlagDiTPredictor<T>(seed: seed);
+        _predictor = predictor ?? new FlagDiTPredictor<T>(
+            seed: seed,
+            hiddenSize: PredictorSize.HiddenSize ?? 4096,
+            numLayers: PredictorSize.NumLayers ?? 32,
+            numHeads: PredictorSize.NumHeads ?? 32,
+            numKVHeads: PredictorSize.NumKeyValueHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LUMINA_LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: 2, seed: seed);
+            inputChannels: 3, latentChannels: LUMINA_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
     }
 
     #endregion

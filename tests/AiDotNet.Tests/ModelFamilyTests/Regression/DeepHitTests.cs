@@ -126,8 +126,10 @@ public class DeepHitTests : RegressionModelTestBase
 
         await model.TrainAsync(x, times, events);
         var pmf = model.PredictPMF(x);
+        var beyondHorizon = model.PredictSurvival(x, new Vector<double>(new[] { 1e9 }));
 
-        // The single softmax spans every (cause, time bin) cell, so each subject's cells sum to one.
+        // The single softmax spans every (cause, time bin) cell plus the "event-free past the last bin" cell
+        // (pycox DeepHitSingle's padding), so each subject's cells sum to one minus S at the end of the grid.
         for (int i = 0; i < x.Rows; i++)
         {
             double total = 0.0;
@@ -141,7 +143,8 @@ public class DeepHitTests : RegressionModelTestBase
                 }
             }
 
-            Assert.True(Math.Abs(total - 1.0) < 1e-6, $"PMF for subject {i} sums to {total:G17}, not 1.");
+            Assert.True(Math.Abs(total + beyondHorizon[i, 0] - 1.0) < 1e-6,
+                $"PMF for subject {i} sums to {total:G17} and S(t_max) is {beyondHorizon[i, 0]:G17}; they must add to 1.");
         }
     }
 
@@ -260,4 +263,29 @@ public class DeepHitTests : RegressionModelTestBase
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => model.TrainAsync(x, times, events));
         Assert.Contains("NumRisks", ex.Message);
     }
+
+    protected override string? Reference =>
+        "sklearn LogisticRegression(C=inf, no penalty) on the time bin (DeepHit, no hidden layer, 5 bins, no ranking loss); expected bin center [bmi, s5]";
+
+    /// <summary>
+    /// No shared or cause-specific layers, one risk, no ranking term, every subject an event: the network is a single
+    /// linear softmax over 5 time bins trained on the bins' log-likelihood, i.e. multinomial logistic regression.
+    /// </summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new DeepHit<double>(new DeepHitOptions<double>
+        {
+            NumSharedLayers = 0,
+            NumCauseLayers = 0,
+            NumRisks = 1,
+            NumTimeBins = 5,
+            RankingWeight = 0.0,
+            DropoutRate = 0.0,
+            L2Regularization = 0.0,
+            UseBatchNormalization = false,
+            BatchSize = 100000,
+            Epochs = 5000,
+            LearningRate = 0.01,
+            EarlyStoppingPatience = null,
+            Seed = 0
+        });
 }

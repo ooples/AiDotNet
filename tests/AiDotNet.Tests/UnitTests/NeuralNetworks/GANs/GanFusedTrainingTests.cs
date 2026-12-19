@@ -45,13 +45,19 @@ public class GanFusedTrainingTests
                 new DenseLayer<double>(16, (IActivationFunction<double>)new LeakyReLUActivation<double>()),
                 new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()),
             });
-        var gan = new GenerativeAdversarialNetwork<double>(generator, discriminator, InputType.OneDimensional);
+        // Adam at lr 1e-3 for both networks: the GAN's own optimizers now drive its steps (#3019), and the GAN default
+        // (lr 2e-4) moves a weight by under 1e-3 in the four steps below, too little to tell a stale step apart.
+        var gan = new GenerativeAdversarialNetwork<double>(generator, discriminator, InputType.OneDimensional,
+            generatorOptimizer: Adam(), discriminatorOptimizer: Adam());
         // Resolve lazily shaped layers with plain forwards: a warm-up Train would give each copy optimizer moments
         // built from its own initial weights, which SetParameters does not carry to the twin.
         Net(gan.Generator).Predict(Data(8, 0));
         Net(gan.Discriminator).Predict(Data(4, 100));
         return gan;
     }
+
+    private static AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>> Adam() =>
+        new(null, new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
 
     private static Tensor<double> Data(int width, int step)
     {
@@ -424,9 +430,29 @@ public class GanFusedTrainingTests
 
     private static StyleGAN<double> MakeStyleGan(bool mixing, double r1Gamma)
     {
+        // The synthesis network injects per-pixel noise (Karras et al. 2019, Sec. 3.2) drawn from the model's random
+        // stream. A fixed fallback seed gives twins the same stream, so an eager model and its fused twin see the same
+        // noise at every step.
+        var previousFallback = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed;
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = 2019;
+        try
+        {
+            return BuildStyleGan(mixing, r1Gamma);
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = previousFallback;
+        }
+    }
+
+    private static StyleGAN<double> BuildStyleGan(bool mixing, double r1Gamma)
+    {
         var gan = new StyleGAN<double>(
             DenseNet(NeuralNetworkTaskType.Regression, 16, 16, 8, new IdentityActivation<double>()),
-            DenseNet(NeuralNetworkTaskType.Generative, 8, 16, 4, new TanhActivation<double>()),
+            // StyleGAN builds its own style-modulated synthesis network (Karras et al. 2019); its architecture
+            // only sets the output size.
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Generative, inputSize: 8, outputSize: 4),
             DenseNet(NeuralNetworkTaskType.Regression, 4, 16, 1, new IdentityActivation<double>()),
             latentSize: 16,
             intermediateLatentSize: 8,
@@ -435,8 +461,7 @@ public class GanFusedTrainingTests
             {
                 EnableStyleMixing = mixing, StyleMixingProbability = 1.0, R1Gamma = r1Gamma,
             });
-        gan.MappingNetwork.Predict(Data(16, 0));
-        gan.SynthesisNetwork.Predict(Data(8, 0));
+        gan.Generate(Data(16, 0)); // materializes the mapping and synthesis networks
         gan.Discriminator.Predict(Data(4, 0));
         return gan;
     }

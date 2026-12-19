@@ -8,6 +8,50 @@ namespace AiDotNet.Regression;
 /// </summary>
 internal static class RegressionEngineOps2
 {
+    /// <summary>A rows x columns matrix over <paramref name="flat"/> read in row-major order (bulk copy).</summary>
+    public static Matrix<T> FromRowMajor<T>(Vector<T> flat, int rows, int columns)
+    {
+        var matrix = new Matrix<T>(rows, columns);
+        flat.AsSpan().Slice(0, rows * columns).CopyTo(matrix.AsWritableSpan());
+        return matrix;
+    }
+
+    /// <summary>
+    /// One dense layer over a batch: every row of <paramref name="inputs"/> (batch x in) times the transpose of
+    /// <paramref name="weights"/> (out x in), plus <paramref name="bias"/>: batch x out.
+    /// </summary>
+    public static Matrix<T> DenseForward<T>(Matrix<T> inputs, Matrix<T> weights, Vector<T> bias)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var product = engine.TensorMatMul(Tensor<T>.FromMatrix(inputs), Tensor<T>.FromMatrix(weights.Transpose()));
+        var rowBias = engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, bias.Length }, bias), new[] { inputs.Rows, bias.Length });
+        return engine.TensorAdd(product, rowBias).ToMatrix();
+    }
+
+    /// <summary>
+    /// The sum over the batch of each sample's weight gradient delta_s a_s' (deltas: batch x out, inputs: batch x in),
+    /// as one product: deltas' inputs (out x in).
+    /// </summary>
+    public static Matrix<T> BatchOuterProductSum<T>(Matrix<T> deltas, Matrix<T> inputs)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas.Transpose()), Tensor<T>.FromMatrix(inputs)).ToMatrix();
+    }
+
+    /// <summary>The sum of each column over the rows (the batch sum of per-sample bias gradients).</summary>
+    public static Vector<T> ColumnSums<T>(Matrix<T> m)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.ReduceSum(Tensor<T>.FromMatrix(m), new[] { 0 }, keepDims: false).ToVector();
+    }
+
+    /// <summary>Each row of <paramref name="deltas"/> (batch x out) times <paramref name="weights"/> (out x in).</summary>
+    public static Matrix<T> BackpropagateThroughDense<T>(Matrix<T> deltas, Matrix<T> weights)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas), Tensor<T>.FromMatrix(weights)).ToMatrix();
+    }
+
     /// <summary>
     /// <paramref name="count"/> elements of <paramref name="source"/> from <paramref name="start"/>, or an empty vector
     /// when <paramref name="count"/> is 0.
@@ -19,6 +63,175 @@ internal static class RegressionEngineOps2
     /// </remarks>
     public static Vector<T> Slice<T>(Vector<T> source, int start, int count)
         => count == 0 ? new Vector<T>(0) : source.GetSubVector(start, count);
+
+    /// <summary>
+    /// The minimum-norm least-squares solution of <c>design * b = target</c>, computed from the design itself
+    /// rather than from the normal equations.
+    /// </summary>
+    /// <remarks>
+    /// Forming X'X squares the condition number, and the usual remedy -- adding a small ridge to the diagonal --
+    /// changes the answer: on the Diabetes data a ridge of 1e-9 times the mean diagonal moved every prediction by
+    /// up to 5e-5. Here the columns are scaled to unit norm (so a feature's units cannot make it look negligible)
+    /// and the system is solved with the SVD pseudo-inverse, which is exact for a full-rank design and returns the
+    /// minimum-norm solution, with finite predictions, when columns are collinear.
+    /// </remarks>
+    public static Vector<T> SolveLeastSquares<T>(Matrix<T> design, Vector<T> target)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int columns = design.Columns;
+        if (columns == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var designTensor = Tensor<T>.FromMatrix(design);
+        var norms = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(designTensor), new[] { 0 }, keepDims: false));
+        var scales = engine.TensorWhere(
+            engine.TensorGreaterThan(norms, numOps.Zero), norms, engine.TensorOnesLike(norms)).ToVector();
+        var scaled = engine.TensorDivide(
+            designTensor,
+            engine.TensorBroadcastTo(Tensor<T>.FromVector(scales).Reshape(new[] { 1, columns }), new[] { design.Rows, columns }))
+            .ToMatrix();
+
+        var solution = engine.Divide(SolveScaledLeastSquares(scaled, target), scales);
+        return solution;
+    }
+
+    /// <summary>
+    /// The SVD pseudo-inverse solution of <c>scaled * b = target</c>, through a thin QR factorization when the
+    /// design has more rows than columns.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A full SVD of an m x d design builds an m x m left factor: O(m^2) memory and, with the dense Householder
+    /// matrices the bidiagonalization used, O(d m^3) time -- 18.5 GB and 10 s for a 4,000 x 20 fit (#2952). Least
+    /// squares never needs that factor. With <c>X = Q R</c> (Q m x d with orthonormal columns, R d x d upper
+    /// triangular), <c>X+ = R+ Q'</c>, so the minimum-norm solution is the SVD pseudo-inverse of the small R applied
+    /// to <c>Q' target</c>. R has exactly X's singular values (Q is an isometry), so the same rank cutoff decides
+    /// which directions count, and the answer is the one the full SVD gave to rounding. This is LAPACK's
+    /// <c>gelsd</c> route for tall problems (QR first, then the SVD of R): O(m d^2) time and O(m d) memory.
+    /// </para>
+    /// <para>
+    /// The reflectors are applied in place as vectors (never as matrices) in double precision, and only R and
+    /// <c>Q' target</c> are kept.
+    /// </para>
+    /// </remarks>
+    private static Vector<T> SolveScaledLeastSquares<T>(Matrix<T> scaled, Vector<T> target)
+    {
+        int rows = scaled.Rows;
+        int columns = scaled.Columns;
+        if (target.Length != rows)
+        {
+            throw new ArgumentException(
+                $"The target has {target.Length} values but the design has {rows} rows.", nameof(target));
+        }
+
+        if (rows <= columns)
+        {
+            return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target);
+        }
+
+        double[] rowMajor = Tensor<T>.FromMatrix(scaled).Cast<double>().ToArray();
+        double[] rhs = target.AsTensor().Cast<double>().ToArray();
+        var (r, projected) = ThinHouseholderQr(rowMajor, rows, columns, rhs);
+
+        // The cutoff the full SVD of the m x d design used (max(m, d) * eps relative to the largest singular value).
+        double relativeTolerance = Math.Max(rows, columns) * 2.220446049250313e-16;
+        var rMatrix = new Tensor<double>(r, new[] { columns, columns }).Cast<T>().ToMatrix();
+        var qtb = new Tensor<double>(projected, new[] { columns }).Cast<T>().ToVector();
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(
+            rMatrix, relativeTolerance: relativeTolerance).Solve(qtb);
+    }
+
+    /// <summary>
+    /// Householder QR of a tall rows x columns matrix (row-major in <paramref name="rowMajor"/>): the columns x
+    /// columns upper-triangular R (row-major) and the first <c>columns</c> entries of <c>Q' rhs</c>.
+    /// </summary>
+    internal static (double[] R, double[] Projected) ThinHouseholderQr(double[] rowMajor, int rows, int columns, double[] rhs)
+    {
+        // Column-major working copy, so every reflector sweeps contiguous memory.
+        var a = new double[rows * columns];
+        for (int i = 0; i < rows; i++)
+        {
+            int source = i * columns;
+            for (int j = 0; j < columns; j++) a[j * rows + i] = rowMajor[source + j];
+        }
+
+        var b = (double[])rhs.Clone();
+        var v = new double[rows];
+        int steps = Math.Min(rows, columns);
+        for (int k = 0; k < steps; k++)
+        {
+            int column = k * rows;
+            double scale = 0.0;
+            for (int i = k; i < rows; i++) scale = Math.Max(scale, Math.Abs(a[column + i]));
+            if (scale == 0.0)
+            {
+                continue;
+            }
+
+            // The column's norm below the diagonal, scaled against overflow and underflow.
+            double sum = 0.0;
+            for (int i = k; i < rows; i++)
+            {
+                double value = a[column + i] / scale;
+                sum += value * value;
+            }
+
+            double norm = scale * Math.Sqrt(sum);
+            double head = a[column + k];
+            double diagonal = head >= 0.0 ? -norm : norm;
+
+            // v = (x - diagonal * e1) / scale; the reflector I - 2 v v' / (v' v) does not depend on v's length, and
+            // the scaled entries keep v' v (and 2 / v' v) away from underflow and overflow.
+            v[k] = head / scale - diagonal / scale;
+            double vv = v[k] * v[k];
+            for (int i = k + 1; i < rows; i++)
+            {
+                v[i] = a[column + i] / scale;
+                vv += v[i] * v[i];
+            }
+
+            if (vv == 0.0)
+            {
+                continue;
+            }
+
+            double factor = 2.0 / vv;
+            for (int j = k + 1; j < columns; j++)
+            {
+                int other = j * rows;
+                double dot = 0.0;
+                for (int i = k; i < rows; i++) dot += v[i] * a[other + i];
+                double coefficient = factor * dot;
+                for (int i = k; i < rows; i++) a[other + i] -= coefficient * v[i];
+            }
+
+            // The target is not column-scaled like the design, so it is reflected relative to its largest entry.
+            double rhsScale = 0.0;
+            for (int i = k; i < rows; i++) rhsScale = Math.Max(rhsScale, Math.Abs(b[i]));
+            if (rhsScale > 0.0 && !double.IsInfinity(rhsScale))
+            {
+                double rhsDot = 0.0;
+                for (int i = k; i < rows; i++) rhsDot += v[i] * (b[i] / rhsScale);
+                double rhsCoefficient = factor * rhsDot;
+                for (int i = k; i < rows; i++) b[i] = (b[i] / rhsScale - rhsCoefficient * v[i]) * rhsScale;
+            }
+
+            a[column + k] = diagonal;
+        }
+
+        var r = new double[columns * columns];
+        for (int i = 0; i < columns; i++)
+        {
+            for (int j = i; j < columns; j++) r[i * columns + j] = a[j * rows + i];
+        }
+
+        var projected = new double[columns];
+        Array.Copy(b, projected, columns);
+        return (r, projected);
+    }
 
     /// <summary>
     /// Wraps integer positions as a rank-1 <see cref="Tensor{T}"/> of <see cref="int"/> for the

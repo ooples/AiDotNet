@@ -160,16 +160,20 @@ internal sealed class GlmVoiceDecoder<T>
             int frames = mel.Shape[2], channels = mel.Shape[1], previous = state.Overlap.Shape[2];
             if (frames < overlap || previous < overlap)
                 throw new ArgumentException($"A streamed block needs at least {overlap} mel frames to cross-fade; it has {frames}.", nameof(tokens));
-            var faded = mel.Clone();
+            var faded = mel.ToArray();
+            var current = ConversionsHelper.ToDoubles<T>(faded);
+            var tail = ConversionsHelper.ToDoubles<T>(state.Overlap.ToArray());
+            var blend = new double[channels * overlap];
             for (int f = 0; f < overlap; f++)
             {
                 double fadeIn = 0.54 - 0.46 * Math.Cos(2 * Math.PI * f / (2.0 * overlap - 1));
                 double fadeOut = 0.54 - 0.46 * Math.Cos(2 * Math.PI * (overlap + f) / (2.0 * overlap - 1));
                 for (int c = 0; c < channels; c++)
-                    faded[0, c, f] = NumOps.FromDouble(NumOps.ToDouble(mel[0, c, f]) * fadeIn
-                        + NumOps.ToDouble(state.Overlap[0, c, previous - overlap + f]) * fadeOut);
+                    blend[c * overlap + f] = current[c * frames + f] * fadeIn + tail[c * previous + previous - overlap + f] * fadeOut;
             }
-            mel = faded;
+            var blended = ConversionsHelper.FromDoubles<T>(blend);
+            for (int c = 0; c < channels; c++) blended.AsSpan(c * overlap, overlap).CopyTo(faded.AsSpan(c * frames, overlap));
+            mel = new Tensor<T>(faded, mel.Shape.ToArray());
         }
         Tensor<T>? cacheSource = null;
         if (state.CacheMel is not null)

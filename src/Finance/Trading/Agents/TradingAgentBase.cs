@@ -124,6 +124,31 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
     [ExternalState]
     protected readonly List<INeuralNetwork<T>> Networks = new List<INeuralNetwork<T>>();
 
+    /// <summary>
+    /// Makes <paramref name="network"/>'s own <c>Train</c> / fused training steps use Adam at
+    /// <see cref="TradingAgentOptions{T}.LearningRate"/>.
+    /// </summary>
+    /// <remarks>
+    /// A network built without an optimizer falls back to its own default (Adam at 5e-4), and an agent that then
+    /// calls <c>network.Train(...)</c> never read <c>LearningRate</c>: FinancialA2CAgent, MarketMakingAgent and
+    /// FinRLAgent(A2C) gave identical updates at learning rates 1e-6 and 0.1 (#3004). Agents that train networks
+    /// through their <c>Train</c> methods install the configured rate here, as FinancialPPOAgent and
+    /// FinancialSACAgent do with their own Adam instances.
+    /// </remarks>
+    protected void UseConfiguredLearningRate(INeuralNetwork<T> network)
+    {
+        if (network is not NeuralNetworkBase<T> trainable)
+        {
+            return;
+        }
+
+        trainable.SetBaseTrainOptimizer(new AiDotNet.Optimizers.AdamOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>(trainable,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(TradingOptions.LearningRate),
+            }));
+    }
+
     #endregion
 
     #region ITradingAgent Properties

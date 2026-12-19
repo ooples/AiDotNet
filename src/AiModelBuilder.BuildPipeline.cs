@@ -3045,6 +3045,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IStreamingDataLoader<T, TInput, TOutput> streamingLoader,
         CancellationToken cancellationToken = default)
     {
+        var profilerSession = CreateProfilerSession();
+        using var profilerScope = profilerSession?.Scope(nameof(BuildStreamingSupervisedAsync));
+        ValidateLossAttributionConfiguration();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.StreamingSupervised);
         RejectTrainingConfigurationUnsupportedOnStreaming();
         EnsureStreamingRegularizationCanBeApplied();
@@ -3099,27 +3102,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyConfiguredCreditRule();
         ApplyStreamingRegularization();
 
-        // LoRA adapters go in before mixed precision and before any rank exchanges or restores parameters, as on
-        // the in-memory path, so everything after this sees the adapted network.
-        await ApplyConfiguredLoRAAdaptersAsync(() => PeekStreamingLoRAWarmupSampleAsync(
-            (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader ?? streamingLoader,
-            cancellationToken)).ConfigureAwait(false);
-
-        var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
-
         var distBackend = ResolveStreamingDistributedBackend();
         if (distBackend is not null && !distBackend.IsInitialized)
         {
             distBackend.Initialize();
         }
-
-        // Neural networks synchronize on the tape path (DistributedTapeCoordinator); every other model that exposes
-        // its gradient and parameters takes one mean-gradient step per batch (AccumulateStreamingGradientModelStep),
-        // summed across the ranks when there is more than one. One rank has nothing to exchange and trains exactly as it
-        // does with no backend.
-        EnsureStreamingModelSupportsDistributedTraining(distBackend);
-        RejectUnsynchronizedTrainersOnMultipleRanks(distBackend);
-        bool gradientModelDistributed = IsStreamingGradientModelDistributed(distBackend);
 
         IStreamingDataLoader<T, TInput, TOutput> rawLoader =
             (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader
@@ -3130,6 +3117,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>
                 ?? new Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>(rawLoader, distBackend))
             : (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>);
+
+        // LoRA adapters go in before mixed precision and before any rank exchanges or restores parameters, as on
+        // the in-memory path, so everything after this sees the adapted network. A lazy target is sized on a
+        // preprocessed sample; when the pipelines are not fitted yet, the warm-up fits them through the training
+        // loop's own fit plan, so the loop trains on exactly the fitted state the adapters were sized from.
+        (int Seed, int BatchSize)? warmupFitPlan = null;
+        await ApplyConfiguredLoRAAdaptersAsync(async () =>
+        {
+            if (_preprocessingPipeline is { IsFitted: false })
+            {
+                warmupFitPlan = await FitStreamingPipelinesForLoRAWarmupAsync(
+                    _streamingTrainingOptions, rawLoader, distLoader, distBackend, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await PeekStreamingLoRAWarmupSampleAsync(rawLoader, cancellationToken).ConfigureAwait(false);
+        }, sampleIsModelInput: true).ConfigureAwait(false);
+
+        var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
+
+        // Neural networks synchronize on the tape path (DistributedTapeCoordinator); every other model that exposes
+        // its gradient and parameters takes one mean-gradient step per batch (AccumulateStreamingGradientModelStep),
+        // summed across the ranks when there is more than one. One rank has nothing to exchange and trains exactly as it
+        // does with no backend.
+        EnsureStreamingModelSupportsDistributedTraining(distBackend);
+        RejectUnsynchronizedTrainersOnMultipleRanks(distBackend);
+        bool gradientModelDistributed = IsStreamingGradientModelDistributed(distBackend);
 
         // The coordinator exists only to exchange with other ranks. With one rank it would still weight and
         // re-normalize every gradient by the token count, which rounds differently from the plain step, so a
@@ -3175,6 +3188,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool streamingEarlyStopTriggered = false;
         string? streamingStopReason = null;
         IFullModel<T, TInput, TOutput> resultModel;
+        StreamingQatSession? streamingQat = null;
+        // Set when a post-training stage trains (or replaces) the stream-trained model after its QAT steps, so the
+        // exported model no longer carries that QAT.
+        bool postTrainingStageRanAfterQat = false;
+        List<TInput>? streamingCalibrationSamples = null;
 
         try
         {
@@ -3239,8 +3257,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             long resumeSkipSamples = 0L;
             int? savedFitSeed = null;
             int? savedFitBatchSize = null;
-            int? activeFitSeed = streamingOptions?.Seed;
-            int? activeFitBatchSize = null;
+            // A LoRA warm-up that fitted the pipelines records the plan it used, as the loop's own fit would.
+            int? activeFitSeed = warmupFitPlan?.Seed ?? streamingOptions?.Seed;
+            int? activeFitBatchSize = warmupFitPlan?.BatchSize;
             T? lastValidationLoss = default;
             bool hasValidationLoss = false;
             int cursorEpoch = 0;
@@ -3426,12 +3445,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingDistillationMetrics = new KnowledgeDistillation.DistillationTrainingMetrics<T>(AiDotNetEngine.Current);
                 }
 
+                // Real per-step STE QAT wraps each optimizer update, so it exists before the distillation step that
+                // takes those updates.
+                streamingQat = CreateStreamingQatSession(epochs);
+                if (streamingQat is not null && globalStep > 0)
+                {
+                    // The checkpoint's quantization state (ranges, scales, codes, stage, annealing factor) continues
+                    // the quantized steps exactly; a checkpoint past quantized steps without it cannot be continued.
+                    if (_resumedStreamingQatState is { Length: > 0 } qatState)
+                    {
+                        streamingQat.RestoreCheckpointState(qatState, $"step {globalStep}");
+                    }
+                    else if (streamingQat.ResumesPastQuantizedSteps(startEpoch, cursorBatchInEpoch, cursorSamplesInEpoch))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot resume streaming quantization-aware training at step {globalStep}: the checkpoint was " +
+                            "taken after quantized steps but records no QAT state, so the resumed steps would not match the " +
+                            "run they continue. It was written without QAT configured; restart the run.");
+                    }
+                }
+
+                _resumedStreamingQatState = null;
+                _activeStreamingQat = streamingQat;
+
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
                     out endStreamingDistillationSession,
                     out distillationAccumulator,
                     rolloutSeed: activeFitSeed,
-                    rolloutStartBatch: globalStep * gradientAccumulationSteps);
+                    rolloutStartBatch: globalStep * gradientAccumulationSteps,
+                    streamingQat: streamingQat);
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -3448,9 +3491,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
                     startEpoch,
                     cursorSamplesInEpoch);
+                if (_quantizer is not null
+                    && _quantizer.Configuration.Mode != QuantizationMode.None
+                    && _quantizer.Configuration.Mode != QuantizationMode.Float32
+                    && _quantizer.Configuration.CalibrationMethod != CalibrationMethod.None)
+                {
+                    streamingCalibrationSamples = new List<TInput>();
+                }
+
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
+                    streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
                     int epochBatches = 0;
                     int batchInEpoch = 0;
@@ -3564,6 +3616,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             }
                         }
 
+                        CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
+
                         // Neural network path: stack the batch into [B, …] tensors
                         // and dispatch through _model.Train (or TrainWithTapeAccumulated when
                         // GradientAccumulationSteps > 1 or when an uneven distributed tail step leaves
@@ -3589,6 +3643,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 "A rank received no samples this step; the data-parallel compiled update needs every rank to "
                                 + "have a batch (size the dataset to a multiple of the global batch, or turn the compiled "
                                 + "data-parallel update off).");
+                        // QAT conditions each optimizer update (below), not the loader batch: a batch that only fills
+                        // the accumulation buffer takes no update, and one that takes several starts each from freshly
+                        // fake-quantized weights.
                         if (rankInvariant)
                         {
                             if (distillationStep is not null)
@@ -3599,9 +3656,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             var examples = new (Tensor<T> Input, Tensor<T> Target)[tensorInputs.Length];
                             for (int i = 0; i < examples.Length; i++)
                                 examples[i] = (tensorInputs[i], tensorTargets[i]);
-                            network.TrainWithTapeAccumulated(examples,
-                                optimizer: _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
-                                rankInvariant: true);
+                            var rankInvariantQatStep = streamingQat?.BeginStep(_model);
+                            try
+                            {
+                                network.TrainWithTapeAccumulated(examples,
+                                    optimizer: _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
+                                    rankInvariant: true);
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, rankInvariantQatStep);
+                            }
                             stepLoss = network.GetLastLoss();
                             epochLoss = AddLossScalars(epochLoss, stepLoss);
                             stepHasLoss = true;
@@ -3666,7 +3731,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     continue;
                                 }
 
-                                ExecuteAccumulatedStreamingStep(accumNn, microBatchBuffer, gboTrain);
+                                var accumulatedQatStep = streamingQat?.BeginStep(_model);
+                                try
+                                {
+                                    ExecuteAccumulatedStreamingStep(accumNn, microBatchBuffer, gboTrain);
+                                }
+                                finally
+                                {
+                                    streamingQat?.CommitStep(_model, accumulatedQatStep);
+                                }
+
                                 accumulatedMicroBatches = 0;
                                 var accumLoss = nn.GetLastLoss();
                                 epochLoss = AddLossScalars(epochLoss, accumLoss);
@@ -3702,7 +3776,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 }
                                 if (stacked)
                                 {
-                                    nn.Train((batchedInput ?? throw new InvalidOperationException("batchedInput is null where it is required.")), (batchedTarget ?? throw new InvalidOperationException("batchedTarget is null where it is required.")));
+                                    var stackedQatStep = streamingQat?.BeginStep(_model);
+                                    try
+                                    {
+                                        nn.Train((batchedInput ?? throw new InvalidOperationException("batchedInput is null where it is required.")), (batchedTarget ?? throw new InvalidOperationException("batchedTarget is null where it is required.")));
+                                    }
+                                    finally
+                                    {
+                                        streamingQat?.CommitStep(_model, stackedQatStep);
+                                    }
+
                                     var lastLoss = nn.GetLastLoss();
                                     epochLoss = numOps.Add(epochLoss, lastLoss);
                                     stepLoss = lastLoss;
@@ -3720,7 +3803,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     T sampleLossSum = numOps.Zero;
                                     for (int i = 0; i < inputArray.Length; i++)
                                     {
-                                        nn.Train(inputArray[i], outputArray[i]);
+                                        // Each sample is its own optimizer update, so each starts from freshly
+                                        // fake-quantized weights.
+                                        var sampleQatStep = streamingQat?.BeginStep(_model);
+                                        try
+                                        {
+                                            nn.Train(inputArray[i], outputArray[i]);
+                                        }
+                                        finally
+                                        {
+                                            streamingQat?.CommitStep(_model, sampleQatStep);
+                                        }
+
                                         var sampleLoss = nn.GetLastLoss();
                                         epochLoss = numOps.Add(epochLoss, sampleLoss);
                                         sampleLossSum = AddLossScalars(sampleLossSum, sampleLoss);
@@ -3740,16 +3834,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         else if (gradientModelDistributed && distBackend is not null && distLoader is not null)
                         {
                             // Several ranks training a gradient model: every rank applies the mean gradient of the
-                            // whole global batch once per step, so the ranks stay identical.
-                            if (!AccumulateStreamingGradientModelStep(
-                                gradientStepState,
-                                processedInputs,
-                                processedOutputs,
-                                lossFunction,
-                                distBackend,
-                                distLoader.LastBatchGlobalSampleCount,
-                                gradientAccumulationSteps,
-                                out T globalBatchLoss))
+                            // whole global batch once per step, so the ranks stay identical. The batch's gradients are
+                            // taken at the fake-quantized weights; only the batch that completes the step applies one.
+                            bool appliedGlobalStep;
+                            T globalBatchLoss;
+                            var gradientQatStep = streamingQat?.BeginStep(_model);
+                            try
+                            {
+                                appliedGlobalStep = AccumulateStreamingGradientModelStep(
+                                    gradientStepState,
+                                    processedInputs,
+                                    processedOutputs,
+                                    lossFunction,
+                                    distBackend,
+                                    distLoader.LastBatchGlobalSampleCount,
+                                    gradientAccumulationSteps,
+                                    out globalBatchLoss);
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, gradientQatStep);
+                            }
+
+                            if (!appliedGlobalStep)
                             {
                                 continue;
                             }
@@ -3774,15 +3881,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             // over the batch. This is the step several ranks take on a global batch, so a run on N
                             // ranks reproduces a one-process run at the same global batch, and the configured batch
                             // size means what it says.
-                            if (!AccumulateStreamingGradientModelStep(
-                                gradientStepState,
-                                processedInputs,
-                                processedOutputs,
-                                lossFunction,
-                                distBackend: null,
-                                processedInputs.Length,
-                                gradientAccumulationSteps,
-                                out T batchLoss))
+                            bool appliedBatchStep;
+                            T batchLoss;
+                            var classicalQatStep = streamingQat?.BeginStep(_model);
+                            try
+                            {
+                                appliedBatchStep = AccumulateStreamingGradientModelStep(
+                                    gradientStepState,
+                                    processedInputs,
+                                    processedOutputs,
+                                    lossFunction,
+                                    distBackend: null,
+                                    processedInputs.Length,
+                                    gradientAccumulationSteps,
+                                    out batchLoss);
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, classicalQatStep);
+                            }
+
+                            if (!appliedBatchStep)
                             {
                                 continue;
                             }
@@ -3885,7 +4004,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 distCoordinator,
                                 gradientAccumulationSteps,
                                 activeFitSeed,
-                                activeFitBatchSize).ConfigureAwait(false);
+                                activeFitBatchSize,
+                                streamingQat).ConfigureAwait(false);
                         flushCompilation.Dispose();
                         (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
                             await flushTask;
@@ -3910,7 +4030,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // one last, smaller update, which is a step like any other.
                     if (!stepBudgetReached && gradientStepState.MicroBatches > 0)
                     {
-                        epochLoss = AddLossScalars(epochLoss, ApplyAccumulatedStreamingGradientModelStep(gradientStepState));
+                        T tailLoss;
+                        var tailQatStep = streamingQat?.BeginStep(_model);
+                        try
+                        {
+                            tailLoss = ApplyAccumulatedStreamingGradientModelStep(gradientStepState);
+                        }
+                        finally
+                        {
+                            streamingQat?.CommitStep(_model, tailQatStep);
+                        }
+
+                        epochLoss = AddLossScalars(epochLoss, tailLoss);
                         epochBatches++;
                         globalStep++;
                         cursorEpoch = epoch;
@@ -4069,12 +4200,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 _model = await RunConfiguredPostTrainingStagesAsync(_model, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("A post-training stage returned no model.");
+                postTrainingStageRanAfterQat = true;
             }
 
             resultModel = WrapStreamingModelForDistributed(_model, distBackend);
         }
         finally
         {
+            _activeStreamingQat = null;
+            _resumedStreamingQatState = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {
@@ -4096,6 +4230,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Iterations = totalBatches
         };
 
+        // Honor ConfigureQuantization on the streaming training & streaming distillation paths,
+        // mirroring BuildSupervisedInternalAsync.
+        QuantizationInfo? streamingQuantizationInfo = ApplyStreamingPostTrainingQuantization(
+            optimizationResult,
+            streamingCalibrationSamples,
+            // The per-step QAT replaces the one-pass simulation only for the model it trained: a post-training stage
+            // trains in full precision (or returns another model), so its output is conditioned by the simulation.
+            skipPostTrainingQatSimulation: streamingQat is { AppliedStepCount: > 0 } && !postTrainingStageRanAfterQat);
+
         // Create deployment configuration from individual configs
         var deploymentConfig = DeploymentConfiguration.Create(
             _quantizer?.Configuration,
@@ -4115,6 +4258,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // a clear redirect to the supervised batch path (review #1368 C6WJG).
         FitPostprocessingIfNeeded(optimizationResult.BestSolution, default, nameof(BuildStreamingSupervisedAsync));
 
+        // Loss attribution on the stream-trained model with the streaming validation loader's held-out samples.
+        if (IsLossAttributionRequested)
+        {
+            TInput? lossAttributionX = default;
+            TOutput? lossAttributionY = default;
+            string? lossAttributionReason;
+            try
+            {
+                (lossAttributionX, lossAttributionY, lossAttributionReason) =
+                    await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Diagnostics never fail the build: the stream-trained model is returned without the token sections.
+                lossAttributionReason = $"Reading the streaming validation data failed ({ex.GetType().Name}: {ex.Message}); the token-level sections were not measured.";
+                System.Diagnostics.Trace.TraceWarning($"Loss attribution: {lossAttributionReason}");
+            }
+
+            MeasureLossAttribution(
+                profilerSession,
+                optimizationResult.BestSolution,
+                lossAttributionX,
+                lossAttributionY,
+                lossAttributionReason is null ? "streaming-validation" : null,
+                notes: lossAttributionReason is null ? null : new[] { lossAttributionReason });
+        }
+
         // Build result using options pattern like other Build methods
         var options = new AiModelResultOptions<T, TInput, TOutput>
         {
@@ -4130,6 +4300,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null,
             PostprocessingPipeline = _postprocessingPipeline,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -4144,6 +4315,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             SegmentationVisualization = _segmentationVisualizationConfig,
             ReasoningConfig = _reasoningConfig,
             DeploymentConfiguration = deploymentConfig,
+            QuantizationInfo = streamingQuantizationInfo,
             BiasDetector = _biasDetector,
             FairnessEvaluator = _fairnessEvaluator,
             InterpretabilityOptions = _interpretabilityOptions,
@@ -4172,7 +4344,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // path doesn't silently miss the report when the
             // user trained a streaming-eligible model via the streaming
             // loader. Closes review-comment #1271.s-Nc.
-            WeightStreamingReport = BuildWeightStreamingReport()
+            WeightStreamingReport = BuildWeightStreamingReport(),
+            ProfilingReport = profilerSession?.GetReport()
         };
 
         var nnResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
@@ -4282,6 +4455,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
+        // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
+        // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
+        using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             for (int start = 0; start < rows; start += batchSize)
@@ -4703,6 +4879,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSupervisedInternalAsync");
+        ValidateLossAttributionConfiguration();
 
         // Apply GPU configuration first (before any operations that might use GPU)
         ApplyGpuConfiguration();
@@ -5071,7 +5248,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // LORA ADAPTATION (if configured)
         // Apply LoRA adapters to neural network layers for parameter-efficient fine-tuning. The streaming path
         // calls the same helper with a sample peeked from its loader.
-        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x))).ConfigureAwait(false);
+        // x is the raw input: a configured preprocessing pipeline is fitted and applied only further down, so the
+        // probe is the model's input only when there is no pipeline.
+        await ApplyConfiguredLoRAAdaptersAsync(
+            () => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)),
+            sampleIsModelInput: _preprocessingPipeline is null).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured
@@ -5094,25 +5275,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"Use AiModelBuilder<float, ...> to enable mixed-precision training.");
             }
 
+            var mixedPrecisionConfig = ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
             var mixedPrecisionTargets = new List<string>();
 
             // Enable on neural network model if applicable
             if (_model is NeuralNetworkBase<T> neuralNet)
             {
-                neuralNet.EnableMixedPrecision(_mixedPrecisionConfig);
+                neuralNet.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("model");
             }
 
             // Enable on gradient-based optimizer if applicable
             if (optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gradOptimizer)
             {
-                gradOptimizer.EnableMixedPrecision(_mixedPrecisionConfig);
+                gradOptimizer.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("optimizer");
             }
 
             mixedPrecisionEngaged = mixedPrecisionTargets.Count > 0;
             mixedPrecisionStatus = mixedPrecisionEngaged
-                ? $"engaged: {_mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
+                ? $"engaged: {mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
                 : "ignored: neither the model nor the optimizer supports mixed precision";
         }
         else
@@ -5529,7 +5711,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     graph: causalGraph,
                     algorithmUsed: algorithmType,
                     category: category,
-                    elapsedTime: cdStopwatch.Elapsed);
+                    elapsedTime: cdStopwatch.Elapsed)
+                {
+                    LaggedGraph = algorithm is CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T> timeSeries
+                        ? timeSeries.LaggedGraph
+                        : null
+                };
             }
             catch (Exception ex)
             {
@@ -6605,6 +6792,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // path applies identical fit/fail logic (review #1368 C6WJG).
         FitPostprocessingIfNeeded(optimizationResult.BestSolution, XTrain, nameof(BuildSupervisedInternalAsync));
 
+        // Loss attribution (ProfilingConfig.EnableLossAttribution / EnableWeightEntropyCalorimeter /
+        // EnableBitPlaneSensitivity), measured on the returned model with the held-out TEST split: the validation split
+        // drives early stopping and best-model selection, so an NLL on it is optimistically biased. The validation split
+        // is the fallback, and the report records which one was used. AttachDiagnostics attaches it to the result.
+        if (IsLossAttributionRequested)
+        {
+            bool hasTestSplit = XTest is Tensor<T> { Length: > 0 } && yTest is not null;
+            bool hasValidationSplit = XVal is Tensor<T> { Length: > 0 } && yVal is not null;
+            string? lossAttributionSplit = hasTestSplit ? "test" : hasValidationSplit ? "validation" : null;
+            MeasureLossAttribution(
+                profilerSession,
+                optimizationResult.BestSolution,
+                hasTestSplit ? XTest : hasValidationSplit ? XVal : default,
+                hasTestSplit ? yTest : hasValidationSplit ? yVal : default,
+                lossAttributionSplit,
+                yTrain);
+        }
+
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
         var options = new AiModelResultOptions<T, TInput, TOutput>
         {
@@ -6641,6 +6846,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,

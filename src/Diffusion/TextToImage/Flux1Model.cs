@@ -154,6 +154,9 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
 
+    /// <summary>FLUX.1 packs PatchSize x PatchSize latent patches (2x2 by default) into one token; resolution-dependent shifting counts those tokens, so the size comes from the predictor actually in use.</summary>
+    private protected override int LatentPatchSize => _mmdit.PatchSize;
+
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
@@ -203,7 +206,10 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // Rectified-flow Euler sampling with FLUX.1's resolution-dependent shift (diffusers use_dynamic_shifting:
+            // mu = calculate_shift(image_seq_len, 256, 4096, 0.5, 1.15), image_seq_len the packed 2x2 latent tokens).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
+                baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256, maxImageSequenceLength: 4096),
             architecture)
     {
         _conditioner = conditioner;
@@ -228,10 +234,10 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         // FLUX.1 uses hybrid MMDiT with both joint and single-stream blocks
         _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
             inputChannels: FLUX_LATENT_CHANNELS,
-            hiddenSize: FLUX_HIDDEN_SIZE,
-            numJointLayers: FLUX_JOINT_LAYERS,
-            numSingleLayers: FLUX_SINGLE_LAYERS,
-            numHeads: FLUX_NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? FLUX_HIDDEN_SIZE,
+            numJointLayers: PredictorSize.NumLayers ?? FLUX_JOINT_LAYERS,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? FLUX_SINGLE_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? FLUX_NUM_HEADS,
             patchSize: 2,
             contextDim: FLUX_CONTEXT_DIM,
             seed: seed);
@@ -240,9 +246,9 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

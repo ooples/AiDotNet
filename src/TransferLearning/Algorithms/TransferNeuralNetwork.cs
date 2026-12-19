@@ -101,8 +101,8 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
                 "use the public Transfer() method with source data for automatic training.");
         }
 
-        // Get source model's feature dimension
-        int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
+        // The width the source model was trained on (what its Predict reads), not its active-feature count.
+        int sourceFeatures = SourceInputWidth(sourceModel);
 
         // Map target data to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
@@ -159,8 +159,9 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
             FeatureMapper.Train(sourceData, targetData);
         }
 
-        // Step 2: Get dimensions
-        int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
+        // Step 2: The width the source model was trained on: the source data's columns (the active-feature count is
+        // smaller whenever a feature goes unused, and the mapper was trained to produce the full width).
+        int sourceFeatures = SourceInputWidth(sourceModel, sourceData.Columns);
 
         // Step 3: Map target data to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
@@ -186,17 +187,10 @@ public class TransferNeuralNetwork<T> : TransferLearningBase<T, Matrix<T>, Vecto
     /// </summary>
     private Vector<T> CombineLabels(Vector<T> softLabels, Vector<T> trueLabels, double trueWeight)
     {
-        var combined = new Vector<T>(softLabels.Length);
+        // trueWeight · true + (1 − trueWeight) · softLabels, as engine scales and one add.
+        var engine = AiDotNetEngine.Current;
         T trueW = NumOps.FromDouble(trueWeight);
         T softW = NumOps.FromDouble(1.0 - trueWeight);
-
-        for (int i = 0; i < combined.Length; i++)
-        {
-            combined[i] = NumOps.Add(
-                NumOps.Multiply(trueW, trueLabels[i]),
-                NumOps.Multiply(softW, softLabels[i]));
-        }
-
-        return combined;
+        return engine.Add(engine.Multiply(trueLabels, trueW), engine.Multiply(softLabels, softW));
     }
 }

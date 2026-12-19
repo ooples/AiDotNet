@@ -155,10 +155,11 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
         if (losses is null) throw new ArgumentNullException(nameof(losses));
 
         var weights = new T[losses.Length];
+        var lossValues = losses.AsSpan();
 
-        for (int i = 0; i < losses.Length; i++)
+        for (int i = 0; i < lossValues.Length; i++)
         {
-            var (isSelected, weight) = ComputeSampleWeight(losses[i]);
+            var (isSelected, weight) = ComputeSampleWeight(lossValues[i]);
             weights[i] = isSelected ? weight : NumOps.Zero;
         }
 
@@ -178,9 +179,10 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
         var selectedIndices = new List<int>();
         var weights = new List<T>();
 
-        for (int i = 0; i < losses.Length; i++)
+        var lossSpan = losses.AsSpan();
+        for (int i = 0; i < lossSpan.Length; i++)
         {
-            var (isSelected, weight) = ComputeSampleWeight(losses[i]);
+            var (isSelected, weight) = ComputeSampleWeight(lossSpan[i]);
 
             if (isSelected)
             {
@@ -189,21 +191,12 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
             }
         }
 
-        // Ensure at least some samples are selected
-        if (selectedIndices.Count == 0)
+        // Ensure at least some samples are selected (an empty loss vector selects nothing)
+        if (selectedIndices.Count == 0 && lossSpan.Length > 0)
         {
             // Select the easiest sample if none qualify
-            int easiest = 0;
-            var minLoss = losses[0];
-            for (int i = 1; i < losses.Length; i++)
-            {
-                if (NumOps.Compare(losses[i], minLoss) < 0)
-                {
-                    minLoss = losses[i];
-                    easiest = i;
-                }
-            }
-            selectedIndices.Add(easiest);
+            // First smallest loss under NumOps.Compare, in T.
+            selectedIndices.Add(NumericOrdering.IndexOfMin<T>(lossSpan));
             weights.Add(NumOps.One);
         }
 
@@ -321,24 +314,49 @@ public class SelfPacedScheduler<T> : CurriculumSchedulerBase<T>, ISelfPacedSched
     }
 
     /// <summary>
-    /// Logarithmic regularizer for smoother transitions.
+    /// Logarithmic regularizer for smoother transitions (Jiang et al. 2014, "Self-Paced Learning with Diversity").
     /// </summary>
+    /// <remarks>
+    /// With <c>zeta = 1 - lambda</c>, the optimal weight is <c>v = log(loss + zeta) / log(zeta)</c> for
+    /// <c>loss &lt; lambda</c> and 0 otherwise, which lies in [0, 1] and decreases with the loss. The regularizer is
+    /// defined for <c>0 &lt; lambda &lt; 1</c>; once lambda reaches 1 it is held at its domain boundary
+    /// (<c>zeta</c> floored at 1e-6), so weights stay in [0, 1].
+    /// </remarks>
     private (bool, T) ComputeLogarithmicWeight(T loss)
     {
-        // v = max(0, log(lambda) - log(loss + epsilon)) / log(lambda)
-        var epsilon = NumOps.FromDouble(1e-10);
-        var logLambda = NumOps.Log(NumOps.Add(_currentLambda, epsilon));
-        var logLoss = NumOps.Log(NumOps.Add(loss, epsilon));
-
-        var diff = NumOps.Subtract(logLambda, logLoss);
-
-        if (NumOps.Compare(diff, NumOps.Zero) <= 0)
+        double lambda = NumOps.ToDouble(_currentLambda);
+        double l = Math.Max(0.0, NumOps.ToDouble(loss));
+        if (l >= lambda)
         {
             return (false, NumOps.Zero);
         }
 
-        var weight = NumOps.Divide(diff, logLambda);
-        return (true, weight);
+        double weight;
+        if (1.0 - lambda > 1e-6)
+        {
+            // log(l + zeta) = log1p(l - lambda) and log(zeta) = log1p(-lambda): for a tiny lambda, 1 - lambda rounds to
+            // 1 in double and both logs would be 0 (0/0), so compute them from lambda directly.
+            weight = Log1p(l - lambda) / Log1p(-lambda);
+        }
+        else
+        {
+            double zeta = 1e-6;
+            weight = Math.Log(l + zeta) / Math.Log(zeta);
+        }
+
+        if (double.IsNaN(weight) || weight <= 0)
+        {
+            return (false, NumOps.Zero);
+        }
+
+        return (true, NumOps.FromDouble(Math.Min(1.0, weight)));
+    }
+
+    /// <summary>log(1 + x) without losing x when it is tiny (Goldberg 1991; no Math.Log1P on older frameworks).</summary>
+    private static double Log1p(double x)
+    {
+        double u = 1.0 + x;
+        return u == 1.0 ? x : Math.Log(u) * x / (u - 1.0);
     }
 
     /// <summary>

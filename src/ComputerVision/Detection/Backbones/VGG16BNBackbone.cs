@@ -24,8 +24,14 @@ namespace AiDotNet.ComputerVision.Detection.Backbones;
 /// max pool, a 3x3 convolution with dilation 6 to 1024 channels, and a 1x1 convolution to 1024 channels.
 /// </para>
 /// <para>
-/// Features are returned finest first, [relu2_2, relu3_3, relu4_3, relu5_3, fc7], at strides 2, 4, 8, 16 and
-/// 16, the five taps CRAFT's U-Net decoder merges.
+/// The trunk is cut exactly as clovaai/CRAFT-pytorch's <c>basenet/vgg16_bn.py</c> slices torchvision's
+/// <c>vgg16_bn().features</c> at modules 12, 19, 29 and 39: the taps are the second convolution of blocks 2-5
+/// (conv2_2, conv3_2, conv4_2 and conv5_2), and slice5 pools the conv5_2 map. Each slice ends at a batch norm,
+/// but slice2-slice4 open with torchvision's in-place ReLU, which rectifies the previous tap in place, so the
+/// conv2_2, conv3_2 and conv4_2 taps are post-ReLU while the conv5_2 tap (and the map slice5 pools) is the raw
+/// batch-norm output. conv5_3 is not part of CRAFT's trunk and is not built. Features are returned finest first,
+/// [conv2_2, conv3_2, conv4_2, conv5_2, fc7], at strides 2, 4, 8, 16 and 16, the five taps CRAFT's U-Net
+/// decoder merges.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
@@ -49,7 +55,7 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
         new[] { 128, 128 },
         new[] { 256, 256, 256 },
         new[] { 512, 512, 512 },
-        new[] { 512, 512, 512 },
+        new[] { 512, 512 }, // conv5_1, conv5_2: CRAFT's slice4 ends at conv5_2's batch norm; conv5_3 is unused
     };
 
     private readonly List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)[]> _blocks;
@@ -73,7 +79,8 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
     /// <summary>Creates the backbone.</summary>
     /// <param name="options">Input channels; defaults to three.</param>
     public VGG16BNBackbone(VGG16BNBackboneOptions? options = null)
-        : base(DetectionBackboneArchitecture<T>.Create(VGG16BNBackboneOptions.OrDefault(options).InChannels),
+        : base(DetectionBackboneArchitecture<T>.Create(VGG16BNBackboneOptions.OrDefault(options).InChannels,
+                  VGG16BNBackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>())
     {
         VGG16BNBackboneOptions.OrDefault(options).Validate();
@@ -85,7 +92,8 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
                 .ToArray())
             .ToList();
         _pools = Enumerable.Range(0, 4).Select(_ => new MaxPoolingLayer<T>(2, 2)).ToList();
-        _fc6 = new DilatedConvolutionalLayer<T>(1024, 3, 6, 1, 6);
+        // fc6 has no activation: CRAFT's slice5 is MaxPool(3, 1, 1), Conv(dilation 6), Conv(1x1) with nothing between.
+        _fc6 = new DilatedConvolutionalLayer<T>(1024, 3, 6, 1, 6, activation: new IdentityActivation<T>());
         _fc7 = new ConvolutionalLayer<T>(1024, 1, 1, 0, linear);
         EnsureArchitectureInitialized();
 
@@ -103,15 +111,65 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
         for (int b = 0; b < _blocks.Count; b++)
         {
             if (b > 0) x = _pools[b - 1].Forward(x);
-            foreach (var (conv, norm) in _blocks[b])
-                x = _relu.Activate(norm.Forward(conv.Forward(x)));
-            if (b >= 1) features.Add(x);
+            var block = _blocks[b];
+            for (int i = 0; i < block.Length; i++)
+            {
+                x = block[i].Norm.Forward(block[i].Conv.Forward(x));
+                // The trunk ends at conv5_2's batch norm: slice5 pools that map, without a ReLU.
+                bool lastOfTrunk = b == _blocks.Count - 1 && i == block.Length - 1;
+                if (!lastOfTrunk) x = _relu.Activate(x);
+                // CRAFT taps the second convolution of blocks 2-5. slice2-slice4 each open with torchvision's
+                // in-place ReLU, which rectifies the tensor the previous tap returned, so the conv2_2, conv3_2 and
+                // conv4_2 taps are post-ReLU; the conv5_2 tap ends slice4 and stays the raw batch-norm output.
+                if (b >= 1 && i == 1) features.Add(x);
+            }
         }
 
         // CRAFT's slice5: pool5 at stride 1 keeps the resolution; fc6 and fc7 follow without activation.
         x = CvTensorOps<T>.MaxPoolPadded(x, 3, 1, 1);
         features.Add(_fc7.Forward(_fc6.Forward(x)));
         return features;
+    }
+
+    /// <summary>
+    /// Loads CRAFT-pytorch's <c>basenet</c> state dict (names relative to it: <c>slice1.0.weight</c> ...
+    /// <c>slice4.38.running_var</c>, <c>slice5.1</c> for fc6 and <c>slice5.2</c> for fc7). The slices keep
+    /// torchvision's <c>vgg16_bn().features</c> indices, so convolution k of the trunk is <c>features.{i}</c> and its
+    /// batch norm <c>features.{i + 1}</c>. A forward pass must have run first, so the lazy layers have their shapes.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        static string Slice(int index) => index < 12 ? "slice1" : index < 19 ? "slice2" : index < 29 ? "slice3" : "slice4";
+
+        if (!_fc7.IsShapeResolved)
+            throw new InvalidOperationException(
+                "Run one forward pass before loading weights: the backbone's lazy layers take their shapes from it.");
+
+        int index = 0;
+        for (int b = 0; b < _blocks.Count; b++)
+        {
+            if (b > 0) index++; // the max pool between blocks
+            foreach (var (conv, norm) in _blocks[b])
+            {
+                conv.MaterializeParameters();
+                var shape = conv.GetFilters().Shape.ToArray();
+                AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(conv, source, $"{Slice(index)}.{index}.weight", shape,
+                    $"{Slice(index)}.{index}.bias");
+                AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, source, $"{Slice(index + 1)}.{index + 1}.", shape[0]);
+                index += 3; // convolution, batch norm, ReLU
+            }
+        }
+
+        // slice5: 0 is the stride-1 max pool, 1 is fc6 (dilated 3x3), 2 is fc7 (1x1).
+        _fc6.MaterializeParameters();
+        var fc6 = _fc6.GetTrainableParameters();
+        source.CopyTo("slice5.1.weight", fc6[0].Shape.ToArray(), fc6[0]);
+        source.CopyTo("slice5.1.bias", new[] { fc6[1].Length }, fc6[1]);
+        Engine.InvalidatePersistentTensor(fc6[0]);
+        Engine.InvalidatePersistentTensor(fc6[1]);
+        _fc7.MaterializeParameters();
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(_fc7, source, "slice5.2.weight", _fc7.GetFilters().Shape.ToArray(),
+            "slice5.2.bias");
     }
 
     /// <inheritdoc/>

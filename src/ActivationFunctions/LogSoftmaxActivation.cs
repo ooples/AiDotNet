@@ -139,9 +139,8 @@ public class LogSoftmaxActivation<T> : ActivationFunctionBase<T>
             return new Matrix<T>(0, 0);
         }
 
-        Vector<T> softmax = input.Transform(NumOps.Exp);
-        T sum = softmax.Sum();
-        softmax = softmax.Transform(x => NumOps.Divide(x, sum));
+        // Max-shifted softmax: the unshifted exp(x) / sum(exp(x)) overflows to NaN for logits above ~709.
+        Vector<T> softmax = StableSoftmax(input);
 
         // J[i, i] = 1 - s[i]; J[i, j] = -s[j], so every off-diagonal row is the negated softmax
         var engine = Engine;

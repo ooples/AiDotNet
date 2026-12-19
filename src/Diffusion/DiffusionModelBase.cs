@@ -41,6 +41,7 @@ namespace AiDotNet.Diffusion;
 /// their unique noise prediction architectures.</para>
 /// </remarks>
 public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+    AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
@@ -198,6 +199,30 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// </summary>
     private readonly DiffusionModelOptions<T> _options;
 
+    // The layer-seed sequence this model's construction armed, resumed by layers built after the constructor returned
+    private readonly Random? _constructionSequence;
+
+    /// <summary>
+    /// Runs <paramref name="build"/> with this model's own layer-seed sequence, so layers built after the constructor
+    /// returned (an encoder created on first use, say) draw their seeds from it instead of from whatever model was
+    /// constructed last on the thread. An unseeded model resumes no sequence, so those layers stay unseeded.
+    /// </summary>
+    /// <param name="build">The code that constructs layers.</param>
+    private protected void BuildFromConstructionSequence(Action build)
+    {
+        if (build is null) throw new ArgumentNullException(nameof(build));
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(_constructionSequence);
+        try
+        {
+            build();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
     /// <summary>
     /// Gets the configuration options for this model.
     /// </summary>
@@ -205,6 +230,32 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     /// <summary>The diffusion options this model was built with, typed.</summary>
     protected DiffusionModelOptions<T> DiffusionOptions => _options;
+
+    /// <summary>
+    /// The size settings for a noise predictor this model builds itself. Each unset setting means the paper value, which
+    /// the model supplies at the construction site (<c>PredictorSize.BaseChannels ?? 320</c>).
+    /// </summary>
+    /// <remarks>A copy taken at construction: changing the caller's options object afterwards does not change the size of
+    /// a component the model builds later (lazily, or per control type), so every component agrees on its sizes.</remarks>
+    protected DiffusionNoisePredictorOptions PredictorSize => _predictorSize;
+
+    /// <summary>
+    /// The size settings for a VAE this model builds itself. Each unset setting means the paper value, which the model
+    /// supplies at the construction site (<c>VaeSize.BaseChannels ?? 128</c>).
+    /// </summary>
+    /// <remarks>A copy taken at construction, like <see cref="PredictorSize"/>.</remarks>
+    protected DiffusionVaeOptions VaeSize => _vaeSize;
+
+    /// <summary>
+    /// The size settings for an image encoder this model builds itself. Each unset setting means the paper value, which
+    /// the model supplies at the construction site.
+    /// </summary>
+    /// <remarks>A copy taken at construction, like <see cref="PredictorSize"/>.</remarks>
+    protected DiffusionImageEncoderOptions ImageEncoderSize => _imageEncoderSize;
+
+    private readonly DiffusionNoisePredictorOptions _predictorSize;
+    private readonly DiffusionVaeOptions _vaeSize;
+    private readonly DiffusionImageEncoderOptions _imageEncoderSize;
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => _options;
@@ -216,6 +267,13 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// would be baked into the plan at trace time.
     /// </summary>
     protected virtual bool CanPredictFromTimestepTensor => false;
+
+    /// <summary>
+    /// The value a training timestep tensor carries for integer timestep <paramref name="timestep"/>: the model
+    /// timestep the predictor's integer path embeds for it, so the tensor and int paths condition on the same
+    /// coordinate. The identity unless the predictor maps integer timesteps to continuous ones.
+    /// </summary>
+    private protected virtual double TrainingModelTimestep(int timestep) => timestep;
 
     /// <summary>
     /// Predicts scheduler noise for a noisy training batch whose per-element timesteps arrive as a <c>[B]</c>
@@ -258,10 +316,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         int perElement = noisySample.Length / batch;
         var packedData = new T[batch * (perElement + 1)];
         var sampleSpan = noisySample.AsSpan();
+        var stepValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep));
         for (int b = 0; b < batch; b++)
         {
             sampleSpan.Slice(b * perElement, perElement).CopyTo(packedData.AsSpan(b * (perElement + 1), perElement));
-            packedData[b * (perElement + 1) + perElement] = NumOps.FromDouble(timesteps[b]);
+            packedData[b * (perElement + 1) + perElement] = stepValues[b];
         }
 
         var sampleShape = noisySample._shape;
@@ -303,7 +362,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private static void RestoreShadow(Tensor<T> param, Vector<T> shadow)
     {
         var span = param.Data.Span;
-        for (int k = 0; k < span.Length && k < shadow.Length; k++) span[k] = shadow[k];
+        shadow.AsSpan().Slice(0, Math.Min(span.Length, shadow.Length)).CopyTo(span);
     }
 
     /// <summary>
@@ -698,15 +757,33 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         NeuralNetworkArchitecture<T>? architecture = null)
+        : this(options, scheduler, architecture, constructionSeed: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a diffusion model whose layer-seed scope falls back to <paramref name="constructionSeed"/> (a derived
+    /// model's own <c>seed</c> parameter) when neither the architecture nor the options name a seed, so the layers it
+    /// builds after construction resume a seeded sequence.
+    /// </summary>
+    private protected DiffusionModelBase(
+        DiffusionModelOptions<T>? options,
+        INoiseScheduler<T>? scheduler,
+        NeuralNetworkArchitecture<T>? architecture,
+        int? constructionSeed)
     {
         _architecture = architecture;
         _options = options ?? new DiffusionModelOptions<T>();
+        _predictorSize = new DiffusionNoisePredictorOptions(_options.NoisePredictor);
+        _vaeSize = new DiffusionVaeOptions(_options.Vae);
+        _imageEncoderSize = new DiffusionImageEncoderOptions(_options.ImageEncoder);
 
         // Diffusion models are model roots but do not derive from NeuralNetworkBase. Establish the
         // same deterministic per-layer initialization scope before the derived constructor creates
         // any model-owned layers; an architecture seed is the most specific initialization choice.
         LayerInitializationSeedScope.ResetForModelConstruction(
-            architecture?.RandomSeed ?? _options.Seed);
+            architecture?.RandomSeed ?? _options.Seed ?? constructionSeed);
+        _constructionSequence = LayerInitializationSeedScope.CurrentSequence;
 
         // Create scheduler from options if not provided
         if (scheduler != null)
@@ -715,14 +792,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         else
         {
-            var schedulerConfig = new SchedulerConfig<T>(
-                trainTimesteps: _options.TrainTimesteps,
-                betaStart: NumOps.FromDouble(_options.BetaStart),
-                betaEnd: NumOps.FromDouble(_options.BetaEnd),
-                betaSchedule: _options.BetaSchedule,
-                clipSample: _options.ClipSample,
-                predictionType: _options.PredictionType);
-            _scheduler = new DDIMScheduler<T>(schedulerConfig);
+            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig());
         }
 
         // Set loss function from options or default
@@ -820,17 +890,19 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
-        _scheduler.SetTimesteps(numInferenceSteps);
-        var sampleTensor = new Tensor<T>(shape, sample);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
+        var inputScaling = SchedulerInputScaling;
+        if (inputScaling is not null)
+            sample = Engine.Multiply(sample, inputScaling.InitialNoiseSigma);
+        // Own storage: the model input is scaled in place, so it must not alias the carried sample.
+        var sampleTensor = new Tensor<T>(shape);
         var noisePredVec = new Vector<T>(sample.Length);
 
         foreach (var timestep in _scheduler.Timesteps)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var sampleSpan = sample.AsSpan();
-            var tensorSpan = sampleTensor.AsWritableSpan();
-            sampleSpan.CopyTo(tensorSpan);
+            LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
             // True-async noise prediction: GPU stream completion polled
             // without blocking; CPU completes inline.
@@ -843,8 +915,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     $"PredictNoise output length ({predSpan.Length}) does not match the " +
                     $"latent/sample length ({noisePredVec.Length}). Check that the noise " +
                     $"predictor's output shape matches the input tensor shape.");
-            for (int idx = 0; idx < predSpan.Length; idx++)
-                noisePredVec[idx] = predSpan[idx];
+            predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
             sample = _scheduler.Step(noisePredVec, timestep, sample, NumOps.Zero);
 
@@ -950,6 +1021,80 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     }
 
     /// <summary>
+    /// The scheduler's input-scaling capability, or null when its sample already is the denoiser input
+    /// (variance-preserving schedulers such as DDIM and DPM-Solver++).
+    /// </summary>
+    private protected INoiseSchedulerInputScaling<T>? SchedulerInputScaling => _scheduler as INoiseSchedulerInputScaling<T>;
+
+    /// <summary>
+    /// Scales unit Gaussian initial noise to the scheduler's initial noise level (diffusers'
+    /// <c>latents * scheduler.init_noise_sigma</c>). Call after <c>SetTimesteps</c>.
+    /// </summary>
+    private protected Tensor<T> ScaleInitialNoise(Tensor<T> noise)
+        => DiffusionSamplingSteps.ScaleInitialNoise(_scheduler, noise);
+
+    /// <summary>
+    /// The denoiser input for <paramref name="sample"/> at <paramref name="timestep"/> (diffusers'
+    /// <c>scheduler.scale_model_input</c>); the sample itself is not modified.
+    /// </summary>
+    private protected Tensor<T> ScaleModelInputForStep(Tensor<T> sample, int timestep)
+        => DiffusionSamplingSteps.ScaleModelInput(_scheduler, sample, timestep);
+
+    /// <summary>
+    /// Converts a variance-preserving noisy sample sqrt(a_t) x0 + sqrt(1 - a_t) eps (what <c>AddNoise</c> returns)
+    /// into the scheduler's sampling coordinates: unchanged for variance-preserving schedulers, and
+    /// x0 + sigma_t eps = x / sqrt(a_t) for sigma-space ones (diffusers' Euler/LMS/Heun <c>add_noise</c>).
+    /// </summary>
+    private protected Vector<T> ToSchedulerSampleSpace(Vector<T> varPreservingSample, int timestep)
+        => DiffusionSamplingSteps.ToSchedulerSampleSpace(_scheduler, varPreservingSample, timestep);
+
+    /// <summary>
+    /// One step of a sampling loop in the scheduler's coordinates: <paramref name="predictNoise"/> sees
+    /// <paramref name="sample"/> scaled to the denoiser's input coordinates (diffusers' <c>scale_model_input</c>), and
+    /// the scheduler steps the unscaled sample.
+    /// </summary>
+    /// <param name="sample">The evolving sample, in the scheduler's sampling coordinates.</param>
+    /// <param name="timestep">The current timestep.</param>
+    /// <param name="predictNoise">
+    /// The denoiser call for the step (both classifier-free guidance branches included); it receives the scaled input.
+    /// </param>
+    /// <returns>The sample at the next timestep, with the shape of <paramref name="sample"/>.</returns>
+    /// <remarks>
+    /// Every generation loop goes through this and starts from <see cref="ScaleInitialNoise"/> of its unit noise
+    /// (after <c>SetTimesteps</c>) or from <see cref="NoiseToTimestep"/> of a clean latent, so sigma-space schedulers
+    /// (Euler, Euler ancestral, Heun, LMS, DPM++ SDE) sample in every loop as in diffusers. For variance-preserving
+    /// schedulers (DDIM, DDPM, DPM-Solver++, UniPC) the scaling is the identity.
+    /// </remarks>
+    private protected Tensor<T> DenoiseStep(Tensor<T> sample, int timestep, Func<Tensor<T>, Tensor<T>> predictNoise)
+        => DiffusionSamplingSteps.DenoiseStep(_scheduler, sample, timestep, predictNoise);
+
+    /// <summary>
+    /// The start of an image-to-X loop: <paramref name="clean"/> noised with <paramref name="noise"/> to
+    /// <paramref name="timestep"/> by the scheduler's forward process, in the scheduler's sampling coordinates
+    /// (<see cref="ToSchedulerSampleSpace"/> of <c>AddNoise</c>).
+    /// </summary>
+    /// <param name="clean">The clean latent.</param>
+    /// <param name="noise">Unit Gaussian noise of the same length.</param>
+    /// <param name="timestep">The timestep denoising starts from.</param>
+    /// <returns>The noisy start, with the shape of <paramref name="clean"/>.</returns>
+    private protected Tensor<T> NoiseToTimestep(Tensor<T> clean, Tensor<T> noise, int timestep)
+        => DiffusionSamplingSteps.NoiseToTimestep(_scheduler, clean, noise, timestep);
+
+    /// <summary>
+    /// Copies the evolving sample into the reusable model-input tensor, scaled to the denoiser's input
+    /// coordinates when the scheduler needs it. Keeping one input tensor keeps its identity stable across steps.
+    /// </summary>
+    private static void LoadModelInput(Vector<T> sample, Tensor<T> modelInput,
+        INoiseSchedulerInputScaling<T>? inputScaling, int timestep)
+    {
+        sample.AsSpan().CopyTo(modelInput.AsWritableSpan());
+        if (inputScaling is null)
+            return;
+        var scaled = inputScaling.ScaleModelInput(modelInput, timestep);
+        scaled.AsSpan().CopyTo(modelInput.AsWritableSpan());
+    }
+
+    /// <summary>
     /// Replaces every NaN / Infinity element of <paramref name="sample"/> with
     /// zero (Ho et al. 2020 §3.2 paper-minimum "Predict returns finite tensor"
     /// contract). Returns the sanitised count for diagnostic logging.
@@ -957,17 +1102,60 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private int SanitizeNonFiniteElements(Vector<T> sample)
     {
         int sanitizedCount = 0;
-        for (int si = 0; si < sample.Length; si++)
+        var values = ConversionsHelper.ToDoubles<T>(sample.AsSpan());
+        var span = sample.AsWritableSpan();
+        var zero = NumOps.Zero;
+        for (int si = 0; si < values.Length; si++)
         {
-            double v = NumOps.ToDouble(sample[si]);
+            double v = values[si];
             if (double.IsNaN(v) || double.IsInfinity(v))
             {
-                sample[si] = NumOps.Zero;
+                span[si] = zero;
                 sanitizedCount++;
             }
         }
         return sanitizedCount;
     }
+
+    /// <summary>
+    /// Sets the scheduler's inference timesteps for a sample of <paramref name="sampleShape"/>. A scheduler with
+    /// resolution-dependent timestep shifting (diffusers' <c>use_dynamic_shifting</c>) first reads the sample's token
+    /// count (<see cref="LatentTokenCount"/>), as diffusers' pipelines compute <c>image_seq_len</c> for <c>mu</c>.
+    /// </summary>
+    private protected void SetSchedulerTimesteps(int numInferenceSteps, int[] sampleShape)
+    {
+        if (_scheduler is IImageSequenceLengthAware sequenceAware && sampleShape.Length >= 2)
+            sequenceAware.SetImageSequenceLength(LatentTokenCount(sampleShape));
+        _scheduler.SetTimesteps(numInferenceSteps);
+        OnSchedulerTimestepsSet();
+    }
+
+    /// <summary>
+    /// Runs after <see cref="SetSchedulerTimesteps"/> installs a schedule; a latent model hands the denoiser the
+    /// scheduler's continuous model timesteps (EDM's c_noise) here.
+    /// </summary>
+    private protected virtual void OnSchedulerTimestepsSet()
+    {
+    }
+
+    /// <summary>
+    /// The number of tokens the denoiser reads from a latent of <paramref name="sampleShape"/>:
+    /// (height / <see cref="LatentPatchSize"/>) x (width / <see cref="LatentPatchSize"/>), times the frame count of a
+    /// rank-5 video latent [batch, frames, channels, height, width] (LTX-Video's <c>video_sequence_length</c>).
+    /// </summary>
+    private protected virtual int LatentTokenCount(int[] sampleShape)
+    {
+        int patch = Math.Max(1, LatentPatchSize);
+        int rank = sampleShape.Length;
+        int tokens = Math.Max(1, sampleShape[rank - 2] / patch) * Math.Max(1, sampleShape[rank - 1] / patch);
+        return rank == 5 ? tokens * Math.Max(1, sampleShape[1]) : tokens;
+    }
+
+    /// <summary>
+    /// The side of the square latent patch the denoiser reads as one token (2 for FLUX's and CogView4's packed
+    /// latents); the token count of a sample is what resolution-dependent timestep shifting reads.
+    /// </summary>
+    private protected virtual int LatentPatchSize => 1;
 
     protected virtual Tensor<T> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
         => GenerateCore(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
@@ -1001,9 +1189,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
 
         // Set up the scheduler for inference
-        _scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, shape);
 
-        var inputScaling = conditionalPrediction is null ? null : _scheduler as INoiseSchedulerInputScaling<T>;
+        // Sigma-space schedulers start from noise of standard deviation sigma_max and take the denoiser input
+        // scaled back to unit variance (diffusers' init_noise_sigma and scale_model_input), on every path.
+        var inputScaling = SchedulerInputScaling;
         if (inputScaling is not null)
             sample = Engine.Multiply(sample, inputScaling.InitialNoiseSigma);
         else if (conditionalPrediction is not null && initialSample is not null)
@@ -1012,8 +1202,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             sample = new Vector<T>(initialSample.ToArray());
 
         // Pre-allocate reusable tensor for the denoising loop to avoid
-        // creating a new Tensor per step (50 allocations → 1)
-        var sampleTensor = new Tensor<T>(shape, sample);
+        // creating a new Tensor per step (50 allocations → 1). It owns its storage: the model input is
+        // scaled in place, so it must not alias the carried sample.
+        var sampleTensor = new Tensor<T>(shape);
 
         // Pre-allocate reusable noise prediction vector to avoid per-step allocation
         var noisePredVec = new Vector<T>(sample.Length);
@@ -1032,14 +1223,13 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             int warmupTimestep = 0;
             foreach (var t in _scheduler.Timesteps) { warmupTimestep = t; break; }
-            sample.AsSpan().CopyTo(sampleTensor.AsWritableSpan());
+            LoadModelInput(sample, sampleTensor, inputScaling, warmupTimestep);
             using (InferenceMode.Enter())
             {
                 if (conditionalPrediction is null)
                     PredictNoiseStep(sampleTensor, warmupTimestep);
                 else
-                    conditionalPrediction(inputScaling?.ScaleModelInput(sampleTensor, warmupTimestep) ?? sampleTensor,
-                        warmupTimestep);
+                    conditionalPrediction(sampleTensor, warmupTimestep);
             }
             if (conditionalPrediction is null) _lazyWeightsWarmed = true;
             else _conditionedWeightsWarmed = true;
@@ -1081,15 +1271,13 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // Iterative denoising loop
         foreach (var timestep in _scheduler.Timesteps)
         {
-            // Update tensor data in-place from sample vector using Span copy
-            var sampleSpan = sample.AsSpan();
-            var tensorSpan = sampleTensor.AsWritableSpan();
-            sampleSpan.CopyTo(tensorSpan);
+            // Update tensor data in-place from sample vector using Span copy (scaled to the model input)
+            LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
             // Predict the noise
             var noisePrediction = conditionalPrediction is null
                 ? PredictNoiseStep(sampleTensor, timestep)
-                : conditionalPrediction(inputScaling?.ScaleModelInput(sampleTensor, timestep) ?? sampleTensor, timestep);
+                : conditionalPrediction(sampleTensor, timestep);
 
             // Copy prediction to pre-allocated vector (avoids ToVector() allocation).
             // Fail fast on length mismatch — silently truncating or leaving stale
@@ -1102,8 +1290,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     $"latent/sample length ({noisePredVec.Length}). Check that the noise " +
                     $"predictor's output shape matches the input tensor shape.");
             }
-            for (int idx = 0; idx < predSpan.Length; idx++)
-                noisePredVec[idx] = predSpan[idx];
+            predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
             // Perform one denoising step
             // eta=0 for deterministic generation
@@ -1320,11 +1507,137 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // Create tensor for noise prediction
         var noisySampleTensor = new Tensor<T>(cleanSamples._shape, noisySample);
 
-        // Predict the noise
-        var predictedNoise = PredictNoise(noisySampleTensor, timesteps[0]);
+        // The target of the scheduler's prediction type; an EDM-preconditioned scheduler replaces both the
+        // denoiser input and the target with its own.
+        var target = ComputeTrainingTarget(cleanVector, noiseVector, timesteps[0]);
+        if (PrepareEdmTrainingPair(cleanVector, noiseVector, cleanSamples._shape, timesteps) is { } edm)
+        {
+            noisySampleTensor = edm.Input;
+            target = edm.Target;
+        }
 
-        // Compute MSE between predicted and actual noise
-        return LossFunction.CalculateLoss(predictedNoise.ToVector(), noiseVector);
+        // Predict the noise (or velocity / clean sample, per the scheduler's prediction type)
+        PrepareTrainingTimestepEmbedding();
+        var prediction = PredictNoise(noisySampleTensor, timesteps[0]);
+
+        return LossFunction.CalculateLoss(prediction.ToVector(), target);
+    }
+
+    /// <summary>
+    /// The regression target of the denoising loss for <paramref name="cleanSample"/> noised with
+    /// <paramref name="noise"/> at <paramref name="timestep"/>: the scheduler's own target when it defines one
+    /// (<see cref="INoiseSchedulerTrainingTarget{T}"/>, e.g. the velocity noise - x_0 of flow matching), otherwise the
+    /// variance-preserving target of its prediction type: the noise (epsilon), sqrt(a_t) eps - sqrt(1 - a_t) x_0
+    /// (v-prediction) or x_0 (sample).
+    /// </summary>
+    private protected Vector<T> ComputeTrainingTarget(Vector<T> cleanSample, Vector<T> noise, int timestep)
+    {
+        if (_scheduler is INoiseSchedulerTrainingTarget<T> schedulerTarget)
+            return schedulerTarget.GetTrainingTarget(cleanSample, noise, timestep);
+
+        switch (_scheduler.Config.PredictionType)
+        {
+            case DiffusionPredictionType.Sample:
+                return cleanSample;
+
+            case DiffusionPredictionType.VPrediction:
+                T alphaCumprod = _scheduler.GetAlphaCumulativeProduct(timestep);
+                return Engine.Subtract(
+                    Engine.Multiply(noise, NumOps.Sqrt(alphaCumprod)),
+                    Engine.Multiply(cleanSample, NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod))));
+
+            default:
+                return noise;
+        }
+    }
+
+    /// <summary>
+    /// Before a training forward: a scheduler with continuous model timesteps has the denoiser embed them, as
+    /// inference does after <see cref="SetSchedulerTimesteps"/>, so training and sampling embed the same noise level.
+    /// </summary>
+    private void PrepareTrainingTimestepEmbedding()
+    {
+        if (_scheduler is IContinuousModelTimesteps)
+            OnSchedulerTimestepsSet();
+    }
+
+    /// <summary>
+    /// The denoiser input and regression target of an EDM-preconditioned scheduler (Karras et al. 2022, Table 1), or
+    /// null for any other scheduler. Sampling scales the sigma-space sample x_0 + sigma n by
+    /// c_in = 1 / sqrt(sigma^2 + sigma_data^2) and reads the output F through
+    /// D = c_skip (x_0 + sigma n) + c_out F, so training feeds c_in (x_0 + sigma n) and regresses
+    /// F = (x_0 - c_skip (x_0 + sigma n)) / c_out (c_out negated for v-prediction), with
+    /// c_skip = sigma_data^2 / (sigma^2 + sigma_data^2) and c_out = sigma sigma_data / sqrt(sigma^2 + sigma_data^2).
+    /// The plain mean squared error on F is EDM's loss weighting lambda(sigma) c_out^2 = 1.
+    /// </summary>
+    /// <remarks>
+    /// sigma is read from the scheduler's variance-preserving view alpha = 1 / (1 + sigma^2) and c_in from its input
+    /// scaling, so the pair uses exactly the noise level and preconditioning the scheduler samples with.
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("per batch element (B scalars) EDM preconditioning coefficients")]
+    private protected (Tensor<T> Input, Vector<T> Target)? PrepareEdmTrainingPair(
+        Vector<T> clean, Vector<T> noise, int[] shape, int[] timesteps)
+    {
+        if (_scheduler is not IContinuousModelTimesteps || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
+            return null;
+
+        int perElement = clean.Length / timesteps.Length;
+        var input = new Vector<T>(clean.Length);
+        var target = new Vector<T>(clean.Length);
+        var inputSpan = input.AsWritableSpan();
+        var targetSpan = target.AsWritableSpan();
+        var unit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.One }));
+        bool vPrediction = _scheduler.Config.PredictionType == DiffusionPredictionType.VPrediction;
+        for (int b = 0; b < timesteps.Length; b++)
+        {
+            int timestep = timesteps[b];
+            double alpha = NumOps.ToDouble(_scheduler.GetAlphaCumulativeProduct(timestep));
+            double sigmaSquared = Math.Max(0.0, (1.0 / alpha) - 1.0);
+            double cIn = NumOps.ToDouble(inputScaling.ScaleModelInput(unit, timestep).AsSpan()[0]);
+            double total = 1.0 / (cIn * cIn); // sigma^2 + sigma_data^2
+            double sigmaDataSquared = Math.Max(0.0, total - sigmaSquared);
+            double cSkip = sigmaDataSquared / total;
+            double cOut = Math.Sqrt(sigmaSquared * sigmaDataSquared) * cIn;
+            if (vPrediction) cOut = -cOut;
+
+            var x0 = clean.GetSubVector(b * perElement, perElement);
+            var sigmaSample = Engine.Add(x0,
+                Engine.Multiply(noise.GetSubVector(b * perElement, perElement), NumOps.FromDouble(Math.Sqrt(sigmaSquared))));
+            Engine.Multiply(sigmaSample, NumOps.FromDouble(cIn)).AsSpan()
+                .CopyTo(inputSpan.Slice(b * perElement, perElement));
+            Engine.Multiply(Engine.Subtract(x0, Engine.Multiply(sigmaSample, NumOps.FromDouble(cSkip))),
+                    NumOps.FromDouble(1.0 / cOut)).AsSpan()
+                .CopyTo(targetSpan.Slice(b * perElement, perElement));
+        }
+
+        return (new Tensor<T>(shape, input), target);
+    }
+
+    /// <summary>
+    /// <see cref="ComputeTrainingTarget(Vector{T}, Vector{T}, int)"/> for a training batch whose element b (of
+    /// <c>timesteps.Length</c> equal slices) was noised at <c>timesteps[b]</c>.
+    /// </summary>
+    private Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
+    {
+        if (_scheduler is not INoiseSchedulerTrainingTarget<T>
+            && _scheduler.Config.PredictionType == DiffusionPredictionType.Epsilon)
+            return noise;
+
+        var clean = cleanSamples.ToVector();
+        if (timesteps.Length == 1)
+            return ComputeTrainingTarget(clean, noise, timesteps[0]);
+
+        int perElement = clean.Length / timesteps.Length;
+        var target = new Vector<T>(clean.Length);
+        var targetSpan = target.AsWritableSpan();
+        for (int b = 0; b < timesteps.Length; b++)
+        {
+            var elementTarget = ComputeTrainingTarget(
+                clean.GetSubVector(b * perElement, perElement), noise.GetSubVector(b * perElement, perElement), timesteps[b]);
+            elementTarget.AsSpan().CopyTo(targetSpan.Slice(b * perElement, perElement));
+        }
+
+        return target;
     }
 
     #endregion
@@ -1368,12 +1681,6 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         _qatHook = null;
     }
 
-    /// <summary>Marks a payload whose weights are streamed per tensor rather than flattened.</summary>
-    /// <remarks>
-    /// Negative on purpose: a payload written before streaming existed opens with a vector LENGTH,
-    /// so the reader can tell the two apart without a version field.
-    /// </remarks>
-    private const int ChunkedParameterMarker = -424242;
 
     /// <summary>
     /// Whether quantization-aware training is engaged for <see cref="Train"/> (G5, #1624). Opt-in and OFF
@@ -1458,7 +1765,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     if (qatShadows[i].Length == 0) continue;
                     var quantized = _qatHook.ApplyFakeQuantization(qatShadows[i], "qat_param_" + i);
                     var span = qatParams[i].Data.Span;
-                    for (int k = 0; k < span.Length && k < quantized.Length; k++) span[k] = quantized[k];
+                    quantized.AsSpan().Slice(0, Math.Min(span.Length, quantized.Length)).CopyTo(span);
                 }
             }
         }
@@ -1505,8 +1812,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             var noiseBatch = new Tensor<T>(trainingSample._shape);
             var noiseSpan = noiseBatch.AsWritableSpan();
-            for (int i = 0; i < noiseSpan.Length; i++)
-                noiseSpan[i] = NumOps.FromDouble(RandomGenerator.NextGaussian());
+            SeededNoiseTensors.WriteNextGaussian(noiseSpan, RandomGenerator);
+
             // AddNoiseBatched lives on NoiseSchedulerBase (not INoiseScheduler — that
             // interface can't carry a default implementation on net471). Fall back to
             // per-element scalar AddNoise if a caller passed a scheduler that doesn't
@@ -1525,14 +1832,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 {
                     var cleanVec = new Vector<T>(perElement);
                     var noiseVec = new Vector<T>(perElement);
-                    for (int j = 0; j < perElement; j++)
-                    {
-                        cleanVec[j] = cleanSpan[b * perElement + j];
-                        noiseVec[j] = noiseSpan[b * perElement + j];
-                    }
+                    cleanSpan.Slice(b * perElement, perElement).CopyTo(cleanVec.AsWritableSpan());
+                    noiseSpan.Slice(b * perElement, perElement).CopyTo(noiseVec.AsWritableSpan());
                     var noised = _scheduler.AddNoise(cleanVec, noiseVec, timesteps[b]);
-                    for (int j = 0; j < perElement; j++)
-                        noisedSpan[b * perElement + j] = noised[j];
+                    noised.AsSpan().Slice(0, perElement).CopyTo(noisedSpan.Slice(b * perElement, perElement));
                 }
             }
             noiseVector = noiseBatch.ToVector();
@@ -1545,6 +1848,16 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             noisySampleTensor = new Tensor<T>(trainingSample._shape, noisySample);
         }
 
+        // The loss target follows the scheduler's prediction type (noise, velocity or clean sample); an
+        // EDM-preconditioned scheduler replaces both the denoiser input and the target with its own.
+        var targetVector = ComputeTrainingTargetBatch(trainingSample, noiseVector, timesteps);
+        if (PrepareEdmTrainingPair(trainingSample.ToVector(), noiseVector, trainingSample._shape, timesteps) is { } edm)
+        {
+            noisySampleTensor = edm.Input;
+            targetVector = edm.Target;
+        }
+        PrepareTrainingTimestepEmbedding();
+
         // Fused path: forward, loss, backward and the optimizer update as one compiled plan, on the shared
         // session every base class trains through, with the timesteps as a plan input. It must own the
         // optimizer from the first step: an eager first step would leave its Adam moments in the eager
@@ -1554,7 +1867,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             && CanPredictFromTimestepTensor
             && TensorCodecOptions.Current.EnableCompilation
             && PrepareFusedDenoising(noisySampleTensor, timesteps, isBatched, input, expectedOutput) is { } fusedOptimizer
-            && TryFusedDenoisingStep(noisySampleTensor, noiseVector, timesteps, batchSize, input, expectedOutput, fusedOptimizer))
+            && TryFusedDenoisingStep(noisySampleTensor, targetVector, timesteps, batchSize, input, expectedOutput, fusedOptimizer))
         {
             // The fused optimizer owns its gradient buffers and does not expose them; say so rather than leave
             // a stale or empty public snapshot behind.
@@ -1582,7 +1895,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         if (isBatched && CanPredictFromTimestepTensor)
         {
             timestepTensor = new Tensor<T>([timesteps.Length]);
-            for (int b = 0; b < timesteps.Length; b++) timestepTensor[b] = NumOps.FromDouble(timesteps[b]);
+            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep), timestepTensor.AsWritableSpan());
         }
 
         Tensor<T>? noiseTensor = null;
@@ -1591,7 +1904,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             var predicted = timestepTensor is not null
                 ? PredictTrainingNoise(noisySampleTensor, timestepTensor, input, expectedOutput)
                 : PredictTrainingNoise(noisySampleTensor, timesteps, isBatched, input, expectedOutput);
-            noiseTensor ??= new Tensor<T>(predicted._shape, noiseVector);
+            noiseTensor ??= new Tensor<T>(predicted._shape, targetVector);
             var diff = Engine.TensorSubtract(predicted, noiseTensor);
             var sq = Engine.TensorMultiply(diff, diff);
             return Engine.TensorMultiplyScalar(
@@ -1834,23 +2147,60 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     #region IModelSerializer Implementation
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A model whose payload cannot fit in one byte array (more than ~2 GB, which a default SDXL-scale stack
+    /// passes) throws <see cref="NotSupportedException"/>; save it with <see cref="SaveModel"/> or
+    /// <see cref="Serialize(Stream)"/>, which stream the same bytes.
+    /// </remarks>
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        using var stream = new MemoryStream();
-        SaveState(stream);
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
+        // Fail before writing anything when the resolved size already rules the array out. Describe-only, so
+        // this never allocates the weights it is measuring.
+        if (ParameterLayout.ParameterCount is long scalars)
+            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(
+                this, scalars * AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.WriteWidth);
+        return AiDotNet.Helpers.StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
+    }
+
+    /// <inheritdoc />
+    public virtual void Serialize(Stream destination)
+    {
+        AiDotNet.Helpers.StreamingModelPersistence.RequireWritable(destination, nameof(destination));
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        WriteSerializedPayload(destination);
     }
 
     /// <inheritdoc />
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
+        if (data is null) throw new ArgumentNullException(nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
-        using var stream = new MemoryStream(data);
-        LoadState(stream);
+        using var stream = new MemoryStream(data, writable: false);
+        ReadSerializedPayload(stream);
+    }
+
+    /// <inheritdoc />
+    public virtual void Deserialize(Stream source)
+    {
+        AiDotNet.Helpers.StreamingModelPersistence.RequireReadableSeekable(source, nameof(source));
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ReadSerializedPayload(source);
+    }
+
+    private void WriteSerializedPayload(Stream destination)
+    {
+        SaveState(destination);
+        AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
+    }
+
+    private void ReadSerializedPayload(Stream payload)
+    {
+        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+        // where the trailer begins -- what the array form did by copying the payload without its trailer.
+        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
+        LoadState(window);
     }
 
     /// <inheritdoc/>
@@ -1873,23 +2223,22 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
 
     /// <inheritdoc />
+    /// <remarks>Streams the payload into the file, so the model's size is not limited by a byte array.</remarks>
     public virtual void SaveModel(string filePath)
     {
-        var data = Serialize();
-        byte[] envelopedData = ModelFileHeader.WrapWithHeader(
-            data, this, GetInputShape(), GetOutputShape(), SerializationFormat.Binary);
-        File.WriteAllBytes(filePath, envelopedData);
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
+            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectWriter(this, WriteSerializedPayload));
     }
 
     /// <inheritdoc />
+    /// <remarks>Reads the payload from disk on demand rather than loading the file into one array.</remarks>
     public virtual void LoadModel(string filePath)
     {
-        var data = File.ReadAllBytes(filePath);
-
-        // Extract payload from AIMF envelope
-        data = ModelFileHeader.ExtractPayload(data);
-
-        Deserialize(data);
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
     }
 
     #endregion
@@ -1924,19 +2273,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         //
         // A sentinel keeps old files readable: it is negative, and a legacy payload starts with a
         // vector LENGTH, which never is.
-        writer.Write(ChunkedParameterMarker);
-        var parameterChunks = new List<Tensor<T>>(GetParameterChunks());
-        writer.Write(parameterChunks.Count);
-        foreach (var chunk in parameterChunks)
-        {
-            writer.Write(chunk.Length);
-            var span = chunk.AsSpan();
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(span[i]));
-            }
-        }
-
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Flush();
         stream.Flush();
     }
 
@@ -2020,27 +2358,13 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // with the vector length, so anything that is not the sentinel is handed to the flat reader
         // with that length already consumed.
         int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == ChunkedParameterMarker)
+        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
         {
-            int chunkCount = reader.ReadInt32();
-            var restored = new List<Tensor<T>>(chunkCount);
-            for (int c = 0; c < chunkCount; c++)
-            {
-                int length = reader.ReadInt32();
-                var values = new T[length];
-                for (int i = 0; i < length; i++)
-                {
-                    values[i] = NumOps.FromDouble(reader.ReadDouble());
-                }
-
-                restored.Add(new Tensor<T>(new[] { length }, new Vector<T>(values)));
-            }
-
-            SetParameterChunks(restored);
+            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
         }
         else
         {
-            SetParameters(SerializationHelper<T>.DeserializeVector(reader, parameterMarker));
+            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
         }
     }
 
@@ -2305,7 +2629,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 "LayerBase.RegisterTrainableParameter so the gradient tape can reach them.");
         }
 
-        var noiseTensor = new Tensor<T>(predicted._shape, noiseVector);
+        var noiseTensor = new Tensor<T>(predicted._shape, ComputeTrainingTarget(inputVector, noiseVector, timestep));
         var diff = Engine.TensorSubtract(predicted, noiseTensor);
         var sq = Engine.TensorMultiply(diff, diff);
         // DDPM training objective (Ho et al. 2020, the simplified loss L_simple =
@@ -2599,9 +2923,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             if (grads.TryGetValue(p, out var grad))
             {
-                var gradSpan = grad.AsSpan();
-                for (int i = 0; i < gradSpan.Length; i++)
-                    flat[offset + i] = gradSpan[i];
+                grad.AsSpan().CopyTo(flat.AsWritableSpan().Slice(offset));
             }
             offset += p.Length;
         }
@@ -2654,12 +2976,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     protected virtual Vector<T> SampleNoise(int length, Random rng)
     {
         var noise = new Vector<T>(length);
-
-        for (int i = 0; i < length; i++)
-        {
-            noise[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
-
+        SeededNoiseTensors.WriteNextGaussian(noise.AsWritableSpan(), rng);
         return noise;
     }
 

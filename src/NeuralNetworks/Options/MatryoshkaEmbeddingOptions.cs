@@ -62,6 +62,16 @@ public class MatryoshkaEmbeddingOptions : TransformerEmbeddingOptions
     public int[] NestedDimensions { get; set; } = [];
 
     /// <summary>
+    /// The width of the transformer encoder that feeds the Matryoshka projection (768 for the BERT-base backbone).
+    /// </summary>
+    /// <remarks>
+    /// The encoder runs at this width and a linear layer projects its output to
+    /// <see cref="EmbeddingModelOptions.EmbeddingDimension"/>, the widest nested embedding. It must be a multiple of
+    /// <see cref="EmbeddingModelOptions.NumHeads"/>. (The encoder used to be 768 wide whatever the options said.)
+    /// </remarks>
+    public int HiddenDimension { get; set; } = 768;
+
+    /// <summary>
     /// Throws if the nesting ladder cannot be honoured by an embedding of
     /// <see cref="EmbeddingModelOptions.EmbeddingDimension"/>.
     /// </summary>
@@ -72,6 +82,19 @@ public class MatryoshkaEmbeddingOptions : TransformerEmbeddingOptions
     public override void Validate()
     {
         base.Validate();
+
+        // Checked before the modulo below: zero would throw DivideByZeroException and a negative count would pass it.
+        if (NumHeads <= 0)
+        {
+            throw new ArgumentException($"NumHeads must be positive; got {NumHeads}.", nameof(NumHeads));
+        }
+
+        if (HiddenDimension <= 0 || HiddenDimension % NumHeads != 0)
+        {
+            throw new ArgumentException(
+                $"HiddenDimension must be a positive multiple of NumHeads ({NumHeads}); got {HiddenDimension}.",
+                nameof(HiddenDimension));
+        }
 
         if (NestedDimensions is null || NestedDimensions.Length == 0)
         {

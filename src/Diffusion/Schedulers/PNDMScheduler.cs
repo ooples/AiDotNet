@@ -31,8 +31,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// - Good balance of speed and quality
 ///
 /// The scheduler operates in two phases:
-/// 1. Prk (Pseudo Runge-Kutta) for initial steps
-/// 2. Plms (Pseudo Linear Multi-Step) for remaining steps
+/// 1. A second-order warm-up (the repeated second timestep) while the history fills
+/// 2. Plms (Pseudo Linear Multi-Step) for the remaining steps (diffusers skip_prk_steps=True)
 /// </para>
 /// <para>
 /// <b>Reference:</b> "Pseudo Numerical Methods for Diffusion Models on Manifolds" by Liu et al., 2022
@@ -43,25 +43,26 @@ namespace AiDotNet.Diffusion.Schedulers;
 public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
 {
     /// <summary>
-    /// History of model outputs for multi-step methods.
+    /// History of model outputs for multi-step methods (the last four, as diffusers' <c>ets</c>).
     /// </summary>
     private readonly List<Vector<T>> _ets = new();
 
     /// <summary>
-    /// Current step counter within a single inference run.
+    /// Number of <see cref="Step"/> calls since <see cref="SetTimesteps"/> (diffusers' <c>counter</c>).
     /// </summary>
     private int _counter;
 
     /// <summary>
-    /// Current sample being processed (for Runge-Kutta steps).
+    /// The sample at the first timestep, which the warm-up step (the second call) restarts from.
     /// </summary>
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _currentSample;
 
     /// <summary>
-    /// Number of warmup steps before switching to linear multi-step.
+    /// The distinct inference timesteps, highest first (<see cref="NoiseSchedulerBase{T}.Timesteps"/> repeats
+    /// the second one for the warm-up step).
     /// </summary>
-    private const int PrkModeSteps = 4;
+    private int[] _grid = Array.Empty<int>();
 
     /// <summary>
     /// Initializes a new instance of the PNDM scheduler.
@@ -94,9 +95,25 @@ public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
     /// </summary>
     /// <param name="inferenceSteps">Number of denoising steps to use during inference.</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when inferenceSteps is invalid.</exception>
+    /// <remarks>
+    /// As diffusers' <c>PNDMScheduler(skip_prk_steps=True)</c>, <see cref="NoiseSchedulerBase{T}.Timesteps"/>
+    /// is the trailing grid with its second entry repeated (999, 899, 899, 799, ... for 10 steps): the repeated
+    /// call is the second-order warm-up step, so a sampler that calls <see cref="Step"/> once per entry runs
+    /// the full PLMS method. Its length is therefore <paramref name="inferenceSteps"/> + 1 for two or more steps.
+    /// </remarks>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        _grid = Timesteps.ToArray();
+        if (_grid.Length >= 2)
+        {
+            var plms = new int[_grid.Length + 1];
+            plms[0] = _grid[0];
+            Array.Copy(_grid, 1, plms, 1, 1);
+            Array.Copy(_grid, 1, plms, 2, _grid.Length - 1);
+            SetTimestepArray(plms);
+        }
+
         ResetState();
     }
 
@@ -111,25 +128,25 @@ public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
     }
 
     /// <summary>
-    /// Performs one PNDM denoising step.
+    /// Performs one PNDM (PLMS) denoising step.
     /// </summary>
-    /// <param name="modelOutput">The model's noise prediction (epsilon).</param>
+    /// <param name="modelOutput">The model output, interpreted according to <see cref="SchedulerConfig{T}.PredictionType"/>.</param>
     /// <param name="timestep">The current timestep in the diffusion process.</param>
     /// <param name="sample">The current noisy sample.</param>
     /// <param name="eta">Not used in PNDM (deterministic scheduler). Included for interface compatibility.</param>
     /// <param name="noise">Not used in PNDM. Included for interface compatibility.</param>
-    /// <returns>The denoised sample for the previous timestep.</returns>
+    /// <returns>The sample at the next timestep.</returns>
     /// <exception cref="ArgumentNullException">Thrown when modelOutput or sample is null.</exception>
     /// <exception cref="ArgumentException">Thrown when modelOutput and sample have different lengths.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when timestep is out of range.</exception>
     /// <remarks>
     /// <para>
-    /// PNDM uses a two-phase approach:
-    /// 1. First few steps use pseudo Runge-Kutta (prk) method
-    /// 2. Remaining steps use pseudo linear multi-step (plms) method
-    ///
-    /// The plms method uses history of previous predictions to extrapolate
-    /// a better estimate for the current step.
+    /// This is diffusers' <c>step_plms</c> (the <c>skip_prk_steps=True</c> mode): the first call takes an
+    /// Euler step from the first timestep and stores the sample; the second call (at the repeated timestep)
+    /// averages the two model outputs and redoes the first step from the stored sample (a second-order
+    /// warm-up); later calls use the 2-, 3- and 4-step Adams-Bashforth combinations of the stored outputs.
+    /// Each combined output is turned into x_0 and epsilon at the timestep it belongs to, and the sample moves
+    /// to the next distinct timestep with the DDIM transfer (the clean end after the last one).
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This method intelligently combines current and past
@@ -145,204 +162,115 @@ public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
         if (Timesteps.Length == 0)
             throw new InvalidOperationException("Timesteps not initialized. Call SetTimesteps() before Step().");
 
-        // Use PRK mode for warmup (first 4 steps), then switch to PLMS mode
-        var result = _counter < PrkModeSteps
-            ? StepPrk(modelOutput, timestep, sample)
-            : StepPlms(modelOutput, timestep, sample);
+        int fromTimestep = timestep;
+        int toTimestep = NextGridTimestep(timestep);
+        Vector<T> combined;
+
+        if (_counter != 1)
+        {
+            while (_ets.Count > 3)
+                _ets.RemoveAt(0);
+            _ets.Add(CopyVector(modelOutput));
+        }
+        else
+        {
+            // Warm-up correction: redo the first step, from the first timestep to this one.
+            toTimestep = timestep;
+            fromTimestep = PreviousGridTimestep(timestep);
+        }
+
+        if (_ets.Count == 1 && _counter == 0)
+        {
+            combined = modelOutput;
+            _currentSample = CopyVector(sample);
+        }
+        else if (_ets.Count == 1 && _counter == 1)
+        {
+            combined = Engine.Multiply(Engine.Add(modelOutput, _ets[^1]), NumOps.FromDouble(0.5));
+            sample = _currentSample ?? throw new InvalidOperationException("PNDM warm-up sample not initialized.");
+            _currentSample = null;
+        }
+        else
+        {
+            combined = ComputeLinearMultiStep();
+        }
+
+        T alphaCumprodPrev = AlphaCumprodOrFinal(toTimestep);
+        var (predOriginal, predEpsilon) = PredictOriginalAndEpsilon(combined, fromTimestep, sample);
+        var result = ComputePrevSample(predOriginal, predEpsilon, alphaCumprodPrev);
 
         _counter++;
         return result;
     }
 
     /// <summary>
-    /// Performs a pseudo Runge-Kutta step (warmup phase).
+    /// The distinct grid timestep after <paramref name="timestep"/>, or -1 after the last one.
     /// </summary>
-    private Vector<T> StepPrk(Vector<T> modelOutput, int timestep, Vector<T> sample)
+    private int NextGridTimestep(int timestep)
     {
-        // Store current sample if this is a new timestep
-        _currentSample ??= CopyVector(sample);
+        int index = Array.IndexOf(_grid, timestep);
+        if (index >= 0)
+            return index + 1 < _grid.Length ? _grid[index + 1] : -1;
 
-        int diffToPrev = (Config.TrainTimesteps / Timesteps.Length) / 2;
-        int prevTimestep = Math.Max(timestep - diffToPrev, 0);
-
-        // Get alpha cumulative product for previous timestep
-        T alphaCumprodPrev = AlphasCumulativeProduct[prevTimestep];
-
-        // Compute prediction based on counter within prk phase
-        Vector<T> predOriginalSample;
-        Vector<T> result;
-
-        switch (_counter % 4)
-        {
-            case 0:
-                // First prk step: predict x_0 and store
-                predOriginalSample = PredictOriginalSample(modelOutput, timestep, sample);
-                predOriginalSample = ClipSampleIfNeeded(predOriginalSample);
-
-                // Store model output for linear combination
-                _ets.Add(CopyVector(modelOutput));
-
-                // Compute intermediate sample
-                result = ComputePrevSample(predOriginalSample, modelOutput, alphaCumprodPrev);
-                break;
-
-            case 1:
-                // Second prk step
-                predOriginalSample = PredictOriginalSample(modelOutput, timestep, sample);
-                predOriginalSample = ClipSampleIfNeeded(predOriginalSample);
-
-                // Update ets with average (VECTORIZED)
-                var sum = Engine.Add(_ets[^1], modelOutput);
-                var avgEt = Engine.Multiply(sum, NumOps.FromDouble(0.5));
-                _ets[^1] = avgEt;
-
-                result = ComputePrevSample(predOriginalSample, avgEt, alphaCumprodPrev);
-                break;
-
-            case 2:
-                // Third prk step
-                predOriginalSample = PredictOriginalSample(modelOutput, timestep, sample);
-                predOriginalSample = ClipSampleIfNeeded(predOriginalSample);
-
-                _ets.Add(CopyVector(modelOutput));
-                result = ComputePrevSample(predOriginalSample, modelOutput, alphaCumprodPrev);
-                break;
-
-            case 3:
-            default:
-                // Fourth prk step: compute linear combination (VECTORIZED)
-                var oneThird = NumOps.FromDouble(1.0 / 3.0);
-
-                // term1 = (1/3) * _ets[^2]
-                var term1 = Engine.Multiply(_ets[^2], oneThird);
-                // term2 = (2/3) * ((_ets[^1] + modelOutput) / 2) = (1/3) * (_ets[^1] + modelOutput)
-                var avgLast = Engine.Add(_ets[^1], modelOutput);
-                var term2 = Engine.Multiply(avgLast, oneThird);
-                var linearCombination = Engine.Add(term1, term2);
-
-                // Update last ets entry
-                _ets[^1] = linearCombination;
-
-                // Final computation for this timestep
-                int actualPrevTimestep = Math.Max(timestep - (Config.TrainTimesteps / Timesteps.Length), 0);
-                T alphaCumprodActualPrev = AlphasCumulativeProduct[actualPrevTimestep];
-
-                // Validate _currentSample is set before using
-                if (_currentSample == null)
-                {
-                    throw new InvalidOperationException("Current sample not initialized for PRK step.");
-                }
-                predOriginalSample = PredictOriginalSample(linearCombination, timestep, _currentSample);
-                predOriginalSample = ClipSampleIfNeeded(predOriginalSample);
-
-                result = ComputePrevSample(predOriginalSample, linearCombination, alphaCumprodActualPrev);
-                _currentSample = null;
-                break;
-        }
-
-        return result;
+        int previous = timestep - Config.TrainTimesteps / Math.Max(1, _grid.Length);
+        return previous < 0 ? -1 : previous;
     }
 
     /// <summary>
-    /// Performs a pseudo linear multi-step (plms) step.
+    /// The distinct grid timestep before (noisier than) <paramref name="timestep"/>.
     /// </summary>
-    private Vector<T> StepPlms(Vector<T> modelOutput, int timestep, Vector<T> sample)
+    private int PreviousGridTimestep(int timestep)
     {
-        // Store model output
-        _ets.Add(CopyVector(modelOutput));
+        int index = Array.IndexOf(_grid, timestep);
+        if (index > 0)
+            return _grid[index - 1];
 
-        // Keep only the last 4 outputs for memory efficiency
-        while (_ets.Count > 4)
-        {
-            _ets.RemoveAt(0);
-        }
-
-        // Compute linear combination based on available history
-        var etPrime = ComputeLinearMultiStep();
-
-        int prevTimestep = Math.Max(timestep - (Config.TrainTimesteps / Timesteps.Length), 0);
-        T alphaCumprodPrev = AlphasCumulativeProduct[prevTimestep];
-
-        var predOriginalSample = PredictOriginalSample(etPrime, timestep, sample);
-        predOriginalSample = ClipSampleIfNeeded(predOriginalSample);
-
-        return ComputePrevSample(predOriginalSample, etPrime, alphaCumprodPrev);
+        return Math.Min(Config.TrainTimesteps - 1, timestep + Config.TrainTimesteps / Math.Max(1, _grid.Length));
     }
 
     /// <summary>
-    /// Computes the linear multi-step combination of model outputs (VECTORIZED).
-    /// Uses Adams-Bashforth style coefficients for multi-step prediction.
+    /// Computes the linear multi-step combination of the stored model outputs (VECTORIZED).
     /// </summary>
     private Vector<T> ComputeLinearMultiStep()
     {
-        // Adams-Bashforth style coefficients with vectorized operations
         switch (_ets.Count)
         {
             case 1:
-                // Simple copy - return the only element
                 return CopyVector(_ets[0]);
 
             case 2:
-                // Linear extrapolation: (3 * e_{t-1} - e_{t-2}) / 2
-                var half = NumOps.FromDouble(0.5);
-                var three = NumOps.FromDouble(3.0);
-                var scaled1 = Engine.Multiply(_ets[1], three);
-                var diff = Engine.Subtract(scaled1, _ets[0]);
-                return Engine.Multiply(diff, half);
+                // (3 * e_{t-1} - e_{t-2}) / 2
+                var scaled1 = Engine.Multiply(_ets[1], NumOps.FromDouble(3.0));
+                return Engine.Multiply(Engine.Subtract(scaled1, _ets[0]), NumOps.FromDouble(0.5));
 
             case 3:
-                // Quadratic: (23 * e_{t-1} - 16 * e_{t-2} + 5 * e_{t-3}) / 12
-                var c1 = NumOps.FromDouble(23.0 / 12.0);
-                var c2 = NumOps.FromDouble(-16.0 / 12.0);
-                var c3 = NumOps.FromDouble(5.0 / 12.0);
-                var term1 = Engine.Multiply(_ets[2], c1);
-                var term2 = Engine.Multiply(_ets[1], c2);
-                var term3 = Engine.Multiply(_ets[0], c3);
-                var sum12 = Engine.Add(term1, term2);
-                return Engine.Add(sum12, term3);
+                // (23 * e_{t-1} - 16 * e_{t-2} + 5 * e_{t-3}) / 12
+                var term1 = Engine.Multiply(_ets[2], NumOps.FromDouble(23.0 / 12.0));
+                var term2 = Engine.Multiply(_ets[1], NumOps.FromDouble(-16.0 / 12.0));
+                var term3 = Engine.Multiply(_ets[0], NumOps.FromDouble(5.0 / 12.0));
+                return Engine.Add(Engine.Add(term1, term2), term3);
 
             default:
-                // Cubic: (55 * e_{t-1} - 59 * e_{t-2} + 37 * e_{t-3} - 9 * e_{t-4}) / 24
-                var d1 = NumOps.FromDouble(55.0 / 24.0);
-                var d2 = NumOps.FromDouble(-59.0 / 24.0);
-                var d3 = NumOps.FromDouble(37.0 / 24.0);
-                var d4 = NumOps.FromDouble(-9.0 / 24.0);
-                var t1 = Engine.Multiply(_ets[3], d1);
-                var t2 = Engine.Multiply(_ets[2], d2);
-                var t3 = Engine.Multiply(_ets[1], d3);
-                var t4 = Engine.Multiply(_ets[0], d4);
-                var s12 = Engine.Add(t1, t2);
-                var s34 = Engine.Add(t3, t4);
-                return Engine.Add(s12, s34);
+                // (55 * e_{t-1} - 59 * e_{t-2} + 37 * e_{t-3} - 9 * e_{t-4}) / 24
+                var t1 = Engine.Multiply(_ets[3], NumOps.FromDouble(55.0 / 24.0));
+                var t2 = Engine.Multiply(_ets[2], NumOps.FromDouble(-59.0 / 24.0));
+                var t3 = Engine.Multiply(_ets[1], NumOps.FromDouble(37.0 / 24.0));
+                var t4 = Engine.Multiply(_ets[0], NumOps.FromDouble(-9.0 / 24.0));
+                return Engine.Add(Engine.Add(t1, t2), Engine.Add(t3, t4));
         }
     }
 
     /// <summary>
-    /// Predicts the original sample from noise prediction (VECTORIZED).
+    /// Computes the previous sample from the predicted original and epsilon (VECTORIZED):
+    /// x_prev = sqrt(alpha_prev) * x_0 + sqrt(1 - alpha_prev) * eps.
     /// </summary>
-    private Vector<T> PredictOriginalSample(Vector<T> modelOutput, int timestep, Vector<T> sample)
-    {
-        T alphaCumprod = AlphasCumulativeProduct[timestep];
-        T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
-        T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-
-        // Vectorized: x_0 = (x_t - sqrt(1-alpha) * eps) / sqrt(alpha)
-        var noiseTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
-        var numerator = Engine.Subtract(sample, noiseTerm);
-        return Engine.Divide(numerator, sqrtAlphaCumprod);
-    }
-
-    /// <summary>
-    /// Computes the previous sample from predicted original and model output (VECTORIZED).
-    /// </summary>
-    private Vector<T> ComputePrevSample(Vector<T> predOriginal, Vector<T> modelOutput, T alphaCumprodPrev)
+    private Vector<T> ComputePrevSample(Vector<T> predOriginal, Vector<T> epsilon, T alphaCumprodPrev)
     {
         T sqrtAlphaCumprodPrev = NumOps.Sqrt(alphaCumprodPrev);
         T sqrtOneMinusAlphaCumprodPrev = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprodPrev));
 
-        // Vectorized: x_{t-1} = sqrt(alpha_prev) * x_0 + sqrt(1-alpha_prev) * eps
         var originalTerm = Engine.Multiply(predOriginal, sqrtAlphaCumprodPrev);
-        var noiseTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprodPrev);
+        var noiseTerm = Engine.Multiply(epsilon, sqrtOneMinusAlphaCumprodPrev);
         return Engine.Add(originalTerm, noiseTerm);
     }
 
@@ -368,11 +296,12 @@ public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
     /// Note: The counter is not restored because the model output history (_ets) cannot be
     /// serialized without significant overhead. Restoring counter without history would cause
     /// incorrect behavior in PLMS mode which relies on previous outputs.
-    /// After loading state, the scheduler will restart from the warmup (PRK) phase.
+    /// After loading state, the scheduler will restart from the warm-up step.
     /// </remarks>
     public override void LoadState(Dictionary<string, object> state)
     {
         base.LoadState(state);
+        _grid = Timesteps.Distinct().ToArray();
         ResetState();
         // Counter is intentionally not restored - see remarks above
     }

@@ -7,6 +7,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 
 public class DeepARModelTests : TimeSeriesModelTestBase
 {
+    // A neural forecaster checked against its reference implementation's stored outputs (no statsmodels equivalent).
+    public override ExternalReference? ExternalReferenceCheck => new(
+        "a PyTorch transcription of the DeepAR paper (tools/reference-data/deepar_reference.py)",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.DeepARReferenceTests));
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DeepARModel<double>(new AiDotNet.Models.Options.DeepAROptions<double>
         {

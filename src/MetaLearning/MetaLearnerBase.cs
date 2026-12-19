@@ -9,6 +9,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Validation;
 
 namespace AiDotNet.MetaLearning;
@@ -52,6 +53,90 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     {
         RegisterParameterComponent("meta-model", MetaModel);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>The meta-model is saved whole, as declared child state, not only as the flat parameter vector. Its own
+    /// serializer carries what the vector cannot: its architecture, input width and any fitted non-parameter state.
+    /// Restoring only the vector into a learner built around a fresh inner model of another width left the
+    /// constructed model in place, so the loaded learner predicted with the wrong shape.</para>
+    /// <para>These are layout entries: they restore before the generated state and the parameter vector. When the
+    /// restored meta-model's parameter layout differs from the one this learner was built around,
+    /// <see cref="RebuildForMetaModel"/> resizes the learner's own members first, so the saved values that follow
+    /// land in members of the saved size. A file written before these entries existed restores exactly as before,
+    /// from the parameter vector alone.</para>
+    /// <para><b>For Beginners:</b> Saving a meta-learner now saves the whole inner model it trains, so loading it
+    /// gives you the same model even if the new learner was created around a blank or differently sized one.</para>
+    /// </remarks>
+    protected override void RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterLayoutState(state);
+        state.DeclareChild<IFullModel<T, TInput, TOutput>>(
+            "MetaLearnerBase.MetaModel",
+            () => MetaModel,
+            model =>
+            {
+                if (model is not null) MetaModel = model;
+            });
+        // A lazily sized head (see EnsureHeadLayout) is re-allocated at its saved widths before its saved values arrive.
+        state.Declare(
+            "MetaLearnerBase.HeadLayout",
+            () => _headLayout.Length == 0 ? null : (int[])_headLayout.Clone(),
+            value =>
+            {
+                if (value is not { Length: > 0 }) return;
+                AllocateHead(value);
+                _headLayout = (int[])value.Clone();
+                InvalidateParameterComponents();
+            });
+        state.DeclareAfterRestore("MetaLearnerBase.$metaModelLayout", () =>
+        {
+            _cachedParamModel = null;
+            InvalidateParameterComponents();
+            long restoredCount = ParamModel.ParameterCount;
+            if (restoredCount != _builtForMetaParameterCount)
+            {
+                _builtForMetaParameterCount = restoredCount;
+                RebuildForMetaModel();
+                InvalidateParameterComponents();
+            }
+        });
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The saved meta-model is restored as a child of this payload, so a neural meta-model adopts the architecture
+    /// recorded with it - not the one this learner happened to be constructed around. Without the scope a direct
+    /// <c>Deserialize</c> or <c>LoadModel</c> restored the saved layers but kept the constructed descriptor, so the
+    /// next metadata call and the next save reported the wrong sizes.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+        {
+            base.Deserialize(data);
+        }
+    }
+
+    /// <summary>The meta-model parameter count this learner's own members are sized for.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private long _builtForMetaParameterCount;
+
+    /// <summary>
+    /// Resizes the learner's own members after a restore installed a meta-model with a different parameter layout.
+    /// </summary>
+    /// <remarks>
+    /// <para>Learners that size their own components from the meta-model at construction - a basis over its
+    /// parameters, a per-parameter learning rate, a network over its feature width - override this and rebuild
+    /// those components exactly as their constructor does, from <see cref="MetaModel"/> as it is now. The saved
+    /// values are restored into the rebuilt members afterwards, so the rebuild only needs the right shapes.</para>
+    /// <para><b>For Beginners:</b> If a learner keeps extra weights whose size depends on the inner model, this is
+    /// where it re-creates them at the loaded model's size.</para>
+    /// </remarks>
+    protected virtual void RebuildForMetaModel()
+    {
+    }
+
     /// <summary>A cached parameter view of <see cref="MetaModel"/>: the same storage, never a second copy.</summary>
     [AiDotNet.Attributes.ParameterAlias(nameof(MetaModel))]
     private IParameterizable<T, TInput, TOutput>? _cachedParamModel;
@@ -185,6 +270,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     {
         Guard.NotNull(metaModel);
         MetaModel = metaModel;
+        _builtForMetaParameterCount = InterfaceGuard.Parameterizable(metaModel).ParameterCount;
         Guard.NotNull(lossFunction);
         LossFunction = lossFunction;
         Guard.NotNull(options);
@@ -396,12 +482,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             var adaptedModel = Adapt(ToMetaLearningTask(task));
 
             // Evaluate on query set
-            var predictions = adaptedModel.Predict(task.QuerySetX);
-            var loss = ComputeLossFromOutput(predictions, task.QuerySetY);
+            var (loss, accuracy) = ScoreAdaptedModel(adaptedModel, task.QuerySetX, task.QuerySetY);
             losses.Add(loss);
-
-            // Compute accuracy if applicable
-            accuracies.Add(ComputeAccuracy(predictions, task.QuerySetY));
+            accuracies.Add(accuracy);
         }
 
         stopwatch.Stop();
@@ -414,6 +497,21 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         );
     }
 
+    /// <summary>
+    /// The loss and accuracy of an adapted model on labelled examples. A few-shot head scores with its own class
+    /// mapping (its columns are the support classes in ascending label order, and a Vector output is one predicted
+    /// class per row); a neural process scores its predictive mean as a regression; any other model goes through
+    /// <see cref="ComputeLossFromOutput"/> and <see cref="ComputeAccuracy"/>.
+    /// </summary>
+    private (T Loss, T Accuracy) ScoreAdaptedModel(IModel<TInput, TOutput, ModelMetadata<T>> adaptedModel, TInput input, TOutput expected)
+    {
+        if (adaptedModel is AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head)
+            return head.Score(input, expected, LossFunction);
+
+        var predictions = adaptedModel.Predict(input);
+        return (ComputeLossFromOutput(predictions, expected), ComputeAccuracy(predictions, expected));
+    }
+
     /// <inheritdoc/>
     public virtual MetaAdaptationResult<T> AdaptAndEvaluate(MetaLearningTask<T, TInput, TOutput> task)
     {
@@ -423,15 +521,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var metaTask = ToMetaLearningTask(task);
         var adaptedModel = Adapt(metaTask);
 
-        // Evaluate on query set
-        var queryPredictions = adaptedModel.Predict(task.QuerySetX);
-        var queryLoss = ComputeLossFromOutput(queryPredictions, task.QuerySetY);
-        var queryAccuracy = ComputeAccuracy(queryPredictions, task.QuerySetY);
-
-        // Evaluate on support set
-        var supportPredictions = adaptedModel.Predict(task.SupportSetX);
-        var supportLoss = ComputeLossFromOutput(supportPredictions, task.SupportSetY);
-        var supportAccuracy = ComputeAccuracy(supportPredictions, task.SupportSetY);
+        // Evaluate on the query and support sets
+        var (queryLoss, queryAccuracy) = ScoreAdaptedModel(adaptedModel, task.QuerySetX, task.QuerySetY);
+        var (supportLoss, supportAccuracy) = ScoreAdaptedModel(adaptedModel, task.SupportSetX, task.SupportSetY);
 
         stopwatch.Stop();
 
@@ -720,36 +812,39 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var delta = new Vector<T>(parameters.Length);
         int numSamples = 3;
 
-        for (int s = 0; s < numSamples; s++)
+        // The probes install perturbed parameters; a Predict or loss that throws must not leave them installed.
+        try
         {
-            for (int i = 0; i < parameters.Length; i++)
-                delta[i] = RandomGenerator.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
+            for (int s = 0; s < numSamples; s++)
+            {
+                for (int i = 0; i < parameters.Length; i++)
+                    delta[i] = RandomGenerator.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
 
-            var eDelta = Engine.Multiply(delta, epsilon);
-            InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
-            var predPlus = ConvertToVector(model.Predict(input));
-            T lossPlus = predPlus is not null
-                ? lossFunction.CalculateLoss(predPlus, expectedVector)
-                : baseLoss;
+                var eDelta = Engine.Multiply(delta, epsilon);
+                InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
+                var predPlus = ConvertToVector(model.Predict(input));
+                T lossPlus = predPlus is not null
+                    ? lossFunction.CalculateLoss(predPlus, expectedVector)
+                    : baseLoss;
 
-            InterfaceGuard.Parameterizable(model).SetParameters(Engine.Subtract(parameters, eDelta));
-            var predMinus = ConvertToVector(model.Predict(input));
-            T lossMinus = predMinus is not null
-                ? lossFunction.CalculateLoss(predMinus, expectedVector)
-                : baseLoss;
+                InterfaceGuard.Parameterizable(model).SetParameters(Engine.Subtract(parameters, eDelta));
+                var predMinus = ConvertToVector(model.Predict(input));
+                T lossMinus = predMinus is not null
+                    ? lossFunction.CalculateLoss(predMinus, expectedVector)
+                    : baseLoss;
 
-            T lossDiff = NumOps.Subtract(lossPlus, lossMinus);
-            var scaledDelta = Engine.Multiply(delta, twoEpsilon);
-            gradients = Engine.Add(gradients, Engine.Divide(
-                Engine.Fill(parameters.Length, lossDiff), scaledDelta));
+                T lossDiff = NumOps.Subtract(lossPlus, lossMinus);
+                var scaledDelta = Engine.Multiply(delta, twoEpsilon);
+                gradients = Engine.Add(gradients, Engine.Divide(
+                    Engine.Fill(parameters.Length, lossDiff), scaledDelta));
+            }
+        }
+        finally
+        {
+            InterfaceGuard.Parameterizable(model).SetParameters(parameters);
         }
 
-        gradients = Engine.Multiply(gradients, NumOps.FromDouble(1.0 / numSamples));
-
-        // Restore original parameters
-        InterfaceGuard.Parameterizable(model).SetParameters(parameters);
-
-        return gradients;
+        return Engine.Multiply(gradients, NumOps.FromDouble(1.0 / numSamples));
     }
 
     /// <summary>
@@ -799,22 +894,320 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
                 innerLearningRate);
         }
 
-        // Fallback: First-order approximation (FOMAML)
-        // This ignores the gradient through the adaptation process but is much cheaper
-        // and performs nearly as well in practice (Finn et al., 2017)
-
-        // First, perform adaptation
-        var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        double innerStep = NumOps.ToDouble(innerLearningRate);
+        // Exact second-order MAML for any model that exposes first-order gradients. Unroll the plain SGD
+        // inner loop theta_{k+1} = theta_k - alpha * grad L_k(theta_k), take the query gradient at the adapted
+        // parameters, then backpropagate it through every inner step: v <- (I - alpha * H_k(theta_k)) v.
+        // The Hessian-vector products come from central differences of the model's own gradients, so the
+        // Hessian term is kept (FOMAML drops it) without ever forming the P x P Hessian.
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+        double alpha = NumOps.ToDouble(innerLearningRate);
+        var trajectory = new List<Vector<T>>(adaptationSteps.Count);
+        // Each inner step's random progress (dropout masks): the Hessian-vector products below must differentiate the
+        // loss that step actually evaluated, so both of their gradient evaluations replay the step's draws.
+        var randomProgress = new List<Action?>(adaptationSteps.Count);
+        var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        var parameters = parameterizable.GetParameters();
         foreach (var (input, target) in adaptationSteps)
         {
+            trajectory.Add(parameters);
+            randomProgress.Add(network?.CaptureRandomProgress());
+            parameterizable.SetParameters(parameters);
             var gradients = ComputeGradients(model, input, target);
-            parameters = ApplyGradients(parameters, gradients, innerStep);
-            InterfaceGuard.Parameterizable(model).SetParameters(parameters);
+            parameters = ApplyGradients(parameters, gradients, alpha);
         }
 
-        // Compute gradients on query set (first-order approximation)
-        return ComputeGradients(model, queryInput, queryTarget);
+        parameterizable.SetParameters(parameters);
+        var metaGradient = ComputeGradients(model, queryInput, queryTarget);
+        var afterQuery = network?.CaptureRandomProgress();
+
+        for (int k = adaptationSteps.Count - 1; k >= 0; k--)
+        {
+            var (input, target) = adaptationSteps[k];
+            var hessianVector = FiniteDifferenceHessianVectorProduct(model, trajectory[k], metaGradient, input, target, randomProgress[k]);
+            metaGradient = Engine.Subtract(metaGradient, Engine.Multiply(hessianVector, NumOps.FromDouble(alpha)));
+        }
+
+        // Leave the model at its adapted parameters and its random progress where the forward pass left it.
+        afterQuery?.Invoke();
+        parameterizable.SetParameters(parameters);
+        return metaGradient;
+    }
+
+    /// <summary>
+    /// Hessian-vector product <c>H(theta) v</c> of the loss on (<paramref name="input"/>, <paramref name="target"/>)
+    /// by central differences of the model's gradients: <c>(g(theta + eps v) - g(theta - eps v)) / (2 eps)</c>.
+    /// Exact up to rounding for losses that are quadratic in the parameters; O(eps^2) otherwise.
+    /// </summary>
+    private Vector<T> FiniteDifferenceHessianVectorProduct(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> theta,
+        Vector<T> v,
+        TInput input,
+        TOutput target,
+        Action? replayRandomDraws = null)
+    {
+        double thetaNorm = EuclideanNorm(theta);
+        double vNorm = EuclideanNorm(v);
+        if (vNorm == 0.0 || double.IsNaN(vNorm) || double.IsInfinity(vNorm))
+        {
+            return Engine.Multiply(v, NumOps.Zero);
+        }
+
+        // cbrt(machine epsilon of T) balances truncation and rounding error for a central difference. The parameters
+        // are stored as T, so the step must be resolvable in T: with double's epsilon a Half parameter of 1 plus a
+        // 1e-5 step rounds back to 1 and the product comes out zero.
+        double machineEpsilon = AiDotNet.Extensions.MatrixExtensions.MachineEpsilon<T>();
+        double eps = Math.Pow(machineEpsilon, 1.0 / 3.0) * (1.0 + thetaNorm) / vNorm;
+
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+        var step = Engine.Multiply(v, NumOps.FromDouble(eps));
+        var thetaPlus = Engine.Add(theta, step);
+        var thetaMinus = Engine.Subtract(theta, step);
+        replayRandomDraws?.Invoke();
+        parameterizable.SetParameters(thetaPlus);
+        var gradPlus = ComputeGradients(model, input, target);
+        replayRandomDraws?.Invoke();
+        parameterizable.SetParameters(thetaMinus);
+        var gradMinus = ComputeGradients(model, input, target);
+        parameterizable.SetParameters(theta);
+
+        // Divide by the step actually taken (theta + step and theta - step as stored in T), in double, so the
+        // rounding of the perturbed parameters and of the difference does not bias or overflow the product.
+        var taken = Engine.Subtract(thetaPlus, thetaMinus).AsTensor().Cast<double>();
+        double takenAlongV = Engine.TensorSum(Engine.TensorMultiply(taken, v.AsTensor().Cast<double>())) / (vNorm * vNorm);
+        if (!(takenAlongV > 0) || double.IsInfinity(takenAlongV))
+        {
+            return Engine.Multiply(v, NumOps.Zero);
+        }
+
+        var difference = Engine.TensorSubtract(gradPlus.AsTensor().Cast<double>(), gradMinus.AsTensor().Cast<double>());
+        return Engine.TensorMultiplyScalar(difference, 1.0 / takenAlongV).Cast<T>().AsVector();
+    }
+
+    private static double EuclideanNorm(Vector<T> values)
+    {
+        if (values.Length == 0)
+            return 0.0;
+        double sum = 0.0;
+        foreach (double x in values.AsTensor().Cast<double>().ToArray())
+            sum += x * x;
+        return Math.Sqrt(sum);
+    }
+
+    /// <summary>
+    /// Computes the meta-gradient of <c>Σ_i w_i · L_query(θ_i)</c> with respect to the initialisation θ₀, where
+    /// θ_{i+1} = θ_i − α_i · clip(∇L_support(θ_i)) is the inner trajectory, optionally differentiating through the
+    /// inner updates (second order).
+    /// </summary>
+    /// <param name="initParams">The initialisation θ₀.</param>
+    /// <param name="task">The task whose support set drives the inner loop and whose query set is scored.</param>
+    /// <param name="stepLearningRates">α_i for each inner step; its length is the number of inner steps K.</param>
+    /// <param name="queryLossWeights">
+    /// w_i for the query loss after inner step i (index i − 1 holds the weight of θ_i), length K. A one-hot weight on
+    /// the last step gives the MAML objective; per-step weights give the multi-step loss of Antoniou et al. (2019).
+    /// </param>
+    /// <param name="secondOrder">
+    /// <c>true</c> backpropagates through the inner updates (dθ_{i+1}/dθ_i = I − α_i H_support(θ_i)); <c>false</c>
+    /// treats each dθ_{i+1}/dθ_i as the identity (first-order MAML).
+    /// </param>
+    /// <param name="finalQueryLoss">The query loss at the fully adapted parameters θ_K.</param>
+    /// <param name="stepRateGradients">
+    /// When supplied (length K), receives d/dα_i of the same objective: −λ_{i+1}·clip(∇L_support(θ_i)), where λ_{i+1}
+    /// is the adjoint at θ_{i+1}. In first order the later step Jacobians are the identity, matching a step whose
+    /// support gradient is detached but whose learning rate is not (Antoniou et al. 2019, LSLR).
+    /// </param>
+    /// <returns>The meta-gradient with respect to θ₀.</returns>
+    /// <remarks>
+    /// <para>
+    /// The backward pass is reverse-mode accumulation of the adjoint λ: starting from λ = 0 at step K, each step adds
+    /// w_i ∇L_query(θ_i) and, in second order, multiplies by the transposed step Jacobian I − α_i H(θ_i). The
+    /// Hessian-vector products are central differences of the model's own analytic gradients, so the result matches
+    /// autograd with <c>create_graph=True</c> up to O(ε²) (exactly, up to rounding, for losses quadratic in the
+    /// parameters). An actively norm-clipped step θ − α τ g/‖g‖ has the transposed Jacobian
+    /// I − α (τ/‖g‖) H (I − ĝĝᵀ), so the adjoint is projected off the raw support gradient before the Hessian product;
+    /// unclipped steps use the adjoint unchanged. Each support step's random draws (dropout masks) are replayed for
+    /// both Hessian probes, and the forward pass's random progress is restored afterwards.
+    /// </para>
+    /// <para>
+    /// The model is left at <paramref name="initParams"/>. Second order requires plain SGD inner steps; a supplied
+    /// <see cref="InnerOptimizer"/> is rejected.
+    /// </para>
+    /// </remarks>
+    private protected Vector<T> ComputeUnrolledMetaGradient(
+        Vector<T> initParams,
+        IMetaLearningTask<T, TInput, TOutput> task,
+        double[] stepLearningRates,
+        double[] queryLossWeights,
+        bool secondOrder,
+        out T finalQueryLoss,
+        double[]? stepRateGradients = null)
+    {
+        Guard.NotNull(initParams);
+        Guard.NotNull(task);
+        Guard.NotNull(stepLearningRates);
+        Guard.NotNull(queryLossWeights);
+        int steps = stepLearningRates.Length;
+        if (queryLossWeights.Length != steps)
+            throw new ArgumentException(
+                $"Expected one query-loss weight per inner step ({steps}), got {queryLossWeights.Length}.",
+                nameof(queryLossWeights));
+        if (stepRateGradients is not null && stepRateGradients.Length != steps)
+            throw new ArgumentException(
+                $"Expected one step-rate gradient slot per inner step ({steps}), got {stepRateGradients.Length}.",
+                nameof(stepRateGradients));
+        if (secondOrder && InnerOptimizer is not null)
+            throw new InvalidOperationException(
+                "Second-order meta-gradients differentiate plain SGD inner steps; leave InnerOptimizer null.");
+
+        var trajectory = new Vector<T>[steps + 1];
+        var clipScales = new double[steps];
+        // Raw support gradient of each actively clipped step (null when clipping did not change the step).
+        var clippedRaw = new Vector<T>?[steps];
+        var stepGradients = new Vector<T>[steps];
+        // Each support step's random progress (dropout masks): the Hessian probes must differentiate the loss that
+        // step actually evaluated, so both of their gradient evaluations replay the step's draws.
+        var randomProgress = new Action?[steps];
+        var network = MetaModel as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        trajectory[0] = initParams;
+        try
+        {
+            for (int k = 0; k < steps; k++)
+            {
+                ParamModel.SetParameters(trajectory[k]);
+                randomProgress[k] = network?.CaptureRandomProgress();
+                var raw = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+                var clipped = ClipGradients(raw);
+                clipScales[k] = ClipScale(raw, clipped);
+                clippedRaw[k] = ReferenceEquals(raw, clipped) ? null : raw;
+                stepGradients[k] = clipped;
+                trajectory[k + 1] = ApplyInnerGradients(trajectory[k], clipped, stepLearningRates[k], k == 0);
+            }
+
+            ParamModel.SetParameters(trajectory[steps]);
+            finalQueryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+
+            var queryGradients = new Vector<T>?[steps + 1];
+            for (int i = steps; i >= 1; i--)
+            {
+                if (queryLossWeights[i - 1] != 0.0)
+                {
+                    ParamModel.SetParameters(trajectory[i]);
+                    queryGradients[i] = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
+                }
+            }
+
+            var afterForward = network?.CaptureRandomProgress();
+
+            var adjoint = new Vector<T>(initParams.Length);
+            for (int i = steps; i >= 1; i--)
+            {
+                if (queryGradients[i] is { } queryGradient)
+                    adjoint = Engine.Add(adjoint, ScaleVector(queryGradient, queryLossWeights[i - 1]));
+
+                if (stepRateGradients is not null)
+                    stepRateGradients[i - 1] = -Dot(adjoint, stepGradients[i - 1]);
+
+                if (secondOrder)
+                {
+                    var direction = clippedRaw[i - 1] is { } rawGradient
+                        ? ProjectOffDirection(adjoint, rawGradient)
+                        : adjoint;
+                    var hessianTimesAdjoint = HessianVectorProduct(
+                        MetaModel, trajectory[i - 1], direction, task.SupportInput, task.SupportOutput,
+                        randomProgress[i - 1]);
+                    adjoint = Engine.Subtract(
+                        adjoint, ScaleVector(hessianTimesAdjoint, stepLearningRates[i - 1] * clipScales[i - 1]));
+                }
+            }
+
+            afterForward?.Invoke();
+            return adjoint;
+        }
+        finally
+        {
+            ParamModel.SetParameters(initParams);
+        }
+    }
+
+    /// <summary>
+    /// Returns <c>v − g (g·v)/(g·g)</c>: <paramref name="vector"/> with its component along <paramref name="direction"/>
+    /// removed, or <paramref name="vector"/> itself when <paramref name="direction"/> is zero.
+    /// </summary>
+    private protected Vector<T> ProjectOffDirection(Vector<T> vector, Vector<T> direction)
+    {
+        double directionNormSquared = L2NormSquared(direction);
+        if (!(directionNormSquared > 0) || double.IsInfinity(directionNormSquared))
+            return vector;
+        return Engine.Subtract(vector, ScaleVector(direction, Dot(vector, direction) / directionNormSquared));
+    }
+
+    /// <summary>The dot product a·b, in double.</summary>
+    private double Dot(Vector<T> a, Vector<T> b) => NumOps.ToDouble(Engine.Sum(Engine.Multiply(a, b)));
+
+    /// <summary>
+    /// The factor <see cref="ClipGradients"/> scaled <paramref name="raw"/> by to produce <paramref name="clipped"/>.
+    /// </summary>
+    private protected double ClipScale(Vector<T> raw, Vector<T> clipped)
+    {
+        if (ReferenceEquals(raw, clipped))
+            return 1.0;
+        double rawNormSquared = L2NormSquared(raw);
+        return rawNormSquared > 0 ? Math.Sqrt(L2NormSquared(clipped) / rawNormSquared) : 1.0;
+    }
+
+    /// <summary>
+    /// Computes H(θ)·v, the Hessian of the loss on (<paramref name="input"/>, <paramref name="target"/>) at
+    /// <paramref name="parameters"/> times <paramref name="direction"/>, as a central difference of the model's
+    /// gradients along <paramref name="direction"/>.
+    /// </summary>
+    /// <param name="model">The model to differentiate; its parameters are restored to <paramref name="parameters"/>.</param>
+    /// <param name="parameters">The point θ at which the Hessian is taken.</param>
+    /// <param name="direction">The vector v.</param>
+    /// <param name="input">The loss's input.</param>
+    /// <param name="target">The loss's target.</param>
+    /// <param name="replayRandomDraws">
+    /// Restores the random progress (dropout masks) of the gradient evaluation being differentiated, invoked before
+    /// each probe so both probes see the same draws; <c>null</c> for a deterministic model.
+    /// </param>
+    /// <returns>H(θ)·v; zero when v is zero.</returns>
+    /// <remarks>
+    /// (∇L(θ + εv) − ∇L(θ − εv)) / (2ε) has error O(ε²) and is exact for losses quadratic in θ. The step is scaled
+    /// to the size of θ and v, with ε ≈ 1e-5 for double and 5e-3 for lower precision.
+    /// </remarks>
+    private protected Vector<T> HessianVectorProduct(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> parameters,
+        Vector<T> direction,
+        TInput input,
+        TOutput target,
+        Action? replayRandomDraws = null)
+    {
+        double directionNorm = Math.Sqrt(L2NormSquared(direction));
+        if (!(directionNorm > 0) || double.IsInfinity(directionNorm))
+            return new Vector<T>(direction.Length);
+
+        double relative = typeof(T) == typeof(double) ? 1e-5 : 5e-3;
+        double epsilon = relative * (1.0 + Math.Sqrt(L2NormSquared(parameters))) / directionNorm;
+        var offset = ScaleVector(direction, epsilon);
+        var parameterizable = InterfaceGuard.Parameterizable(model);
+
+        Vector<T> gradientPlus;
+        Vector<T> gradientMinus;
+        try
+        {
+            replayRandomDraws?.Invoke();
+            parameterizable.SetParameters(Engine.Add(parameters, offset));
+            gradientPlus = ComputeGradients(model, input, target);
+            replayRandomDraws?.Invoke();
+            parameterizable.SetParameters(Engine.Subtract(parameters, offset));
+            gradientMinus = ComputeGradients(model, input, target);
+        }
+        finally
+        {
+            parameterizable.SetParameters(parameters);
+        }
+
+        return ScaleVector(Engine.Subtract(gradientPlus, gradientMinus), 1.0 / (2.0 * epsilon));
     }
 
     /// <summary>
@@ -1652,6 +2045,330 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     }
 
     /// <summary>
+    /// A vector of <paramref name="length"/> values drawn uniformly from <c>[-scale, scale)</c> with this learner's
+    /// <see cref="RandomGenerator"/>, in the same draw order as filling it element by element.
+    /// </summary>
+    /// <remarks>The draws are made in double and converted to <typeparamref name="T"/> in one pass.</remarks>
+    private protected Vector<T> UniformSymmetricVector(int length, double scale)
+    {
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = (RandomGenerator.NextDouble() - 0.5) * 2.0 * scale;
+        return new Tensor<double>(values, new[] { length }).Cast<T>().ToVector();
+    }
+
+    /// <summary>
+    /// One episode of a few-shot classifier trained through its head: the support and query examples are embedded
+    /// together in ONE training forward of the embedding network, <paramref name="head"/> scores the query embeddings
+    /// against the support embeddings, and the query loss is differentiated with respect to the embedding network and
+    /// every tensor in <paramref name="headParameters"/>.
+    /// </summary>
+    /// <param name="task">The episode.</param>
+    /// <param name="head">Logits <c>[queries, classes]</c> from the support set and the query embeddings.</param>
+    /// <param name="headParameters">The head's learned tensors, read by <paramref name="head"/>; their gradients are returned in order.</param>
+    /// <param name="embed">A per-row transform applied to all embeddings before the head (identity when null).</param>
+    /// <param name="trainEmbedding">False for a frozen embedding network: only the head's gradients are computed.</param>
+    /// <param name="auxiliaryLoss">An extra scalar <c>[1]</c> term added to the query loss, built from the same support and query embeddings.</param>
+    /// <returns>The query loss, the embedding network's gradient (empty when frozen) and each head tensor's gradient.</returns>
+    /// <remarks>
+    /// <para>
+    /// The loss and every gradient come from the same embeddings: the ones the network's own training forward produced
+    /// (batch statistics, the dropout mask it drew). The head's gradients are taken over a second, head-only pass on
+    /// those embeddings, so a network whose training and inference forwards differ still yields one objective.
+    /// </para>
+    /// <para>
+    /// The configured <see cref="LossFunction"/> scores the head: cross-entropy (with logits, or the default
+    /// categorical cross-entropy, whose numerically stable form it is) scores the logits against the class indices;
+    /// any other loss scores the class probabilities against one-hot targets.
+    /// </para>
+    /// </remarks>
+    private protected AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T> FewShotHeadEpisode(
+        IMetaLearningTask<T, TInput, TOutput> task,
+        Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>> head,
+        IReadOnlyList<Tensor<T>>? headParameters = null,
+        Func<Tensor<T>, Tensor<T>>? embed = null,
+        bool trainEmbedding = true,
+        Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>? auxiliaryLoss = null)
+    {
+        if (task is null) throw new ArgumentNullException(nameof(task));
+        if (head is null) throw new ArgumentNullException(nameof(head));
+        var parameters = headParameters ?? Array.Empty<Tensor<T>>();
+
+        // Each split's rows must carry their own labels; stacking misaligned splits would pair a support example with a
+        // query label.
+        int supportRows = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.RowCount(task.SupportInput);
+        int queryRows = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.RowCount(task.QueryInput);
+        int[] supportLabels = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ClassIds(task.SupportOutput, supportRows, nameof(task));
+        int[] queryLabels = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ClassIds(task.QueryOutput, queryRows, nameof(task));
+        if (supportRows == 0 || queryRows == 0)
+            throw new ArgumentException("A few-shot episode needs at least one support and one query example.", nameof(task));
+
+        var episode = AiDotNet.MetaLearning.Algorithms.PrototypeEpisode<T>.Build(supportLabels, queryLabels);
+        var stackedInput = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+        var placeholder = new Tensor<T>(new[] { episode.Rows, 1 });
+        var stackedTarget = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(placeholder);
+        var objective = new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>(
+            supportLabels, episode, head, embed, auxiliaryLoss, LossFunction);
+
+        var embeddingGradient = new Vector<T>(0);
+        Tensor<T>? embeddings = null;
+        if (trainEmbedding)
+        {
+            objective.CaptureNextEmbeddings();
+            embeddingGradient = ComputeGradients(MetaModel, stackedInput, stackedTarget, objective);
+            embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
+            if (embeddings is null && MetaModel is IGradientComputable<T, TInput, TOutput>)
+            {
+                // The network differentiated its own loss against the placeholder targets instead of this objective,
+                // so its gradient is not the episode's: estimate the objective's gradient from its forward passes.
+                embeddingGradient = ComputeGradientsFallback(MetaModel, stackedInput, stackedTarget, objective);
+            }
+        }
+
+        // The embeddings of the training forward when the network's own tape produced them; a frozen network, or one
+        // differentiated numerically, is embedded once in inference mode.
+        if (embeddings is null)
+        {
+            using (new NoGradScope<T>())
+            {
+                embeddings = AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>.Snapshot(MetaModel.Predict(stackedInput));
+            }
+        }
+
+        var headGradients = new Vector<T>[parameters.Count];
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            parameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
+
+        double lossValue = NumOps.ToDouble(loss);
+        if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
+            throw new InvalidOperationException("The episode's query loss is not finite; check the inputs and the learning rates.");
+
+        return new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
+    }
+
+    /// <summary>
+    /// One episode trained through a head that scores the embedding network's output as a whole: the support and query
+    /// examples are embedded together in ONE training forward, <paramref name="lossOfEmbeddings"/> turns the
+    /// <c>[rows, width]</c> embeddings into the episode's scalar loss, and that loss is differentiated with respect to
+    /// the embedding network and every tensor in <paramref name="headParameters"/>.
+    /// </summary>
+    /// <param name="stackedInput">The support examples followed by the query examples.</param>
+    /// <param name="rows">The number of stacked examples.</param>
+    /// <param name="headParameters">The head's learned tensors, read by <paramref name="lossOfEmbeddings"/>.</param>
+    /// <param name="lossOfEmbeddings">The episode's loss, a one-element tensor, from the stacked embeddings.</param>
+    /// <param name="trainEmbedding">False for a frozen embedding network: only the head's gradients are computed.</param>
+    /// <returns>The loss, the embedding network's gradient (empty when frozen) and each head tensor's gradient.</returns>
+    /// <remarks>
+    /// The loss and every gradient come from the embeddings of the network's own training forward. A network that
+    /// ignores the objective it is handed (it differentiates its own loss against the placeholder targets) is detected,
+    /// and the objective's gradient is then estimated from forward passes instead.
+    /// </remarks>
+    private protected AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T> EmbeddingObjectiveEpisode(
+        TInput stackedInput,
+        int rows,
+        IReadOnlyList<Tensor<T>> headParameters,
+        Func<Tensor<T>, Tensor<T>> lossOfEmbeddings,
+        bool trainEmbedding = true)
+    {
+        if (headParameters is null) throw new ArgumentNullException(nameof(headParameters));
+        var objective = new AiDotNet.MetaLearning.Algorithms.EmbeddingEpisodeObjective<T>(rows, lossOfEmbeddings);
+        var placeholder = new Tensor<T>(new[] { rows, 1 });
+        var target = AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(placeholder);
+
+        var embeddingGradient = new Vector<T>(0);
+        Tensor<T>? embeddings = null;
+        if (trainEmbedding)
+        {
+            objective.CaptureNextEmbeddings();
+            embeddingGradient = ComputeGradients(MetaModel, stackedInput, target, objective);
+            embeddings = MetaModel is IGradientComputable<T, TInput, TOutput> ? objective.TakeCapturedEmbeddings() : null;
+            if (embeddings is null && MetaModel is IGradientComputable<T, TInput, TOutput>)
+                embeddingGradient = ComputeGradientsFallback(MetaModel, stackedInput, target, objective);
+        }
+
+        if (embeddings is null)
+        {
+            using (new NoGradScope<T>())
+            {
+                embeddings = AiDotNet.MetaLearning.Algorithms.FewShotEpisodeObjective<T>.Snapshot(MetaModel.Predict(stackedInput));
+            }
+        }
+
+        var headGradients = new Vector<T>[headParameters.Count];
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            headParameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
+
+        double lossValue = NumOps.ToDouble(loss);
+        if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
+            throw new InvalidOperationException("The episode's loss is not finite; check the inputs and the learning rates.");
+
+        return new AiDotNet.MetaLearning.Algorithms.FewShotEpisodeResult<T>(loss, embeddingGradient, headGradients);
+    }
+
+    /// <summary>
+    /// One outer step of a few-shot classifier trained through a learned head: every task of the batch is run through
+    /// <see cref="FewShotHeadEpisode"/> from the same starting parameters, and the averaged gradients update the
+    /// embedding network (unless frozen) and the head's parameter vectors in one optimizer step.
+    /// </summary>
+    /// <param name="taskBatch">The tasks.</param>
+    /// <param name="outerLearningRate">The SGD step when no meta-optimizer is configured.</param>
+    /// <param name="headParameters">The head's current parameter vectors (possibly none).</param>
+    /// <param name="headFor">Builds the head from the per-task tensor views of <paramref name="headParameters"/>.</param>
+    /// <param name="trainEmbedding">False keeps the embedding network fixed.</param>
+    /// <param name="embed">A per-row transform applied before the head.</param>
+    /// <param name="auxiliaryFor">Builds an extra loss term from the same tensors (null for none).</param>
+    /// <returns>The mean query loss and the updated head parameter vectors, in the order given.</returns>
+    /// <remarks>Nothing is modified until every task has produced finite gradients.</remarks>
+    private protected (T Loss, Vector<T>[] Head) MetaTrainThroughHead(
+        TaskBatch<T, TInput, TOutput> taskBatch,
+        double outerLearningRate,
+        IReadOnlyList<Vector<T>> headParameters,
+        Func<IReadOnlyList<Tensor<T>>, Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>> headFor,
+        bool trainEmbedding = true,
+        Func<Tensor<T>, Tensor<T>>? embed = null,
+        Func<IReadOnlyList<Tensor<T>>, Func<AiDotNet.MetaLearning.Algorithms.FewShotSupport<T>, Tensor<T>, Tensor<T>>>? auxiliaryFor = null)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (headParameters is null) throw new ArgumentNullException(nameof(headParameters));
+        if (headFor is null) throw new ArgumentNullException(nameof(headFor));
+
+        var initParams = ParamModel.GetParameters();
+        var losses = new List<T>();
+        var embeddingGradients = new List<Vector<T>>();
+        var headGradients = new List<Vector<T>>[headParameters.Count];
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = new List<Vector<T>>();
+
+        try
+        {
+            foreach (var task in taskBatch.Tasks)
+            {
+                ParamModel.SetParameters(initParams);
+                var tensors = headParameters.Select(p => Tensor<T>.FromVector(p)).ToArray();
+                var result = FewShotHeadEpisode(task, headFor(tensors), tensors, embed, trainEmbedding, auxiliaryFor?.Invoke(tensors));
+                losses.Add(result.Loss);
+                if (trainEmbedding) embeddingGradients.Add(ClipGradients(result.Gradient));
+                for (int i = 0; i < headGradients.Length; i++) headGradients[i].Add(ClipGradients(result.HeadGradients[i]));
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(initParams);
+        }
+
+        var groups = new List<(Vector<T> Parameters, Vector<T> Gradients)>();
+        if (trainEmbedding) groups.Add((initParams, AverageVectors(embeddingGradients)));
+        for (int i = 0; i < headGradients.Length; i++)
+            groups.Add((headParameters[i], headParameters[i].Length == 0 ? new Vector<T>(0) : AverageVectors(headGradients[i])));
+
+        var updated = groups.Count == 0 ? Array.Empty<Vector<T>>() : ApplyOuterGradients(outerLearningRate, groups.ToArray());
+        int offset = 0;
+        if (trainEmbedding)
+        {
+            ParamModel.SetParameters(updated[0]);
+            offset = 1;
+        }
+
+        var head = new Vector<T>[headParameters.Count];
+        for (int i = 0; i < head.Length; i++) head[i] = updated[offset + i];
+        return (ComputeMean(losses), head);
+    }
+
+    /// <summary>The widths a lazily sized head was built for (empty until the first episode sizes it).</summary>
+    [AiDotNet.Attributes.Scratch]
+    private int[] _headLayout = Array.Empty<int>();
+
+    /// <summary>
+    /// Sizes a head whose parameters depend on widths only an episode reveals (the embedding width, the target
+    /// width). The first call allocates the head through <see cref="AllocateHead"/>; later calls with the same widths
+    /// do nothing, and different widths throw instead of replacing trained parameters.
+    /// </summary>
+    /// <param name="layout">The widths, e.g. <c>{ embeddingWidth }</c> or <c>{ embeddingWidth, targetWidth }</c>.</param>
+    /// <exception cref="ArgumentException">The head already holds parameters for other widths.</exception>
+    /// <remarks>The widths are saved with the learner and restored before its parameters, so a checkpoint loads into a fresh learner.</remarks>
+    private protected void EnsureHeadLayout(params int[] layout)
+    {
+        if (layout is null || layout.Length == 0) throw new ArgumentException("A head layout needs at least one width.", nameof(layout));
+        if (layout.Any(w => w <= 0)) throw new ArgumentException("Every head width must be positive.", nameof(layout));
+        if (_headLayout.Length == 0)
+        {
+            AllocateHead(layout);
+            _headLayout = (int[])layout.Clone();
+            InvalidateParameterComponents();
+            return;
+        }
+
+        if (!_headLayout.SequenceEqual(layout))
+        {
+            throw new ArgumentException(
+                $"This learner's head was trained for widths [{string.Join(", ", _headLayout)}], but the episode has widths "
+                + $"[{string.Join(", ", layout)}]. Use episodes of one shape with a trained learner, or create a new learner.",
+                nameof(layout));
+        }
+    }
+
+    /// <summary>The width of the embedding network's output for <paramref name="input"/> (one row per example), from an inference forward.</summary>
+    private protected int EmbeddingWidth(TInput input)
+    {
+        using (new NoGradScope<T>())
+        {
+            return AiDotNet.MetaLearning.Algorithms.ClassifierOutputs<T>.AsRows(MetaModel.Predict(input)).Shape[1];
+        }
+    }
+
+    /// <summary>
+    /// Sizes a head that depends on the embedding width from the first task of <paramref name="taskBatch"/>; the
+    /// embedding network is shared by every task, so one forward fixes the width for the whole batch.
+    /// </summary>
+    private protected void EnsureEmbeddingHead(TaskBatch<T, TInput, TOutput> taskBatch)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
+        EnsureHeadLayout(EmbeddingWidth(taskBatch.Tasks[0].SupportInput));
+    }
+
+    /// <summary>Checks that every task of <paramref name="taskBatch"/> has the same head widths before any of them changes the head.</summary>
+    /// <param name="taskBatch">The tasks.</param>
+    /// <param name="widthsOf">The widths of one task.</param>
+    /// <exception cref="ArgumentException">Two tasks, or a task and the trained head, have different widths.</exception>
+    private protected void PreflightHeadLayout(TaskBatch<T, TInput, TOutput> taskBatch, Func<IMetaLearningTask<T, TInput, TOutput>, int[]> widthsOf)
+    {
+        if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
+        int[]? first = _headLayout.Length > 0 ? _headLayout : null;
+        foreach (var task in taskBatch.Tasks)
+        {
+            var widths = widthsOf(task);
+            if (first is null)
+            {
+                first = widths;
+            }
+            else if (!first.SequenceEqual(widths))
+            {
+                throw new ArgumentException(
+                    $"The batch mixes head widths [{string.Join(", ", first)}] and [{string.Join(", ", widths)}]; every task "
+                    + "of a batch must have the same embedding and target widths as the learner's head.", nameof(taskBatch));
+            }
+        }
+    }
+
+    /// <summary>The widths <see cref="EnsureHeadLayout"/> sized the head for, or empty.</summary>
+    private protected IReadOnlyList<int> HeadWidths => _headLayout;
+
+    /// <summary>
+    /// Allocates and initializes a lazily sized head for <paramref name="layout"/>. Learners whose head depends on an
+    /// episode's widths override this; it also runs when a saved learner is loaded, before the saved values arrive.
+    /// </summary>
+    private protected virtual void AllocateHead(int[] layout)
+    {
+    }
+
+    /// <summary>
     /// Applies the standard outer-loop meta-update: averages meta-gradients and updates parameters.
     /// </summary>
     protected void ApplyOuterUpdate(Vector<T> initParams, List<Vector<T>> metaGradients, double outerLR)
@@ -1702,23 +2419,22 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <summary>
     /// Clones the meta-model for task-specific adaptation.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the model does not implement ICloneable. Meta-learning requires
-    /// model cloning to prevent parameter corruption during parallel task adaptation.
-    /// </exception>
+    /// <remarks>
+    /// Uses <see cref="System.ICloneable"/> when the model implements it, otherwise the model's
+    /// <c>DeepCopy()</c>, which every <see cref="IFullModel{T, TInput, TOutput}"/> provides. Cloning keeps
+    /// task adaptation from corrupting the meta-model's parameters.
+    /// </remarks>
     protected virtual IFullModel<T, TInput, TOutput> CloneModel()
     {
-        // Try to clone if the model supports it
+        // Models that implement System.ICloneable keep their own clone semantics.
         if (MetaModel is ICloneable cloneable)
         {
             return (IFullModel<T, TInput, TOutput>)cloneable.Clone();
         }
 
-        // If model doesn't implement ICloneable, throw to prevent silent parameter corruption
-        throw new InvalidOperationException(
-            $"Cannot clone model of type {MetaModel.GetType().Name}. " +
-            $"Meta-learning algorithms require models that implement ICloneable " +
-            $"to prevent parameter corruption during parallel task adaptation.");
+        // Every IFullModel (NeuralNetwork<T> and the rest of the library) already provides an
+        // independent deep copy, so task adaptation never touches the meta-model's parameters.
+        return MetaModel.DeepCopy();
     }
 
     #endregion

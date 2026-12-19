@@ -222,10 +222,11 @@ internal sealed class MegaTts3RelEncoder<T>
     private static (Tensor<T> OneHot, int Buckets) Buckets(int length, int window)
     {
         int m = 2 * window + 1;
-        var onehot = new Tensor<T>(new[] { length, length, m });
+        var onehot = new T[length * length * m];
+        T one = NumOps.One;
         for (int i = 0; i < length; i++)
-            for (int j = Math.Max(0, i - window); j <= Math.Min(length - 1, i + window); j++) onehot[i, j, j - i + window] = NumOps.One;
-        return (onehot, m);
+            for (int j = Math.Max(0, i - window); j <= Math.Min(length - 1, i + window); j++) onehot[(i * length + j) * m + j - i + window] = one;
+        return (new Tensor<T>(onehot, new[] { length, length, m }), m);
     }
 
     public void LoadTorch(IEngine engine, Func<string, double[]> read, string prefix) => LoadTorch(engine, TorchTensorSource.From(read), prefix);
@@ -338,21 +339,24 @@ internal sealed class MegaTts3Dit<T>
     public Tensor<T> EncodePhones(int[,] phones, int[,] tones)
     {
         int b = phones.GetLength(0), l = phones.GetLength(1), h = Configuration.Width;
-        var toneIds = new Tensor<T>(new[] { b * l });
-        var nonPadding = new Tensor<T>(new[] { b, l, 1 });
+        var toneValues = new double[b * l];
+        var nonPaddingValues = new T[b * l];
+        T one = NumOps.One;
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
             {
-                toneIds[i * l + j] = NumOps.FromDouble(tones[i, j]);
-                if (phones[i, j] > 0) nonPadding[i, j, 0] = NumOps.One;
+                toneValues[i * l + j] = tones[i, j];
+                if (phones[i, j] > 0) nonPaddingValues[i * l + j] = one;
             }
-        var positions = new Tensor<T>(new[] { b, l, h });
+        var toneIds = new Tensor<T>(ConversionsHelper.FromDoubles<T>(toneValues), new[] { b * l });
+        var nonPadding = new Tensor<T>(nonPaddingValues, new[] { b, l, 1 });
+        var positionValues = new double[b * l * h];
         for (int j = 0; j < l; j++)
         {
             var e = MegaTts3Ops.Sinusoid(j, h);
-            for (int i = 0; i < b; i++)
-                for (int d = 0; d < h; d++) positions[i, j, d] = NumOps.FromDouble(e[d]);
+            for (int i = 0; i < b; i++) Array.Copy(e, 0, positionValues, (i * l + j) * h, h);
         }
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { b, l, h });
         var mask = _engine.TensorBroadcastTo(nonPadding, new[] { b, l, h });
         var other = _engine.TensorMultiply(_engine.TensorAdd(_engine.Reshape(ToneEmbedding.Forward(toneIds), new[] { b, l, h }), positions), mask);
         return _engine.TensorMultiply(PhoneEncoder.Forward(phones, other), mask);
@@ -366,9 +370,10 @@ internal sealed class MegaTts3Dit<T>
         int b = encoded.Shape[0], l = encoded.Shape[1], h = encoded.Shape[2], frames = mel2ph.GetLength(1);
         // expand_states: a zero row first, then gather by mel2ph.
         var padded = _engine.TensorConcatenate(new[] { new Tensor<T>(new[] { b, 1, h }), encoded }, 1);
-        var index = new Tensor<int>(new[] { b * frames });
+        var indexValues = new int[b * frames];
         for (int i = 0; i < b; i++)
-            for (int f = 0; f < frames; f++) index[i * frames + f] = i * (l + 1) + mel2ph[i, f];
+            for (int f = 0; f < frames; f++) indexValues[i * frames + f] = i * (l + 1) + mel2ph[i, f];
+        var index = new Tensor<int>(indexValues, new[] { b * frames });
         var expanded = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(padded, new[] { b * (l + 1), h }), index, 0), new[] { b, frames, h });
         var x = expanded;
         foreach (var conv in LingConvs) x = MegaTts3Ops.OverTime(_engine, conv, x);
@@ -385,12 +390,10 @@ internal sealed class MegaTts3Dit<T>
     /// SiLU MLP).</summary>
     public Tensor<T> TimeEmbedding(IReadOnlyList<double> times)
     {
-        var sinusoids = new Tensor<T>(new[] { times.Count, 256 });
+        var values = new double[times.Count * 256];
         for (int i = 0; i < times.Count; i++)
-        {
-            var e = MegaTts3Ops.Sinusoid(times[i], 256, 1000);
-            for (int d = 0; d < 256; d++) sinusoids[i, d] = NumOps.FromDouble(e[d]);
-        }
+            Array.Copy(MegaTts3Ops.Sinusoid(times[i], 256, 1000), 0, values, i * 256, 256);
+        var sinusoids = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { times.Count, 256 });
         return TimeMlp2.Forward(_engine.Swish(TimeMlp1.Forward(sinusoids)));
     }
 
@@ -407,11 +410,15 @@ internal sealed class MegaTts3Dit<T>
         x = _engine.TensorAdd(_engine.TensorAdd(MegaTts3Ops.Rows(_engine, LatentPrenet, x), MegaTts3Ops.Rows(_engine, ConditionPrenet, localCondition)), linguistic);
         if (time.Shape[0] != b) time = _engine.TensorBroadcastTo(time, new[] { b, h });
         var (cos, sin) = Rotary(frames, h / c.Heads);
-        var bias = new Tensor<T>(new[] { b, 1, 1, frames });
+        var biasValues = new T[b * frames];
         if (keyMask is not null)
+        {
+            var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int i = 0; i < b; i++)
                 for (int k = 0; k < frames; k++)
-                    if (!keyMask[i, k]) bias[i, 0, 0, k] = NumOps.FromDouble(double.NegativeInfinity);
+                    if (!keyMask[i, k]) biasValues[i * frames + k] = blocked;
+        }
+        var bias = new Tensor<T>(biasValues, new[] { b, 1, 1, frames });
         foreach (var block in Blocks) x = RunBlock(block, x, time, cos, sin, bias);
         var modulation = OutputModulation.Forward(_engine.Swish(time));
         var mod = _engine.Reshape(modulation, new[] { b, 2, h });
@@ -471,16 +478,17 @@ internal sealed class MegaTts3Dit<T>
     private (Tensor<T> Cos, Tensor<T> Sin) Rotary(int frames, int hd)
     {
         int half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, frames, 1, half });
-        var sin = new Tensor<T>(new[] { 1, frames, 1, half });
+        var cosValues = new double[frames * half];
+        var sinValues = new double[frames * half];
         for (int t = 0; t < frames; t++)
             for (int k = 0; k < half; k++)
             {
                 double angle = t * (1.0 / Math.Pow(10000.0, 2.0 * k / hd));
-                cos[0, t, 0, k] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, t, 0, k] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * half + k] = Math.Cos(angle);
+                sinValues[t * half + k] = Math.Sin(angle);
             }
-        return (cos, sin);
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, frames, 1, half }),
+            new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, frames, 1, half }));
     }
 
     // apply_rotary_emb on consecutive pairs (2k, 2k+1) as complex numbers: (a cos − b sin, a sin + b cos).
@@ -531,16 +539,29 @@ internal sealed class MegaTts3Dit<T>
             double s = i / (double)steps;
             schedule[i] = s - (Math.Cos(Math.PI / 2 * s) - 1 + s);
         }
-        var x = draw(new[] { 1, frames, channels });
+        // Each step's coefficients in double, converted once.
+        var jumps = new double[steps];
+        var keeps = new double[steps];
+        var spreads = new double[steps];
         for (int step = 0; step < steps; step++)
         {
             double t = schedule[step], next = schedule[step + 1];
-            var v = GuidedVelocity(x, contextMask, localCondition, linguistic, t, textWeight, speakerWeight);
             double o = Math.Min(next + 3 * (next - t), 1);
-            var predicted = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(v, NumOps.FromDouble(o - t)));
-            double a = next / o, bCoefficient = Math.Sqrt(Math.Pow(1 - next, 2) - Math.Pow(a * (1 - o), 2));
+            double a = next / o;
+            jumps[step] = o - t;
+            keeps[step] = a;
+            spreads[step] = Math.Sqrt(Math.Pow(1 - next, 2) - Math.Pow(a * (1 - o), 2));
+        }
+        var jumpScales = ConversionsHelper.FromDoubles<T>(jumps);
+        var keepScales = ConversionsHelper.FromDoubles<T>(keeps);
+        var spreadScales = ConversionsHelper.FromDoubles<T>(spreads);
+        var x = draw(new[] { 1, frames, channels });
+        for (int step = 0; step < steps; step++)
+        {
+            var v = GuidedVelocity(x, contextMask, localCondition, linguistic, schedule[step], textWeight, speakerWeight);
+            var predicted = _engine.TensorAdd(x, _engine.TensorMultiplyScalar(v, jumpScales[step]));
             var noise = draw(new[] { 1, frames, channels });
-            x = _engine.TensorAdd(_engine.TensorMultiplyScalar(predicted, NumOps.FromDouble(a)), _engine.TensorMultiplyScalar(noise, NumOps.FromDouble(bCoefficient)));
+            x = _engine.TensorAdd(_engine.TensorMultiplyScalar(predicted, keepScales[step]), _engine.TensorMultiplyScalar(noise, spreadScales[step]));
         }
         return x;
     }

@@ -38,6 +38,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers keeps the exact zero terminal alpha_cumprod for this scheduler.</remarks>
+    private protected override bool KeepsZeroTerminalSnr => true;
+
     /// <summary>
     /// Initializes a new instance of the DDIM scheduler.
     /// </summary>
@@ -101,27 +105,18 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
         ValidateStepParameters(modelOutput, sample, timestep);
 
         int t = timestep;
-        // Calculate step size for non-uniform inference schedules (e.g., 50 steps on 1000 training steps)
-        int stepSize = Timesteps.Length > 0 ? Config.TrainTimesteps / Timesteps.Length : 1;
-        int prevT = Math.Max(t - stepSize, 0);
+        // The step lands on the next inference timestep; after the last one it goes to alpha_cumprod[0], or to 1
+        // under SetAlphaToOne (diffusers' set_alpha_to_one; Stable Diffusion sets it False, CogVideoX True).
+        int prevT = GetPreviousTimestep(t);
 
         // Get alpha cumulative products for current and previous timesteps
         T alphaCumprod = AlphasCumulativeProduct[t];
-        T alphaCumprodPrev = AlphasCumulativeProduct[prevT];
+        T alphaCumprodPrev = AlphaCumprodOrFinal(prevT);
 
-        // Compute useful quantities
-        T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
         T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
-        T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(oneMinusAlphaCumprod);
 
-        // Step 1: Predict the original sample (x_0) from noise prediction (VECTORIZED)
-        // x_0 = (x_t - sqrt(1 - alpha_cumprod) * epsilon) / sqrt(alpha_cumprod)
-        var noiseTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
-        var numerator = Engine.Subtract(sample, noiseTerm);
-        var predictedOriginal = Engine.Divide(numerator, sqrtAlphaCumprod);
-
-        // Optionally clip the predicted original sample
-        predictedOriginal = ClipSampleIfNeeded(predictedOriginal);
+        // Step 1: Convert the model output to (x_0, epsilon) according to the prediction type.
+        var (predictedOriginal, predictedEpsilon) = PredictOriginalAndEpsilon(modelOutput, t, sample);
 
         // Step 2: Compute DDIM variance (sigma)
         // sigma = eta * sqrt((1 - alpha_prev) / (1 - alpha) * (1 - alpha / alpha_prev))
@@ -164,7 +159,7 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
         // Step 4: Compute the previous sample (VECTORIZED)
         // x_{t-1} = sqrt(alpha_prev) * x_0 + coeffEps * epsilon + sigma * noise
         var originalTerm = Engine.Multiply(predictedOriginal, sqrtAlphaCumprodPrev);
-        var epsTerm = Engine.Multiply(modelOutput, coeffEps);
+        var epsTerm = Engine.Multiply(predictedEpsilon, coeffEps);
         var prevSample = Engine.Add(originalTerm, epsTerm);
 
         // Add noise term for stochastic sampling

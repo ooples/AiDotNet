@@ -129,6 +129,28 @@ public abstract class ClassificationMetaLearnerTestBase
     private static void AssertFinite(double value, string what)
         => Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"{what} is {value}.");
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(120000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var arena = TensorArena.Create();
+        var learner = CreateLearner();
+
+        learner.MetaTrain(CreateBatch(seed: 2));
+        learner.MetaTrain(CreateBatch(seed: 4));
+
+        var failure = ArenaResidency.Describe(learner);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(120000)]
     public async Task MetaTrain_ReturnsAFiniteLoss()
     {
@@ -238,5 +260,46 @@ public abstract class ClassificationMetaLearnerTestBase
 
         Assert.Equal(parameters, MetaParameters(learner));
         Assert.Equal(state, LearnedState(learner));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SavedLearner_LoadsIntoFreshInstance()
+    {
+        // A fresh learner configured exactly like the saved one.
+        await Task.Yield();
+        using var arena = TensorArena.Create();
+        AssertLoadsInto(() => CreateLearner());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SavedLearner_LoadsIntoFreshInstanceWithAnotherInnerModelWidth()
+    {
+        // A consumer that rebuilds the learner from defaults gets an inner model of another width (two extra input
+        // features here). Loading must restore the saved meta-model and everything the learner sized from it - not
+        // pour the saved parameter vector into the constructed shapes.
+        await Task.Yield();
+        using var arena = TensorArena.Create();
+        AssertLoadsInto(() => CreateLearner(new LinearEmbeddingModel(FeatureCount + 2, EmbeddingDimension)));
+    }
+
+    /// <summary>Meta-trains a learner, loads its payload into <paramref name="createFresh"/>'s learner and compares.</summary>
+    private void AssertLoadsInto(Func<IMetaLearner<double, Matrix<double>, Tensor<double>>> createFresh)
+    {
+        var learner = CreateLearner();
+        learner.MetaTrain(CreateBatch(seed: 3));
+        var query = CreateTask(seed: 21).QuerySetX;
+        var expected = Assert.IsAssignableFrom<IFullModel<double, Matrix<double>, Tensor<double>>>(learner).Predict(query);
+        byte[] payload = LearnedState(learner);
+
+        var fresh = createFresh();
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        {
+            Assert.IsAssignableFrom<IModelSerializer>(fresh).Deserialize(payload);
+        }
+
+        Assert.Equal(MetaParameters(learner), MetaParameters(fresh));
+        Assert.Equal(payload, LearnedState(fresh));
+        var actual = Assert.IsAssignableFrom<IFullModel<double, Matrix<double>, Tensor<double>>>(fresh).Predict(query);
+        Assert.Equal(expected.ToArray(), actual.ToArray());
     }
 }

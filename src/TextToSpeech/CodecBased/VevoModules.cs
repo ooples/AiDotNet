@@ -74,14 +74,15 @@ internal sealed class VevoContentCodec<T>
         var z = _engine.TensorTranspose(_engine.Reshape(Projector.Forward(x), new[] { c.CodeDim, frames }));          // [frames, dim]
         var embed = _engine.Reshape(IndexTtsOps.Value(Codebook), new[] { c.CodeDim, c.Codes });
         var cross = _engine.TensorMatMul(z, embed);
-        var norms = _engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false);
+        var norms = ConversionsHelper.ToDoubles<T>(_engine.ReduceSum(_engine.TensorMultiply(embed, embed), new[] { 0 }, keepDims: false).ToArray());
+        var crossValues = ConversionsHelper.ToDoubles<T>(cross.ToArray());
         var codes = new int[frames];
         for (int i = 0; i < frames; i++)
         {
             double best = double.PositiveInfinity;
             for (int k = 0; k < c.Codes; k++)
             {
-                double distance = NumOps.ToDouble(norms[k]) - 2 * NumOps.ToDouble(cross[i, k]);
+                double distance = norms[k] - 2 * crossValues[i * c.Codes + k];
                 if (distance < best)
                 {
                     best = distance;
@@ -221,9 +222,9 @@ internal sealed class VevoAutoregressive<T>
         while (ids.Count < decoding.MaxLength)
         {
             int vocabulary = logits!.Shape[2];
-            var scores = new double[vocabulary];
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(0, vocabulary));       // row [0, 0]
             for (int v = 0; v < vocabulary; v++)
-                scores[v] = decoding.ConstrainToOutputTokens && v >= OutputVocabulary && v != OutputEos ? double.NegativeInfinity : NumOps.ToDouble(logits[0, 0, v]);
+                if (decoding.ConstrainToOutputTokens && v >= OutputVocabulary && v != OutputEos) scores[v] = double.NegativeInfinity;
             int next = VevoSampling.Next(scores, ids, generated.Count, OutputEos, decoding, random);
             ids.Add(next);
             generated.Add(next);
@@ -380,13 +381,14 @@ internal sealed class VevoFlowMatching<T>
     private static double Std(Tensor<T> x)
     {
         int n = x.Length;
+        var values = ConversionsHelper.ToDoubles<T>(x.ToArray());
         double mean = 0;
-        for (int i = 0; i < n; i++) mean += NumOps.ToDouble(x.GetFlat(i));
+        for (int i = 0; i < n; i++) mean += values[i];
         mean /= n;
         double sum = 0;
         for (int i = 0; i < n; i++)
         {
-            double d = NumOps.ToDouble(x.GetFlat(i)) - mean;
+            double d = values[i] - mean;
             sum += d * d;
         }
         return Math.Sqrt(sum / (n - 1));
@@ -405,9 +407,9 @@ internal sealed class VevoFlowMatching<T>
         t = Math.Min(Math.Max(t, 1e-5), 1.0);
         if (c.CosineSchedule) t = 1 - Math.Cos(t * Math.PI * 0.5);
         int prompt = dropCondition ? 0 : promptFrames;
-        var keep = new Tensor<T>(new[] { frames, dim });                     // 1 on the prompt
-        for (int f = 0; f < Math.Min(prompt, frames); f++)
-            for (int d = 0; d < dim; d++) keep[f, d] = NumOps.One;
+        var keepValues = new T[frames * dim];                                // 1 on the prompt
+        keepValues.AsSpan(0, Math.Max(0, Math.Min(prompt, frames)) * dim).Fill(NumOps.One);
+        var keep = new Tensor<T>(keepValues, new[] { frames, dim });
         var noised = _engine.TensorAdd(_engine.TensorMultiplyScalar(noise, NumOps.FromDouble(1 - (1 - c.Sigma) * t)), _engine.TensorMultiplyScalar(mel, NumOps.FromDouble(t)));
         var ones = new Tensor<T>(new[] { frames, dim });
         ones.Fill(NumOps.One);

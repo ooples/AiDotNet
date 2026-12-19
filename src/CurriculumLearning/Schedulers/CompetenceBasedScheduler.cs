@@ -92,8 +92,8 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
     /// <param name="patienceEpochs">Epochs without improvement before advancing (for plateau mode).</param>
     /// <param name="minImprovement">Minimum improvement to reset patience counter.</param>
     /// <param name="smoothingFactor">Exponential smoothing factor for competence updates.</param>
-    /// <param name="minFraction">Initial data fraction (default 0.1).</param>
-    /// <param name="maxFraction">Final data fraction (default 1.0).</param>
+    /// <param name="minFraction">Initial data fraction in [0, 1]; null means 0.1.</param>
+    /// <param name="maxFraction">Final data fraction in [0, 1]; null means 1.0.</param>
     /// <param name="totalPhases">Number of curriculum phases.</param>
     public CompetenceBasedScheduler(
         int totalEpochs,
@@ -102,8 +102,8 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
         int patienceEpochs = 5,
         T? minImprovement = default,
         T? smoothingFactor = default,
-        T? minFraction = default,
-        T? maxFraction = default,
+        double? minFraction = null,
+        double? maxFraction = null,
         int? totalPhases = null)
         : base(totalEpochs, minFraction, maxFraction, totalPhases ?? 5)
     {
@@ -246,7 +246,7 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
 
         if (_competenceHistory.Count > 0)
         {
-            stats["AverageCompetence"] = _competenceHistory.Average(c => NumOps.ToDouble(c));
+            stats["AverageCompetence"] = ConversionsHelper.ToDoubles<T>(_competenceHistory.ToArray()).Average();
         }
 
         return stats;
@@ -374,12 +374,7 @@ public class CompetenceBasedScheduler<T> : CurriculumSchedulerBase<T>, ICompeten
             return NumOps.Zero;
         }
 
-        var sum = NumOps.Zero;
-        foreach (var component in components)
-        {
-            sum = NumOps.Add(sum, component);
-        }
-
+        var sum = AiDotNetEngine.Current.Sum(new Vector<T>(components.ToArray()));
         return NumOps.Divide(sum, NumOps.FromDouble(components.Count));
     }
 

@@ -52,11 +52,67 @@ public class DiffusionModelOptions<T> : ModelOptions
         BetaSchedule = other.BetaSchedule;
         PredictionType = other.PredictionType;
         ClipSample = other.ClipSample;
+        RescaleBetasZeroSnr = other.RescaleBetasZeroSnr;
+        TimestepSpacing = other.TimestepSpacing;
+        StepsOffset = other.StepsOffset;
+        SnrShiftScale = other.SnrShiftScale;
         DefaultInferenceSteps = other.DefaultInferenceSteps;
         LossFunction = other.LossFunction;
         UseGpuExecutionGraph = other.UseGpuExecutionGraph;
         LatentChannels = other.LatentChannels;
         TrainingSampleSpace = other.TrainingSampleSpace;
+        NoisePredictor = new DiffusionNoisePredictorOptions(other.NoisePredictor);
+        Vae = new DiffusionVaeOptions(other.Vae);
+        ImageEncoder = new DiffusionImageEncoderOptions(other.ImageEncoder);
+    }
+
+    private DiffusionNoisePredictorOptions _noisePredictor = new();
+    private DiffusionVaeOptions _vae = new();
+    private DiffusionImageEncoderOptions _imageEncoder = new();
+
+    /// <summary>
+    /// Gets or sets the size of the noise predictor (U-Net or diffusion transformer) the model builds when none is
+    /// supplied to its constructor.
+    /// </summary>
+    /// <value>Every size unset, which builds the predictor from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this alone for the published network. Set, for example,
+    /// <c>NoisePredictor.BaseChannels = 64</c> to build a smaller U-Net of the same design.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionNoisePredictorOptions NoisePredictor
+    {
+        get => _noisePredictor;
+        set => _noisePredictor = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Gets or sets the size of the VAE a latent diffusion model builds when none is supplied to its constructor.
+    /// </summary>
+    /// <value>Every size unset, which builds the VAE from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this alone for the published autoencoder. Pixel-space models have no VAE and
+    /// ignore it.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionVaeOptions Vae
+    {
+        get => _vae;
+        set => _vae = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Gets or sets the size of the image encoder a model builds to condition on an image (IP-Adapter, Zero-1-to-3).
+    /// </summary>
+    /// <value>Every size unset, which builds the encoder from the model's paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Only models that read a reference image use this; text-to-image models ignore it.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionImageEncoderOptions ImageEncoder
+    {
+        get => _imageEncoder;
+        set => _imageEncoder = value ?? throw new ArgumentNullException(nameof(value));
     }
 
     /// <summary>
@@ -214,6 +270,28 @@ public class DiffusionModelOptions<T> : ModelOptions
     public bool ClipSample { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether the noise schedule is rescaled to zero terminal SNR (diffusers' <c>rescale_betas_zero_snr</c>).
+    /// Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.RescaleBetasZeroSnr"/>.
+    /// </summary>
+    public bool RescaleBetasZeroSnr { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets how inference timesteps are spread over the training timesteps (diffusers' <c>timestep_spacing</c>).
+    /// Default <see cref="TimestepSpacing.Trailing"/>.
+    /// </summary>
+    public TimestepSpacing TimestepSpacing { get; set; } = TimestepSpacing.Trailing;
+
+    /// <summary>
+    /// Gets or sets the offset added to every leading-spaced timestep (diffusers' <c>steps_offset</c>). Default 0.
+    /// </summary>
+    public int StepsOffset { get; set; } = 0;
+
+    /// <summary>
+    /// Gets or sets CogVideoX's SNR shift scale (diffusers' <c>snr_shift_scale</c>). Default 1 (no shift).
+    /// </summary>
+    public double SnrShiftScale { get; set; } = 1.0;
+
+    /// <summary>
     /// Gets or sets the default number of inference steps for generation.
     /// </summary>
     /// <value>The number of inference steps, defaulting to 10.</value>
@@ -278,4 +356,30 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// do a whole denoising step as one batched job instead of hundreds of tiny ones.</para>
     /// </remarks>
     public bool UseGpuExecutionGraph { get; set; } = false;
+
+    /// <summary>
+    /// The noise process these options describe (training timesteps, beta schedule and range, sample clipping and
+    /// prediction type) as a scheduler configuration, so a model's default scheduler samples the same process its
+    /// options train.
+    /// </summary>
+    /// <param name="setAlphaToOne">The sampler-only <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.SetAlphaToOne"/>
+    /// of the checkpoint, which the training noise process does not involve.</param>
+    internal AiDotNet.Diffusion.Schedulers.SchedulerConfig<T> CreateSchedulerConfig(bool setAlphaToOne = false)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        return new AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>(
+            trainTimesteps: TrainTimesteps,
+            betaStart: ops.FromDouble(BetaStart),
+            betaEnd: ops.FromDouble(BetaEnd),
+            betaSchedule: BetaSchedule,
+            clipSample: ClipSample,
+            predictionType: PredictionType)
+        {
+            RescaleBetasZeroSnr = RescaleBetasZeroSnr,
+            TimestepSpacing = TimestepSpacing,
+            StepsOffset = StepsOffset,
+            SetAlphaToOne = setAlphaToOne,
+            SnrShiftScale = SnrShiftScale,
+        };
+    }
 }

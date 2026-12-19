@@ -86,6 +86,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// which past values are most important for making accurate predictions.
     /// </para>
     /// </remarks>
+    // Registered with the parameter vector: the network is a registered component, so SetParameters goes through
+    // the registry, and unmarked coefficients were neither returned by GetParameters nor restored by SetParameters.
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arParameters;
 
     /// <summary>
@@ -106,6 +109,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// the MA component might suggest adding some correction to today's prediction.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _maParameters;
 
     /// <summary>
@@ -291,10 +295,10 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
 
     private void SyncModelParametersFromState()
     {
-        var nnParameters = _neuralNetwork.GetParameters();
-        var combined = Vector<T>.Concatenate(_arParameters, _maParameters, nnParameters);
-
-        base.ApplyParameters(combined);
+        // The parameter vector is laid out by the generated registry (the network's layers, the buffers, then the
+        // AR and MA coefficients), so the current state is gathered in that order. Concatenating AR, MA and the
+        // network by hand wrote the coefficients over the network's first weights.
+        base.ApplyParameters(GetParameters());
     }
 
     /// <summary>
@@ -809,9 +813,11 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         int nnParamCount = checked((int)_neuralNetwork.ParameterCount);
         int expectedLength = p + q + nnParamCount;
 
+        // A vector in the registry's layout (what GetParameters returns) is scattered by the registry itself.
         if (parameters.Length != expectedLength)
         {
-            throw new ArgumentException($"Expected {expectedLength} parameters, but got {parameters.Length}.", nameof(parameters));
+            base.ApplyParameters(parameters);
+            return;
         }
 
         if (_arParameters.Length != p)
@@ -837,12 +843,16 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         base.ApplyParameters(parameters);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     // SetParameters restated a fold the base now derives from generated component registration.
     // Removed under AIDN082.
     /// <summary>
     /// Predicts a single value for the given input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features or past values.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>A single predicted value.</returns>
     /// <remarks>
     /// <para>
@@ -860,6 +870,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // Create a temporary matrix with a single row
         Matrix<T> singleRowMatrix = Matrix<T>.CreateFromVector(input);
 

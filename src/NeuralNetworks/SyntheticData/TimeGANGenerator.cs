@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -98,6 +98,16 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     // Synthetic tabular data infrastructure
     private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
+
+    // Per-column min-max scaling, as the TimeGAN reference (Yoon et al. 2019, utils.MinMaxScaler) applies before
+    // training and undoes on the generated output: x_unit = (x - min) / (range + 1e-7), x = x_unit * range + min.
+    private Vector<T> _columnMin = new Vector<T>(0);
+    private Vector<T> _columnRange = new Vector<T>(0);
+
+    // Sorted distinct training values of each categorical column (empty for numerical columns): a generated
+    // categorical value is decoded to the nearest of them. Fitted from the data, persisted, never trained.
+    [FittedParameter]
+    private List<Vector<T>> _categoryLevels = new();
     private Random _random;
 
     // HiddenDimension and NumLayers determine every component's shape. Options remain mutable so a
@@ -353,13 +363,16 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 "TimeGAN requires SequenceLength >= 2 for the supervisor + temporal-supervision objectives. "
                 + $"Got SequenceLength = {_options.SequenceLength}.");
 
-        _columns = new List<ColumnMetadata>(columns);
+        // Cloned with the fitted statistics, so Discrete columns decode inside their training range.
+        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
         _dataWidth = data.Columns;
         int seqLen = _options.SequenceLength;
 
         BuildFromConstructionSequence(() => RebuildAllNetworks());
 
-        var sequences = PrepareSequences(data, seqLen);
+        // The networks end in sigmoids, so they are trained on min-max scaled features (TimeGAN reference).
+        FitScaling(data);
+        var sequences = PrepareSequences(ScaleToUnit(data), seqLen);
         if (sequences.Count == 0)
         {
             throw new InvalidOperationException(
@@ -463,7 +476,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         // Row r is time step r % seqLen of sequence r / seqLen.
         var rows = recovered.Reshape([numSequences * seqLen, recovered.Shape[2]]);
-        return Engine.TensorSlice(rows, [0, 0], [numSamples, _dataWidth]).ToMatrix();
+        return DecodeFromUnit(Engine.TensorSlice(rows, [0, 0], [numSamples, _dataWidth])).ToMatrix();
     }
 
     #endregion
@@ -768,7 +781,9 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             current = ApplyPointwise(layer, current);
             current = Engine.Sigmoid(current);
         }
-        if (_recoveryOutput is not null) current = ApplyPointwise(_recoveryOutput, current);
+        // The reference recovery ends in a sigmoid, so its output lies in the min-max scaled range the data were fit
+        // on and DecodeFromUnit maps it back inside [min, max].
+        if (_recoveryOutput is not null) current = Engine.Sigmoid(ApplyPointwise(_recoveryOutput, current));
         return current;
     }
 
@@ -1013,6 +1028,97 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #endregion
 
     #region Data Preparation
+
+    /// <summary>
+    /// Records each column's minimum and range (max - min) and each categorical column's sorted distinct values.
+    /// </summary>
+    private void FitScaling(Matrix<T> data)
+    {
+        var x = Tensor<T>.FromMatrix(data);
+        var min = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(x), new[] { 0 }, keepDims: false));
+        var max = Engine.ReduceMax(x, new[] { 0 }, keepDims: false);
+        _columnMin = min.ToVector();
+        _columnRange = Engine.TensorSubtract(max, min).ToVector();
+
+        _categoryLevels = new List<Vector<T>>(data.Columns);
+        for (int c = 0; c < data.Columns; c++)
+        {
+            bool categorical = c < _columns.Count && _columns[c].IsCategorical;
+            double[] levels = categorical
+                ? Tensor<T>.FromVector(data.GetColumn(c)).Cast<double>().ToArray()
+                    .Where(v => !double.IsNaN(v)).Distinct().OrderBy(v => v).ToArray()
+                : Array.Empty<double>();
+            _categoryLevels.Add(levels.Length == 0
+                ? new Vector<T>(0)
+                : new Tensor<double>(levels, new[] { levels.Length }).Cast<T>().ToVector());
+        }
+    }
+
+    /// <summary>The per-column [1, d] row of <paramref name="values"/> broadcast to <paramref name="shape"/>.</summary>
+    private Tensor<T> BroadcastRow(Vector<T> values, int[] shape)
+        => Engine.TensorBroadcastTo(Tensor<T>.FromVector(values).Reshape(new[] { 1, values.Length }), shape);
+
+    /// <summary>(x - min) / (range + 1e-7), the TimeGAN reference MinMaxScaler.</summary>
+    private Matrix<T> ScaleToUnit(Matrix<T> data)
+    {
+        var x = Tensor<T>.FromMatrix(data);
+        int[] shape = { data.Rows, data.Columns };
+        var range = BroadcastRow(_columnRange, shape);
+        var denominator = Engine.TensorAdd(range, Engine.TensorFullLike(range, NumOps.FromDouble(1e-7)));
+        return Engine.TensorDivide(Engine.TensorSubtract(x, BroadcastRow(_columnMin, shape)), denominator).ToMatrix();
+    }
+
+    /// <summary>
+    /// Undoes <see cref="ScaleToUnit"/> (x = x_unit * range + min, as the reference renormalizes) and decodes each
+    /// column to its schema: a categorical column to the nearest training category value, a Discrete column to an
+    /// integer inside the training range (clipped, then rounded half to even, as SDV does for integer columns).
+    /// </summary>
+    private Tensor<T> DecodeFromUnit(Tensor<T> unit)
+    {
+        int rows = unit.Shape[0];
+        int width = unit.Shape[1];
+        if (rows == 0 || width == 0 || _columnMin.Length != width) return unit;
+
+        int[] shape = { rows, width };
+        var values = Engine.TensorAdd(
+            Engine.TensorMultiply(unit, BroadcastRow(_columnRange, shape)), BroadcastRow(_columnMin, shape));
+
+        var columns = new Tensor<T>[width];
+        for (int c = 0; c < width; c++)
+        {
+            var column = Engine.TensorSlice(values, new[] { 0, c }, new[] { rows, 1 });
+            var meta = c < _columns.Count ? _columns[c] : null;
+            var levels = c < _categoryLevels.Count ? _categoryLevels[c] : new Vector<T>(0);
+            if (meta is not null && meta.IsCategorical && levels.Length > 0)
+            {
+                columns[c] = NearestLevel(column, levels);
+            }
+            else if (meta is not null && meta.DataType == ColumnDataType.Discrete)
+            {
+                columns[c] = SyntheticTensorOps<T>.RoundAndClipDiscrete(
+                    column, NumOps.FromDouble(meta.Min), NumOps.FromDouble(meta.Max));
+            }
+            else
+            {
+                columns[c] = column;
+            }
+        }
+
+        return width == 1 ? columns[0] : Engine.TensorConcatenate(columns, 1);
+    }
+
+    /// <summary>Each value of a [rows, 1] column replaced by the nearest of <paramref name="levels"/> (first on ties).</summary>
+    private Tensor<T> NearestLevel(Tensor<T> column, Vector<T> levels)
+    {
+        int rows = column.Shape[0];
+        int k = levels.Length;
+        int[] grid = { rows, k };
+        var levelRow = Tensor<T>.FromVector(levels);
+        var distance = Engine.TensorAbs(Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(column, grid), Engine.TensorBroadcastTo(levelRow.Reshape(new[] { 1, k }), grid)));
+        var nearest = Engine.TensorArgMax(Engine.TensorNegate(distance), 1).Reshape(new[] { rows });
+        return Engine.TensorIndexSelect(levelRow, nearest, 0).Reshape(new[] { rows, 1 });
+    }
 
     private List<Matrix<T>> PrepareSequences(Matrix<T> data, int seqLen)
     {

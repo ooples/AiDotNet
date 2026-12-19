@@ -50,9 +50,17 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("Deep Anomaly Detection with Deviation Networks", "https://doi.org/10.1145/3292500.3330871", Year = 2019, Authors = "Guansong Pang, Chunhua Shen, Anton van den Hengel")]
 public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the deviation loss of Pang et al. (2019) with the confidence margin, trained by RMSprop.</remarks>
+    private protected override int ScoringVersion => 1;
+
     private readonly int _hiddenDim;
     private readonly int _epochs;
     private readonly double _learningRate;
+    private readonly double _marginScale;
+
+    // Size l of the N(0, 1) reference sample drawn per mini-batch (Pang et al. 2019, Algorithm 1).
+    private const int ReferenceSampleSize = 5000;
 
     // Network weights
     [AiDotNet.Attributes.TrainableParameter]
@@ -116,27 +124,103 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
                 "Learning rate must be positive. Recommended is 0.001.");
         }
 
-        if (marginScale <= 0)
+        if (!(marginScale > 0) || double.IsInfinity(marginScale))
         {
             throw new ArgumentOutOfRangeException(nameof(marginScale),
-                "Margin scale must be positive. Recommended is 5.0.");
+                "Margin scale must be a finite positive number. Recommended is 5.0.");
         }
 
         _hiddenDim = hiddenDim;
         _epochs = epochs;
         _learningRate = learningRate;
+        _marginScale = marginScale;
 
         // Initialize reference statistics to default values (will be set in Fit)
         _refMean = NumOps.Zero;
         _refStd = NumOps.One;
     }
 
+    /// <summary>
+    /// Gets the confidence margin <c>a</c> of the deviation loss: labeled anomalies are pushed to a deviation of at
+    /// least <c>a</c> reference standard deviations above the reference mean.
+    /// </summary>
+    public double MarginScale => _marginScale;
+
     /// <inheritdoc/>
-    public override void Fit(Matrix<T> X)
+    /// <remarks>
+    /// Without labels every training row is treated as unlabeled (normal), so the deviation loss only pulls the
+    /// scores towards the reference mean. DevNet is a weakly supervised method; use
+    /// <see cref="Fit(Matrix{T}, Vector{T})"/> with the few labeled anomalies it is designed for.
+    /// </remarks>
+    public override void Fit(Matrix<T> X) => FitCore(X, null);
+
+    /// <summary>
+    /// Fits the deviation network with a few labeled anomalies (Pang et al. 2019; pyod <c>DevNet.fit(X, y)</c>).
+    /// </summary>
+    /// <param name="X">The training rows.</param>
+    /// <param name="labels">One label per row: 1 for a labeled anomaly, 0 for an unlabeled (assumed normal) row.</param>
+    /// <exception cref="ArgumentException">The label count differs from the row count, or a label is not 0 or 1.</exception>
+    public void Fit(Matrix<T> X, Vector<T> labels)
+    {
+        if (labels is null)
+        {
+            throw new ArgumentNullException(nameof(labels));
+        }
+
+        ValidateInput(X);
+        if (labels.Length != X.Rows)
+        {
+            throw new ArgumentException($"Expected {X.Rows} labels (one per row) but got {labels.Length}.", nameof(labels));
+        }
+
+        // Compared in T itself: narrowing to float first would accept 1.00000001 or 1e-50 as binary labels.
+        var flags = new bool[labels.Length];
+        var comparer = System.Collections.Generic.EqualityComparer<T>.Default;
+        T zero = NumOps.Zero;
+        T one = NumOps.One;
+        var span = labels.AsSpan();
+        for (int i = 0; i < span.Length; i++)
+        {
+            bool isOne = comparer.Equals(span[i], one);
+            if (!isOne && !comparer.Equals(span[i], zero))
+            {
+                throw new ArgumentException(
+                    $"Label {i} is {span[i]}; DevNet labels must be exactly 1 (labeled anomaly) or 0 (unlabeled).", nameof(labels));
+            }
+
+            flags[i] = isOne;
+        }
+
+        FitCore(X, flags);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The expected output is used as the DevNet labels (1 = labeled anomaly, 0 = unlabeled) when it has one value
+    /// per row; otherwise the detector is fitted without labels.
+    /// </remarks>
+    public override void Train(Matrix<T> input, Vector<T> expectedOutput)
+    {
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        if (expectedOutput is not null && expectedOutput.Length > 0 && expectedOutput.Length == input.Rows)
+        {
+            Fit(input, expectedOutput);
+        }
+        else
+        {
+            Fit(input);
+        }
+    }
+
+    private void FitCore(Matrix<T> X, bool[]? anomalyLabels)
     {
         ValidateInput(X);
 
-        int n = X.Rows;
         _inputDim = X.Columns;
 
         // Normalize data
@@ -144,15 +228,15 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
         _dataMeans = means;
         _dataStds = stds;
 
-        // Initialize reference statistics (Gaussian prior)
+        // Scores are deviations from the N(0, 1) prior of normal scores
         _refMean = NumOps.Zero;
         _refStd = NumOps.One;
 
         // Initialize weights
         InitializeWeights();
 
-        // Train network with deviation loss
-        Train(normalizedData);
+        // Train network with the deviation loss
+        Train(normalizedData, anomalyLabels);
 
         // Calculate scores for training data
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -171,6 +255,16 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
         var stds = engine.TensorWhere(tiny, Tensor<T>.CreateOnes(new[] { data.Columns }), std);
         var normalized = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(values, mean), stds);
         return (normalized.ToMatrix(), mean.ToVector(), stds.ToVector());
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        if (_inputDim > 0 && _w1 is null)
+        {
+            InitializeWeights();
+        }
     }
 
     private void InitializeWeights()
@@ -195,7 +289,7 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
         return matrix;
     }
 
-    private void Train(Matrix<T> data)
+    private void Train(Matrix<T> data, bool[]? anomalyLabels)
     {
         if (_w1 == null || _b1 == null || _w2 == null || _b2 == null || _w3 == null || _b3 == null)
         {
@@ -206,9 +300,32 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
         int n = data.Rows;
         int batchSize = Math.Min(64, n);
         var values = AnomalyTensorOps.ToTensor(data);
-        T two = NumOps.FromDouble(2);
-        T clipMin = NumOps.FromDouble(-10.0);
-        T clipMax = NumOps.FromDouble(10.0);
+
+        var anomalies = new List<int>();
+        var unlabeled = new List<int>();
+        for (int i = 0; i < n; i++)
+        {
+            if (anomalyLabels is not null && anomalyLabels[i])
+            {
+                anomalies.Add(i);
+            }
+            else
+            {
+                unlabeled.Add(i);
+            }
+        }
+
+        bool weaklySupervised = anomalies.Count > 0 && unlabeled.Count > 0;
+        T lr = NumOps.FromDouble(_learningRate);
+
+        // RMSprop (alpha 0.99, eps 1e-8, weight decay 1e-6), the optimizer of the reference implementation
+        var state = new RmsPropState(engine, NumOps);
+
+        // Scalars used inside the batch loop, converted to T once: the margin a, and the batch sizes that occur
+        // (full batches and the final partial batch of an unsupervised epoch).
+        T margin = NumOps.FromDouble(_marginScale);
+        T fullBatchCount = NumOps.FromDouble(batchSize);
+        T lastBatchCount = NumOps.FromDouble(n % batchSize == 0 ? batchSize : n % batchSize);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
@@ -218,20 +335,53 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
             {
                 int actualBatchSize = Math.Min(batchSize, n - batch);
                 var batchRows = new int[actualBatchSize];
-                Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
+                var batchIsAnomaly = new float[actualBatchSize];
+                if (weaklySupervised)
+                {
+                    // Balanced mini-batch (Algorithm 1): half unlabeled rows, half labeled anomalies, drawn with
+                    // replacement so the few labeled anomalies appear in every batch
+                    for (int i = 0; i < actualBatchSize; i++)
+                    {
+                        bool anomaly = i >= actualBatchSize / 2;
+                        var pool = anomaly ? anomalies : unlabeled;
+                        batchRows[i] = pool[_random.Next(pool.Count)];
+                        batchIsAnomaly[i] = anomaly ? 1f : 0f;
+                    }
+                }
+                else
+                {
+                    Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
+                    for (int i = 0; i < actualBatchSize; i++)
+                    {
+                        batchIsAnomaly[i] = anomalyLabels is not null && anomalyLabels[batchRows[i]] ? 1f : 0f;
+                    }
+                }
+
                 var x = AnomalyTensorOps.SelectRows(values, batchRows);
                 var (h1, h2, score) = Forward(x);
 
-                // Reference scores refMean + refStd * z with z ~ N(0, 1) drawn by Box-Muller, one per sample
-                // in batch order (same random draws as the per-sample loop)
-                var gaussian = SeededNoiseTensors.StandardNormal<T>(new[] { actualBatchSize, 1 }, _random);
+                // Reference mean and (unbiased) std of l = 5000 draws from the N(0, 1) prior of normal scores
+                var reference = SeededNoiseTensors.StandardNormal<T>(new[] { ReferenceSampleSize }, _random);
+                var (refStdT, refMeanT) = engine.TensorStdMean(reference, new[] { 0 }, 1, false);
+                T refMean = refMeanT.AsSpan()[0];
+                T refStd = refStdT.AsSpan()[0];
 
-                var refScores = engine.TensorAddScalar(engine.TensorMultiplyScalar(gaussian, _refStd), _refMean);
+                // Deviation loss (Pang et al. 2019, eq. 3; pyod deviation_loss), averaged over the batch:
+                //   L = mean[(1 - y) |dev| + y max(0, a - dev)],  dev = (phi(x) - mu_R) / sigma_R
+                // dL/dphi = [(1 - y) sign(dev) - y 1{dev < a}] / (sigma_R * batch)
+                var yValues = new T[actualBatchSize];
+                NumOps.FromFloatSpan(batchIsAnomaly, yValues);
+                var y = new Tensor<T>(yValues, new[] { actualBatchSize, 1 });
+                var dev = engine.TensorDivideScalar(engine.TensorSubtractScalar(score, refMean), refStd);
+                var inlierGrad = engine.TensorMultiply(engine.TensorSign(dev), engine.TensorSubtractScalar(y, NumOps.One));
+                var belowMargin = engine.TensorLessThan(dev, margin);
+                var outlierGrad = engine.TensorMultiply(y, belowMargin);
+                // inlierGrad currently holds sign(dev) * (y - 1) = -(1 - y) sign(dev)
+                T batchCount = actualBatchSize == batchSize ? fullBatchCount : lastBatchCount;
+                var dScore = engine.TensorDivideScalar(
+                    engine.TensorDivideScalar(engine.TensorNegate(engine.TensorAdd(inlierGrad, outlierGrad)), refStd),
+                    batchCount);
 
-                // Deviation loss (score - refScore)^2: gradient 2 * (score - refScore), clipped to [-10, 10], then
-                // back-propagated through the output layer and the two ReLU layers
-                var dScore = engine.TensorClamp(engine.TensorMultiplyScalar(engine.TensorSubtract(score, refScores), two),
-                    clipMin, clipMax);
                 var w2 = Tensor<T>.FromMatrix(_w2);
                 var w3 = Tensor<T>.FromMatrix(_w3);
                 var dW3 = engine.TensorMatMul(engine.TensorTranspose(h2), dScore);
@@ -245,21 +395,41 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
                 var dW1 = engine.TensorMatMul(engine.TensorTranspose(x), dH1);
                 var dB1 = engine.ReduceSum(dH1, new[] { 0 }, false);
 
-                // Update weights: w = w - lr * g with lr = learningRate / batch size
-                T lr = NumOps.FromDouble(_learningRate / actualBatchSize);
-                _w1 = Step(Tensor<T>.FromMatrix(_w1), dW1, lr).ToMatrix();
-                _b1 = Step(_b1.AsTensor(), dB1, lr).ToVector();
-                _w2 = Step(w2, dW2, lr).ToMatrix();
-                _b2 = Step(_b2.AsTensor(), dB2, lr).ToVector();
-                _w3 = Step(w3, dW3, lr).ToMatrix();
-                _b3 = Step(_b3.AsTensor(), dB3, lr).ToVector();
+                _w1 = state.Step(0, Tensor<T>.FromMatrix(_w1), dW1, lr).ToMatrix();
+                _b1 = state.Step(1, _b1.AsTensor(), dB1, lr).ToVector();
+                _w2 = state.Step(2, w2, dW2, lr).ToMatrix();
+                _b2 = state.Step(3, _b2.AsTensor(), dB2, lr).ToVector();
+                _w3 = state.Step(4, w3, dW3, lr).ToMatrix();
+                _b3 = state.Step(5, _b3.AsTensor(), dB3, lr).ToVector();
             }
         }
     }
 
-    // weights - lr * gradients
-    private Tensor<T> Step(Tensor<T> weights, Tensor<T> gradients, T lr)
-        => Engine.TensorSubtract(weights, Engine.TensorMultiplyScalar(gradients, lr));
+    // torch.optim.RMSprop(alpha=0.99, eps=1e-8, weight_decay=1e-6) over the six parameter tensors:
+    //   g += wd * w;  v = alpha v + (1 - alpha) g^2;  w -= lr g / (sqrt(v) + eps)
+    private sealed class RmsPropState
+    {
+        private readonly AiDotNet.Tensors.Engines.IEngine _engine;
+        private readonly INumericOperations<T> _ops;
+        private readonly Tensor<T>?[] _squareAverages = new Tensor<T>?[6];
+
+        public RmsPropState(AiDotNet.Tensors.Engines.IEngine engine, INumericOperations<T> ops)
+        {
+            _engine = engine;
+            _ops = ops;
+        }
+
+        public Tensor<T> Step(int slot, Tensor<T> weights, Tensor<T> gradient, T lr)
+        {
+            var g = _engine.TensorAdd(gradient, _engine.TensorMultiplyScalar(weights, _ops.FromDouble(1e-6)));
+            var g2 = _engine.TensorMultiplyScalar(_engine.TensorSquare(g), _ops.FromDouble(0.01));
+            var previous = _squareAverages[slot];
+            var v = previous is null ? g2 : _engine.TensorAdd(_engine.TensorMultiplyScalar(previous, _ops.FromDouble(0.99)), g2);
+            _squareAverages[slot] = v;
+            var denom = _engine.TensorAddScalar(_engine.TensorSqrt(v), _ops.FromDouble(1e-8));
+            return _engine.TensorSubtract(weights, _engine.TensorMultiplyScalar(_engine.TensorDivide(g, denom), lr));
+        }
+    }
 
     // Batched forward pass: h1 = ReLU(x W1 + b1), h2 = ReLU(h1 W2 + b2), score = h2 W3 + b3 ([rows, 1], linear).
     private (Tensor<T> h1, Tensor<T> h2, Tensor<T> score) Forward(Tensor<T> x)

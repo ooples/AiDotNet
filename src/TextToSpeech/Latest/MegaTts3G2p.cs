@@ -78,9 +78,10 @@ internal sealed class MegaTts3G2p<T>
         int end = PhoneEnd + SpeechStart;
         for (int step = 0; step < MaxNewTokens; step++)
         {
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
             int best = 0;
-            for (int v = 1; v < logits.Length; v++)
-                if (NumOps.GreaterThan(logits[v], logits[best])) best = v;
+            for (int v = 1; v < scores.Length; v++)
+                if (scores[v] > scores[best]) best = v;
             ids.Add(best);
             if (best == end || step == MaxNewTokens - 1) break;
             logits = Network.Forward(Network.Embed(Row(new[] { best })), null, null, cache, lastLogitsOnly: true).Logits!;

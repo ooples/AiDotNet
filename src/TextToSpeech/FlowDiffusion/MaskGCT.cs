@@ -219,15 +219,21 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
     /// <summary>
     /// MaskGCT's <c>g2p_</c>: the phone string and the phone ids of <paramref name="text"/> in <paramref name="language"/>.
     /// </summary>
-    public (string Phonemes, int[] Ids) Phonemize(string text, string language) =>
-        (_phonemizer ??= new AmphionPhonemizer<T>(Engine, () => _options.PolyphoneModelPath, () => _options.OpenJTalkDictionaryPath, nameof(MaskGCTOptions)))
-        .Phonemize(text, language);
+    public (string Phonemes, int[] Ids) Phonemize(string text, string language)
+    {
+        (string Phonemes, int[] Ids) result = default;
+        // The phonemizer builds its polyphone model and BERT on first use: give them this model's construction sequence
+        BuildFromConstructionSequence(() => result =
+            (_phonemizer ??= new AmphionPhonemizer<T>(Engine, () => _options.PolyphoneModelPath, () => _options.OpenJTalkDictionaryPath, nameof(MaskGCTOptions)))
+            .Phonemize(text, language));
+        return result;
+    }
 
     // ---------------------------------------------------------------- tokens
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     private static Tensor<T> Ids(IReadOnlyList<int> ids) => IdTensor(ids);
 

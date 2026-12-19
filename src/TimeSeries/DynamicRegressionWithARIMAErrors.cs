@@ -424,6 +424,21 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         + "including the step just forecast, so the steps cannot run as one engine op.")]
     private Vector<T> ForecastRegressionErrors(Vector<T> errors, int horizon)
     {
+        // The exact forecast from the Kalman-filtered state of the stationary error model, the one that goes with
+        // the maximum-likelihood fit; the conditional recursion below (innovations started at zero) is kept for a
+        // non-stationary error model, which has no stationary state to filter from.
+        var exact = ArimaMaximumLikelihood.Forecast(
+            new ArmaFit
+            {
+                ArLags = Enumerable.Range(1, _arCoefficients.Length).ToArray(),
+                Ar = ArimaEstimation.ToDoubles(_arCoefficients),
+                MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
+                Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+            },
+            ArimaEstimation.ToDoubles(errors),
+            horizon);
+        if (exact is not null) return ArimaEstimation.ToVector<T>(exact);
+
         int n = errors.Length;
         int p = Math.Min(_arimaOptions.AROrder, _arCoefficients.Length);
         int q = Math.Min(_arimaOptions.MAOrder, _maCoefficients.Length);
@@ -507,6 +522,33 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// The result is a set of coefficients that tell you how much each external factor
     /// influences your time series.
     /// </remarks>
+    // Fits the slopes, the mean (with d = 0) and the ARMA errors by exact maximum likelihood; false when the
+    // likelihood cannot be evaluated (too few values, a perfect fit), leaving the two-step fit to the caller.
+    private bool FitByMaximumLikelihood(Matrix<T> x, Vector<T> y)
+    {
+        bool includeMean = _arimaOptions.DifferenceOrder == 0;
+        var columns = new List<double[]>();
+        if (includeMean)
+        {
+            var ones = new double[y.Length];
+            for (int t = 0; t < ones.Length; t++) ones[t] = 1.0;
+            columns.Add(ones);
+        }
+
+        for (int j = 0; j < x.Columns; j++) columns.Add(ArimaEstimation.ToDoubles(x.GetColumn(j)));
+        var fit = ArimaMaximumLikelihood.FitRegression(
+            ArimaEstimation.ToDoubles(y), columns.ToArray(), Math.Max(0, _arimaOptions.AROrder), Math.Max(0, _arimaOptions.MAOrder),
+            ArmaFitMaxIterations, ArmaFitTolerance, TrainingCancellationToken);
+        if (fit is null) return false;
+
+        int offset = includeMean ? 1 : 0;
+        _intercept = includeMean ? NumOps.FromDouble(fit.Beta[0]) : NumOps.Zero;
+        _regressionCoefficients = ArimaEstimation.ToVector<T>(fit.Beta.Skip(offset).ToArray());
+        _arCoefficients = ArimaEstimation.ToVector<T>(fit.Ar);
+        _maCoefficients = ArimaEstimation.ToVector<T>(fit.Ma);
+        return true;
+    }
+
     private void FitRegressionModel(Matrix<T> x, Vector<T> y)
     {
         // With d = 0 the regression carries a mean: least squares on the centred data, the intercept passing through
@@ -1545,24 +1587,25 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
             ? Vector<T>.Empty()
             : Tensor<T>.FromMatrix(x.GetSubMatrix(x.Rows - order, 0, order, x.Columns)).ToVector();
 
-        // Step 2: Fit regression model
-        FitRegressionModel(diffX, diffY);
-
-        // Step 3: Extract residuals
-        Vector<T> residuals = ExtractResiduals(diffX, diffY);
-        _trainingResiduals = residuals; // seeds the out-of-sample ARMA error forecast
-
-        // Step 4: Fit ARIMA model to residuals
-        FitARIMAModel(residuals);
-
-        // Step 5: Update model parameters
-        UpdateModelParameters();
+        // Steps 2-4: the regression and the ARMA errors together by exact maximum likelihood (statsmodels'
+        // SARIMAX(y, exog, order=(p, d, q)), R's Arima with xreg): the slopes (and with d = 0 the mean) are profiled
+        // out by generalised least squares inside the likelihood. Least squares for the slopes and a separate fit of
+        // its residuals, as this did before, ignores the errors' correlation; on US consumption against GDP growth
+        // its forecast was 0.02 standard deviations off the likelihood's. A configured regularizer shrinks the
+        // slopes, which is not this estimator, so that keeps the two-step fit.
+        bool regularized = _regularization.GetType() != typeof(NoRegularization<T, Matrix<T>, Vector<T>>);
+        if (regularized || !FitByMaximumLikelihood(diffX, diffY))
+        {
+            FitRegressionModel(diffX, diffY);
+            FitARIMAModel(ExtractResiduals(diffX, diffY));
+            UpdateModelParameters();
+        }
 
         // A configured regularizer has just shrunk the slopes, so the mean and the errors computed from the OLS slopes no
         // longer belong to the fitted coefficients. Recompute both from the final slopes: with d = 0 the mean is the
         // least-squares one for those slopes, and the forecast seeds its ARMA recursion with the errors of the model it
         // reports (the same errors Forecast(history, ...) computes from the training data).
-        if (order == 0)
+        if (order == 0 && regularized)
         {
             Vector<T> unexplained = Engine.Subtract(diffY, diffX * _regressionCoefficients);
             _intercept = NumOps.Divide(Engine.Sum(unexplained), NumOps.FromDouble(unexplained.Length));
@@ -1582,7 +1625,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// <summary>
     /// Predicts a single value based on a single input vector of external regressors.
     /// </summary>
-    /// <param name="input">Vector of external regressors for a single time point.</param>
+    /// <param name="input">One row of external regressors for the time to predict, one value per regression coefficient (the columns of the training regressors).</param>
     /// <returns>The predicted value for that time point.</returns>
     /// <remarks>
     /// <para>
@@ -1606,6 +1649,14 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Length != _regressionCoefficients.Length)
+        {
+            throw new ArgumentException(
+                $"Input length ({input.Length}) must equal the number of regressors ({_regressionCoefficients.Length}): PredictSingle takes one row of external regressors.",
+                nameof(input));
+        }
+
         // Compute regression component: y_reg = intercept + sum(coeff[i] * x[i])
         T prediction = _intercept;
         int regLen = Math.Min(input.Length, _regressionCoefficients.Length);

@@ -1,12 +1,14 @@
-using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
-using AiDotNet.Tensors.Engines;
+using AiDotNet.NeuralNetworks.Graph;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 
@@ -127,6 +129,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         int totalSamples = 0;
         int failedSamples = 0;
+        var layerToIndex = _config.Strategy == QuantizationStrategy.GPTQ ? BuildLayerIndexMap(model) : null;
 
         foreach (var sample in samples)
         {
@@ -141,8 +144,18 @@ public class CalibrationHelper<T, TInput, TOutput>
                     continue;
                 }
 
-                // Get activations from all layers
-                var layerActivations = model.GetNamedLayerActivations(inputTensor);
+                // Get activations from all layers (and stream per-layer input Gram matrices for GPTQ)
+                Dictionary<string, Tensor<T>> layerActivations;
+                if (layerToIndex is not null)
+                {
+                    using var observer = new LayerForwardObserver<T>();
+                    layerActivations = model.GetNamedLayerActivations(inputTensor);
+                    AccumulateObservedLayerGrams(observer, layerToIndex, stats);
+                }
+                else
+                {
+                    layerActivations = model.GetNamedLayerActivations(inputTensor);
+                }
 
                 foreach (var kvp in layerActivations)
                 {
@@ -189,6 +202,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         int totalSamples = 0;
         int failedSamples = 0;
+        var layerToIndex = _config.Strategy == QuantizationStrategy.GPTQ ? BuildLayerIndexMap(model) : null;
 
         // Set to inference mode for calibration, but restore afterwards
         model.SetTrainingMode(false);
@@ -200,7 +214,17 @@ public class CalibrationHelper<T, TInput, TOutput>
                 try
                 {
                     // Run forward pass with memory to capture intermediate activations
-                    var output = model.ForwardWithMemory(inputTensor);
+                    Tensor<T> output;
+                    if (layerToIndex is not null)
+                    {
+                        using var observer = new LayerForwardObserver<T>();
+                        output = model.ForwardWithMemory(inputTensor);
+                        AccumulateObservedLayerGrams(observer, layerToIndex, stats);
+                    }
+                    else
+                    {
+                        output = model.ForwardWithMemory(inputTensor);
+                    }
 
                     // Store output activation stats
                     if (!stats.LayerStats.TryGetValue("output", out var outputStats))
@@ -324,6 +348,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
         int n = parameters.Length;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Use parameter magnitudes as activation proxies
         var paramStats = new LayerActivationStats<T> { LayerName = "parameters_estimated" };
@@ -363,6 +388,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
         int n = parameters.Length;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         // Initialize global arrays
         stats.GlobalActivationMagnitudes = new double[n];
@@ -396,7 +422,7 @@ public class CalibrationHelper<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         // Combine parameter magnitude with layer importance
-                        double paramMag = Math.Abs(Convert.ToDouble(parameters[i]));
+                        double paramMag = Math.Abs(values[i]);
                         stats.GlobalActivationMagnitudes[i] = paramMag * (1.0 + layerImportance);
                         stats.GlobalMaxAbsActivations[i] = Math.Max(paramMag, layerStat.MaxAbsValue / paramsPerLayer);
                     }
@@ -440,10 +466,11 @@ public class CalibrationHelper<T, TInput, TOutput>
         }
 
         double maxMag = 0;
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
 
         for (int i = 0; i < n; i++)
         {
-            double absVal = Math.Abs(Convert.ToDouble(parameters[i]));
+            double absVal = Math.Abs(values[i]);
             (stats.GlobalMaxAbsActivations ?? throw new InvalidOperationException("GlobalMaxAbsActivations has not been initialized."))[i] = absVal;
             (stats.GlobalActivationMagnitudes ?? throw new InvalidOperationException("GlobalActivationMagnitudes has not been initialized."))[i] = absVal;
             maxMag = Math.Max(maxMag, absVal);
@@ -574,12 +601,7 @@ public class CalibrationHelper<T, TInput, TOutput>
 
         if (output is Vector<T> vector)
         {
-            var result = new double[vector.Length];
-            for (int i = 0; i < vector.Length; i++)
-            {
-                result[i] = Convert.ToDouble(vector[i]);
-            }
-            return result;
+            return ConversionsHelper.ToDoubles<T>(vector.AsSpan());
         }
 
         if (output is Matrix<T> matrix)

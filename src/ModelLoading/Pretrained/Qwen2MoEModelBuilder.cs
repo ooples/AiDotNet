@@ -58,7 +58,7 @@ public static class Qwen2MoEModelBuilder<T>
             var attention = new GroupedQueryAttentionLayer<T>(
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useProjectionBias: true, useCausalMask: true); // Qwen2 q/k/v biases
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, routedFfn, numExperts, topK, new SiLUActivation<T>(), sharedFfnDim: sharedFfn,
                 // Qwen2MoeConfig's norm_topk_prob defaults to false (Qwen1.5-MoE-A2.7B, Qwen2-57B-A14B ship false).
@@ -79,7 +79,7 @@ public static class Qwen2MoEModelBuilder<T>
         var network = LlamaModelBuilder<T>.CreateImportNetwork(architecture);
 
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++) warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
         foreach (var b in blocks) b.Moe.Materialize();
 

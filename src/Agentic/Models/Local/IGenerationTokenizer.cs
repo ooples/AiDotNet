@@ -24,6 +24,15 @@ public interface IGenerationTokenizer
     int EosTokenId { get; }
 
     /// <summary>
+    /// Gets every token id that ends generation. Generation stops when the model produces any of them, as with
+    /// Hugging Face <c>generate(eos_token_id=[...])</c>: checkpoints such as Llama 3 declare several end tokens
+    /// (<c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>), and stopping on only the first lets the model run on
+    /// past the end of its turn. Implementations normally include <see cref="EosTokenId"/> when it is
+    /// non-negative. Empty means generation stops only at the token limit (or a stop sequence).
+    /// </summary>
+    IReadOnlyList<int> StopTokenIds { get; }
+
+    /// <summary>
     /// Encodes text into token ids.
     /// </summary>
     /// <param name="text">The text to encode.</param>

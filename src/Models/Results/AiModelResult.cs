@@ -413,6 +413,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal ITokenizer? Tokenizer { get; private set; }
 
     /// <summary>
+    /// The token ids that end <see cref="GenerateText"/> by default, in addition to the tokenizer's EOS token:
+    /// every <c>eos_token_id</c> the loaded checkpoint's config declares (Llama 3 lists both
+    /// <c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>). Empty when the model was not loaded from a config.
+    /// </summary>
+    internal IReadOnlyList<int> GenerationStopTokenIds { get; private set; } = Array.Empty<int>();
+
+    /// <summary>
     /// Gets or sets the tokenization configuration.
     /// </summary>
     internal TokenizationConfig? TokenizationConfig { get; private set; }
@@ -540,6 +547,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// </remarks>
     internal IMetaLearner<T, TInput, TOutput>? MetaLearner { get; private set; }
+
+    /// <summary>
+    /// The model the last <see cref="Adapt"/> call produced with a meta-learner, which serves predictions until the
+    /// next <see cref="Adapt"/>; null before any adaptation. It is session state and is not saved with the result.
+    /// </summary>
+    [JsonIgnore]
+    private IModel<TInput, TOutput, ModelMetadata<T>>? _adaptedMetaModel;
 
     /// <summary>
     /// Gets or sets the results from meta-training.
@@ -1777,6 +1791,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Tokenization
         Tokenizer = options.Tokenizer;
         TokenizationConfig = options.TokenizationConfig;
+        GenerationStopTokenIds = options.GenerationStopTokenIds;
 
         // Program Synthesis (optional)
         ProgramSynthesisModel = options.ProgramSynthesisModel;
@@ -2466,6 +2481,82 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
+    /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
+    /// conditional-mean forecast; this is how uncertain each of those steps is.
+    /// </summary>
+    /// <param name="steps">The number of steps ahead.</param>
+    /// <returns>The conditional variance of steps 1..<paramref name="steps"/>, in the target's original units.</returns>
+    /// <exception cref="NotSupportedException">
+    /// The built model has no variance equation, or a fitted target scaling is not linear, so a variance cannot be
+    /// carried back through it.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The model has not been trained.</exception>
+    /// <remarks>
+    /// <para>
+    /// When the target was scaled before training, the model's variance is in scaled units; a linear (affine)
+    /// scaling y = a z + b multiplies a variance by a^2, which is applied here. The postprocessing pipeline is for
+    /// point predictions and is not applied to a variance.
+    /// </para>
+    /// <para><b>For Beginners:</b> Predict tells you the expected value of each future period; PredictVariance
+    /// tells you how much the actual value is likely to vary around it (its square root is the volatility).
+    /// </para>
+    /// </remarks>
+    public Vector<T> PredictVariance(int steps)
+    {
+        if (EnsureModel is not AiDotNet.TimeSeries.GARCHModel<T> garch)
+        {
+            throw new NotSupportedException(
+                $"PredictVariance requires a model with a conditional-variance equation (GARCHModel<T>); the built " +
+                $"model is {EnsureModel.GetType().Name}.");
+        }
+
+        var variance = garch.ForecastVariance(steps);
+        if (steps == 0 || PreprocessingInfo?.IsTargetFitted != true)
+        {
+            return variance;
+        }
+
+        // The slope of the inverse target scaling at each step, from the inverse images of 0, 1 and 2 in scaled
+        // units; an affine scaling has the same difference over both unit steps, anything else is refused.
+        double[] zero = InverseTargetScaling(new double[steps]);
+        double[] one = InverseTargetScaling(Enumerable.Repeat(1.0, steps).ToArray());
+        double[] two = InverseTargetScaling(Enumerable.Repeat(2.0, steps).ToArray());
+        double[] scaled = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(variance);
+        var result = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            double slope = one[h] - zero[h];
+            double secondStep = two[h] - one[h];
+            if (!(Math.Abs(secondStep - slope) <= 1e-3 * Math.Max(Math.Abs(slope), Math.Abs(secondStep))))
+            {
+                throw new NotSupportedException(
+                    "The fitted target scaling is not linear, so the model's variance (in scaled units) cannot be " +
+                    "carried back to the target's units. Use a linear target scaling or none.");
+            }
+
+            result[h] = slope * slope * scaled[h];
+        }
+
+        return AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(result);
+    }
+
+    /// <summary>The fitted inverse target scaling applied to a vector of values in scaled units.</summary>
+    private double[] InverseTargetScaling(double[] values)
+    {
+        if ((object)AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(values) is TOutput scaled
+            && PreprocessingInfo is { } preprocessing
+            && (object?)preprocessing.InverseTransformPredictions(scaled) is Vector<T> restored)
+        {
+            return AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(restored);
+        }
+
+        throw new NotSupportedException(
+            "The fitted target scaling does not map a vector of forecasts, so a variance cannot be carried back " +
+            "through it.");
+    }
+
+    /// <summary>
     /// Produces an N-step-ahead forecast for a time-series model through the unified <see cref="Predict(TInput)"/> front:
     /// the row count of <paramref name="newData"/> is the horizon, and the forecast extends the series the model was
     /// trained on.
@@ -2859,6 +2950,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     private TOutput DispatchModelInference(TInput normalizedNewData)
     {
+        // A support-conditioned model from Adapt serves every prediction until the next Adapt: a meta-learner's
+        // adapted model (a neural process, a few-shot head) carries its support set, which the base model does not.
+        if (_adaptedMetaModel is { } adaptedMetaModel)
+        {
+            return adaptedMetaModel.Predict(normalizedNewData);
+        }
+
         // COMPILED FIRST. A caller-supplied JitCompiledFunction (AiModelResultOptions) wins outright. Otherwise a
         // neural model goes through the compiled predictor whenever compilation is on (the default), which itself
         // runs the inference-optimized network when there is one -- so compilation composes with the
@@ -3885,25 +3983,28 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Meta-learning path: Use fast adaptation
         if (MetaLearner != null)
         {
-            // Create task from support data
+            // The support set in the units Predict feeds the model: features through the fitted preprocessing and
+            // feature selection, targets through the fitted target preprocessing (Predict inverts it).
+            var features = PreprocessingInfo?.IsFitted == true ? PreprocessingInfo.TransformFeatures(supportX) : supportX;
+            features = ApplySelectedFeaturesForPrediction(features);
+            var targets = PreprocessingInfo is { IsTargetFitted: true, TargetPipeline: { } targetPipeline }
+                ? targetPipeline.Transform(supportY)
+                : supportY;
             var task = new MetaLearningTask<T, TInput, TOutput>
             {
-                SupportSetX = supportX,
-                SupportSetY = supportY,
-                QuerySetX = supportX,  // Use support as query for adaptation
-                QuerySetY = supportY
+                SupportSetX = features,
+                SupportSetY = targets,
+                QuerySetX = features,  // Use support as query for adaptation
+                QuerySetY = targets
             };
 
-            // Perform fast adaptation using meta-learner
-            var adaptResult = MetaLearner.AdaptAndEvaluate(task);
-
-            // Apply adapted parameters to this model
-            // The meta-learner adapts its BaseModel, so we need to copy those parameters
-            var adaptedParameters = InterfaceGuard.Parameterizable(MetaLearner.BaseModel).GetParameters();
-            InterfaceGuard.Parameterizable(Model).SetParameters(adaptedParameters);
+            // The adapted model is conditioned on the support set (its labels, its context, its adapted weights), so
+            // it - not the meta-model's parameters - serves the predictions that follow.
+            _adaptedMetaModel = MetaLearner.Adapt(task);
         }
         else
         {
+            _adaptedMetaModel = null;
             // Supervised learning path: Quick fine-tuning
             // LoRA Integration Note: Parameter-efficient fine-tuning with LoRA requires:
             // 1. For neural networks: Access to model layers to apply LoRAConfiguration.ApplyLoRA()
@@ -4170,6 +4271,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             MetaTrainingResult = MetaTrainingResult,
             Tokenizer = Tokenizer,
             TokenizationConfig = TokenizationConfig,
+            GenerationStopTokenIds = GenerationStopTokenIds,
             PromptTemplate = PromptTemplate,
             PromptOptimizer = PromptOptimizer,
             FewShotExampleSelector = FewShotExampleSelector,
@@ -5215,7 +5317,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (activations.Count > 0)
                 {
-                    var sortedActivations = activations.OrderBy(kvp => kvp.Key).ToList();
+                    var sortedActivations = OrderByLayerIndex(activations);
                     layerActivs = sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
 
                     // Last activation is the output
@@ -5266,7 +5368,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 var namedActivations = neuralModel.GetNamedLayerActivations(tensor);
 
                 // Get sorted activations
-                var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                var sortedActivations = OrderByLayerIndex(namedActivations);
                 var layerActivs = sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
 
                 // Get output scalar from last activation
@@ -5456,7 +5558,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // Return the last layer's activation
                 if (namedActivations.Count > 0)
                 {
-                    var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                    var sortedActivations = OrderByLayerIndex(namedActivations);
                     var lastActivation = sortedActivations[sortedActivations.Count - 1].Value;
                     return lastActivation.ToVector();
                 }
@@ -5479,6 +5581,36 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Orders named layer activations by the layer index in their "Layer_{index}_..." key, numerically, so layer 10
+    /// follows layer 9 (an ordinal key sort put "Layer_10_" before "Layer_9_" and returned a hidden layer as the
+    /// output). Keys without an index keep ordinal order after the indexed ones.
+    /// </summary>
+    private static List<KeyValuePair<string, Tensor<T>>> OrderByLayerIndex(IEnumerable<KeyValuePair<string, Tensor<T>>> activations)
+    {
+        return activations
+            .Select(kvp => (Pair: kvp, Index: LayerIndexOf(kvp.Key)))
+            .OrderBy(e => e.Index)
+            .ThenBy(e => e.Pair.Key, StringComparer.Ordinal)
+            .Select(e => e.Pair)
+            .ToList();
+    }
+
+    private static long LayerIndexOf(string key)
+    {
+        const string prefix = "Layer_";
+        if (!key.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return long.MaxValue;
+        }
+
+        int end = key.IndexOf('_', prefix.Length);
+        string digits = end < 0 ? key.Substring(prefix.Length) : key.Substring(prefix.Length, end - prefix.Length);
+        return long.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long index)
+            ? index
+            : long.MaxValue;
+    }
+
+    /// <summary>
     /// Creates a function to get all layer activations for LRP.
     /// </summary>
     private Func<Vector<T>, Vector<T>[]>? TryCreateLayerActivationsFunction()
@@ -5492,7 +5624,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 var namedActivations = neuralModel.GetNamedLayerActivations(tensor);
 
                 // Return activations sorted by layer name (which includes layer index)
-                var sortedActivations = namedActivations.OrderBy(kvp => kvp.Key).ToList();
+                var sortedActivations = OrderByLayerIndex(namedActivations);
                 return sortedActivations.Select(kvp => kvp.Value.ToVector()).ToArray();
             };
         }
@@ -5894,6 +6026,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             MetaTrainingResult = MetaTrainingResult,
             Tokenizer = Tokenizer,
             TokenizationConfig = TokenizationConfig,
+            GenerationStopTokenIds = GenerationStopTokenIds,
             PromptTemplate = PromptTemplate,
             PromptOptimizer = PromptOptimizer,
             FewShotExampleSelector = FewShotExampleSelector,
@@ -6778,15 +6911,22 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     /// <param name="tokenizer">The tokenizer to attach.</param>
     /// <param name="config">Optional tokenization configuration.</param>
+    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText"/>, such as
+    /// the loaded config's <c>eos_token_id</c> list. <c>null</c> keeps the current set.</param>
     /// <remarks>
     /// This method is internal and used by AiModelBuilder during model construction.
     /// </remarks>
     internal void AttachTokenizer(
         ITokenizer? tokenizer,
-        TokenizationConfig? config = null)
+        TokenizationConfig? config = null,
+        IReadOnlyList<int>? generationStopTokenIds = null)
     {
         Tokenizer = tokenizer;
         TokenizationConfig = config;
+        if (generationStopTokenIds is not null)
+        {
+            GenerationStopTokenIds = generationStopTokenIds;
+        }
     }
 
     /// <summary>
@@ -7496,9 +7636,15 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         var onnxConfig = new ExportConfiguration
         {
             ModelName = exportConfig.ModelName,
+            ModelVersion = exportConfig.ModelVersion,
+            ModelDescription = exportConfig.ModelDescription,
+            IncludeMetadata = exportConfig.IncludeMetadata,
             TargetPlatform = exportConfig.TargetPlatform,
             OptimizeModel = exportConfig.OptimizeModel,
-            BatchSize = exportConfig.BatchSize
+            BatchSize = exportConfig.BatchSize,
+            ModelCard = exportConfig.IncludeMetadata
+                ? AiDotNet.Helpers.ModelFileMetadata.FromExportConfig(exportConfig, typeof(T))
+                : null
         };
 
         onnxConfig.SelectedFeatureIndices = ModelLevelExportFeatureSelection();

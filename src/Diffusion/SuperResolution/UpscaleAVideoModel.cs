@@ -120,16 +120,10 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         EnsureInitialized();
-        // Upscale-A-Video always executes the temporal, concatenated RGB-condition,
-        // and text-cross-attention path, including when callers inject a bounded or
-        // otherwise customized VideoUNetPredictor. Resolve that legal route before
-        // publishing parameter chunks; the predictor's generic parameter-enumeration
-        // fallback is intentionally unconditional and would otherwise size its lazy
-        // input convolution for four latent channels instead of the actual seven.
-        _videoUNet.TriggerLazyShapeResolution(
-            includeVideo: true,
-            includeTextConditioning: true,
-            includeImageConditioning: true);
+        // No dummy forward here: the predictor builds its input convolution for the seven concatenated channels and
+        // every lazy layer declares its slots from its construction shapes, so the parameter surface materializes
+        // exactly those slots when weights are read. A forward pass at registration allocated the whole paper-scale
+        // U-Net (about 3.2 GB as float) just to report ParameterCount.
         RegisterParameterComponent("denoiser/video-unet", _videoUNet);
         RegisterParameterComponent("vae/temporal", _temporalVAE);
     }
@@ -205,9 +199,6 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <summary>Stable Diffusion x4-upscaler VAE scaling factor.</summary>
     public const double ReferenceLatentScaleFactor = 0.08333;
 
-    /// <summary>Maximum low-resolution noise level used by the reference pipeline.</summary>
-    public const int ReferenceMaximumNoiseLevel = 350;
-
     #endregion
 
     #region Fields
@@ -227,6 +218,21 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// Optional conditioning module for guided video super-resolution.
     /// </summary>
     private readonly IConditioningModule<T>? _conditioner;
+
+    /// <summary>The largest accepted low-resolution noise level (<see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>).</summary>
+    private readonly int _maxNoiseLevel;
+
+    /// <summary>
+    /// The released checkpoint's <c>low_res_scheduler</c> (DDPMScheduler, scaled_linear 0.0001-0.02, epsilon), which
+    /// noises the low-resolution condition to the requested noise level; the sampling scheduler does not.
+    /// </summary>
+    private readonly DDPMScheduler<T> _lowResScheduler = new(new SchedulerConfig<T>(
+        1000,
+        MathHelper.GetNumericOperations<T>().FromDouble(0.0001),
+        MathHelper.GetNumericOperations<T>().FromDouble(0.02),
+        BetaSchedule.ScaledLinear,
+        clipSample: true,
+        predictionType: DiffusionPredictionType.Epsilon));
     // The SD-x4 conditioner is frozen while Upscale-A-Video optimizes the denoiser. Keep the two
     // classifier-free-guidance prompt embeddings in arena-pinned storage across repeated requests.
     // Explicit positive/negative slots bound memory even when prompt text changes.
@@ -314,11 +320,11 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// </summary>
     /// <param name="architecture">Optional neural network architecture for custom layer configuration.</param>
     /// <param name="options">
-    /// Diffusion model options. If null, uses Upscale-A-Video defaults:
-    /// scaled linear beta [0.00085, 0.012], 1000 timesteps.
+    /// Upscale-A-Video options. If null, uses the release's defaults: DDIM, linear beta [0.0001, 0.02] over 1000
+    /// timesteps, v-prediction, steps_offset 1, maximum noise level 200.
     /// </param>
     /// <param name="scheduler">
-    /// Noise scheduler. If null, uses DDIM with SD settings for efficient video inference.
+    /// Noise scheduler. If null, uses DDIM built from <paramref name="options"/>, as the release.
     /// </param>
     /// <param name="videoUNet">Custom Video U-Net. If null, creates the standard temporal U-Net.</param>
     /// <param name="temporalVAE">Custom Temporal VAE. If null, creates the standard temporal VAE.</param>
@@ -338,13 +344,16 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             CreateSeededOptions(options, seed),
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // The released checkpoint's scheduler/scheduler_config.json: DDIMScheduler, linear 0.0001-0.02,
+            // v_prediction, steps_offset 1, set_alpha_to_one false (diffusers' default leading spacing).
+            scheduler ?? new DDIMScheduler<T>(CreateSeededOptions(options, seed).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
     {
         _conditioner = conditioner;
         _seed = seed;
+        _maxNoiseLevel = ((UpscaleAVideoOptions<T>)DiffusionOptions).MaxNoiseLevel;
 
         if (videoUNet is not null || temporalVAE is not null)
             InitializeLayers(videoUNet, temporalVAE, seed);
@@ -354,17 +363,11 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
 
     #region Layer Initialization
 
-    private static DiffusionModelOptions<T> CreateSeededOptions(DiffusionModelOptions<T>? options, int? seed)
+    private static UpscaleAVideoOptions<T> CreateSeededOptions(DiffusionModelOptions<T>? options, int? seed)
     {
-        var configured = options is null
-            ? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            }
-            : new DiffusionModelOptions<T>(options);
+        // An UpscaleAVideoOptions carries the release's noise-level limit; plain DiffusionModelOptions keep the
+        // constructor's established parameter type and take the default limit.
+        var configured = options is null ? new UpscaleAVideoOptions<T>() : new UpscaleAVideoOptions<T>(options);
         // The base owns training timestep/noise sampling. Seed it before its
         // constructor creates that stream, as well as seeding the child weights.
         configured.Seed = seed ?? configured.Seed;
@@ -408,13 +411,13 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         _videoUNet = videoUNet ?? new VideoUNetPredictor<T>(
             inputChannels: INPUT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
             channelMultipliers: new[] { 1, 2, 2, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 1, 2, 3 },
             contextDim: CROSS_ATTENTION_DIM,
-            numHeads: NUM_HEADS,
-            numTemporalLayers: 1,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 1,
             supportsImageConditioning: true,
             inputHeight: 128,
             inputWidth: 128,
@@ -428,9 +431,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4 },
-            numTemporalLayers: 1,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 1,
             temporalKernelSize: 3,
             causalMode: false,
             latentScaleFactor: ReferenceLatentScaleFactor,
@@ -447,7 +450,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="lowResolutionVideo">Low-resolution conditioning video in [C,H,W], [F,C,H,W], or [B,F,C,H,W] layout.</param>
     /// <param name="highResolutionVideo">Four-times-larger clean target in the corresponding layout.</param>
     /// <param name="prompt">Text condition associated with the training clip.</param>
-    /// <param name="noiseLevel">SD x4 degradation-noise class label in [0,350].</param>
+    /// <param name="noiseLevel">Low-resolution noise level (the noise-level class label), in [0, <see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>] (default 200).</param>
     /// <remarks>
     /// Upscale-A-Video does not train the denoiser against the low-resolution RGB tensor. The
     /// clean target is the temporal-VAE latent of the high-resolution video. Scheduler noise is
@@ -466,9 +469,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             throw new ArgumentNullException(nameof(highResolutionVideo));
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
-        if ((uint)noiseLevel > ReferenceMaximumNoiseLevel)
+        if ((uint)noiseLevel > (uint)_maxNoiseLevel)
             throw new ArgumentOutOfRangeException(nameof(noiseLevel), noiseLevel,
-                $"Noise level must be in [0, {ReferenceMaximumNoiseLevel}].");
+                $"Noise level must be in [0, {_maxNoiseLevel}] (UpscaleAVideoOptions.MaxNoiseLevel).");
 
         lock (_trainingContextLock)
         {
@@ -486,7 +489,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
                 cleanCondition.Shape.ToArray(), RandomGenerator);
             _trainingVideoCondition = new Tensor<T>(
                 cleanCondition._shape,
-                Scheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+                _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
             _trainingTextConditioning = GetCachedTextConditioning(prompt, negativeSlot: false);
             _trainingNoiseLevel = noiseLevel;
 
@@ -609,7 +612,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="numInferenceSteps">DDIM denoising steps.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional deterministic inference seed.</param>
-    /// <param name="noiseLevel">Stable Diffusion x4 degradation/noise class in [0, 350].</param>
+    /// <param name="noiseLevel">Low-resolution noise level (the noise-level class label), in [0, <see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>] (default 200).</param>
     /// <param name="temporalWindowSize">Number of frames processed per temporal window.</param>
     /// <param name="temporalWindowOverlap">Number of frames shared by adjacent windows.</param>
     /// <param name="forwardFlows">Optional forward optical flows; must be supplied with <paramref name="backwardFlows"/>.</param>
@@ -643,9 +646,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             throw new ArgumentException("Upscale-A-Video expects [C,H,W], [F,C,H,W], or [B,F,C,H,W] input.", nameof(lowResolutionVideo));
         if (numInferenceSteps <= 0)
             throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
-        if ((uint)noiseLevel > ReferenceMaximumNoiseLevel)
+        if ((uint)noiseLevel > (uint)_maxNoiseLevel)
             throw new ArgumentOutOfRangeException(nameof(noiseLevel), noiseLevel,
-                $"Noise level must be in [0, {ReferenceMaximumNoiseLevel}].");
+                $"Noise level must be in [0, {_maxNoiseLevel}] (UpscaleAVideoOptions.MaxNoiseLevel).");
         if (temporalWindowSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(temporalWindowSize));
         if (temporalWindowOverlap < 0 || temporalWindowOverlap >= temporalWindowSize)
@@ -688,13 +691,15 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             ? GetCachedTextConditioning(negativePrompt, negativeSlot: true)
             : null;
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        var latentShape = new[] { batch, LATENT_CHANNELS, frames, height, width };
+        // The token count reads a rank-5 latent as frame-first [batch, frames, channels, height, width].
+        SetSchedulerTimesteps(numInferenceSteps, new[] { batch, frames, LATENT_CHANNELS, height, width });
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
         var noisedCondition = new Tensor<T>(cleanCondition._shape,
-            Scheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
-        var latents = DiffusionNoiseHelper<T>.SampleGaussian(
-            [batch, LATENT_CHANNELS, frames, height, width], rng);
+            _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+        // Initial noise at the scheduler's init_noise_sigma (1 for DDIM, sqrt(sigma_max^2 + 1) in sigma space).
+        var latents = ScaleInitialNoise(DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng));
         var propagationSet = propagationSteps is null
             ? null
             : new HashSet<int>(propagationSteps);
@@ -702,14 +707,16 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         for (int stepIndex = 0; stepIndex < Scheduler.Timesteps.Length; stepIndex++)
         {
             int timestep = Scheduler.Timesteps[stepIndex];
+            // The U-Net sees scheduler.scale_model_input(latents, t), as the released pipeline.
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             var conditionalPrediction = PredictWindowedNoise(
-                latents, timestep, noisedCondition, textConditioning, noiseLevel,
+                modelInput, timestep, noisedCondition, textConditioning, noiseLevel,
                 temporalWindowSize, temporalWindowOverlap);
             Tensor<T> prediction = conditionalPrediction;
             if (useGuidance && unconditional is not null)
             {
                 var unconditionalPrediction = PredictWindowedNoise(
-                    latents, timestep, noisedCondition, unconditional, noiseLevel,
+                    modelInput, timestep, noisedCondition, unconditional, noiseLevel,
                     temporalWindowSize, temporalWindowOverlap);
                 prediction = ApplyGuidanceVideo(
                     unconditionalPrediction, conditionalPrediction, guidanceScale);
@@ -719,9 +726,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
                 propagationSet?.Contains(stepIndex) == true;
             if (propagate)
             {
-                var x0 = PredictOriginalSample(latents, prediction, timestep);
+                var (x0, epsilon) = PredictOriginalSample(latents, prediction, timestep);
                 x0 = PropagateBidirectionally(x0, (forwardFlows ?? throw new InvalidOperationException("forwardFlows is null where it is required.")), (backwardFlows ?? throw new InvalidOperationException("backwardFlows is null where it is required.")));
-                latents = StepFromOriginalSample(x0, prediction, stepIndex);
+                latents = StepFromOriginalSample(x0, epsilon, stepIndex);
             }
             else
             {
@@ -845,40 +852,94 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             axis: 2);
     }
 
-    private Tensor<T> PredictOriginalSample(
+    /// <summary>
+    /// The released scheduler's <c>step_v0</c>: the clean estimate x0 and noise estimate epsilon of the model output at
+    /// <paramref name="timestep"/> for the configured prediction type (epsilon, sample or v-prediction). The sample is
+    /// in the scheduler's sampling coordinates: a sigma-space sample x0 + sigma eps is first brought to the
+    /// variance-preserving sqrt(a) x0 + sqrt(1 - a) eps the formulas take.
+    /// </summary>
+    private (Tensor<T> Original, Tensor<T> Epsilon) PredictOriginalSample(
         Tensor<T> latents,
-        Tensor<T> noisePrediction,
+        Tensor<T> modelOutput,
         int timestep)
     {
-        double alpha = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
-        T sqrtAlpha = NumOps.FromDouble(System.Math.Sqrt(alpha));
-        T sqrtOneMinusAlpha = NumOps.FromDouble(System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alpha)));
-        return Engine.TensorDivideScalar(
-            Engine.TensorSubtract(
-                latents,
-                Engine.TensorMultiplyScalar(noisePrediction, sqrtOneMinusAlpha)),
-            sqrtAlpha);
+        double alpha = InferenceAlphaCumulativeProduct(timestep);
+        double sqrtAlpha = System.Math.Sqrt(alpha);
+        double sqrtOneMinusAlpha = System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alpha));
+        var sample = Scheduler is INoiseSchedulerInputScaling<T>
+            ? Engine.TensorMultiplyScalar(latents, NumOps.FromDouble(sqrtAlpha))
+            : latents;
+        switch (Scheduler.Config.PredictionType)
+        {
+            case DiffusionPredictionType.Sample:
+            {
+                var original = modelOutput;
+                var epsilon = Engine.TensorDivideScalar(
+                    Engine.TensorSubtract(sample, Engine.TensorMultiplyScalar(original, NumOps.FromDouble(sqrtAlpha))),
+                    NumOps.FromDouble(sqrtOneMinusAlpha));
+                return (original, epsilon);
+            }
+            case DiffusionPredictionType.VPrediction:
+                return (
+                    Engine.TensorSubtract(
+                        Engine.TensorMultiplyScalar(sample, NumOps.FromDouble(sqrtAlpha)),
+                        Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtOneMinusAlpha))),
+                    Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtAlpha)),
+                        Engine.TensorMultiplyScalar(sample, NumOps.FromDouble(sqrtOneMinusAlpha))));
+            default:
+                return (
+                    Engine.TensorDivideScalar(
+                        Engine.TensorSubtract(sample, Engine.TensorMultiplyScalar(modelOutput, NumOps.FromDouble(sqrtOneMinusAlpha))),
+                        NumOps.FromDouble(sqrtAlpha)),
+                    modelOutput);
+        }
     }
 
     /// <summary>
-    /// Reconstructs x(t-1) from a possibly propagated x0 and the original epsilon,
-    /// which is the released scheduler's split step_v0 / step_vt contract at eta=0.
+    /// The cumulative alpha of the noise level the scheduler actually samples at <paramref name="timestep"/>. A
+    /// sigma-space scheduler scales the model input by 1 / sqrt(sigma^2 + 1) = sqrt(alpha) at its inference sigma,
+    /// which the Euler family interpolates between training timesteps for fractional linspace schedules, so the
+    /// integer training table would misstate it; other schedulers (DDIM) sample at the integer table value.
+    /// </summary>
+    private protected double InferenceAlphaCumulativeProduct(int timestep)
+    {
+        if (Scheduler is INoiseSchedulerInputScaling<T> inputScaling)
+        {
+            var unit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.One }));
+            double scale = NumOps.ToDouble(inputScaling.ScaleModelInput(unit, timestep).AsSpan()[0]);
+            // An identity input scaling carries no noise level; fall back to the training table for it.
+            if (scale > 0.0 && scale < 1.0)
+                return scale * scale;
+        }
+
+        return NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
+    }
+
+    /// <summary>
+    /// The released scheduler's <c>step_vt</c> at eta = 0: x(t-1) = sqrt(a') x0 + sqrt(1 - a') eps from a possibly
+    /// propagated x0 and the step's noise estimate, returned in the scheduler's sampling coordinates (divided by
+    /// sqrt(a') for a sigma-space scheduler, i.e. x0 + sigma' eps).
     /// </summary>
     private Tensor<T> StepFromOriginalSample(
         Tensor<T> originalSample,
-        Tensor<T> noisePrediction,
+        Tensor<T> epsilon,
         int stepIndex)
     {
-        int previousTimestep = stepIndex + 1 < Scheduler.Timesteps.Length
-            ? Scheduler.Timesteps[stepIndex + 1]
-            : 0;
-        double alphaPrevious = NumOps.ToDouble(
-            Scheduler.GetAlphaCumulativeProduct(previousTimestep));
-        return Engine.TensorAdd(
+        bool last = stepIndex + 1 >= Scheduler.Timesteps.Length;
+        double alphaPrevious = last
+            ? 1.0
+            : InferenceAlphaCumulativeProduct(Scheduler.Timesteps[stepIndex + 1]);
+        if (last && Scheduler is not INoiseSchedulerInputScaling<T>)
+            alphaPrevious = NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(0));
+        var previous = Engine.TensorAdd(
             Engine.TensorMultiplyScalar(originalSample,
                 NumOps.FromDouble(System.Math.Sqrt(alphaPrevious))),
-            Engine.TensorMultiplyScalar(noisePrediction,
+            Engine.TensorMultiplyScalar(epsilon,
                 NumOps.FromDouble(System.Math.Sqrt(System.Math.Max(0.0, 1.0 - alphaPrevious)))));
+        return Scheduler is INoiseSchedulerInputScaling<T>
+            ? Engine.TensorDivideScalar(previous, NumOps.FromDouble(System.Math.Sqrt(alphaPrevious)))
+            : previous;
     }
 
     /// <summary>

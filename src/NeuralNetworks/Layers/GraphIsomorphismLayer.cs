@@ -51,7 +51,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract
+public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -83,10 +83,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     private readonly int _mlpHiddenDim;
     private readonly bool _learnEpsilon;
 
-    /// <summary>
-    /// Epsilon parameter for weighting self vs neighbor features.
-    /// </summary>
-    private T _epsilon;
 
     /// <summary>
     /// First layer of the MLP: [inputFeatures, mlpHiddenDim].
@@ -117,6 +113,17 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     private Tensor<T> _mlpBias2;
 
     /// <summary>
+    /// The self-weight epsilon of (1 + epsilon) * h_v + sum h_u (Xu et al. 2019, Eq. 4.1), a one-element tensor. With
+    /// learnEpsilon it is a trainable parameter on the tape (GIN-eps; torch_geometric GINConv(train_eps=True)),
+    /// otherwise a fixed constant (GIN-0 at epsilon = 0). Declared after the MLP tensors so their order is unchanged.
+    /// </summary>
+    [TrainableParameter(Role = PersistentTensorRole.Other, Condition = nameof(_learnEpsilon))]
+    private Tensor<T> _epsilon;
+
+    /// <summary>The current epsilon, read back as the <c>epsilon</c> constructor argument when the layer is saved.</summary>
+    private double Epsilon => NumOps.ToDouble(_epsilon[0]);
+
+    /// <summary>
     /// The adjacency matrix defining graph structure.
     /// </summary>
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
@@ -144,11 +151,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// </summary>
     [Scratch]
     private Tensor<T>? _lastMlpHidden;
-
-    /// <summary>
-    /// Gradients for epsilon.
-    /// </summary>
-    private T _epsilonGradient;
 
     /// <summary>
     /// Gradients for MLP weights.
@@ -190,8 +192,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         _outputFeatures = outputFeatures;
         _mlpHiddenDim = mlpHiddenDim > 0 ? mlpHiddenDim : outputFeatures;
         _learnEpsilon = learnEpsilon;
-        _epsilon = NumOps.FromDouble(epsilon);
-        _epsilonGradient = NumOps.Zero;
+        _epsilon = new Tensor<T>([1], new Vector<T>(new[] { NumOps.FromDouble(epsilon) }));
 
         // Initialize weights as Tensors for GPU acceleration
         _mlpWeights1 = new Tensor<T>([_inputFeatures, _mlpHiddenDim]);
@@ -205,6 +206,8 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         RegisterTrainableParameter(_mlpWeights2, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_mlpBias1, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_mlpBias2, PersistentTensorRole.Biases);
+        if (_learnEpsilon)
+            RegisterTrainableParameter(_epsilon, PersistentTensorRole.Other);
     }
 
     /// <summary>
@@ -237,6 +240,31 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     {
         return _adjacencyMatrix;
     }
+
+    /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
+    [Scratch]
+    [KeepsActivation("Not an activation: the LoRA weight delta is read by this same forward and cleared when it returns.")]
+    private Tensor<T>? _primaryWeightDelta;
+
+    /// <inheritdoc/>
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _mlpHiddenDim);
+
+    /// <inheritdoc/>
+    Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
+    {
+        _primaryWeightDelta = weightDelta;
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            _primaryWeightDelta = null;
+        }
+    }
+
+    /// <summary>The first MLP weight this forward uses: the stored one, plus the delta of a LoRA forward.</summary>
+    private Tensor<T> EffectiveMlpWeights1 => _primaryWeightDelta is null ? _mlpWeights1 : Engine.TensorAdd(_mlpWeights1, _primaryWeightDelta);
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -305,13 +333,15 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         var neighborSum = Engine.BatchMatMul(adjForBatch, processInput);
 
         // Step 2: Combine with self features: (1 + epsilon) * h_v + sum(h_u)
-        T onePlusEpsilon = NumOps.Add(NumOps.One, _epsilon);
-        var scaledSelf = Engine.TensorMultiplyScalar(processInput, onePlusEpsilon);
-        var aggregated = Engine.TensorAdd(scaledSelf, neighborSum);
+        // epsilon is a tape tensor, so a learnable epsilon receives d(loss)/d(epsilon) = sum(h_v * upstream); it was a
+        // host scalar, which no gradient reached (#3091).
+        var epsilonSelf = Engine.TensorMultiply(processInput,
+            Engine.TensorBroadcastTo(Engine.Reshape(_epsilon, [1, 1, 1]), processInput._shape));
+        var aggregated = Engine.TensorAdd(Engine.TensorAdd(processInput, epsilonSelf), neighborSum);
         SaveForBackward(ref _lastAggregated, aggregated);
 
         // Step 3: Apply MLP - First layer (3D @ 2D requires reshape pattern)
-        var hidden1 = BatchedMatMul3Dx2D(aggregated, _mlpWeights1, batchSize, numNodes, _inputFeatures, _mlpHiddenDim);
+        var hidden1 = BatchedMatMul3Dx2D(aggregated, EffectiveMlpWeights1, batchSize, numNodes, _inputFeatures, _mlpHiddenDim);
         var bias1Broadcast = BroadcastBias(_mlpBias1, batchSize, numNodes);
         var lastMlpHiddenPreRelu = Engine.TensorAdd(hidden1, bias1Broadcast);
         SaveForBackward(ref _lastMlpHiddenPreRelu, lastMlpHiddenPreRelu);
@@ -428,12 +458,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
             Engine.TensorMultiplyScalar(_mlpBias1Gradient, learningRate));
         Engine.TensorSubtractInPlace(_mlpBias2,
             Engine.TensorMultiplyScalar(_mlpBias2Gradient, learningRate));
-
-        // Update epsilon if learnable
-        if (_learnEpsilon)
-        {
-            _epsilon = NumOps.Subtract(_epsilon, NumOps.Multiply(learningRate, _epsilonGradient));
-        }
     }
 
     /// <summary>
@@ -444,7 +468,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         var metadata = base.GetMetadata();
         metadata["MlpHiddenDim"] = _mlpHiddenDim.ToString();
         metadata["LearnEpsilon"] = _learnEpsilon.ToString();
-        metadata["InitialEpsilon"] = NumOps.ToDouble(_epsilon).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["InitialEpsilon"] = NumOps.ToDouble(_epsilon[0]).ToString(System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 
@@ -452,7 +476,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     public override void ClearGradients()
     {
         base.ClearGradients();
-        _epsilonGradient = NumOps.Zero;
         _mlpWeights1Gradient = null; _mlpWeights2Gradient = null;
         _mlpBias1Gradient = null; _mlpBias2Gradient = null;
     }
@@ -467,7 +490,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         _mlpWeights2Gradient = null;
         _mlpBias1Gradient = null;
         _mlpBias2Gradient = null;
-        _epsilonGradient = NumOps.Zero;
     }
 
     #region GPU Helper Methods

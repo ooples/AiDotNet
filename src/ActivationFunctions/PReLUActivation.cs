@@ -34,6 +34,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.Parametric)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = false, HasLearnableParameters = true, IsDifferentiable = false, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class PReLUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

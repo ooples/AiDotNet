@@ -80,7 +80,23 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     public void SetLossFunction(ILossFunction<T> lossFunction) => ApplyLossFunction(lossFunction);
 
     private readonly NBEATSModelOptions<T> _options;
+
+    /// <summary>
+    /// Every parameter slot must come from the checkpoint, and every saved slot must have a place here. The
+    /// seasonality stacks' theta width changed (Fourier harmonics instead of the polynomial width), so an older
+    /// interpretable checkpoint does not fit this layout; it is refused with the mismatched slots named rather than
+    /// loaded with those stacks left at their initialization.
+    /// </summary>
+    private protected override bool RequiresEveryParameterSlotOnRestore => true;
     private readonly List<NBEATSBlock<T>> _blocks;
+
+    /// <summary>
+    /// The order the doubly-residual stack runs the blocks in, as indices into <see cref="_blocks"/>. With
+    /// <see cref="NBEATSModelOptions{T}.ShareWeightsInStack"/> every position of a stack names the same block, so
+    /// <see cref="_blocks"/> holds each set of weights once (the parameters, the optimizer and serialization see
+    /// it once) while the forward pass applies it once per block position, as the reference N-BEATS-I does.
+    /// </summary>
+    private int[] _blockSequence = Array.Empty<int>();
     [Buffer]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
@@ -176,6 +192,33 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             throw new ArgumentException("Polynomial degree must be at least 1.", nameof(_options.PolynomialDegree));
         }
 
+        if (_options.UseInterpretableBasis && _options.NumStacks < 2)
+        {
+            throw new ArgumentException(
+                "The interpretable architecture needs at least 2 stacks: a trend stack and a seasonality stack.",
+                nameof(_options.NumStacks));
+        }
+
+        if (_options.UseInterpretableBasis && _options.Harmonics < 1)
+        {
+            throw new ArgumentException("Harmonics must be at least 1.", nameof(_options.Harmonics));
+        }
+
+        if (!(_options.OptimizerBeta1 >= 0 && _options.OptimizerBeta1 < 1))
+        {
+            throw new ArgumentException("OptimizerBeta1 must be in [0, 1).", nameof(_options.OptimizerBeta1));
+        }
+
+        if (!(_options.OptimizerBeta2 >= 0 && _options.OptimizerBeta2 < 1))
+        {
+            throw new ArgumentException("OptimizerBeta2 must be in [0, 1).", nameof(_options.OptimizerBeta2));
+        }
+
+        if (!(_options.OptimizerEpsilon > 0) || double.IsInfinity(_options.OptimizerEpsilon))
+        {
+            throw new ArgumentException("OptimizerEpsilon must be positive and finite.", nameof(_options.OptimizerEpsilon));
+        }
+
         if (_options.Epochs <= 0)
         {
             throw new ArgumentException("Number of epochs must be positive.", nameof(_options.Epochs));
@@ -206,43 +249,90 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     private void InitializeBlocks()
     {
         _blocks.Clear();
+        var sequence = new List<int>();
 
-        // Calculate theta sizes for basis expansion
-        int thetaSizeBackcast;
-        int thetaSizeForecast;
+        // N-BEATS-I (Oreshkin et al. 2020, Sec. 3.3): trend stacks (polynomial basis) followed by seasonality stacks
+        // (Fourier basis); the first half of the stacks, rounded up, are trend stacks. N-BEATS-G: every stack generic.
+        int trendStacks = (_options.NumStacks + 1) / 2;
+        int seasonalityThetaSize = _options.UseInterpretableBasis
+            ? NBEATSBlock<T>.SeasonalityThetaSize(_options.Harmonics, _options.ForecastHorizon)
+            : 0;
+        for (int stack = 0; stack < _options.NumStacks; stack++)
+        {
+            NBEATSBasisKind kind;
+            int thetaSizeBackcast, thetaSizeForecast, basisParameter;
+            if (!_options.UseInterpretableBasis)
+            {
+                kind = NBEATSBasisKind.Generic;
+                thetaSizeBackcast = _options.LookbackWindow;
+                thetaSizeForecast = _options.ForecastHorizon;
+                basisParameter = 0;
+            }
+            else if (stack < trendStacks)
+            {
+                kind = NBEATSBasisKind.Trend;
+                thetaSizeBackcast = thetaSizeForecast = NBEATSBlock<T>.TrendThetaSize(_options.PolynomialDegree);
+                basisParameter = _options.PolynomialDegree;
+            }
+            else
+            {
+                kind = NBEATSBasisKind.Seasonality;
+                thetaSizeBackcast = thetaSizeForecast = seasonalityThetaSize;
+                basisParameter = _options.Harmonics;
+            }
 
-        if (_options.UseInterpretableBasis)
-        {
-            // For polynomial basis, theta size is polynomial degree + 1
-            thetaSizeBackcast = _options.PolynomialDegree + 1;
-            thetaSizeForecast = _options.PolynomialDegree + 1;
-        }
-        else
-        {
-            // For generic basis, theta size matches the output length
-            thetaSizeBackcast = _options.LookbackWindow;
-            thetaSizeForecast = _options.ForecastHorizon;
+            int sharedBlock = -1;
+            for (int b = 0; b < _options.NumBlocksPerStack; b++)
+            {
+                // ShareWeightsInStack: every block of the stack is the stack's first block (the paper shares the
+                // weights within each N-BEATS-I stack).
+                if (_options.ShareWeightsInStack && sharedBlock >= 0)
+                {
+                    sequence.Add(sharedBlock);
+                    continue;
+                }
+
+                var block = new NBEATSBlock<T>(
+                    _options.LookbackWindow,
+                    _options.ForecastHorizon,
+                    _options.HiddenLayerSize,
+                    _options.NumHiddenLayers,
+                    thetaSizeBackcast,
+                    thetaSizeForecast,
+                    kind,
+                    basisParameter,
+                    // Distinct per block position: a shared seed gave every block identical initial weights.
+                    seed: SeedOr(42) + stack * _options.NumBlocksPerStack + b);
+                _blocks.Add(block);
+                sharedBlock = _blocks.Count - 1;
+                sequence.Add(sharedBlock);
+            }
         }
 
-        // Create all blocks
-        int totalBlocks = _options.NumStacks * _options.NumBlocksPerStack;
-        for (int i = 0; i < totalBlocks; i++)
-        {
-            var block = new NBEATSBlock<T>(
-                _options.LookbackWindow,
-                _options.ForecastHorizon,
-                _options.HiddenLayerSize,
-                _options.NumHiddenLayers,
-                thetaSizeBackcast,
-                thetaSizeForecast,
-                _options.UseInterpretableBasis,
-                _options.PolynomialDegree,
-                // Distinct per block: a shared seed gave every block identical initial weights.
-                seed: SeedOr(42) + i
-            );
-            _blocks.Add(block);
-        }
+        _blockSequence = sequence.ToArray();
     }
+
+    /// <summary>The blocks in the order the stack runs them (a shared block appears once per position).</summary>
+    /// <remarks>A view of <see cref="_blocks"/>, which owns the weights: registering it too counted every block again.</remarks>
+    [ParameterAlias(nameof(_blocks))]
+    internal IReadOnlyList<NBEATSBlock<T>> BlockSequence => _blockSequence.Select(i => _blocks[i]).ToList();
+
+    /// <summary>
+    /// The Adam settings of a training run: the learning rate, the <see cref="NBEATSModelOptions{T}.OptimizerBeta1"/>,
+    /// <see cref="NBEATSModelOptions{T}.OptimizerBeta2"/> and <see cref="NBEATSModelOptions{T}.OptimizerEpsilon"/>
+    /// options, and global-norm clipping at <see cref="NBEATSModelOptions{T}.GradientClipNorm"/> (one engine
+    /// reduction per step, shared with the optimizer's anomaly guard).
+    /// </summary>
+    internal AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> CreateAdamOptions() => new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+    {
+        InitialLearningRate = _options.LearningRate,
+        Beta1 = _options.OptimizerBeta1,
+        Beta2 = _options.OptimizerBeta2,
+        Epsilon = _options.OptimizerEpsilon,
+        EnableGradientClipping = _options.GradientClipNorm > 0,
+        GradientClippingMethod = GradientClippingMethod.ByNorm,
+        MaxGradientNorm = _options.GradientClipNorm,
+    };
 
     /// <summary>
     /// Sets the standardization statistics of the training series: its mean and population standard deviation (1
@@ -284,16 +374,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         for (int i = 0; i < y.Length; i++)
             yNorm[i] = NumOps.Divide(NumOps.Subtract(y[i], yMean), yStd);
 
-        // Create Adam optimizer (per Oreshkin et al. 2020)
-        // Global-norm gradient clipping at GradientClipNorm (see that option) is the optimizer's own:
-        // one engine reduction per step, shared with its anomaly guard.
-        var adamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        {
-            InitialLearningRate = _options.LearningRate,
-            EnableGradientClipping = _options.GradientClipNorm > 0,
-            GradientClippingMethod = GradientClippingMethod.ByNorm,
-            MaxGradientNorm = _options.GradientClipNorm,
-        };
+        // Create Adam optimizer (per Oreshkin et al. 2020) with the configured moments and epsilon.
+        var adamOptions = CreateAdamOptions();
         var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, adamOptions);
 
         // Loss function for tape-tracked training. Oreshkin et al. 2019
@@ -464,9 +546,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         // combine strided views.
         var residual = Engine.TensorPermute(input, new[] { 1, 0 });
         Tensor<T>? aggregatedForecast = null;
-        for (int blockIdx = 0; blockIdx < _blocks.Count; blockIdx++)
+        for (int position = 0; position < _blockSequence.Length; position++)
         {
-            var (backcast, forecast) = _blocks[blockIdx].ForwardTapeColumns(residual);
+            var (backcast, forecast) = _blocks[_blockSequence[position]].ForwardTapeColumns(residual);
             residual = Engine.TensorSubtract(residual, backcast);
             aggregatedForecast = aggregatedForecast is null
                 ? forecast
@@ -622,7 +704,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// <summary>
     /// Predicts a single value based on the provided input vector.
     /// </summary>
-    /// <param name="input">The input vector containing the lookback window of historical values.</param>
+    /// <param name="input">Exactly LookbackWindow of the most recent values, oldest first; any other length is rejected. Use <c>Forecast(history, steps)</c> to forecast after a longer history.</param>
     /// <returns>The predicted value for the next time step.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This method takes a window of historical values and
@@ -632,17 +714,13 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // If input is shorter than lookback window, construct from training series tail
-        if (input.Length < _options.LookbackWindow && _trainingSeries.Length >= _options.LookbackWindow)
-        {
-            int start = _trainingSeries.Length - _options.LookbackWindow;
-            input = _trainingSeries.GetSubVector(start, _options.LookbackWindow);
-        }
-
+        // A window of any other length is rejected: a shorter one used to be replaced, silently, by the tail of the
+        // training series, which answered for a different window than the caller's.
+        if (input is null) throw new ArgumentNullException(nameof(input));
         if (input.Length != _options.LookbackWindow)
         {
             throw new ArgumentException(
-                $"Input length ({input.Length}) must match lookback window ({_options.LookbackWindow}).",
+                $"Input length ({input.Length}) must match lookback window ({_options.LookbackWindow}): PredictSingle reads exactly one window of the most recent values, oldest first. Use Forecast(history, steps) to forecast from a longer history.",
                 nameof(input));
         }
 
@@ -653,9 +731,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         Vector<T> aggregatedForecast = new Vector<T>(_options.ForecastHorizon);
 
         // Forward pass through all blocks (inference mode, no tape)
-        for (int blockIdx = 0; blockIdx < _blocks.Count; blockIdx++)
+        for (int position = 0; position < _blockSequence.Length; position++)
         {
-            var (backcast, forecast) = _blocks[blockIdx].ForwardInternal(residual);
+            var (backcast, forecast) = _blocks[_blockSequence[position]].ForwardInternal(residual);
 
             // Update residual for next block
             residual = (Vector<T>)Engine.Subtract(residual, backcast);
@@ -694,6 +772,16 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         return base.Predict(lookback, horizon);
     }
 
+    // Forecast(history, steps) reads the last LookbackWindow values of the history and returns the direct horizon,
+    // continued from its own forecasts past it (the base forecast handed PredictSingle lag features, which it
+    // replaced with the training tail, so every step repeated one value whatever the history).
+    private protected override int DirectForecastLookback => _options.LookbackWindow;
+
+    private protected override Vector<T> ForecastWindowDirect(Vector<T> window) => ForecastHorizon(window);
+
+    // Predict(lookback, horizon) for any other lookback length or horizon is Forecast of the lookback.
+    private protected override bool LookbackPredictIsForecast => true;
+
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
         if (input.Length != _options.LookbackWindow)
@@ -710,9 +798,9 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         Vector<T> aggregatedForecast = new Vector<T>(_options.ForecastHorizon);
 
         // Forward pass through all blocks
-        for (int blockIdx = 0; blockIdx < _blocks.Count; blockIdx++)
+        for (int position = 0; position < _blockSequence.Length; position++)
         {
-            var (backcast, forecast) = _blocks[blockIdx].ForwardInternal(residual);
+            var (backcast, forecast) = _blocks[_blockSequence[position]].ForwardInternal(residual);
 
             residual = (Vector<T>)Engine.Subtract(residual, backcast);
             aggregatedForecast = (Vector<T>)Engine.Add(aggregatedForecast, forecast);
@@ -753,6 +841,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                         { "NumStacks", _options.NumStacks },
                         { "NumBlocksPerStack", _options.NumBlocksPerStack },
                         { "PolynomialDegree", _options.PolynomialDegree },
+                        { "Harmonics", _options.Harmonics },
+                        { "ShareWeightsInStack", _options.ShareWeightsInStack },
                         { "LookbackWindow", _options.LookbackWindow },
                         { "ForecastHorizon", _options.ForecastHorizon },
                         { "HiddenLayerSize", _options.HiddenLayerSize },

@@ -181,7 +181,7 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     /// <param name="architecture">Optional neural network architecture.</param>
     /// <param name="options">Configuration options. If null, uses SANA flow matching defaults.</param>
-    /// <param name="scheduler">Custom noise scheduler. If null, uses flow-matching DDIM.</param>
+    /// <param name="scheduler">Custom noise scheduler. If null, uses the flow-matching Euler scheduler with shift 3.0.</param>
     /// <param name="predictor">Custom linear DiT noise predictor.</param>
     /// <param name="vae">Custom DC-AE (32x compression). If null, creates default DC-AE.</param>
     /// <param name="conditioner">Text encoder module. If null, no built-in conditioner.</param>
@@ -204,7 +204,8 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: flow_shift 3.0 (Sana_1600M_1024px scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0),
             architecture)
     {
         _conditioner = conditioner;
@@ -230,14 +231,17 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new EMMDiTPredictor<T>(
             inputChannels: SANA_LATENT_CHANNELS,
             contextDim: SANA_CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
+            numLayersOverride: PredictorSize.NumLayers ?? 0,
+            numHeadsOverride: PredictorSize.NumHeads ?? 0);
 
         // DC-AE with 32x spatial compression and 32 latent channels
         _vae = vae ?? new DeepCompressionVAE<T>(
             inputChannels: 3,
             latentChannels: SANA_LATENT_CHANNELS,
             downsampleFactor: SANA_DOWNSAMPLE_FACTOR,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             seed: seed);
     }
 

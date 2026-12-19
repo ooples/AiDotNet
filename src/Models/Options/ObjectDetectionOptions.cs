@@ -84,6 +84,17 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public double NmsThreshold { get; set; } = 0.45;
 
     /// <summary>
+    /// Whether Non-Maximum Suppression ignores the class labels.
+    /// </summary>
+    /// <remarks>
+    /// <para>False (the default, as in ultralytics <c>non_max_suppression(agnostic=False)</c> and torchvision's
+    /// <c>batched_nms</c>) suppresses a box only by an overlapping box of the <b>same</b> class, so a rider and the
+    /// horse under them are both kept. True suppresses across classes, which helps when the classes are
+    /// near-synonyms and the model tends to fire two labels on one object.</para>
+    /// </remarks>
+    public bool AgnosticNms { get; set; } = false;
+
+    /// <summary>
     /// Maximum number of detections to return per image.
     /// </summary>
     public int MaxDetections { get; set; } = 300;

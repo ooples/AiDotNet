@@ -184,6 +184,8 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         Networks.Add(_critic);
         Networks.Add(_targetCritic);
         Networks.Add(_targetPolicyNetwork);
+        UseConfiguredLearningRate(_policyNetwork);
+        UseConfiguredLearningRate(_critic);
         ReplayBuffer = new ReplayBuffer<T>(options.ReplayBufferSize, options.Seed);
 
         SoftUpdateTargetNetwork(_critic, _targetCritic, 1.0);
@@ -555,7 +557,7 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
                 { "MaxInventory", _mmOptions.MaxInventory.HasValue
                     ? _mmOptions.MaxInventory.Value
                     : (object)"unset (the environment's limit binds)" },
-                { "BaseSpread", _mmOptions.BaseSpread },
+                { "BaseSpread", _mmOptions.BaseSpread ?? double.NaN },
                 { "ParameterCount", ParameterCount }
             }
         };

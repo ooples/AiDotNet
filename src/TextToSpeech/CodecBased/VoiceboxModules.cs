@@ -24,9 +24,10 @@ internal static class VoiceboxOps<T>
     internal static int[] ToIds(Tensor<T> tensor, int vocabulary)
     {
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(NumOps.ToDouble(tensor[i]));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= vocabulary)
                 throw new ArgumentOutOfRangeException(nameof(tensor), $"Voicebox phone ids lie in [0, {vocabulary}).");
         }
@@ -58,14 +59,16 @@ internal static class VoiceboxObjectives<T>
     internal static Tensor<T> MaskedMse(IEngine engine, Tensor<T> difference, IReadOnlyList<bool> frameMask)
     {
         int channels = difference.Shape[1];
-        var mask = new Tensor<T>(difference.Shape.ToArray());
+        var maskValues = new T[difference.Length];
+        T one = Ops.One;
         int count = 0;
         for (int f = 0; f < frameMask.Count; f++)
             if (frameMask[f])
             {
                 count++;
-                for (int c = 0; c < channels; c++) mask[f, c] = Ops.One;
+                maskValues.AsSpan(f * channels, channels).Fill(one);
             }
+        var mask = new Tensor<T>(maskValues, difference.Shape.ToArray());
         return engine.TensorMultiplyScalar(engine.ReduceSum(engine.TensorMultiply(
             engine.TensorMultiply(difference, difference), mask), new[] { 0, 1 }, false),
             Ops.FromDouble(1.0 / Math.Max(1, count * channels)));
@@ -254,12 +257,13 @@ internal sealed class VoiceboxTransformerBlock<T>
         var k = Heads(_key.Forward(normalized));
         var v = Heads(_value.Forward(normalized));
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 }));
-        var bias = new Tensor<T>(new[] { _heads, length, length });
+        var biasValues = new double[_heads * length * length];
         int flow = lastIsFlowStep ? length - 1 : -1;
         for (int h = 0; h < _heads; h++)
             for (int i = 0; i < length; i++)
                 for (int j = 0; j < length; j++)
-                    bias[h, i, j] = VoiceboxOps<T>.NumOps.FromDouble(i == flow || j == flow ? 0 : -_slopes[h] * Math.Abs(i - j));
+                    biasValues[(h * length + i) * length + j] = i == flow || j == flow ? 0 : -_slopes[h] * Math.Abs(i - j);
+        var bias = new Tensor<T>(ConversionsHelper.FromDoubles<T>(biasValues), new[] { _heads, length, length });
         var weights = _engine.Softmax(_engine.TensorAdd(scores, bias), 2);
         if (_attentionDropout is not null) weights = _attentionDropout.Forward(weights);
         var attended = _engine.BatchMatMul(weights, v);
@@ -270,19 +274,7 @@ internal sealed class VoiceboxTransformerBlock<T>
         return _engine.TensorAdd(x, _feedForwardOut.Forward(hidden));
     }
 
-    private static double[] Slopes(int heads)
-    {
-        int n = 1 << (int)Math.Floor(Math.Log(heads, 2) + 1e-9);
-        var result = new double[heads];
-        double baseSlope = Math.Pow(2.0, -8.0 / n);
-        for (int i = 0; i < n; i++) result[i] = Math.Pow(baseSlope, i + 1);
-        if (n < heads)
-        {
-            double extra = Math.Pow(2.0, -4.0 / n);
-            for (int i = n; i < heads; i++) result[i] = Math.Pow(extra, 2.0 * (i - n) + 1);
-        }
-        return result;
-    }
+    private static double[] Slopes(int heads) => AlibiSlopeHelper.ComputeSlopes(heads);
 }
 
 /// <summary>Voicebox's Transformer encoder with symmetric U-Net skip concatenations.</summary>
@@ -373,15 +365,15 @@ internal sealed class VoiceboxAudioModel<T>
             : new Tensor<T>(new[] { frames, _options.PhoneEmbeddingDim });
         var audioContext = conditioned ? context : new Tensor<T>(context.Shape.ToArray());
         var projected = _input.Forward(_engine.TensorConcatenate(new[] { state, audioContext, embedded }, 1));
-        var timeRow = new Tensor<T>(new[] { 1, _options.AudioModelDim });
+        var timeValues = new double[_options.AudioModelDim];
         double scaled = time * _options.FlowTimeScale;
         for (int i = 0; i < _options.AudioModelDim; i += 2)
         {
             double frequency = Math.Exp(-Math.Log(10000.0) * i / _options.AudioModelDim);
-            timeRow[0, i] = VoiceboxOps<T>.NumOps.FromDouble(Math.Sin(scaled * frequency));
-            if (i + 1 < _options.AudioModelDim)
-                timeRow[0, i + 1] = VoiceboxOps<T>.NumOps.FromDouble(Math.Cos(scaled * frequency));
+            timeValues[i] = Math.Sin(scaled * frequency);
+            if (i + 1 < _options.AudioModelDim) timeValues[i + 1] = Math.Cos(scaled * frequency);
         }
+        var timeRow = new Tensor<T>(ConversionsHelper.FromDoubles<T>(timeValues), new[] { 1, _options.AudioModelDim });
         var sequence = _engine.TensorConcatenate(new[] { projected, timeRow }, 0);
         var hidden = _transformer.Forward(sequence, lastIsFlowStep: true);
         return _output.Forward(_engine.TensorSlice(hidden, new[] { 0, 0 }, new[] { frames, _options.AudioModelDim }));

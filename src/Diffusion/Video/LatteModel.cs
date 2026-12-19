@@ -235,14 +235,8 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -283,18 +277,18 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: HIDDEN_DIM,
-            numLayers: NUM_LAYERS,
-            numHeads: NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
+            numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: PATCH_SIZE,
             contextDim: CONTEXT_DIM);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215);
     }
 
@@ -344,4 +338,17 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The checkpoint's noise process (maxin-cn/Latte-1: DDIMScheduler, VP linear 0.0001 to 0.02 with epsilon prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Leading
+        };
 }

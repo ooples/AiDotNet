@@ -19,7 +19,6 @@ internal sealed class FramedComplexStft<T>
 
     public FramedComplexStft(IEngine engine, int fftSize, int hopSize, int windowSize, bool normalized)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         _engine = engine;
         _fft = fftSize;
         _hop = hopSize;
@@ -32,15 +31,17 @@ internal sealed class FramedComplexStft<T>
             energy += window[offset + n] * window[offset + n];
         }
         double scale = normalized ? 1.0 / Math.Sqrt(energy) : 1.0;
-        _cos = new Tensor<T>(new[] { fftSize, bins });
-        _sin = new Tensor<T>(new[] { fftSize, bins });
+        var cosValues = new double[fftSize * bins];
+        var sinValues = new double[fftSize * bins];
         for (int n = 0; n < fftSize; n++)
             for (int k = 0; k < bins; k++)
             {
                 double a = 2 * Math.PI * n * k / fftSize;
-                _cos[n, k] = ops.FromDouble(scale * window[n] * Math.Cos(a));
-                _sin[n, k] = ops.FromDouble(-scale * window[n] * Math.Sin(a));
+                cosValues[n * bins + k] = scale * window[n] * Math.Cos(a);
+                sinValues[n * bins + k] = -scale * window[n] * Math.Sin(a);
             }
+        _cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { fftSize, bins });
+        _sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { fftSize, bins });
     }
 
     public int Bins => _fft / 2 + 1;
@@ -110,8 +111,10 @@ internal sealed class CodecMelScale<T>
         _stft = new FramedComplexStft<T>(engine, fftSize, hopSize, fftSize, normalized);
         var fb = CodecSignal.HtkMelFilterbank(_stft.Bins, fMin, fMax ?? sampleRate / 2.0, mels, sampleRate);
         _filterbank = new Tensor<T>(new[] { _stft.Bins, mels });
+        var weights = new double[_stft.Bins * mels];
         for (int k = 0; k < _stft.Bins; k++)
-            for (int m = 0; m < mels; m++) _filterbank[k, m] = ops.FromDouble(fb[k, m]);
+            for (int m = 0; m < mels; m++) weights[k * mels + m] = fb[k, m];
+        ConversionsHelper.FromDoubles<T>(weights, _filterbank.AsWritableSpan());
     }
 
     /// <summary>The mel power spectrogram <c>[frames, mels]</c> of <paramref name="audio"/> <c>[samples]</c>.</summary>

@@ -526,6 +526,23 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
     public void SetMatchingParameters(
         Vector<T> parameters,
         ParameterLayoutSnapshot checkpointLayout)
+        => SetMatchingParameters(parameters, checkpointLayout, requireEverySlot: false);
+
+    /// <summary>
+    /// Restores every checkpoint slot whose stable identity and shape still match the live model and, when
+    /// <paramref name="requireEverySlot"/> is set, refuses a checkpoint that leaves any live slot unmatched.
+    /// </summary>
+    /// <param name="parameters">The checkpoint's flat parameter vector.</param>
+    /// <param name="checkpointLayout">The checkpoint's slot manifest.</param>
+    /// <param name="requireEverySlot">
+    /// When true, a live slot with no checkpoint slot of the same stable ID, count and shape is an error: an
+    /// <see cref="System.IO.InvalidDataException"/> naming every such slot is thrown before any source is written, so
+    /// a checkpoint from an incompatible layout cannot load with part of the model left at its initialization.
+    /// </param>
+    internal void SetMatchingParameters(
+        Vector<T> parameters,
+        ParameterLayoutSnapshot checkpointLayout,
+        bool requireEverySlot)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         if (checkpointLayout is null) throw new ArgumentNullException(nameof(checkpointLayout));
@@ -553,6 +570,7 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
             // checkpoint geometry fail atomically, this validates every narrowing conversion and
             // every slice used by a later source write.
             var pending = new List<(IParameterSource<T> Source, Vector<T> Payload)>();
+            var unmatched = new List<string>();
 
             for (int entryIndex = 0; entryIndex < target.Entries.Count; entryIndex++)
             {
@@ -589,6 +607,7 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
                     if (!localSlot.ParameterCount.HasValue)
                     {
                         completeMatch = false;
+                        unmatched.Add(localSlot.StableId == "$" ? item.Entry.StableId : item.Entry.StableId + "/" + localSlot.StableId);
                         break;
                     }
 
@@ -603,6 +622,7 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
                         || !checkpointSlot.Offset.HasValue)
                     {
                         completeMatch = false;
+                        unmatched.Add(stableId);
                         break;
                     }
 
@@ -614,6 +634,48 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
 
                 if (completeMatch && payloadOffset == targetCount)
                     pending.Add((source, payload));
+                else if (completeMatch)
+                    unmatched.Add(item.Entry.StableId);
+            }
+
+            if (requireEverySlot && unmatched.Count > 0)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"The checkpoint does not match this model's parameter layout: no saved slot with the same identity and " +
+                    $"shape for {string.Join(", ", unmatched)}. It was probably saved by a version with a different " +
+                    "architecture; retrain the model and save it again.");
+            }
+
+            if (requireEverySlot)
+            {
+                // The other direction: a saved slot this model has no place for (a checkpoint with more layers than
+                // the live model) would be dropped silently, and the model would predict without those weights.
+                var live = new HashSet<string>(StringComparer.Ordinal);
+                for (int entryIndex = 0; entryIndex < target.Entries.Count; entryIndex++)
+                {
+                    var item = target.Entries[entryIndex];
+                    live.Add(item.Entry.StableId);
+                    for (int slotIndex = 0; slotIndex < item.LocalSlots.Count; slotIndex++)
+                    {
+                        var localSlot = item.LocalSlots[slotIndex];
+                        live.Add(localSlot.StableId == "$" ? item.Entry.StableId : item.Entry.StableId + "/" + localSlot.StableId);
+                    }
+                }
+
+                var discarded = new List<string>();
+                foreach (var saved in checkpointLayout.Slots)
+                {
+                    if (saved.ParameterCount is long savedCount && savedCount > 0 && !live.Contains(saved.StableId))
+                        discarded.Add(saved.StableId);
+                }
+
+                if (discarded.Count > 0)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"The checkpoint holds parameters this model has no place for: {string.Join(", ", discarded)}. " +
+                        "It was probably saved with a different architecture (for example more layers); build the model " +
+                        "with the checkpoint's configuration, or retrain it and save it again.");
+                }
             }
 
             for (int i = 0; i < pending.Count; i++)
@@ -648,7 +710,13 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
     {
 
         var captured = CaptureLayout();
-        int variableIndex = FindVariableEntryIndex(captured.Entries);
+        // A vector exactly as long as the current layout resizes nothing, so no variable-length component has
+        // to be singled out. Several empty fitted vectors (a Prophet model with neither holidays nor regressors)
+        // are each resizable, and asking which one takes the remainder made every such restore throw even
+        // though there was no remainder.
+        bool exactLength = captured.Snapshot.ParameterCount.HasValue
+            && parameters.Length == captured.Snapshot.ParameterCount.Value;
+        int variableIndex = exactLength ? -1 : FindVariableEntryIndex(captured.Entries);
         if (variableIndex >= 0 &&
             (!captured.Snapshot.ParameterCount.HasValue ||
              parameters.Length != captured.Snapshot.ParameterCount.Value))
@@ -1030,17 +1098,39 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
     /// </summary>
     private void PrepareSources(ParameterSurfaceIntent intent)
     {
+        // Every surface operation holds _surfaceGate (re-entrant, so only the owning thread can get
+        // back in here), so a component that is still being prepared when this registry is entered
+        // again means the component graph leads back to its own owner. Recursing would never end: a
+        // model that registered itself as its own child overflowed the stack and killed the process,
+        // which no caller can catch. Report the cycle while it is still an ordinary exception.
+        if (_preparingStableId is { } inProgress)
+            throw new InvalidOperationException(
+                $"The parameter component graph contains a cycle: component '{inProgress}' leads back to " +
+                "a model whose parameter surface is already being prepared. A model must not be registered, " +
+                "directly or through one of its children, as a parameter component of itself.");
+
         var ordered = OrderedEntries();
-        for (int i = 0; i < ordered.Count; i++)
+        try
         {
-            var source = ordered[i].Source;
-            if (source is IParameterSurfaceLifecycle lifecycle)
-                lifecycle.PrepareParameterSurface(intent);
-            else if (intent != ParameterSurfaceIntent.Describe
-                && source is IParameterMaterializationSource materializer)
-                materializer.MaterializeParameters();
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var source = ordered[i].Source;
+                _preparingStableId = ordered[i].StableId;
+                if (source is IParameterSurfaceLifecycle lifecycle)
+                    lifecycle.PrepareParameterSurface(intent);
+                else if (intent != ParameterSurfaceIntent.Describe
+                    && source is IParameterMaterializationSource materializer)
+                    materializer.MaterializeParameters();
+            }
+        }
+        finally
+        {
+            _preparingStableId = null;
         }
     }
+
+    /// <summary>Stable ID of the component <see cref="PrepareSources"/> is preparing, or null when idle.</summary>
+    private string? _preparingStableId;
 
     private List<Entry> OrderedEntries()
     {

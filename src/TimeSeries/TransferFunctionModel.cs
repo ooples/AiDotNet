@@ -129,7 +129,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _tfOptions.AROrder));
         _maParameters = new Vector<T>(Math.Max(0, _tfOptions.MAOrder));
-        _inputLags = new Vector<T>(Math.Max(0, _tfOptions.InputLagOrder));
+        _inputLags = new Vector<T>(Math.Max(0, _tfOptions.InputLagOrder) + 1);
         _outputLags = new Vector<T>(Math.Max(0, _tfOptions.OutputLagOrder));
         _x = Vector<T>.Empty();
         _residuals = Vector<T>.Empty();
@@ -181,7 +181,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
         double[] given = ArimaEstimation.FirstColumn(input);
         double[] inputs = InputsThrough(Math.Max(furthest, _y.Length - 1), positions, given);
         double[] explained = ExplainedBy(inputs);
-        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y), explained), positions);
+        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y), explained), positions, exact: true);
         for (int i = 0; i < values.Length; i++) values[i] += explained[positions[i]];
         return ArimaEstimation.ToVector<T>(values);
     }
@@ -224,7 +224,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
 
         double[] explained = ExplainedBy(InputsThrough(last, Array.Empty<int>(), Array.Empty<double>()));
         double[] forecast = ArimaEstimation.ForecastSeries(
-            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history), explained), horizon);
+            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history), explained), horizon, exact: true);
         for (int h = 0; h < forecast.Length; h++) forecast[h] += explained[history.Length + h];
         return ArimaEstimation.ToVector<T>(forecast);
     }
@@ -488,56 +488,59 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
             : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
 
         // Box and Jenkins' transfer function model: the output is a baseline, plus the input passed through
-        // omega(B) / delta(B) (the input lag weights over the output lag weights), plus ARMA noise. For given
-        // delta the model is linear in the baseline and omega, so those are solved by least squares and delta is
-        // searched over. (This started every coefficient at a random value and handed the model to a general
-        // optimizer whose failure was swallowed.)
-        double Unexplained(double[] delta)
+        // omega(B) / delta(B) (weights on the input at lags 0 to InputLagOrder, over the output lag weights), plus
+        // ARMA noise. For given delta the model is a regression with ARMA errors, so the baseline, omega and the
+        // noise are fitted together by exact maximum likelihood (statsmodels' SARIMAX with the filtered input lags
+        // as exog), and delta is searched over that likelihood. Before, omega came from least squares that ignored
+        // the noise and the input lags stopped one short of InputLagOrder (the default of 1 fitted no lagged
+        // effect at all), so the forecasts matched no standard estimator.
+        int columns = r + 1;
+        int maxIterations = ArmaFitMaxIterations;
+        double tolerance = ArmaFitTolerance;
+        double NegativeLikelihood(double[] delta)
         {
             // The filter has to be stable for the transfer function to mean anything.
             double size = 0.0;
             foreach (double value in delta) size += Math.Abs(value);
             if (size >= 0.98 || double.IsNaN(size)) return double.PositiveInfinity;
 
-            double[][] filtered = FilteredInputs(inputs, r, delta);
-            var (level, slope, seasonal, weights) = ArimaEstimation.ChooseBaseline(series, Options.Trend, period, Math.Max(1, p), filtered);
-            double total = 0.0;
-            for (int t = 0; t < series.Length; t++)
-            {
-                double residual = series[t] - ArimaEstimation.BaselineAt(level, slope, seasonal, t);
-                for (int i = 0; i < r; i++) residual -= weights[i] * filtered[i][t];
-                total += residual * residual;
-            }
-
-            return double.IsNaN(total) ? double.PositiveInfinity : total;
+            double[][] filtered = FilteredInputs(inputs, columns, delta);
+            var terms = ArimaEstimation.ChooseBaselineTerms(series, Options.Trend, period, Math.Max(1, p), filtered);
+            var fit = ArimaMaximumLikelihood.FitRegression(
+                series, ArimaEstimation.BaselineColumns(series.Length, terms.Constant, terms.Linear, terms.Period, filtered),
+                p, q, maxIterations, tolerance, TrainingCancellationToken);
+            return fit is null || double.IsNaN(fit.LogLikelihood) ? double.PositiveInfinity : -fit.LogLikelihood;
         }
 
         var fittedDelta = new double[outputOrder];
-        if (outputOrder > 0 && r > 0 && series.Length > 2 * (r + outputOrder) + 4)
+        if (outputOrder > 0 && series.Length > 2 * (columns + outputOrder) + 4)
         {
             var steps = new double[outputOrder];
             for (int k = 0; k < outputOrder; k++) steps[k] = 0.2 / outputOrder;
-            fittedDelta = HoltWintersEstimation.Minimize(Unexplained, fittedDelta, steps);
+            fittedDelta = HoltWintersEstimation.Minimize(NegativeLikelihood, fittedDelta, steps);
         }
 
-        double[] noise = FitBaselineAndRemove(series, Math.Max(1, p), FilteredInputs(inputs, r, fittedDelta));
-        _inputLags = ArimaEstimation.ToVector<T>(PadTo(BaselineRegressorCoefficients, r));
+        var (noise, ar, ma) = FitBaselineWithArmaErrors(
+            series, p, q, FilteredInputs(inputs, columns, fittedDelta), maxIterations, tolerance);
+        _inputLags = ArimaEstimation.ToVector<T>(PadTo(BaselineRegressorCoefficients, columns));
         _outputLags = ArimaEstimation.ToVector<T>(fittedDelta);
-
-        var fit = ArimaEstimation.FitArma(noise, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
-        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
-        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
-        _residuals = ArimaEstimation.ToVector<T>(fit.Residuals);
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(ar, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(ma, q));
+        _residuals = ArimaEstimation.ToVector<T>(ArimaEstimation.InnovationsOf(CurrentNoise(), noise));
         _fitted = (Vector<T>)Engine.Subtract(y, _residuals);
 
         // Populate ModelParameters for GetParameters()
         ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model hasn't been trained.</exception>
     /// <remarks>
@@ -563,6 +566,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");

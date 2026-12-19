@@ -156,14 +156,14 @@ internal sealed class GptSoVitsDiT<T>
     private static Tensor<T> Sinusoidal(double t)
     {
         const int half = 128;
-        var e = new Tensor<T>(new[] { 1, 2 * half });
+        var values = new double[2 * half];
         for (int i = 0; i < half; i++)
         {
             double a = 1000.0 * t * TimeFrequencies[i];
-            e[0, i] = NumOps.FromDouble(Math.Sin(a));
-            e[0, half + i] = NumOps.FromDouble(Math.Cos(a));
+            values[i] = Math.Sin(a);
+            values[half + i] = Math.Cos(a);
         }
-        return e;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 2 * half });
     }
 
     /// <summary>The time embedding <c>[1, dim]</c>, plus the step size's when the model has one.</summary>
@@ -195,12 +195,13 @@ internal sealed class GptSoVitsDiT<T>
         int t = text.Shape[0];
         if (drop) text = new Tensor<T>(new[] { t, c.TextDim });
         if (c.ConvLayers == 0) return text;
-        var positions = new Tensor<T>(new[] { t, c.TextDim });
+        var positionValues = new double[t * c.TextDim];
         for (int i = 0; i < t; i++)
         {
             int row = Math.Min(i, TextPositionRows - 1);
-            for (int j = 0; j < c.TextDim; j++) positions[i, j] = NumOps.FromDouble(_textPositions[row * c.TextDim + j]);
+            for (int j = 0; j < c.TextDim; j++) positionValues[i * c.TextDim + j] = _textPositions[row * c.TextDim + j];
         }
+        var positions = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positionValues), new[] { t, c.TextDim });
         var x = _engine.TensorAdd(text, positions);
         foreach (var b in TextBlocks)
         {
@@ -260,12 +261,14 @@ internal sealed class GptSoVitsDiT<T>
                 NumOps.FromDouble(1.0 / Math.Sqrt(c.HeadDim)));
             if (streaming && c.StaticChunkSize > 0)
             {
-                var mask = new Tensor<T>(new[] { 1, frames, frames });
+                var maskValues = new T[frames * frames];
+                var blocked = NumOps.FromDouble(-1e9);
                 for (int query = 0; query < frames; query++)
                 {
                     int end = Math.Min(frames, (query / c.StaticChunkSize + 1) * c.StaticChunkSize);
-                    for (int key = end; key < frames; key++) mask[0, query, key] = NumOps.FromDouble(-1e9);
+                    maskValues.AsSpan(query * frames + end, frames - end).Fill(blocked);
                 }
+                var mask = new Tensor<T>(maskValues, new[] { 1, frames, frames });
                 scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { c.Heads, frames, frames }));
             }
             var attended = _engine.Reshape(_engine.TensorPermute(_engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Split(v)), new[] { 1, 0, 2 }),
@@ -365,16 +368,20 @@ internal sealed class GptSoVitsDiT<T>
     private void Merge(DenseLayer<T> layer, Lora lora)
     {
         var w = layer.GetWeights();                                                                       // [in, out]
-        var a = lora.A.GetParameters();                                                                   // [in, r]
-        var bw = lora.B.GetParameters();                                                                  // [r, out]
+        var a = ConversionsHelper.ToDoubles<T>(lora.A.GetParameters().AsSpan());                         // [in, r]
+        var bw = ConversionsHelper.ToDoubles<T>(lora.B.GetParameters().AsSpan());                        // [r, out]
         int inputs = w.Shape[0], outputs = w.Shape[1], rank = a.Length / inputs;
+        var updates = new double[inputs * outputs];
         for (int i = 0; i < inputs; i++)
             for (int o = 0; o < outputs; o++)
             {
                 double update = 0;
-                for (int r = 0; r < rank; r++) update += NumOps.ToDouble(a[i * rank + r]) * NumOps.ToDouble(bw[r * outputs + o]);
-                w[i, o] = NumOps.Add(w[i, o], NumOps.FromDouble(_loraScale * update));
+                for (int r = 0; r < rank; r++) update += a[i * rank + r] * bw[r * outputs + o];
+                updates[i * outputs + o] = _loraScale * update;
             }
+        // Each weight gains its converted update with T's own addition, as the per-element adds did.
+        var weights = w.AsWritableSpan().Slice(0, inputs * outputs);
+        NumOps.Add(weights, ConversionsHelper.FromDoubles<T>(updates), weights);
         _engine.InvalidatePersistentTensor(w);
     }
 
@@ -472,9 +479,12 @@ internal sealed class GptSoVitsCfm<T>
         if (IsV5) temperature = V5Temperature;
         int frames = mu.Shape[0], mel = Estimator.Configuration.MelDim, promptLength = prompt.Shape[0];
         var x = _engine.TensorMultiplyScalar(noise, NumOps.FromDouble(temperature));
-        var promptX = new Tensor<T>(new[] { frames, mel });
+        var promptSource = prompt.ToArray();
+        int promptStride = prompt.Shape[1];
+        var promptValues = new T[frames * mel];
         for (int i = 0; i < promptLength && i < frames; i++)
-            for (int j = 0; j < mel; j++) promptX[i, j] = prompt[i, j];
+            Array.Copy(promptSource, i * promptStride, promptValues, i * mel, mel);
+        var promptX = new Tensor<T>(promptValues, new[] { frames, mel });
         x = ZeroPrompt(x, promptLength);
         double t = 0, d = 1.0 / steps;
         var text = Estimator.TextEmbedding(mu, drop: false);
@@ -515,8 +525,9 @@ internal sealed class GptSoVitsCfm<T>
     {
         int frames = mel.Shape[0], channels = mel.Shape[1];
         double t = random.NextDouble();
-        var x0 = new Tensor<T>(new[] { frames, channels });
-        for (int i = 0; i < x0.Length; i++) x0.SetFlat(i, NumOps.FromDouble(IndexTtsOps.Gaussian(random)));
+        var draws = new double[frames * channels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var x0 = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { frames, channels });
         int? exponent = !IsV5 && random.NextDouble() < 0.3 ? random.Next(2, 8) : null;
         return Loss(mel, mu, promptLength, t, x0, exponent, training, random);
     }

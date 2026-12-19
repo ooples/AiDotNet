@@ -66,6 +66,7 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
     #region Fields
 
     private readonly ACEStepOptions _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -96,11 +97,23 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Constructors
 
-    /// <summary>Creates an ACE-Step model in ONNX inference mode.</summary>
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
+    /// <summary>Creates an ACE-Step model in ONNX inference mode.</summary>
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, string modelPath, ACEStepOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new ACEStepOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.TextEncoderDim, "ACEStepOptions.TextEncoderDim", "ACEStep");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -109,12 +122,23 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>Creates an ACE-Step model in native training mode.</summary>
-    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+    public ACEStep(NeuralNetworkArchitecture<T> architecture, ACEStepOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new ACEStepOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.TextEncoderDim, "ACEStepOptions.TextEncoderDim", "ACEStep");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         // ACEStepOptions.LearningRate was declared and then read by nothing, so the optimizer ran at
@@ -265,15 +289,13 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 
     #region Private Helpers
 
-    private Tensor<T> EncodePrompt(string prompt)
-    {
-        var emb = new Tensor<T>([_options.TextEncoderDim]);
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        int hash = AiDotNet.Helpers.StableHash.Seed(prompt);
-        for (int i = 0; i < _options.TextEncoderDim; i++)
-            emb[i] = NumOps.FromDouble(Math.Sin((hash + i) * 0.1) * 0.5);
-        return emb;
-    }
+    /// <summary>
+    /// The prompt's <c>[TextEncoderDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// ACE-Step encodes its tags with UMT5-base (<c>UMT5EncoderModel</c>, 768 wide); pass a conditioner of that kind whose pooled width is <see cref="ACEStepOptions.TextEncoderDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.TextEncoderDim, "ACEStep",
+            "the UMT5-base encoder's hidden states (T5TextConditioner over a UMT5 SentencePiece tokenizer)");
 
     private Tensor<T> InitializeLatent(int size, int? seed)
     {
@@ -281,8 +303,10 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         var rng = seed.HasValue
             ? Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value)
             : Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        var values = new double[size];
         for (int i = 0; i < size; i++)
-            latent[i] = NumOps.FromDouble(rng.NextDouble() * 2.0 - 1.0);
+            values[i] = rng.NextDouble() * 2.0 - 1.0;
+        ConversionsHelper.FromDoubles<T>(values, latent.AsWritableSpan());
         return latent;
     }
 

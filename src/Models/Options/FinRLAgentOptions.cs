@@ -22,30 +22,7 @@ public class FinRLAgentOptions<T> : TradingAgentOptions<T>
     [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
     public FinRLAgentOptions(FinRLAgentOptions<T> other) : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        // Chaining to this() copied only the two FinRL properties and lost every trading option on a copy.
-        AutoSelectAlgorithm = other.AutoSelectAlgorithm;
-        UseEnsemble = other.UseEnsemble;
+        // FinRL adds no options of its own: the algorithm is chosen by the FinRLAgent constructor. The former
+        // AutoSelectAlgorithm and UseEnsemble flags were never read by any code path and were removed (#3004).
     }
-
-    /// <summary>
-    /// Whether to automatically select the best algorithm based on the action space.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> If true, the agent will pick DQN for discrete actions
-    /// and SAC for continuous actions automatically.
-    /// </para>
-    /// </remarks>
-    public bool AutoSelectAlgorithm { get; set; } = false;
-
-    /// <summary>
-    /// Whether to use ensemble of multiple algorithms.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Ensemble mode trains multiple agents with different
-    /// algorithms and combines their decisions, which can improve robustness.
-    /// </para>
-    /// </remarks>
-    public bool UseEnsemble { get; set; } = false;
 }

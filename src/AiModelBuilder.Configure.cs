@@ -314,6 +314,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _trainingCore.ConfigureModel(model);
         _model = _trainingCore.Model;
+        // A hand-supplied model has no config; stop ids from an earlier ConfigureModel(PretrainedSource) don't apply.
+        _generationStopTokenIds = Array.Empty<int>();
         return this;
     }
 
@@ -464,7 +466,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>
     /// Enables mixed-precision training with optional configuration.
     /// </summary>
-    /// <param name="config">Mixed-precision configuration (optional, uses defaults if null).</param>
+    /// <param name="config">Mixed-precision configuration, used as given; when null, the safe default for the engine the build trains on (FP16 on a GPU, BF16 on the CPU).</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
     /// <para>
@@ -505,7 +507,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// - ✅ Large models (>100M parameters) on modern GPUs with Tensor Cores
     /// - ✅ Memory-constrained scenarios where you need bigger batch sizes
     /// - ❌ Non-gradient optimizers (evolutionary algorithms, random search)
-    /// - ❌ CPU-only training (minimal benefit without Tensor Cores)
+    /// - ❌ CPU-only training for speed: the CPU multiplies BF16 operands with FP32 kernels, so it matches BF16 numerics without a speedup
     /// - ❌ Very small models (&lt;1M parameters) where memory isn't a concern
     /// - ❌ Non-float types (double, decimal, int)
     ///
@@ -516,6 +518,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///
     /// Loss scaling prevents gradient underflow by multiplying the loss by a large factor (e.g., 65536)
     /// before backpropagation, then dividing gradients by the same factor before applying updates.
+    ///
+    /// <b>Which products run in low precision:</b> as in PyTorch's <c>torch.autocast</c>, every matrix product
+    /// (matmul, linear, convolution) rounds its operands to FP16 or BF16 and accumulates in FP32; bias adds,
+    /// activations, normalizations, reductions, the loss and the optimizer stay FP32, and so do the master weights.
+    /// On a GPU engine both FP16 and BF16 products are available. On the CPU engine the products multiply in BF16
+    /// (the default of <c>torch.autocast(device_type="cpu")</c>); FP16 has no CPU product kernel, so an FP16
+    /// configuration on the CPU rounds its working weights to FP16 for each step on the eager path instead.
+    ///
+    /// <b>Calling this without a configuration</b> picks the safe default for the engine the build trains on: FP16
+    /// with dynamic loss scaling on a GPU, BF16 without loss scaling on the CPU. Passing a configuration uses it as
+    /// given (for example <c>new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.FP16 }</c> on the CPU).
     /// </para>
     /// </remarks>
     /// <example>
@@ -556,6 +569,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Use AiModelBuilder<float, ...> when calling ConfigureMixedPrecision.");
         }
         _mixedPrecisionConfig = config ?? new MixedPrecisionConfig();
+        _mixedPrecisionConfigIsDefault = config is null;
         return this;
     }
 
@@ -1381,7 +1395,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
         _memorySettingsBeforeBuilder;
 
-    private void ApplyGradientCheckpointingFromMemoryConfig()
+    internal void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
@@ -1396,6 +1410,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _memorySettingsBeforeBuilder = null;
+
+            // No builder default: a model the builder leaves unconfigured keeps its automatic checkpointing, which decides
+            // each training step from its estimated footprint (see NeuralNetworkBase.RefreshAutomaticGradientCheckpointing).
+            // That keeps the uncheckpointed trajectory for a model that fits and never changes the segmentation of a
+            // committed fused plan, where a fixed depth-based default did both.
             return;
         }
 
@@ -1708,6 +1727,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null,
             PostprocessingPipeline = _postprocessingPipeline,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2100,6 +2120,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2404,6 +2425,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2825,6 +2847,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
             Tokenizer = _tokenizer,
+            GenerationStopTokenIds = _generationStopTokenIds,
             TokenizationConfig = _tokenizationConfig,
             ProgramSynthesisModel = _programSynthesisModel,
             ProgramSynthesisServingClient = _programSynthesisServingClient,
@@ -2960,8 +2983,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            ModelLoader.SaveEncrypted(serializer, filePath, resolvedKey, inputShape, outputShape,
-                decryptionToken: decryptionToken);
+            ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
+                SerializationFormat.Binary, dynamicShapeInfo: null, decryptionToken,
+                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
         }
 
         // Record trial operation only after save succeeded
@@ -3098,8 +3122,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trialManager.RecordOperationOrThrow();
             }
 
-            var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>());
+            var result = new AiModelResult<T, TInput, TOutput>();
             result.Model = fullModel;
+            // After the model is set: the loss-attribution report measures it.
+            AttachDiagnostics(result);
 
             // Reattach Graph RAG components if configured
             if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)
@@ -3110,7 +3136,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Reattach tokenizer if configured
             if (_tokenizer != null)
             {
-                result.AttachTokenizer(_tokenizer, _tokenizationConfig);
+                result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
             }
 
             return result;

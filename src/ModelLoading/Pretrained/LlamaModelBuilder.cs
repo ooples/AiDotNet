@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Helpers;
@@ -93,7 +94,7 @@ public static class LlamaModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useProjectionBias: opt.UseAttentionQkvBias,
                 useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
 
             // Gated FFN (bias-free): SiLU gate for LLaMA/Mistral/Qwen2/Phi-3, GELU (GeGLU) for Gemma.
             var block = new PreLNTransformerBlock<T>(
@@ -119,8 +120,7 @@ public static class LlamaModelBuilder<T>
         // Materialize every lazily-shaped weight (GQA projections, FFN dense matrices, LM head) with a
         // single warmup forward, so the per-layer SetParameters/gamma writes below have real tensors to fill.
         var warmup = new Tensor<T>(new[] { 1, warmupSequenceLength });
-        for (int p = 0; p < warmupSequenceLength; p++)
-            warmup[0, p] = NumOps.Zero;
+        AiDotNetEngine.Current.TensorFill(warmup, NumOps.Zero);
         network.Predict(warmup);
 
         // ---- load pretrained weights ----
@@ -183,10 +183,16 @@ public static class LlamaModelBuilder<T>
     /// threshold (500M parameters) that warmup, in inference mode, moved every weight into a read-only bf16 streaming
     /// store, and the load's first SetParameters threw (a read-only streaming store cannot be written). Imported weights
     /// stay resident at full precision; a caller that wants streaming configures it explicitly after the load.
+    /// <para>
+    /// The LM head emits raw logits (no softmax), so the training loss is softmax cross-entropy on logits, Hugging Face's
+    /// <c>labels=</c> loss (<c>torch.nn.functional.cross_entropy</c>). The TextGeneration task default,
+    /// CategoricalCrossEntropyLoss, expects probabilities and takes log(clamp(p, 1e-7)) of the logits, which leaves every
+    /// non-positive logit without gradient.
+    /// </para>
     /// </summary>
     internal static NeuralNetwork<T> CreateImportNetwork(NeuralNetworkArchitecture<T> architecture)
     {
-        var network = new NeuralNetwork<T>(architecture);
+        var network = new NeuralNetwork<T>(architecture, lossFunction: new CrossEntropyWithLogitsLoss<T>());
         network.DisableAutoStreaming();
         return network;
     }
@@ -252,6 +258,18 @@ public static class LlamaModelBuilder<T>
         _ => false,
     };
 
+    /// <summary>
+    /// Configures the checkpoint's rotary position encoding on a decoder attention layer: <c>rope_theta</c> and, when the
+    /// config declares one, its <c>rope_scaling</c> rule (llama3, longrope, yarn, linear, dynamic) with the attention
+    /// factor transformers multiplies cos and sin by. Every pretrained decoder builder configures RoPE through here.
+    /// </summary>
+    internal static void ConfigureRotary(GroupedQueryAttentionLayer<T> attention, HuggingFaceConfig config, int maxPositions)
+    {
+        attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPositions);
+        if (config.RopeScaling is { } scaling)
+            attention.ConfigureRotaryScaling(scaling);
+    }
+
     // Loads a DenseLayer's weights ([in, out] after transposing HF's [out, in]) and a zero bias.
     /// <summary>
     /// Creates the LM head. A tied checkpoint (<c>tie_word_embeddings</c>) gets a head that shares the embedding's table,
@@ -285,9 +303,7 @@ public static class LlamaModelBuilder<T>
             // An untied head owns its weights, so a constant logit scale can be folded into them (weights and bias).
             var parameters = dense.GetParameters();
             var scale = NumOps.FromDouble(logitScale);
-            var scaled = new T[parameters.Length];
-            for (int k = 0; k < scaled.Length; k++) scaled[k] = NumOps.Multiply(parameters[k], scale);
-            dense.SetParameters(new Vector<T>(scaled));
+            dense.SetParameters(AiDotNetEngine.Current.Multiply(parameters, scale));
         }
     }
 
@@ -381,8 +397,7 @@ public static class LlamaModelBuilder<T>
         var gamma = ReadTensor(weights, name, hidden);
         if (addOne)
         {
-            for (int i = 0; i < gamma.Length; i++)
-                gamma[i] = NumOps.Add(gamma[i], NumOps.One);
+            NumOps.AddScalar(gamma, NumOps.One, gamma);
         }
         WriteGamma(norm, gamma);
     }

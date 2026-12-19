@@ -48,7 +48,9 @@ public sealed class ServingHeuristicCodeModelTests
 
     private static object? Invoke(object instance, string methodName, params object[] args)
     {
-        var method = instance.GetType().GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance);
+        // Bound by argument types: Serialize and Deserialize also have Stream overloads for streaming persistence.
+        var method = instance.GetType().GetMethod(
+            methodName, BindingFlags.Public | BindingFlags.Instance, null, Array.ConvertAll(args, a => a.GetType()), null);
         Assert.NotNull(method);
         return method.Invoke(instance, args);
     }

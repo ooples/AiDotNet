@@ -102,11 +102,6 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     private ILayer<T>? _convLayer;
 
     /// <summary>
-    /// Activation layer after convolution.
-    /// </summary>
-    private ILayer<T>? _convActivation;
-
-    /// <summary>
     /// Dropout layer after convolution for regularization.
     /// </summary>
     private ILayer<T>? _convDropout;
@@ -160,11 +155,6 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// Layer to combine outputs from different components.
     /// </summary>
     private ILayer<T>? _combinationLayer;
-
-    /// <summary>
-    /// Final output projection layer.
-    /// </summary>
-    private ILayer<T>? _outputLayer;
 
     #endregion
 
@@ -422,7 +412,23 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
                 _hiddenSkipSize, _skipPeriod, _dropout));
 
             ExtractLayerReferences();
+            PinRecurrentInputWidths();
         }
+    }
+
+    /// <summary>
+    /// Both GRUs read the convolution's output, one step of <c>ConvolutionFilters</c> channels at a time (Lai et al.
+    /// 2018, Sec. 3.3-3.4). Left lazy, the layer-chain shape walk sized them from the series' feature count, and a GRU
+    /// keeps only the first input-size features of each step, so the recurrent components saw one filter of 100.
+    /// </summary>
+    private void PinRecurrentInputWidths()
+    {
+        int convSteps = _lookbackWindow - _convolutionKernelSize + 1;
+        if (convSteps < 1) return;
+        (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, _convolutionFilters });
+        int skipSteps = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod;
+        if (skipSteps > 0)
+            (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, _convolutionFilters });
     }
 
     /// <summary>
@@ -437,43 +443,19 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// </remarks>
     private void ExtractLayerReferences()
     {
+        // The order CreateDefaultLSTNetLayers builds: Conv1D, [dropout], GRU, [dropout], [skip GRU, [dropout]],
+        // highway dense, output dense.
         int idx = 0;
+        bool hasSkip = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod > 0;
 
-        // Convolutional component
-        if (idx < Layers.Count)
-            _convLayer = Layers[idx++];
-
-        if (idx < Layers.Count)
-            _convActivation = Layers[idx++];
-
-        if (_dropout > 0 && idx < Layers.Count)
-            _convDropout = Layers[idx++];
-
-        // Main GRU
-        if (idx < Layers.Count)
-            _gruLayer = Layers[idx++];
-
-        if (_dropout > 0 && idx < Layers.Count)
-            _gruDropout = Layers[idx++];
-
-        // Skip GRU
-        if (idx < Layers.Count)
-            _skipGruLayer = Layers[idx++];
-
-        if (_dropout > 0 && idx < Layers.Count)
-            _skipDropout = Layers[idx++];
-
-        // Highway layer
-        if (idx < Layers.Count)
-            _highwayLayer = Layers[idx++];
-
-        // Combination layer
-        if (idx < Layers.Count)
-            _combinationLayer = Layers[idx++];
-
-        // Output layer
-        if (idx < Layers.Count)
-            _outputLayer = Layers[idx++];
+        _convLayer = idx < Layers.Count ? Layers[idx++] : null;
+        _convDropout = _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
+        _gruLayer = idx < Layers.Count ? Layers[idx++] : null;
+        _gruDropout = _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
+        _skipGruLayer = hasSkip && idx < Layers.Count ? Layers[idx++] : null;
+        _skipDropout = hasSkip && _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
+        _highwayLayer = idx < Layers.Count ? Layers[idx++] : null;
+        _combinationLayer = idx < Layers.Count ? Layers[idx++] : null;
     }
 
     /// <summary>
@@ -717,21 +699,22 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// 5. <b>Combine</b>: Merges all these signals into the final forecast
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
+
+    private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
     {
-        int batchSize = input.Shape[0];
+        // [batch, P, m]; every component keeps the batch axis, so the forecast has one row per window.
+        var window = AsSequence(input);
+        int batchSize = window.Shape[0];
+        int steps = window.Shape[1];
 
-        // === Component 1: Convolutional Processing ===
-        Tensor<T> convOutput = input;
-
+        // === Component 1: Convolution (Sec. 3.2): ReLU(Conv(k, m)) over time, no padding -> [B, P - k + 1, filters] ===
+        Tensor<T> convOutput = window;
         if (_convLayer is not null)
         {
-            convOutput = _convLayer.Forward(input);
-        }
-
-        if (_convActivation is not null)
-        {
-            convOutput = _convActivation.Forward(convOutput);
+            convOutput = _convLayer is Conv1DLayer<T>
+                ? CausalConv1D(_convLayer, window, 0)
+                : _convLayer.Forward(window);
         }
 
         if (_convDropout is not null)
@@ -739,66 +722,108 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
             convOutput = _convDropout.Forward(convOutput);
         }
 
-        // === Component 2: Main GRU Processing ===
-        Tensor<T> gruOutput = convOutput;
+        activations?.Add("Convolution", convOutput.Clone());
 
+        // === Component 2: Recurrent component (Sec. 3.3): the GRU's last hidden state [B, hidR] ===
+        Tensor<T> combined = convOutput;
         if (_gruLayer is not null)
         {
-            gruOutput = _gruLayer.Forward(convOutput);
+            combined = _gruLayer.Forward(convOutput);
+            if (_gruDropout is not null)
+                combined = _gruDropout.Forward(combined);
+            activations?.Add("Recurrent", combined.Clone());
         }
 
-        if (_gruDropout is not null)
+        // === Component 3: Recurrent-skip component (Sec. 3.4) ===
+        // The last pt * p convolved steps form p sub-sequences, phase j holding steps j, j + p, ..., j + (pt - 1)p
+        // (the reference's view(B, C, pt, p).permute(2, 0, 3, 1)). One GRU runs over all B * p of them, and the p final
+        // hidden states of a window are concatenated after h_R.
+        if (_skipGruLayer is not null && convOutput.Rank == 3)
         {
-            gruOutput = _gruDropout.Forward(gruOutput);
-        }
-
-        // === Component 3: Skip-GRU Processing ===
-        // Sample input at skip intervals for periodic pattern detection
-        Tensor<T>? skipOutput = null;
-
-        if (_skipGruLayer is not null)
-        {
-            var skipSampled = SampleAtSkipIntervals(convOutput, _skipPeriod);
-            skipOutput = _skipGruLayer.Forward(skipSampled);
-
-            if (_skipDropout is not null)
+            int convSteps = convOutput.Shape[1];
+            int channels = convOutput.Shape[2];
+            int periods = convSteps / _skipPeriod;
+            int skipSteps = Math.Min(periods, (steps - _convolutionKernelSize) / _skipPeriod);
+            if (skipSteps > 0)
             {
-                skipOutput = _skipDropout.Forward(skipOutput);
+                int span = skipSteps * _skipPeriod;
+                var recent = Engine.TensorNarrow(convOutput, 1, convSteps - span, span).Contiguous();       // [B, pt*p, C]
+                var phases = Engine.Reshape(recent, new[] { batchSize, skipSteps, _skipPeriod, channels });
+                var byPhase = Engine.TensorPermute(phases, new[] { 0, 2, 1, 3 }).Contiguous();               // [B, p, pt, C]
+                var sequences = Engine.Reshape(byPhase, new[] { batchSize * _skipPeriod, skipSteps, channels });
+                var skipHidden = _skipGruLayer.Forward(sequences);                                           // [B*p, hidS]
+                var skipOutput = Engine.Reshape(skipHidden, new[] { batchSize, _skipPeriod * skipHidden.Shape[1] });
+                if (_skipDropout is not null)
+                    skipOutput = _skipDropout.Forward(skipOutput);
+                activations?.Add("RecurrentSkip", skipOutput.Clone());
+                combined = Engine.TensorConcatenate(new[] { combined, skipOutput }, 1);
             }
         }
 
-        // === Component 4: Highway (Autoregressive) ===
-        Tensor<T>? highwayOutput = null;
-
-        if (_useHighway && _highwayLayer is not null)
-        {
-            // Use the most recent values for highway
-            var recentValues = ExtractRecentValues(input, _autoregressiveWindow);
-            highwayOutput = _highwayLayer.Forward(recentValues);
-        }
-
-        // === Component 5: Combine All Outputs ===
-        var combined = CombineOutputs(gruOutput, skipOutput);
-
+        // === Component 5: Output (Sec. 3.5): a linear map to the horizon of every series, [B, H, m] ===
+        Tensor<T> output = combined;
         if (_combinationLayer is not null)
         {
-            combined = _combinationLayer.Forward(combined);
+            output = _combinationLayer.Forward(combined);
         }
 
-        // === Component 6: Final Output ===
-        Tensor<T> output = combined;
+        output = Engine.Reshape(output, new[] { batchSize, _forecastHorizon, _numFeatures });
 
-        if (_outputLayer is not null)
+        // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
+        // Each series' last q values map linearly to its horizon (weights shared across series), added to the output.
+        if (_useHighway && _highwayLayer is not null && _autoregressiveWindow > 0)
         {
-            output = _outputLayer.Forward(combined);
+            int q = Math.Min(_autoregressiveWindow, steps);
+            var lastValues = Engine.TensorNarrow(window, 1, steps - q, q);                                  // [B, q, m]
+            var perSeries = Engine.Reshape(
+                Engine.TensorPermute(lastValues, new[] { 0, 2, 1 }).Contiguous(),
+                new[] { batchSize * _numFeatures, q });                                                      // [B*m, q]
+            var highway = Engine.Reshape(_highwayLayer.Forward(perSeries), new[] { batchSize, _numFeatures, _forecastHorizon });
+            output = Engine.TensorAdd(output, Engine.TensorPermute(highway, new[] { 0, 2, 1 }).Contiguous());
         }
 
-        if (highwayOutput is not null && highwayOutput.Length == output.Length)
-        {
-            output = Engine.TensorAdd(output, highwayOutput);
-        }
+        // A univariate forecast is [B, H]; a multivariate one keeps the series axis. An unbatched window loses the batch axis.
+        Tensor<T> forecast = _numFeatures == 1
+            ? Engine.Reshape(output, new[] { batchSize, _forecastHorizon })
+            : output;
+        if (IsUnbatchedSeries(input))
+            forecast = _numFeatures == 1
+                ? Engine.Reshape(forecast, new[] { _forecastHorizon })
+                : Engine.Reshape(forecast, new[] { _forecastHorizon, _numFeatures });
+        activations?.Add("Forecast", forecast.Clone());
+        return forecast;
+    }
 
-        return output;
+    /// <summary>A bare series <c>[steps]</c> or one <c>[steps, features]</c> window.</summary>
+    private bool IsUnbatchedSeries(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && (_numFeatures != 1 || input.Shape[1] == 1));
+
+    /// <summary>
+    /// The input as <c>[batch, steps, features]</c>: a bare series <c>[steps]</c>, a univariate batch
+    /// <c>[batch, steps]</c> and one <c>[steps, features]</c> window gain the missing axes.
+    /// </summary>
+    private Tensor<T> AsSequence(Tensor<T> input)
+    {
+        if (input.Rank == 1)
+            return Engine.Reshape(input, new[] { 1, input.Length / _numFeatures, _numFeatures });
+        if (input.Rank == 2 && !IsUnbatchedSeries(input))
+            return Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 });
+        if (input.Rank == 2)
+            return Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] });
+        return input;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The layers are not a plain chain (the skip GRU reads phase-interleaved sub-sequences of the convolution
+    /// and the highway reads the raw window), so the activations are those of <see cref="Forward(Tensor{T})"/>.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var activations = new Dictionary<string, Tensor<T>>();
+        if (!_useNativeMode || Layers.Count == 0)
+            return activations;
+        InInferenceMode(() => Forward(input, activations));
+        return activations;
     }
 
     /// <summary>
@@ -858,158 +883,6 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     #region Helper Methods
 
     /// <summary>
-    /// Samples the input at skip intervals to capture periodic patterns.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="skipPeriod">Number of time steps between samples.</param>
-    /// <returns>Sampled tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> If your data is hourly and skipPeriod is 24, this takes
-    /// every 24th value (midnight, midnight, midnight...) to find daily patterns.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> SampleAtSkipIntervals(Tensor<T> input, int skipPeriod)
-    {
-        int batchSize = input.Shape[0];
-        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
-        int features = input.Shape.Length > 2 ? input.Shape[2] : 1;
-        int numSamples = Math.Max(1, seqLen / skipPeriod);
-
-        var sampled = new Tensor<T>(new[] { batchSize, numSamples, features });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int s = 0; s < numSamples; s++)
-            {
-                int srcIdx = s * skipPeriod;
-                if (srcIdx < seqLen)
-                {
-                    for (int f = 0; f < features; f++)
-                    {
-                        int srcFlatIdx = b * seqLen * features + srcIdx * features + f;
-                        int dstFlatIdx = b * numSamples * features + s * features + f;
-
-                        if (srcFlatIdx < input.Length && dstFlatIdx < sampled.Length)
-                        {
-                            sampled.Data.Span[dstFlatIdx] = input.Data.Span[srcFlatIdx];
-                        }
-                    }
-                }
-            }
-        }
-
-        return sampled;
-    }
-
-    /// <summary>
-    /// Extracts the most recent values from the input for autoregressive processing.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="window">Number of recent values to extract.</param>
-    /// <returns>Tensor of recent values.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The autoregressive component looks at just the most recent
-    /// values to make simple linear predictions. This extracts those values.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ExtractRecentValues(Tensor<T> input, int window)
-    {
-        int batchSize = input.Shape[0];
-        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
-        int features = input.Shape.Length > 2 ? input.Shape[2] : 1;
-
-        int actualWindow = Math.Min(window, seqLen);
-        int startIdx = seqLen - actualWindow;
-
-        // For highway layer, we want to flatten the recent values
-        if (batchSize > 0 && features > 0 && actualWindow > 0 && batchSize * seqLen * features <= input.Length)
-        {
-            // Per-feature mean of the last actualWindow steps (detached).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var grid = Engine.Reshape(
-                Engine.TensorNarrow(Engine.Reshape(input.Contiguous(), new[] { input.Length }), 0, 0, batchSize * seqLen * features).Contiguous(),
-                new[] { batchSize, seqLen, features });
-            var recentWindow = Engine.TensorNarrow(grid, 1, startIdx, actualWindow).Contiguous();
-            return Engine.TensorDivideScalar(Engine.ReduceSum(recentWindow, new[] { 1 }, false), NumOps.FromDouble(actualWindow));
-        }
-
-        var recent = new Tensor<T>(new[] { batchSize, features });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            // Take the average of recent values for each feature
-            for (int f = 0; f < features; f++)
-            {
-                T sum = NumOps.Zero;
-                for (int t = startIdx; t < seqLen; t++)
-                {
-                    int idx = b * seqLen * features + t * features + f;
-                    if (idx < input.Length)
-                    {
-                        sum = NumOps.Add(sum, input.Data.Span[idx]);
-                    }
-                }
-                int dstIdx = b * features + f;
-                recent.Data.Span[dstIdx] = NumOps.Divide(sum, NumOps.FromDouble(actualWindow));
-            }
-        }
-
-        return recent;
-    }
-
-    /// <summary>
-    /// Combines outputs from GRU, Skip-GRU, and Highway components.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This merges the signals from all the specialized components
-    /// into one combined representation that will be used for the final prediction.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CombineOutputs(Tensor<T> gruOutput, Tensor<T>? skipOutput)
-    {
-        int batchSize = gruOutput.Shape[0];
-        int gruSize = gruOutput.Length / batchSize;
-        int skipSize = skipOutput is not null ? skipOutput.Length / batchSize : 0;
-
-        int combinedSize = gruSize + skipSize;
-
-        var combined = new Tensor<T>(new[] { batchSize, combinedSize });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            // Copy GRU output
-            for (int i = 0; i < gruSize; i++)
-            {
-                int srcIdx = b * gruSize + i;
-                int dstIdx = b * combinedSize + i;
-                if (srcIdx < gruOutput.Length && dstIdx < combined.Length)
-                {
-                    combined.Data.Span[dstIdx] = gruOutput.Data.Span[srcIdx];
-                }
-            }
-
-            // Copy Skip output
-            if (skipOutput is not null)
-            {
-                for (int i = 0; i < skipSize; i++)
-                {
-                    int srcIdx = b * skipSize + i;
-                    int dstIdx = b * combinedSize + gruSize + i;
-                    if (srcIdx < skipOutput.Length && dstIdx < combined.Length)
-                    {
-                        combined.Data.Span[dstIdx] = skipOutput.Data.Span[srcIdx];
-                    }
-                }
-            }
-        }
-
-        return combined;
-    }
-
-    /// <summary>
     /// Shifts the input tensor by incorporating new predictions.
     /// </summary>
     /// <remarks>
@@ -1026,38 +899,33 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         int features = input.Shape.Length > 2 ? input.Shape[2] : 1;
 
         var shifted = new Tensor<T>(input._shape);
+        var source = input.Data.Span;
+        var target = shifted.Data.Span;
+        var forecast = predictions.Data.Span;
+
+        // A forecast row is H values (univariate) or H x m values (one per series per step).
+        int rowLength = predictions.Length / batchSize;
+        int perStep = Math.Max(1, rowLength / Math.Max(1, _forecastHorizon));
+        int keep = Math.Max(0, seqLen - stepsUsed);
 
         for (int b = 0; b < batchSize; b++)
         {
             // Shift old values left
-            for (int t = 0; t < seqLen - stepsUsed; t++)
+            int rowStart = b * seqLen * features;
+            if (keep > 0)
+                source.Slice(rowStart + stepsUsed * features, keep * features).CopyTo(target.Slice(rowStart, keep * features));
+
+            // Append the forecast: each series takes its own value, or a univariate forecast fills every feature.
+            for (int t = 0; t < Math.Min(stepsUsed, seqLen); t++)
             {
-                for (int f = 0; f < features; f++)
-                {
-                    int srcIdx = b * seqLen * features + (t + stepsUsed) * features + f;
-                    int dstIdx = b * seqLen * features + t * features + f;
-
-                    if (srcIdx < input.Length && dstIdx < shifted.Length)
-                    {
-                        shifted.Data.Span[dstIdx] = input.Data.Span[srcIdx];
-                    }
-                }
-            }
-
-            // Add predictions at the end
-            for (int t = 0; t < stepsUsed; t++)
-            {
-                int srcIdx = b * stepsUsed + t;
-                int dstIdx = b * seqLen * features + (seqLen - stepsUsed + t) * features;
-
-                if (srcIdx < predictions.Length && dstIdx < shifted.Length)
-                {
-                    // For multivariate, replicate prediction to all features
-                    for (int f = 0; f < features && dstIdx + f < shifted.Length; f++)
-                    {
-                        shifted.Data.Span[dstIdx + f] = predictions.Data.Span[srcIdx];
-                    }
-                }
+                int dst = rowStart + (seqLen - stepsUsed + t) * features;
+                int src = b * rowLength + t * perStep;
+                if (dst < 0 || src >= predictions.Length)
+                    continue;
+                if (perStep == features)
+                    forecast.Slice(src, features).CopyTo(target.Slice(dst, features));
+                else
+                    target.Slice(dst, features).Fill(forecast[src]);
             }
         }
 
@@ -1075,6 +943,23 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
+        // A multivariate forecast is [B, H, m]: the steps concatenate on the horizon axis.
+        if (predictions.Count > 0 && predictions.TrueForAll(p => p.Rank == 3))
+        {
+            using var noGradMulti = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var pieces = new List<Tensor<T>>();
+            int done = 0;
+            foreach (var p in predictions)
+            {
+                int take = Math.Min(p.Shape[1], totalSteps - done);
+                if (take <= 0)
+                    break;
+                pieces.Add(Engine.TensorNarrow(p, 1, 0, take).Contiguous());
+                done += take;
+            }
+            return pieces.Count == 1 ? pieces[0] : Engine.TensorConcatenate(pieces.ToArray(), 1);
+        }
+
         if (predictions.Count == 0)
             return new Tensor<T>(new[] { 1, totalSteps });
 

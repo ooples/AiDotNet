@@ -108,521 +108,379 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Asynchronously trains the M5 model tree using the provided features and target values.
+    /// Per leaf, in depth-first order, the smoothed linear model <c>[intercept, coefficient_0, ...]</c> it predicts with.
     /// </summary>
-    /// <param name="x">The feature matrix where each row is a sample and each column is a feature.</param>
-    /// <param name="y">The target vector containing the continuous values to predict.</param>
-    /// <returns>A task representing the asynchronous training operation.</returns>
+    private List<Vector<T>> _leafModels = new List<Vector<T>>();
+
+    /// <summary>Training-time facts about one node of the growing tree.</summary>
+    private sealed class M5NodeInfo
+    {
+        public int[] Rows = Array.Empty<int>();
+        public SortedSet<int> SubtreeAttributes = new SortedSet<int>();
+        public double[] Model = Array.Empty<double>();
+        public double ModelError;
+    }
+
+    /// <summary>
+    /// Trains the M5 model tree (Quinlan 1992) on the provided data.
+    /// </summary>
+    /// <param name="x">The feature matrix.</param>
+    /// <param name="y">The target vector.</param>
+    /// <returns>A task that represents the asynchronous training operation.</returns>
     /// <remarks>
     /// <para>
-    /// This method builds the M5 model tree structure recursively, finding the best feature splits at each node to minimize
-    /// prediction error. If enabled, it applies pruning to reduce tree complexity and prevent overfitting. Finally, it
-    /// calculates feature importances to provide insights into which features are most influential in making predictions.
+    /// <b>Growing.</b> A node splits on the feature and midpoint threshold that maximize the standard deviation
+    /// reduction <c>SDR = sd(T) - sum_i |T_i| / |T| sd(T_i)</c> (population standard deviations) over splits leaving at
+    /// least <see cref="M5ModelTreeOptions.MinInstancesPerLeaf"/> cases on each side; it stays a leaf when no such split
+    /// reduces the deviation, when its deviation is below 5% of the root's, or at <see cref="DecisionTreeOptions.MaxDepth"/>.
     /// </para>
-    /// <para><b>For Beginners:</b> This is where the model learns from your data.
-    /// 
-    /// During training:
-    /// 1. The tree is built from top to bottom by finding the best questions to ask about your data
-    /// 2. If pruning is enabled, the tree is simplified by removing unnecessary branches
-    /// 3. The model calculates which features are most important for predictions
-    /// 
-    /// The "Async" in the name means this method can run efficiently without blocking other operations,
-    /// which is especially helpful when training with large datasets.
+    /// <para>
+    /// <b>Models.</b> Every node gets a least-squares linear model of its cases on the attributes tested in its subtree
+    /// (none at a leaf, so a grown leaf predicts its mean), simplified by greedily dropping the attribute whose removal
+    /// most lowers the estimated error <c>(n + v) / (n - v) * mean|residual|</c> (v = parameters) while that error
+    /// falls. With <see cref="M5ModelTreeOptions.UseLinearRegressionAtLeaves"/> off every model is the node mean.
+    /// </para>
+    /// <para>
+    /// <b>Pruning.</b> Bottom-up, a subtree is replaced by its node's model when the model's estimated error is at most
+    /// (1 + <see cref="M5ModelTreeOptions.PruningFactor"/>) times the subtree's (the case-weighted error of its
+    /// children); a factor of 0 is Quinlan's rule.
+    /// </para>
+    /// <para>
+    /// <b>Smoothing.</b> A leaf's value is passed up to the root, at each step blended with the parent's model as
+    /// <c>(n * PV + k * M) / (n + k)</c>, n the cases at the child and k = <see cref="M5ModelTreeOptions.SmoothingConstant"/>.
+    /// All the models are linear, so each leaf's smoothed prediction is itself one linear model, stored per leaf.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    public override Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        Root = await BuildTreeAsync(x, y, 0).ConfigureAwait(false);
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException(
+                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
+        }
+
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
+        var rows = Enumerable.Range(0, x.Rows).ToArray();
+        var info = new Dictionary<DecisionTreeNode<T>, M5NodeInfo>();
+        double rootDeviation = Deviation(target, rows);
+
+        Root = Grow(columns, target, rows, 0, rootDeviation, info);
+        foreach (var pair in info)
+        {
+            FitNodeModel(columns, target, pair.Value);
+        }
+
         if (_options.UsePruning)
         {
-            await PruneTreeAsync(Root).ConfigureAwait(false);
+            Prune(Root, info);
         }
-        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
+
+        _leafModels = new List<Vector<T>>();
+        CompileLeaves(Root, info, null, x.Columns);
+        CalculateFeatureImportancesAsync(x.Columns).GetAwaiter().GetResult();
+        return Task.CompletedTask;
     }
 
     /// <summary>
-    /// Asynchronously generates predictions for new data points using the trained M5 model tree.
+    /// Generates predictions: each row follows the tree (values not above a threshold go left) to a leaf and takes the
+    /// leaf's smoothed linear model.
     /// </summary>
-    /// <param name="input">The feature matrix where each row is a sample to predict.</param>
-    /// <returns>A task that represents the asynchronous operation, containing a vector of predicted values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method traverses the tree for each input sample, following the decision path until reaching a leaf node.
-    /// At the leaf, it either uses the stored constant value or applies the linear regression model to generate the prediction.
-    /// The predictions for multiple samples are processed in parallel for improved performance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is where the model makes predictions on new data.
-    /// 
-    /// For each data point:
-    /// 1. The model follows the decision tree path based on the feature values
-    /// 2. When it reaches a leaf node, it either:
-    ///    - Returns the average value for that leaf (simple approach)
-    ///    - Uses a mini-calculator (linear model) for a more precise prediction
-    /// 3. All data points are processed at the same time (in parallel) for speed
-    /// 
-    /// For example, when predicting house prices, each house's features guide it through different
-    /// paths in the tree until reaching the appropriate pricing model for that type of house.
-    /// </para>
-    /// </remarks>
-    public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
+    /// <param name="input">The rows to predict.</param>
+    /// <returns>A task containing the predictions.</returns>
+    public override Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        var tasks = Enumerable.Range(0, input.Rows).Select(i => Task.Run(() => PredictSingle(input.GetRow(i))));
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
-
-        return new Vector<T>(results);
+        var leafNumbers = new Dictionary<DecisionTreeNode<T>, int>();
+        NumberLeaves(Root, leafNumbers);
+        var models = _leafModels.Select(model => DecisionTreeRegression<T>.ToDoubles(model)).ToArray();
+        var columns = DecisionTreeRegression<T>.ToColumns(input);
+        var result = PredictRows(columns, input.Rows, leafNumbers, models);
+        return Task.FromResult(new Vector<T>(result.Select(NumOps.FromDouble)));
     }
 
-    /// <summary>
-    /// Asynchronously builds the decision tree structure recursively.
-    /// </summary>
-    /// <param name="x">The feature matrix for the current node.</param>
-    /// <param name="y">The target vector for the current node.</param>
-    /// <param name="depth">The current depth in the tree.</param>
-    /// <returns>A task that represents the asynchronous operation, containing the constructed tree node.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method constructs the tree recursively by finding the best feature and threshold to split the data at each node.
-    /// It stops splitting when the stopping criteria are met (minimum instances per leaf, maximum depth) or when no good split
-    /// can be found. At each leaf node, depending on the options, it either stores the average target value or fits a linear
-    /// regression model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method builds the decision tree structure one node at a time.
-    /// 
-    /// When building each part of the tree:
-    /// - It looks for the best question to ask about the data (which feature and what threshold)
-    /// - It splits the data into two groups based on the answer
-    /// - It continues this process for each group, creating branches
-    /// - It stops when groups are too small or the tree gets too deep
-    /// - At the end points (leaves), it creates either a simple average or a mini-calculator
-    /// 
-    /// The "Async" part means multiple branches can be built at the same time, making it faster.
-    /// </para>
-    /// </remarks>
-    private async Task<DecisionTreeNode<T>> BuildTreeAsync(Matrix<T> x, Vector<T> y, int depth)
+    [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level per row, then evaluates one small linear model; there is no array operation to vectorize.")]
+    private double[] PredictRows(double[][] columns, int rows, Dictionary<DecisionTreeNode<T>, int> leafNumbers, double[][] models)
     {
-        if (x.Rows <= _options.MinInstancesPerLeaf || depth >= _options.MaxDepth)
+        var result = new double[rows];
+        for (int r = 0; r < rows; r++)
         {
-            return CreateLeafNode(x, y);
+            var node = Root;
+            while (node != null && !node.IsLeaf)
+            {
+                node = columns[node.FeatureIndex][r] <= NumOps.ToDouble(node.SplitValue) ? node.Left : node.Right;
+            }
+
+            if (node is null || !leafNumbers.TryGetValue(node, out int leaf) || leaf >= models.Length)
+            {
+                throw new InvalidOperationException("The model tree has not been trained.");
+            }
+
+            var model = models[leaf];
+            double value = model[0];
+            for (int j = 0; j < columns.Length; j++) value += model[j + 1] * columns[j][r];
+            result[r] = value;
         }
 
-        var bestSplit = await FindBestSplitAsync(x, y).ConfigureAwait(false);
-        if (bestSplit == null)
-        {
-            return CreateLeafNode(x, y);
-        }
-
-        var (leftX, leftY, rightX, rightY) = SplitData(x, y, bestSplit.Value.Feature, bestSplit.Value.Threshold);
-
-        var leftChildTask = BuildTreeAsync(leftX, leftY, depth + 1);
-        var rightChildTask = BuildTreeAsync(rightX, rightY, depth + 1);
-
-        await Task.WhenAll(leftChildTask, rightChildTask).ConfigureAwait(false);
-
-        return new DecisionTreeNode<T>(bestSplit.Value.Feature, bestSplit.Value.Threshold)
-        {
-            Left = await leftChildTask.ConfigureAwait(false),
-            Right = await rightChildTask.ConfigureAwait(false)
-        };
+        return result;
     }
 
-    /// <summary>
-    /// Asynchronously finds the best feature and threshold to split the data.
-    /// </summary>
-    /// <param name="x">The feature matrix for the current node.</param>
-    /// <param name="y">The target vector for the current node.</param>
-    /// <returns>A task that represents the asynchronous operation, containing the best split information or null if no good split is found.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method evaluates all features in parallel to find the one that provides the best split according to the standard
-    /// deviation reduction (SDR) criterion. For each feature, it considers various thresholds and selects the one that
-    /// maximizes the reduction in variance after splitting the data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the best question to ask about your data.
-    /// 
-    /// For each possible feature (like house size, number of bedrooms, etc.):
-    /// - It tries different threshold values to split the data
-    /// - It measures how much each split reduces the variability in predictions
-    /// - It picks the feature and threshold that gives the biggest improvement
-    /// 
-    /// The "Async" means it checks multiple features at the same time for speed.
-    /// The goal is to find the question that best separates the data into two groups
-    /// with more similar values within each group.
-    /// </para>
-    /// </remarks>
-    private async Task<(int Feature, T Threshold)?> FindBestSplitAsync(Matrix<T> x, Vector<T> y)
+    private static void NumberLeaves(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, int> numbers)
     {
-        var tasks = Enumerable.Range(0, x.Columns).Select(feature =>
-            Task.Run(() => FindBestSplitForFeature(x, y, feature)));
-
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
-
-        var bestSplit = results.OrderByDescending(r => r.SDR).FirstOrDefault();
-        return bestSplit.Feature == -1 ? null : (bestSplit.Feature, bestSplit.Threshold);
-    }
-
-    /// <summary>
-    /// Finds the best threshold for a specific feature to split the data.
-    /// </summary>
-    /// <param name="x">The feature matrix for the current node.</param>
-    /// <param name="y">The target vector for the current node.</param>
-    /// <param name="feature">The feature index to evaluate.</param>
-    /// <returns>Information about the best split for this feature, including the feature index, threshold, and standard deviation reduction.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method evaluates different thresholds for the specified feature to find the one that maximizes the standard
-    /// deviation reduction (SDR). It sorts the data by the feature value and considers the midpoint between adjacent
-    /// values as potential thresholds.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the best threshold value for a specific feature.
-    /// 
-    /// For a single feature (like house size):
-    /// - It sorts all the data points by this feature's value
-    /// - It tries splitting the data between each pair of adjacent values
-    /// - For each split, it calculates how much the split reduces the variability
-    /// - It returns the threshold that gives the biggest improvement
-    /// 
-    /// For example, when looking at house size, it might find that splitting at 2000 sq ft
-    /// creates the most uniform groups in terms of price prediction.
-    /// </para>
-    /// </remarks>
-    private (int Feature, T Threshold, T SDR) FindBestSplitForFeature(Matrix<T> x, Vector<T> y, int feature)
-    {
-        var featureValues = x.GetColumn(feature);
-        int n = featureValues.Length;
-        var sortedIndices = featureValues.Select((value, index) => (value, index))
-                                            .OrderBy(pair => pair.value)
-                                            .Select(pair => pair.index)
-                                            .ToArray();
-
-        // Standard-deviation-reduction split search only needs the variance of the TARGET on each
-        // side. Sweep candidate thresholds in feature-sorted order maintaining running left/right
-        // sum & sum-of-squares, so each split is O(1). The previous CalculateSDR rebuilt — and then
-        // discarded — two full feature sub-matrices for EVERY candidate threshold of EVERY feature
-        // at EVERY node, which dominated M5 training allocation. Nothing here copies the matrix.
-        var engine = AiDotNetEngine.Current;
-        T totalSum = engine.Sum(y);
-        T totalSumSq = engine.DotProduct(y, y);
-
-        T totalVariance = VarianceFromMoments(totalSum, totalSumSq, n);
-        if (n < 2)
+        if (node is null) return;
+        if (node.IsLeaf)
         {
-            return (feature, NumOps.Zero, NumOps.Zero);
-        }
-
-        // Running left/right moments for every split position s = 1..n-1 at once.
-        int splits = n - 1;
-        var sortedFeature = RegressionEngineOps.Gather(featureValues, sortedIndices);
-        var sortedY = RegressionEngineOps.Gather(y, sortedIndices);
-        var leftSum = RegressionEngineOps.SplitPrefixSums(sortedY);
-        var leftSumSq = RegressionEngineOps.SplitPrefixSums(engine.Multiply(sortedY, sortedY));
-        var leftCount = engine.TensorCumSum(Tensor<T>.FromVector(engine.Fill(splits, NumOps.One)), 0).ToVector();
-        var totalCount = NumOps.FromDouble(n);
-        var rightCount = engine.Subtract(engine.Fill(splits, totalCount), leftCount);
-
-        var leftVariance = VarianceFromMoments(leftSum, leftSumSq, leftCount);
-        var rightVariance = VarianceFromMoments(
-            engine.Subtract(engine.Fill(splits, totalSum), leftSum),
-            engine.Subtract(engine.Fill(splits, totalSumSq), leftSumSq),
-            rightCount);
-
-        var weightedVariance = engine.Add(
-            engine.Multiply(engine.Divide(leftCount, totalCount), leftVariance),
-            engine.Multiply(engine.Divide(rightCount, totalCount), rightVariance));
-        var sdr = engine.Subtract(engine.Fill(splits, totalVariance), weightedVariance);
-
-        // No valid threshold between two equal feature values (sorted ascending); the first split
-        // with the largest positive SDR wins.
-        var (index, bestSdr, threshold) = RegressionEngineOps.BestSortedSplit(
-            sdr, RegressionEngineOps.AdjacentIncreaseMask(sortedFeature), null, sortedFeature);
-        if (index < 0 || !NumOps.GreaterThan(bestSdr, NumOps.Zero))
-        {
-            return (feature, NumOps.Zero, NumOps.Zero);
-        }
-
-        return (feature, threshold, bestSdr);
-    }
-
-    /// <summary>
-    /// Computes the sample variance of a group of target values from its running sum and
-    /// sum-of-squares, used by the standard-deviation-reduction split search.
-    /// </summary>
-    /// <param name="sum">The sum of the group's target values (Σx).</param>
-    /// <param name="sumSq">The sum of squares of the group's target values (Σx²).</param>
-    /// <param name="count">The number of values in the group.</param>
-    /// <returns>The sample variance (N-1 denominator), or zero for fewer than two values.</returns>
-    /// <remarks>
-    /// <para>
-    /// Matches <see cref="StatisticsHelper{T}.CalculateVariance(Vector{T})"/>'s definition but takes
-    /// pre-accumulated moments, so the split search can evaluate each candidate threshold in O(1)
-    /// without materializing per-side sub-vectors or sub-matrices of the data.
-    /// </para>
-    /// <para><b>For Beginners:</b> Variance measures how spread out a group of numbers is. Instead
-    /// of collecting each group's numbers into a new list every time we test a split point (which is
-    /// slow and wasteful), we keep a running total of the numbers and of their squares, and compute
-    /// the spread directly from those two totals.
-    /// </para>
-    /// </remarks>
-    private Vector<T> VarianceFromMoments(Vector<T> sum, Vector<T> sumSq, Vector<T> count)
-    {
-        // Element-wise version of the scalar overload below: (sumSq - count * mean^2) / (count - 1),
-        // and 0 where count < 2.
-        // Guard both divisions before evaluating them: empty sides and singleton groups have zero divisors.
-        var engine = AiDotNetEngine.Current;
-        var mean = RegressionEngineOps.DivideWherePositive(sum, count);
-        var sumSquaredDeviations = engine.Subtract(sumSq, engine.Multiply(count, engine.Multiply(mean, mean)));
-        var variance = RegressionEngineOps.DivideWherePositive(
-            sumSquaredDeviations, engine.Subtract(count, engine.Fill(count.Length, NumOps.One)));
-        return engine.TensorWhere(
-            engine.TensorGreaterThan(Tensor<T>.FromVector(count), NumOps.One),
-            Tensor<T>.FromVector(variance),
-            Tensor<T>.FromVector(engine.FillZero<T>(count.Length))).ToVector();
-    }
-
-    private T VarianceFromMoments(T sum, T sumSq, int count)
-    {
-        if (count < 2)
-        {
-            return NumOps.Zero;
-        }
-
-        // Sample variance with the same N-1 denominator as StatisticsHelper.CalculateVariance, from
-        // the running sum and sum-of-squares: Σ(x-μ)² = Σx² − count·μ².
-        var mean = NumOps.Divide(sum, NumOps.FromDouble(count));
-        var sumSquaredDeviations = NumOps.Subtract(sumSq, NumOps.Multiply(NumOps.FromDouble(count), NumOps.Square(mean)));
-        return NumOps.Divide(sumSquaredDeviations, NumOps.FromDouble(count - 1));
-    }
-
-    /// <summary>
-    /// Creates a leaf node for the decision tree.
-    /// </summary>
-    /// <param name="x">The feature matrix for the leaf node.</param>
-    /// <param name="y">The target vector for the leaf node.</param>
-    /// <returns>A new leaf node with either a constant prediction value or a linear regression model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates a leaf node for the decision tree, which can either store a constant prediction value (the mean
-    /// of the target values) or a linear regression model depending on the configuration. Using linear models at the leaves
-    /// is the distinctive feature of M5 model trees that allows them to capture more complex patterns than standard
-    /// regression trees.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method creates an endpoint (leaf) for the decision tree.
-    /// 
-    /// When creating a leaf node:
-    /// - If linear models are enabled, it creates a mini-calculator (linear model) that uses the features
-    ///   to make precise predictions for this specific group of data
-    /// - If linear models are disabled, it simply uses the average value of all training samples in this group
-    /// 
-    /// The linear model approach is like having specialized experts for each subgroup of your data,
-    /// while the simple average is like having a general rule for each subgroup.
-    /// </para>
-    /// </remarks>
-    private DecisionTreeNode<T> CreateLeafNode(Matrix<T> x, Vector<T> y)
-    {
-        DecisionTreeNode<T> node;
-
-        // Linear regression requires at least 2 samples to avoid singular matrix
-        // (with 1 sample and intercept, xTx has determinant 0)
-        if (_options.UseLinearRegressionAtLeaves && y.Length >= 2)
-        {
-            var model = FitLinearModel(x, y);
-            // Use mean as Prediction fallback (used after deserialization when LinearModel is null)
-            var mean = StatisticsHelper<T>.CalculateMean(y);
-            node = new DecisionTreeNode<T>(mean) { LinearModel = model };
-        }
-        else
-        {
-            var mean = StatisticsHelper<T>.CalculateMean(y);
-            node = new DecisionTreeNode<T>(mean);
-        }
-
-        // Populate Samples for use in pruning calculations
-        node.Samples.AddRange(x.GetRows().Zip(y, (row, target) => new Sample<T>(row, target)));
-
-        return node;
-    }
-
-    /// <summary>
-    /// Fits a linear regression model to the data for a leaf node.
-    /// </summary>
-    /// <param name="x">The feature matrix for the leaf node.</param>
-    /// <param name="y">The target vector for the leaf node.</param>
-    /// <returns>A trained simple linear regression model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates and trains a simple linear regression model for a leaf node using the provided features and
-    /// target values. The regularization setting from the M5 model tree is passed to the linear regression model to
-    /// prevent overfitting.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method creates a mini-calculator for a leaf node.
-    /// 
-    /// The linear model:
-    /// - Finds the relationship between features and the target value for this specific group
-    /// - Uses the equation: target = (weight1 × feature1) + (weight2 × feature2) + ... + constant
-    /// - Calculates the optimal weights to make accurate predictions
-    /// - Inherits the regularization settings to prevent overcomplicating the equation
-    /// 
-    /// This approach allows the model to capture more precise relationships within each leaf,
-    /// rather than just using a single average value.
-    /// </para>
-    /// </remarks>
-    private RegressionBase<T> FitLinearModel(Matrix<T> x, Vector<T> y)
-    {
-        // Use RidgeRegression for multi-feature data, SimpleRegression for single-feature.
-        // M5 model trees fit linear models at each leaf using all features in the split path,
-        // which can be more than one feature.
-        if (x.Columns == 1)
-        {
-            var regression = new SimpleRegression<T>(regularization: Regularization);
-            regression.Train(x, y);
-            return regression;
-        }
-        else
-        {
-            var regression = new RidgeRegression<T>();
-            regression.Train(x, y);
-            return regression;
-        }
-    }
-
-    /// <summary>
-    /// Asynchronously prunes the tree to reduce complexity and prevent overfitting.
-    /// </summary>
-    /// <param name="node">The current node to evaluate for pruning.</param>
-    /// <returns>A task representing the asynchronous pruning operation.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements post-pruning on the trained tree. It works bottom-up, first pruning the subtrees recursively
-    /// and then deciding whether to convert the current node into a leaf based on the error comparison. A node is converted
-    /// to a leaf if the error of the pruned subtree (with a penalty factor) is less than or equal to the error of the
-    /// unpruned subtree.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method simplifies the tree to prevent it from becoming too complex.
-    /// 
-    /// During pruning:
-    /// - The method starts at the bottom of the tree and works upward
-    /// - For each branch, it compares the error if the branch is kept versus if it's removed
-    /// - If removing the branch (and replacing it with a leaf) doesn't increase the error too much,
-    ///   the branch is pruned
-    /// - The pruning factor controls how aggressive the pruning is
-    /// 
-    /// This process is like editing a long document - removing unnecessary details
-    /// while keeping the important parts that affect the overall message.
-    /// </para>
-    /// </remarks>
-    private async Task PruneTreeAsync(DecisionTreeNode<T>? node)
-    {
-        if (node == null || node.IsLeaf)
-        {
+            numbers[node] = numbers.Count;
             return;
         }
 
-        await Task.WhenAll(
-            PruneTreeAsync(node.Left),
-            PruneTreeAsync(node.Right)
-        ).ConfigureAwait(false);
-
-        // Collect samples from subtree leaves before calculating errors
-        // This is needed because internal nodes don't have Samples populated
-        if (node.Samples.Count == 0)
-        {
-            CollectSamplesFromSubtree(node, node.Samples);
-        }
-
-        var subtreeError = CalculateSubtreeError(node);
-        var leafError = CalculateLeafError(node);
-
-        // Apply pruning factor
-        var adjustedLeafError = NumOps.Multiply(leafError, NumOps.FromDouble(1 + _options.PruningFactor));
-
-        if (NumOps.LessThanOrEquals(adjustedLeafError, subtreeError))
-        {
-            // Convert to leaf node
-            node.Left = null;
-            node.Right = null;
-            node.IsLeaf = true;
-            node.Prediction = CalculateAveragePrediction(node);
-            node.Predictions = Vector<T>.CreateDefault(node.Samples.Count, node.Prediction);
-            node.SumSquaredError = leafError;
-        }
+        NumberLeaves(node.Left, numbers);
+        NumberLeaves(node.Right, numbers);
     }
 
-    /// <summary>
-    /// Collects all samples from leaf nodes in a subtree.
-    /// </summary>
-    /// <param name="node">The root of the subtree to collect samples from.</param>
-    /// <param name="samples">The list to add samples to.</param>
-    private void CollectSamplesFromSubtree(DecisionTreeNode<T>? node, List<Sample<T>> samples)
+    /// <summary>Population standard deviation of the targets of the given rows.</summary>
+    private static double Deviation(double[] y, int[] rows)
     {
-        if (node == null) return;
+        if (rows.Length == 0) return 0.0;
+        double mean = rows.Average(r => y[r]);
+        return Math.Sqrt(rows.Sum(r => (y[r] - mean) * (y[r] - mean)) / rows.Length);
+    }
 
-        if (node.IsLeaf)
+    private DecisionTreeNode<T> Grow(
+        double[][] columns, double[] y, int[] rows, int depth, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+    {
+        var nodeInfo = new M5NodeInfo { Rows = rows };
+        int minLeaf = Math.Max(1, _options.MinInstancesPerLeaf);
+        double deviation = Deviation(y, rows);
+        int feature = -1;
+        double threshold = 0.0, best = 0.0;
+        if (depth < _options.MaxDepth && rows.Length >= 2 * minLeaf && deviation >= 0.05 * rootDeviation)
         {
-            samples.AddRange(node.Samples);
+            for (int f = 0; f < columns.Length; f++)
+            {
+                var (sdr, split) = BestSdrSplit(columns[f], y, rows, deviation, minLeaf);
+                if (sdr > best)
+                {
+                    best = sdr;
+                    feature = f;
+                    threshold = split;
+                }
+            }
+        }
+
+        DecisionTreeNode<T> node;
+        if (feature < 0)
+        {
+            node = new DecisionTreeNode<T>(NumOps.FromDouble(rows.Average(r => y[r]))) { IsLeaf = true };
         }
         else
         {
-            CollectSamplesFromSubtree(node.Left, samples);
-            CollectSamplesFromSubtree(node.Right, samples);
+            var column = columns[feature];
+            node = new DecisionTreeNode<T>(feature, NumOps.FromDouble(threshold))
+            {
+                Left = Grow(columns, y, rows.Where(r => column[r] <= threshold).ToArray(), depth + 1, rootDeviation, info),
+                Right = Grow(columns, y, rows.Where(r => column[r] > threshold).ToArray(), depth + 1, rootDeviation, info)
+            };
+            nodeInfo.SubtreeAttributes.Add(feature);
+            nodeInfo.SubtreeAttributes.UnionWith(info[node.Left].SubtreeAttributes);
+            nodeInfo.SubtreeAttributes.UnionWith(info[node.Right].SubtreeAttributes);
         }
+
+        info[node] = nodeInfo;
+        return node;
+    }
+
+    /// <summary>The largest standard deviation reduction over one feature's admissible midpoint splits (first on ties).</summary>
+    private static (double Sdr, double Threshold) BestSdrSplit(double[] column, double[] y, int[] rows, double deviation, int minLeaf)
+    {
+        int n = rows.Length;
+        var order = rows.OrderBy(r => column[r]).ToArray();
+        double totalSum = 0.0, totalSq = 0.0;
+        foreach (int r in order) { totalSum += y[r]; totalSq += y[r] * y[r]; }
+        double leftSum = 0.0, leftSq = 0.0, best = 0.0, threshold = 0.0;
+        for (int k = 1; k < n; k++)
+        {
+            double v = y[order[k - 1]];
+            leftSum += v;
+            leftSq += v * v;
+            double a = column[order[k - 1]], b = column[order[k]];
+            if (!(a < b) || k < minLeaf || n - k < minLeaf) continue;
+            double leftDev = Math.Sqrt(Math.Max(0.0, leftSq / k - (leftSum / k) * (leftSum / k)));
+            double rightN = n - k, rightSum = totalSum - leftSum, rightSq = totalSq - leftSq;
+            double rightDev = Math.Sqrt(Math.Max(0.0, rightSq / rightN - (rightSum / rightN) * (rightSum / rightN)));
+            double sdr = deviation - (k / (double)n) * leftDev - (rightN / n) * rightDev;
+            if (sdr > best)
+            {
+                best = sdr;
+                threshold = a + (b - a) / 2.0;
+            }
+        }
+
+        return (best, threshold);
+    }
+
+    /// <summary>Fits the node's linear model and simplifies it by greedy attribute elimination.</summary>
+    private void FitNodeModel(double[][] columns, double[] y, M5NodeInfo node)
+    {
+        var attributes = _options.UseLinearRegressionAtLeaves ? node.SubtreeAttributes.ToList() : new List<int>();
+        var (model, error) = FitAndScore(columns, y, node.Rows, attributes);
+        while (attributes.Count > 0)
+        {
+            List<int>? bestSet = null;
+            double[]? bestModel = null;
+            double bestError = double.PositiveInfinity;
+            foreach (int drop in attributes)
+            {
+                var reduced = attributes.Where(a => a != drop).ToList();
+                var (candidate, candidateError) = FitAndScore(columns, y, node.Rows, reduced);
+                if (candidateError < bestError)
+                {
+                    bestError = candidateError;
+                    bestSet = reduced;
+                    bestModel = candidate;
+                }
+            }
+
+            if (bestSet is null || bestModel is null || !(bestError < error)) break;
+            attributes = bestSet;
+            model = bestModel;
+            error = bestError;
+        }
+
+        node.Model = model;
+        node.ModelError = error;
     }
 
     /// <summary>
-    /// Predicts a value for a single input vector by traversing the tree.
+    /// Least squares with an intercept on the given attributes; returns the full-width model
+    /// <c>[intercept, coefficients...]</c> and its estimated error <c>(n + v) / (n - v) * mean|residual|</c>.
     /// </summary>
-    /// <param name="input">The feature vector to predict.</param>
-    /// <returns>The predicted value.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the tree structure is invalid.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method traverses the decision tree for a single input sample until reaching a leaf node. At the leaf,
-    /// it either returns the stored constant prediction or applies the linear regression model to generate a prediction,
-    /// depending on the tree configuration.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method predicts a value for a single data point.
-    /// 
-    /// The prediction process:
-    /// - Starts at the top of the tree (the root)
-    /// - At each branch, it asks a question about a feature (Is it greater than the threshold?)
-    /// - Based on the answer, it follows either the left or right path
-    /// - When it reaches a leaf node, it produces a prediction using either:
-    ///   - The simple average value stored in the leaf, or
-    ///   - The mini-calculator (linear model) that calculates a custom value
-    /// 
-    /// It's like following a choose-your-own-adventure book where the features of your
-    /// data point determine which page you turn to next.
-    /// </para>
-    /// </remarks>
-    private T PredictSingle(Vector<T> input)
+    private static (double[] Model, double Error) FitAndScore(double[][] columns, double[] y, int[] rows, List<int> attributes)
     {
-        var node = Root;
-        while (node != null && !node.IsLeaf)
+        int n = rows.Length, v = attributes.Count + 1;
+        var design = new double[n, v];
+        var target = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            // Use SplitValue which is set by the two-parameter constructor
-            if (NumOps.LessThanOrEquals(input[node.FeatureIndex], node.SplitValue))
-            {
-                node = node?.Left;
-            }
-            else
-            {
-                node = node?.Right;
-            }
+            design[i, 0] = 1.0;
+            for (int a = 0; a < attributes.Count; a++) design[i, a + 1] = columns[attributes[a]][rows[i]];
+            target[i] = y[rows[i]];
         }
 
-        if (node != null)
+        var beta = LeastSquares(design, target, n, v);
+        var model = new double[columns.Length + 1];
+        model[0] = beta[0];
+        for (int a = 0; a < attributes.Count; a++) model[attributes[a] + 1] = beta[a + 1];
+
+        double absolute = 0.0;
+        for (int i = 0; i < n; i++)
         {
-            if (_options.UseLinearRegressionAtLeaves && node.LinearModel != null)
-            {
-                // Convert the input vector to a single-row matrix (1 sample, N features)
-                var inputMatrix = new Tensor<T>(new[] { 1, input.Length }, input).ToMatrix();
-                return node.LinearModel.Predict(inputMatrix)[0];
-            }
-            else
-            {
-                return node.Prediction;
-            }
+            double fitted = 0.0;
+            for (int c = 0; c < v; c++) fitted += design[i, c] * beta[c];
+            absolute += Math.Abs(target[i] - fitted);
         }
 
-        throw new InvalidOperationException("Invalid tree structure");
+        double error = n > v ? (n + v) / (double)(n - v) * absolute / n : double.PositiveInfinity;
+        return (model, error);
+    }
+
+    /// <summary>Least-squares solution of the n-by-v system by Householder QR.</summary>
+    private static double[] LeastSquares(double[,] a, double[] b, int n, int v)
+    {
+        var r = (double[,])a.Clone();
+        var q = (double[])b.Clone();
+        int columnsUsed = Math.Min(n, v);
+        for (int k = 0; k < columnsUsed; k++)
+        {
+            double norm = 0.0;
+            for (int i = k; i < n; i++) norm += r[i, k] * r[i, k];
+            norm = Math.Sqrt(norm);
+            if (norm == 0.0) continue;
+            double alpha = r[k, k] > 0 ? -norm : norm;
+            var u = new double[n];
+            for (int i = k; i < n; i++) u[i] = r[i, k];
+            u[k] -= alpha;
+            double uu = 0.0;
+            for (int i = k; i < n; i++) uu += u[i] * u[i];
+            if (uu == 0.0) continue;
+            for (int c = k; c < v; c++)
+            {
+                double dot = 0.0;
+                for (int i = k; i < n; i++) dot += u[i] * r[i, c];
+                double scale = 2.0 * dot / uu;
+                for (int i = k; i < n; i++) r[i, c] -= scale * u[i];
+            }
+
+            double qd = 0.0;
+            for (int i = k; i < n; i++) qd += u[i] * q[i];
+            double qs = 2.0 * qd / uu;
+            for (int i = k; i < n; i++) q[i] -= qs * u[i];
+        }
+
+        var beta = new double[v];
+        for (int k = columnsUsed - 1; k >= 0; k--)
+        {
+            double sum = q[k];
+            for (int c = k + 1; c < v; c++) sum -= r[k, c] * beta[c];
+            beta[k] = r[k, k] == 0.0 ? 0.0 : sum / r[k, k];
+        }
+
+        return beta;
+    }
+
+    /// <summary>Prunes bottom-up and returns the node's estimated error after pruning.</summary>
+    private double Prune(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+    {
+        if (node is null) return 0.0;
+        var nodeInfo = info[node];
+        if (node.IsLeaf || node.Left is null || node.Right is null)
+        {
+            return nodeInfo.ModelError;
+        }
+
+        double leftError = Prune(node.Left, info), rightError = Prune(node.Right, info);
+        double leftN = info[node.Left].Rows.Length, rightN = info[node.Right].Rows.Length;
+        double subtreeError = (leftN * leftError + rightN * rightError) / (leftN + rightN);
+        if (nodeInfo.ModelError <= (1.0 + _options.PruningFactor) * subtreeError)
+        {
+            node.Left = null;
+            node.Right = null;
+            node.IsLeaf = true;
+            return nodeInfo.ModelError;
+        }
+
+        return subtreeError;
+    }
+
+    /// <summary>
+    /// Collects every leaf's smoothed model in depth-first order. <paramref name="ancestors"/> holds, from the root down,
+    /// each ancestor's model and the case count of the child the path continues into.
+    /// </summary>
+    private void CompileLeaves(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info,
+        List<(double[] Model, int ChildCount)>? ancestors, int featureCount)
+    {
+        if (node is null) return;
+        ancestors ??= new List<(double[] Model, int ChildCount)>();
+        var nodeInfo = info[node];
+        if (node.IsLeaf || node.Left is null || node.Right is null)
+        {
+            var value = (double[])nodeInfo.Model.Clone();
+            double k = _options.SmoothingConstant;
+            for (int i = ancestors.Count - 1; i >= 0 && k > 0; i--)
+            {
+                var (parent, n) = ancestors[i];
+                for (int c = 0; c < value.Length; c++) value[c] = (n * value[c] + k * parent[c]) / (n + k);
+            }
+
+            node.Prediction = NumOps.FromDouble(value[0]);
+            _leafModels.Add(new Vector<T>(value.Select(NumOps.FromDouble)));
+            return;
+        }
+
+        ancestors.Add((nodeInfo.Model, info[node.Left].Rows.Length));
+        CompileLeaves(node.Left, info, ancestors, featureCount);
+        ancestors[ancestors.Count - 1] = (nodeInfo.Model, info[node.Right].Rows.Length);
+        CompileLeaves(node.Right, info, ancestors, featureCount);
+        ancestors.RemoveAt(ancestors.Count - 1);
     }
 
     /// <summary>
@@ -738,311 +596,5 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
                 { "Regularization", Regularization.GetType().Name }
             }
         };
-    }
-
-    /// <summary>
-    /// Calculates the prediction error for a subtree.
-    /// </summary>
-    /// <param name="node">The root node of the subtree.</param>
-    /// <returns>The sum of squared errors for the subtree.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the total prediction error for a subtree by recursively summing the errors from all leaf nodes.
-    /// It is used during the pruning process to determine whether pruning a node would increase or decrease the overall error.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method measures how accurate a branch of the tree is.
-    /// 
-    /// Error calculation:
-    /// - If the node is a leaf, it returns the error stored in that leaf
-    /// - If the node has branches, it adds up the errors from all branches below it
-    /// - The error represents how far off the predictions are from the actual values
-    /// 
-    /// This is used during pruning to decide whether removing branches would make the model better or worse.
-    /// </para>
-    /// </remarks>
-    private T CalculateSubtreeError(DecisionTreeNode<T>? node)
-    {
-        if (node == null)
-        {
-            return NumOps.Zero;
-        }
-
-        if (node.IsLeaf)
-        {
-            return node.SumSquaredError;
-        }
-
-        return NumOps.Add(
-            CalculateSubtreeError(node.Left),
-            CalculateSubtreeError(node.Right)
-        );
-    }
-
-    /// <summary>
-    /// Calculates the error if a node were converted to a leaf.
-    /// </summary>
-    /// <param name="node">The node to evaluate.</param>
-    /// <returns>The sum of squared errors if the node were a leaf.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates what the prediction error would be if the current node were converted to a leaf node.
-    /// It computes the mean of the target values for all samples at this node and calculates the sum of squared differences
-    /// between this mean and the actual target values. If regularization is used and the node has a linear model,
-    /// a regularization term is added to the error.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method predicts how accurate the model would be if a branch were simplified to a leaf.
-    /// 
-    /// It works by:
-    /// - Calculating the average target value for all data points in this part of the tree
-    /// - Measuring how far each actual value is from this average
-    /// - Squaring these differences and adding them up to get the total error
-    /// - If the node uses a linear model, it adds a penalty for complex models (regularization)
-    /// 
-    /// This helps decide whether keeping branches is worth the added complexity,
-    /// or if a simple average would work almost as well.
-    /// </para>
-    /// </remarks>
-    private T CalculateLeafError(DecisionTreeNode<T>? node)
-    {
-        if (node == null || node.Samples == null)
-        {
-            return NumOps.Zero;
-        }
-
-        var meanPrediction = CalculateAveragePrediction(node);
-        var engine = AiDotNetEngine.Current;
-        var deviations = engine.Subtract(
-            SampleTargets(node), engine.Fill(node.Samples.Count, meanPrediction));
-        var error = engine.DotProduct(deviations, deviations);
-
-        // Apply regularization if a linear model exists
-        if (node.LinearModel != null && node.LinearModel.Coefficients != null)
-        {
-            var regularizedCoefficients = Regularization.Regularize(node.LinearModel.Coefficients);
-            var regularizationTerm = regularizedCoefficients.Subtract(node.LinearModel.Coefficients).L2Norm();
-            error = NumOps.Add(error, regularizationTerm);
-        }
-
-        return error;
-    }
-
-    /// <summary>
-    /// Calculates the average prediction value for a node.
-    /// </summary>
-    /// <param name="node">The node to calculate the average for.</param>
-    /// <returns>The average of all target values in the node.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the average of all target values for the samples at the current node. This average is used
-    /// as the prediction value when converting a node to a leaf during pruning or when using simple constant predictions
-    /// instead of linear models at the leaves.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method calculates the average target value for all data points in a node.
-    /// 
-    /// It simply:
-    /// - Adds up all the target values from the training samples that reached this node
-    /// - Divides by the number of samples to get the average
-    /// 
-    /// This average becomes the prediction value when:
-    /// - The model doesn't use linear models at leaves
-    /// - A node is being converted to a leaf during pruning
-    /// 
-    /// For example, if all houses that reached this node had prices of $250K, $300K, and $280K,
-    /// the average prediction would be $276,667.
-    /// </para>
-    /// </remarks>
-    private T CalculateAveragePrediction(DecisionTreeNode<T> node)
-    {
-        if (node.Samples == null || node.Samples.Count == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        var sum = AiDotNetEngine.Current.Sum(SampleTargets(node));
-        return NumOps.Divide(sum, NumOps.FromDouble(node.Samples.Count));
-    }
-
-    /// <summary>The targets of a node's retained samples, in sample order.</summary>
-    private static Vector<T> SampleTargets(DecisionTreeNode<T> node)
-        => new Vector<T>(node.Samples.Select(sample => sample.Target));
-
-    /// <summary>
-    /// Calculates the maximum depth of the tree.
-    /// </summary>
-    /// <param name="node">The root node of the tree or subtree.</param>
-    /// <returns>The maximum depth of the tree.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the maximum depth of the tree by recursively finding the longest path from the root to any leaf.
-    /// The depth of a tree provides insight into its complexity and is useful for model analysis and debugging.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method measures how many levels deep the tree goes.
-    /// 
-    /// Tree depth:
-    /// - Starts at 0 for leaf nodes
-    /// - For branch nodes, it's 1 plus the maximum depth of its deepest child
-    /// - A deeper tree can make more fine-grained distinctions but risks overfitting
-    /// - A shallower tree is simpler but might miss important patterns
-    /// 
-    /// This is like measuring how many questions you have to ask at most before getting an answer.
-    /// A depth of 5 means some data points need to answer 5 questions before getting a prediction.
-    /// </para>
-    /// </remarks>
-    private int CalculateTreeDepth(DecisionTreeNode<T>? node)
-    {
-        if (node == null || node.IsLeaf)
-        {
-            return 0;
-        }
-        return 1 + Math.Max(CalculateTreeDepth(node.Left), CalculateTreeDepth(node?.Right));
-    }
-
-    /// <summary>
-    /// Counts the total number of nodes in the tree.
-    /// </summary>
-    /// <param name="node">The root node of the tree or subtree.</param>
-    /// <returns>The total number of nodes in the tree.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method counts the total number of nodes in the tree by recursively traversing all branches and leaves.
-    /// The node count provides a measure of the tree's size and complexity, which is useful for model analysis
-    /// and debugging.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method counts how many decision points and endpoints the tree has.
-    /// 
-    /// Node counting:
-    /// - Counts each decision point (branch) and endpoint (leaf)
-    /// - A larger number indicates a more complex tree
-    /// - Used to understand the size and complexity of the model
-    /// - Can help diagnose if a tree is too large or too simple
-    /// 
-    /// This is like counting all the boxes in a flowchart to see how complex it is.
-    /// More nodes generally means more detailed decision rules.
-    /// </para>
-    /// </remarks>
-    private int CountNodes(DecisionTreeNode<T>? node)
-    {
-        if (node == null)
-        {
-            return 0;
-        }
-
-        return 1 + CountNodes(node?.Left) + CountNodes(node?.Right);
-    }
-
-    /// <summary>
-    /// Splits the data into left and right subsets based on a feature and threshold.
-    /// </summary>
-    /// <param name="x">The feature matrix to split.</param>
-    /// <param name="y">The target vector to split.</param>
-    /// <param name="feature">The feature index to split on.</param>
-    /// <param name="threshold">The threshold value for the split.</param>
-    /// <returns>Tuples containing the split feature matrices and target vectors.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method divides the data into two subsets based on the values of a specific feature compared to a threshold.
-    /// Samples with feature values less than or equal to the threshold go to the left subset, while samples with feature
-    /// values greater than the threshold go to the right subset. This is a fundamental operation in building a decision tree.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method divides data into two groups based on a feature value.
-    /// 
-    /// The splitting process:
-    /// - Looks at each data point's value for the selected feature
-    /// - If the value is less than or equal to the threshold, it goes to the left group
-    /// - If the value is greater than the threshold, it goes to the right group
-    /// - Both features (X) and target values (Y) are kept together in their respective groups
-    /// 
-    /// For example, if splitting on house size with a threshold of 2000 sq ft:
-    /// - Houses smaller than or equal to 2000 sq ft go to the left group
-    /// - Houses larger than 2000 sq ft go to the right group
-    /// 
-    /// This is the fundamental operation that creates the branches in the decision tree.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> LeftX, Vector<T> LeftY, Matrix<T> RightX, Vector<T> RightY) SplitData(Matrix<T> x, Vector<T> y, int feature, T threshold)
-    {
-        var (leftIndices, rightIndices) = RegressionEngineOps.PartitionByThreshold(x.GetColumn(feature), threshold);
-
-        return (
-            x.GetRows(leftIndices),
-            y.GetElements(leftIndices),
-            x.GetRows(rightIndices),
-            y.GetElements(rightIndices)
-        );
-    }
-
-    /// <summary>
-    /// Serializes an M5 tree node including its linear model if present.
-    /// </summary>
-    private void SerializeM5Node(BinaryWriter writer, DecisionTreeNode<T>? node)
-    {
-        if (node == null)
-        {
-            writer.Write(false);
-            return;
-        }
-
-        writer.Write(true);
-        writer.Write(node.FeatureIndex);
-        writer.Write(Convert.ToDouble(node.SplitValue));
-        writer.Write(Convert.ToDouble(node.Prediction));
-        writer.Write(node.IsLeaf);
-
-        // Serialize linear model if present
-        bool hasLinearModel = node.LinearModel != null;
-        writer.Write(hasLinearModel);
-        if (hasLinearModel)
-        {
-            var coefficients = (node.LinearModel ?? throw new InvalidOperationException("LinearModel has not been initialized.")).Coefficients;
-            writer.Write(coefficients.Length);
-            for (int i = 0; i < coefficients.Length; i++)
-            {
-                writer.Write(Convert.ToDouble(coefficients[i]));
-            }
-            writer.Write(Convert.ToDouble(node.LinearModel.Intercept));
-        }
-
-        SerializeM5Node(writer, node.Left);
-        SerializeM5Node(writer, node.Right);
-    }
-
-    /// <summary>
-    /// Deserializes an M5 tree node including its linear model if present.
-    /// </summary>
-    private DecisionTreeNode<T>? DeserializeM5Node(BinaryReader reader)
-    {
-        bool hasNode = reader.ReadBoolean();
-        if (!hasNode) return null;
-
-        var node = new DecisionTreeNode<T>
-        {
-            FeatureIndex = reader.ReadInt32(),
-            SplitValue = NumOps.FromDouble(reader.ReadDouble()),
-            Prediction = NumOps.FromDouble(reader.ReadDouble()),
-            IsLeaf = reader.ReadBoolean()
-        };
-
-        // Deserialize linear model if present
-        bool hasLinearModel = reader.ReadBoolean();
-        if (hasLinearModel)
-        {
-            int coeffCount = reader.ReadInt32();
-            var coefficients = new T[coeffCount];
-            for (int i = 0; i < coeffCount; i++)
-            {
-                coefficients[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            var intercept = NumOps.FromDouble(reader.ReadDouble());
-
-            // Create a SimpleRegression and set its coefficients
-            var regression = new SimpleRegression<T>(regularization: Regularization);
-            regression.SetCoefficientsAndIntercept(new Vector<T>(coefficients), intercept);
-            node.LinearModel = regression;
-        }
-
-        node.Left = DeserializeM5Node(reader);
-        node.Right = DeserializeM5Node(reader);
-
-        return node;
     }
 }

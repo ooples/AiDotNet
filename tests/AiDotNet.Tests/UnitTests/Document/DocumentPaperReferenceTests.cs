@@ -310,9 +310,10 @@ public sealed class DocumentPaperReferenceTests
     [InlineData(true)]
     public void Pix2StructAndMatcha_StandardizeEachPageByItsOwnMeanAndStd(bool matcha)
     {
-        // The Pix2Struct image processor (MatCha reuses it): (x - mean) / max(std, 1/sqrt(N)) over the page. A
-        // page alternating 0 and 1 has mean 0.5 and std 0.5, so it maps to -1 and +1; ImageNet statistics give
-        // (0 - 0.485) / 0.229 on the red channel. A flat page maps to zeros, finite thanks to the std floor.
+        // The Pix2Struct image processor (MatCha reuses it): (x - mean) / max(std, 1/sqrt(N)) over the page, with
+        // torch.std's unbiased std (transformers Pix2StructImageProcessor.normalize). A page alternating 0 and 1 has
+        // mean 0.5 and unbiased std 0.5 * sqrt(N / (N - 1)), so it maps to -/+ sqrt((N - 1) / N); ImageNet statistics
+        // give (0 - 0.485) / 0.229 on the red channel. A flat page maps to zeros, finite thanks to the std floor.
         var arch = new NeuralNetworkArchitecture<double>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64);
@@ -322,7 +323,8 @@ public sealed class DocumentPaperReferenceTests
         var page = new Tensor<double>(new[] { 3, 32, 32 }, new Vector<double>(Enumerable.Range(0, 3 * 32 * 32).Select(i => (double)(i % 2)).ToArray()));
         var processed = model.PreprocessForInspection(page).ToArray();
         Assert.Equal(page.Length, processed.Length);
-        Assert.All(processed.Select((v, i) => (v, i)), p => Assert.Equal(p.i % 2 == 0 ? -1.0 : 1.0, p.v, 12));
+        double magnitude = Math.Sqrt((page.Length - 1.0) / page.Length);
+        Assert.All(processed.Select((v, i) => (v, i)), p => Assert.Equal(p.i % 2 == 0 ? -magnitude : magnitude, p.v, 12));
 
         var flat = model.PreprocessForInspection(ConstantPage(32, 0.7)).ToArray();
         Assert.Equal(page.Length, flat.Length);
@@ -392,7 +394,9 @@ public sealed class DocumentPaperReferenceTests
             inputHeight: 4, inputWidth: 8, outputSize: 4),
             new LayoutGraphOptions { NodeDim = 8, EdgeDim = 8, GraphLayers = 1, NumClasses = 4, MaxNodes = 8 });
         var logits = new Tensor<double>(new[] { 2, 4 }, new Vector<double>(new[] { 2.0, 0, 0, 0, 0, 0, 0, 1.0 }));
-        var order = model.PredictReadingOrder(logits);
+        // Node 0 is the upper line, node 1 the lower one (normalized x1, y1, x2, y2).
+        var boxes = new Tensor<double>(new[] { 2, 4 }, new Vector<double>(new[] { 0.1, 0.1, 0.9, 0.2, 0.1, 0.5, 0.9, 0.6 }));
+        var order = model.PredictReadingOrder(logits, boxes);
 
         Assert.Equal(new[] { 0, 1 }, order.Select(e => e.ElementIndex).ToArray());
         Assert.Equal(Math.Exp(2) / (Math.Exp(2) + 3), order[0].Confidence, 12);

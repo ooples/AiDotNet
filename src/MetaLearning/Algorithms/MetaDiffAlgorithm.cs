@@ -1,4 +1,4 @@
-using AiDotNet.Attributes;
+﻿using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -68,12 +68,6 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     private readonly MetaDiffOptions<T, TInput, TOutput> _algoOptions;
 
-    /// <summary>Noise schedule: β_t values.</summary>
-    private readonly Vector<T> _betas;
-
-    /// <summary>α_t = 1 - β_t.</summary>
-    private readonly Vector<T> _alphas;
-
     /// <summary>ᾱ_t = cumulative product of α.</summary>
     private readonly Vector<T> _alphasCumprod;
 
@@ -85,9 +79,11 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _taskEncoderParams;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _condDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
     private readonly int _diffusionSteps;
 
     /// <inheritdoc/>
@@ -104,11 +100,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             throw new ArgumentOutOfRangeException(nameof(options), "BetaStart and BetaEnd must be less than 1.0.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _condDim = Math.Max(1, options.TaskConditionDim);
-        if (_paramDim == 0)
-            throw new ArgumentException("MetaModel has zero parameters.", nameof(options));
-        _compressedDim = Math.Min(_paramDim, 128);
         _diffusionSteps = Math.Max(1, options.DiffusionSteps);
 
         // Compute linear noise schedule
@@ -119,9 +111,19 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
                 NumOps.FromDouble(Math.Max(_diffusionSteps - 1, 1))),
             NumOps.FromDouble(options.BetaStart));
         var alphas = Engine.TensorSubtract(Engine.TensorOnesLike(betas), betas);
-        _betas = betas.ToVector();
-        _alphas = alphas.ToVector();
         _alphasCumprod = Engine.TensorCumProd(alphas, 0).ToVector();
+
+        SizeForMetaModel();
+    }
+
+    /// <summary>Sizes the task encoder and denoiser from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_taskEncoderParams), nameof(_denoiserParams))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+        if (_paramDim == 0)
+            throw new ArgumentException("MetaModel has zero parameters.");
+        _compressedDim = Math.Min(_paramDim, 128);
 
         // Task encoder: feature_dim → condDim (linear + tanh)
         int featureDim = Math.Min(_paramDim, 64);
@@ -136,6 +138,14 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         int denoiserSize = denoiserInput * hidden + hidden + hidden * _compressedDim + _compressedDim;
         _denoiserParams = new Vector<T>(denoiserSize);
         InitGaussian(_denoiserParams, 1.0 / Math.Sqrt(denoiserInput));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>
@@ -163,7 +173,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var noisedDelta = AddNoise(targetDelta, noise, t);
 
             // Step 4: Compute task conditioning
-            var taskCondition = ComputeTaskCondition(task.SupportInput);
+            var taskCondition = ComputeTaskCondition(baseParams, task);
 
             // Step 5: Predict noise
             var predictedNoise = PredictNoise(noisedDelta, taskCondition, t);
@@ -205,7 +215,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         var baseParams = ParamModel.GetParameters();
 
         // Compute task conditioning from support set
-        var taskCondition = ComputeTaskCondition(task.SupportInput);
+        var taskCondition = ComputeTaskCondition(baseParams, task);
 
         // Run full denoising inference
         var denoisedDelta = RunDenoisingInference(taskCondition, _algoOptions.SamplingSteps);
@@ -237,12 +247,31 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     }
 
     /// <summary>
+    /// The labeled-support features the generator is conditioned on: the support-loss gradient at the base
+    /// parameters, sampled at <paramref name="count"/> evenly strided coordinates. MetaDiff (Zhang et al. 2024)
+    /// conditions its denoiser on this gradient; support inputs alone carry no label information, so a generator
+    /// conditioned on them returns the same classifier however the support set is labeled.
+    /// </summary>
+    private Vector<T> SupportGradientFeatures(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task, int count)
+    {
+        ParamModel.SetParameters(baseParams);
+        var gradient = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+        ParamModel.SetParameters(baseParams);
+        int length = Math.Min(count, gradient.Length);
+        if (length == 0) return new Vector<T>(0);
+        int stride = Math.Max(1, gradient.Length / length);
+        return Engine.TensorSlice(
+            Tensor<T>.FromVector(gradient.GetSubVector(0, length * stride), new[] { length, stride }),
+            new[] { 0, 0 }, new[] { length, 1 }).ToVector();
+    }
+
+    /// <summary>
     /// Computes task conditioning vector from support features.
     /// </summary>
-    private Vector<T> ComputeTaskCondition(TInput supportInput)
+    private Vector<T> ComputeTaskCondition(Vector<T> baseParams, IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var features = ConvertToVector(MetaModel.Predict(supportInput));
         int featureDim = Math.Min(_paramDim, 64);
+        var features = SupportGradientFeatures(baseParams, task, featureDim);
         var condition = new Vector<T>(_condDim);
 
         if (features == null) return condition;
@@ -312,42 +341,28 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return NumOps.Divide(Engine.DotProduct(diff, diff), NumOps.FromDouble(diff.Length));
     }
 
+    /// <summary>
+    /// Strided reverse sampling from pure noise: timesteps T-1, T-1-s, ... with the respaced coefficients of each
+    /// jump, and no noise after the last jump (<see cref="RespacedDiffusion{T}"/>, variance beta~).
+    /// </summary>
+    /// <remarks>
+    /// Each jump of s steps used the single-step beta_t and alpha_t and added sqrt(beta_t) z after the last jump too,
+    /// so even a perfect noise predictor left about 22% of the starting noise in every generated delta (#3034).
+    /// </remarks>
     private Vector<T> RunDenoisingInference(Vector<T> taskCondition, int numSteps)
     {
         // Start from pure noise
         var wt = SampleGaussianArray(_compressedDim);
-        int stepSize = Math.Max(1, _diffusionSteps / Math.Max(numSteps, 1));
+        int stepSize = RespacedDiffusion<T>.Stride(_diffusionSteps, numSteps);
 
-        for (int step = _diffusionSteps - 1; step >= 0; step -= stepSize)
+        for (int t = _diffusionSteps - 1; t >= 0; t -= stepSize)
         {
-            int t = step;
             var predictedNoise = PredictNoise(wt, taskCondition, t);
-            wt = ReverseStep(wt, predictedNoise, t);
+            wt = RespacedDiffusion<T>.Step(wt, predictedNoise, _alphasCumprod, t, stepSize, posteriorVariance: false,
+                SampleGaussianArray);
         }
 
         return wt;
-    }
-
-    /// <summary>
-    /// (w_t - beta_t / sqrt(1 - alphaBar_t + 1e-10) * eps_hat) / sqrt(alpha_t), plus sqrt(beta_t) z for t &gt; 0.
-    /// </summary>
-    private Vector<T> ReverseStep(Vector<T> wt, Vector<T> predictedNoise, int t)
-    {
-        T sqrtAlpha = NumOps.Sqrt(_alphas[t]);
-        T betaOverSqrt = NumOps.Divide(_betas[t],
-            NumOps.Sqrt(NumOps.Add(NumOps.Subtract(NumOps.One, _alphasCumprod[t]), NumOps.FromDouble(1e-10))));
-
-        var next = Engine.Divide(Engine.Subtract(wt, Engine.Multiply(predictedNoise, betaOverSqrt)), sqrtAlpha);
-
-        // Add noise (except for t=0)
-        if (t > 0)
-        {
-            T sigma = NumOps.Sqrt(_betas[t]);
-            var z = SampleGaussianArray(_compressedDim);
-            next = Engine.Add(next, Engine.Multiply(z, sigma));
-        }
-
-        return next;
     }
 
     /// <summary>
@@ -388,7 +403,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             var noise = SampleGaussianArray(_compressedDim);
 
             var noised = AddNoise(targetDelta, noise, t);
-            var cond = ComputeTaskCondition(task.SupportInput);
+            var cond = ComputeTaskCondition(baseParams, task);
             var pred = PredictNoise(noised, cond, t);
             losses.Add(MeanSquaredDifference(noise, pred));
         }

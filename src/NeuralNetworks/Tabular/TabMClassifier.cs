@@ -109,7 +109,7 @@ public class TabMClassifier<T> : TabMBase<T>
         var backboneOutput = ForwardBackbone(features);
 
         // Forward through classification head
-        var logits = _classificationHead.Forward(backboneOutput);
+        var logits = _classificationHead.ForwardExpanded(backboneOutput);
 
         return logits;
     }

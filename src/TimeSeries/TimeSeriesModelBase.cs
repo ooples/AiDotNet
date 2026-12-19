@@ -113,9 +113,27 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             {
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
+                RegisterLegacyParameterVectorReaders(_declaredState);
                 RegisterState(_declaredState);
             }
             return _declaredState;
+        }
+    }
+
+    /// <summary>
+    /// Payloads written before version 2 carried the packed parameter vector as declared state, and for an
+    /// untrained model that was its only copy. Those entries are still read; they are no longer written,
+    /// because the payload's parameter block now carries the same values.
+    /// </summary>
+    private void RegisterLegacyParameterVectorReaders(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        foreach (var name in new[] { "TimeSeriesModelBase.ModelParameters", "TimeSeriesModelBase._modelParameters" })
+        {
+            state.Declare(name, () => ModelParameters, value =>
+            {
+                if (value is not null && value.Length > 0) ModelParameters = value;
+            });
+            state.ReadOnlyFromLegacyPayloads(name);
         }
     }
     /// <summary>
@@ -381,6 +399,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// the recipe ingredients with specific measurements that the model has figured out work best.
     /// </para>
     /// </remarks>
+    // Not declared state: the parameter block of the payload carries these values (the registry, or this
+    // vector itself for a model that registers nothing). Declaring the property and its field as well
+    // wrote every weight twice more.
+    [AiDotNet.Attributes.Scratch]
     protected Vector<T> ModelParameters
     {
         get
@@ -395,7 +417,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         set { _modelParameters = value; _modelParametersDirty = false; }
     }
 
+    [AiDotNet.Attributes.Scratch]
     private Vector<T> _modelParameters = new(0);
+    [AiDotNet.Attributes.Scratch]
     private bool _modelParametersDirty;
 
     /// <summary>
@@ -474,6 +498,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         ValidateOptions(options);
 
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
         Options = options;
         NumOps = MathHelper.GetNumericOperations<T>();
         ModelParameters = new Vector<T>(0); // Initialize with empty vector
@@ -565,6 +594,33 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     private double _timeAxisStep;
     private int _timeAxisLength;
 
+    // The number of columns of the feature matrix the model was trained on, or UnknownFeatureWidth when this instance
+    // has not been trained (or was restored from a checkpoint that does not carry it). Zero is a real width.
+    private const int UnknownFeatureWidth = -1;
+    private int _trainedFeatureColumns = UnknownFeatureWidth;
+
+    /// <summary>
+    /// Checks a <see cref="PredictSingle"/> input of a model that reads it as one row of the feature matrix
+    /// <see cref="Predict(Matrix{T})"/> takes (for a model trained on a time index, the one time to predict): it must
+    /// have as many values as that matrix had columns when the model was trained. A history of values has another
+    /// length and used to be read as a row whose first value is a time, answering for a different time silently.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="input"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="input"/> is not one feature row.</exception>
+    private protected void ValidateFeatureRow(Vector<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int columns = _trainedFeatureColumns;
+        if (columns != UnknownFeatureWidth && input.Length != columns)
+        {
+            throw new ArgumentException(
+                $"Input length ({input.Length}) must equal the number of feature columns the model was trained on ({columns}): " +
+                $"{GetType().Name}.PredictSingle takes one row of the feature matrix that Predict takes (for a model trained " +
+                "on a time index, the time to predict). To forecast the values after a history, use Forecast(history, steps).",
+                nameof(input));
+        }
+    }
+
     // The deterministic baseline a stationary model was fitted around: level + slope * t + seasonal[t mod period],
     // t counted from the first training observation. All zero when the model fits none.
     private double _baselineLevel;
@@ -605,6 +661,89 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
 
         return deviations;
+    }
+
+    /// <summary>The quasi-Newton iterations a likelihood fit with no option of its own may take per start.</summary>
+    private protected const int ArmaFitMaxIterations = 1000;
+
+    /// <summary>
+    /// The improvement of the log-likelihood below which a likelihood fit with no option of its own stops: 1e-8, the
+    /// order of statsmodels' own stopping point, so the fit's forecast is within rounding of the maximum's.
+    /// </summary>
+    private protected const double ArmaFitTolerance = 1e-8;
+
+    /// <summary>
+    /// Fits the deterministic baseline <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for (chosen as in
+    /// <see cref="FitBaselineAndRemove"/>), the regressors, and ARMA(p, q) errors around them together by exact
+    /// Gaussian maximum likelihood (<see cref="ArimaMaximumLikelihood.FitRegression"/>, the estimator of
+    /// statsmodels' <c>SARIMAX(endog, exog, order=(p, 0, q), trend=...)</c>), and returns the series less the
+    /// fitted baseline and regressor effects with the errors' coefficients. Least squares for the baseline and a
+    /// separate fit of the errors, as <see cref="FitBaselineAndRemove"/> leaves to its caller, is a different
+    /// estimator: the baseline it gives ignores the errors' correlation. When the likelihood cannot be evaluated
+    /// (too few values, a perfect fit) the least-squares baseline and the Hannan-Rissanen fit of what it leaves are
+    /// returned instead.
+    /// </summary>
+    private protected (double[] Deviations, double[] Ar, double[] Ma) FitBaselineWithArmaErrors(
+        double[] series, int p, int q, double[][]? regressors, int maxIterations, double tolerance)
+        => FitBaselineWithArmaErrors(series, p, q, regressors, maxIterations, tolerance, refineFallback: false, out _);
+
+    /// <summary>
+    /// <see cref="FitBaselineWithArmaErrors(double[], int, int, double[][], int, double)"/>, also reporting the
+    /// innovation variance the exact likelihood concentrated out, and optionally refining the fallback.
+    /// </summary>
+    /// <param name="series">The series.</param>
+    /// <param name="p">The autoregressive order of the errors.</param>
+    /// <param name="q">The moving-average order of the errors.</param>
+    /// <param name="regressors">Regressors fitted with the baseline, or null.</param>
+    /// <param name="maxIterations">The most quasi-Newton iterations per start (and fallback refinement passes).</param>
+    /// <param name="tolerance">The improvement of the log-likelihood below which the search stops.</param>
+    /// <param name="refineFallback">
+    /// When the likelihood cannot be evaluated, pass <paramref name="maxIterations"/> and <paramref name="tolerance"/>
+    /// to the conditional (Hannan-Rissanen) fallback so it refines its first estimate, as a model whose options
+    /// configured that refinement asks; otherwise the fallback keeps the unrefined first estimate.
+    /// </param>
+    /// <param name="innovationVariance">
+    /// The concentrated σ² of the exact fit (the mean of the squared innovations, each scaled by its Kalman
+    /// prediction variance), or null when the fallback was taken and the caller must estimate the variance from
+    /// the fallback's own residuals.
+    /// </param>
+    private protected (double[] Deviations, double[] Ar, double[] Ma) FitBaselineWithArmaErrors(
+        double[] series, int p, int q, double[][]? regressors, int maxIterations, double tolerance, bool refineFallback,
+        out double? innovationVariance)
+    {
+        innovationVariance = null;
+        int period = Options.SeasonalPeriod >= 2
+            ? Options.SeasonalPeriod
+            : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
+        var terms = ArimaEstimation.ChooseBaselineTerms(series, Options.Trend, period, Math.Max(1, p), regressors);
+        double[][] columns = ArimaEstimation.BaselineColumns(series.Length, terms.Constant, terms.Linear, terms.Period, regressors);
+        var fit = ArimaMaximumLikelihood.FitRegression(series, columns, p, q, maxIterations, tolerance, TrainingCancellationToken);
+        if (fit is null)
+        {
+            double[] fallback = FitBaselineAndRemove(series, Math.Max(1, p), regressors);
+            var first = ArimaEstimation.FitArma(
+                fallback, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false,
+                refineFallback ? maxIterations : 0, refineFallback ? tolerance : 0.0);
+            var ar = new double[p];
+            var ma = new double[q];
+            Array.Copy(first.Ar, ar, Math.Min(p, first.Ar.Length));
+            Array.Copy(first.Ma, ma, Math.Min(q, first.Ma.Length));
+            return (fallback, ar, ma);
+        }
+
+        if (fit.Variance > 0.0 && !double.IsInfinity(fit.Variance)) innovationVariance = fit.Variance;
+        (_baselineLevel, _baselineSlope, _baselineSeasonal, _baselineCoefficients) = ArimaEstimation.BaselineFromCoefficients(
+            fit.Beta, terms.Constant, terms.Linear, terms.Period, regressors?.Length ?? 0);
+        double[] deviations = WithoutBaseline(series);
+        if (regressors is not null)
+        {
+            for (int k = 0; k < regressors.Length; k++)
+            {
+                for (int t = 0; t < deviations.Length; t++) deviations[t] -= _baselineCoefficients[k] * regressors[k][t];
+            }
+        }
+
+        return (deviations, fit.Ar, fit.Ma);
     }
 
     // The time at which TrendOffsetAt is zero: the last training observation.
@@ -731,8 +870,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
     // A negative, model-specific marker cannot be confused with a valid legacy LagOrder. Version 1
     // introduced the stable-ID checkpoint layout between the parameter values and metric records.
+    // Version 2 writes the parameter registry whenever its layout is resolved, trained or not, behind
+    // an explicit flag; before it, an untrained model's components travelled only as declared state.
     private const int SerializationMagic = unchecked((int)0xA1D07E51);
-    private const int CurrentSerializationVersion = 1;
+    private const int CurrentSerializationVersion = 2;
     private const int MaxCheckpointTensorRank = 32;
 
     /// <inheritdoc />
@@ -765,6 +906,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // series held: what a later Predict needs to tell which times it is being asked about.
         _timeAxisKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeAxisStart, out _timeAxisStep);
         _timeAxisLength = y.Length;
+        _trainedFeatureColumns = x.Columns;
 
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)
@@ -812,6 +954,17 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
         finally
         {
+            // A fit that is not an epoch loop (an exact likelihood search, say) never calls ReportEpoch, yet stops at
+            // its best complete candidate when the token fires and returns a usable model. Record why here, before
+            // the linked token is cleared, so TrainingStopReason keeps its "null only if it ran to completion"
+            // contract; a more specific reason an epoch loop already recorded is kept.
+            if (linkedCts.IsCancellationRequested)
+            {
+                TrainingStopReason ??=
+                    "training stopped: cancellation requested (e.g. MaxTrainingTimeSeconds elapsed or caller " +
+                    "cancellation); the model holds the best fit completed before it";
+            }
+
             TrainingCancellationToken = CancellationToken.None;
             // The compiled training plan and its optimizer moments (GPU buffers on a GPU engine) serve only this
             // run: the next Train call brings a fresh optimizer, which starts a fresh plan anyway.
@@ -1063,9 +1216,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     protected T GuardPrediction(T value, double maxAbsValue = -1)
     {
         // Priority chain: explicit parameter > user option > auto-scaled > 1e15 fallback
-        double threshold = maxAbsValue > 0
-            ? maxAbsValue
-            : Options.MaxPredictionAbsValue ?? _autoGuardThreshold;
+        double threshold = GuardThreshold(maxAbsValue);
 
         var d = NumOps.ToDouble(value);
         if (double.IsNaN(d) || double.IsInfinity(d) || Math.Abs(d) > threshold)
@@ -1078,15 +1229,25 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     }
 
     /// <summary>
+    /// Set when this model is a component whose output is combined with other terms before the user-facing cap is
+    /// applied (TimeSeriesRegression's error model): the component then keeps only its numerical guard, since capping
+    /// it to <see cref="TimeSeriesRegressionOptions{T}.MaxPredictionAbsValue"/> first could change the sign of the sum.
+    /// </summary>
+    internal bool IsCombinedComponent { get; set; }
+
+    private double GuardThreshold(double maxAbsValue)
+        => maxAbsValue > 0
+            ? maxAbsValue
+            : (IsCombinedComponent ? null : Options.MaxPredictionAbsValue) ?? _autoGuardThreshold;
+
+    /// <summary>
     /// <see cref="GuardPrediction"/> applied to every element of <paramref name="values"/> as whole-tensor ops:
     /// NaN becomes zero and anything beyond the threshold, infinities included, is clamped to it.
     /// </summary>
     /// <returns>The guarded values, flattened in row-major order.</returns>
     protected Vector<T> GuardPredictions(Tensor<T> values, double maxAbsValue = -1)
     {
-        double threshold = maxAbsValue > 0
-            ? maxAbsValue
-            : Options.MaxPredictionAbsValue ?? _autoGuardThreshold;
+        double threshold = GuardThreshold(maxAbsValue);
         var finite = AiDotNet.Helpers.NanToNumHelper.Apply(Engine, values, 0.0, threshold, -threshold);
         return Engine.TensorClamp(finite, NumOps.FromDouble(-threshold), NumOps.FromDouble(threshold)).ToVector();
     }
@@ -1259,10 +1420,40 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <see cref="TryForecastTimeIndex"/>.
     /// </summary>
     /// <returns>False when the model was trained on a matrix of windows, or the input is one; the caller then reads the rows.</returns>
-    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions)
+    /// <param name="input">The time-index or window matrix.</param>
+    /// <param name="window">The lookback window length.</param>
+    /// <param name="forecastNext">The next value after a detrended window.</param>
+    /// <param name="predictions">The answers.</param>
+    /// <param name="forecastBlock">For a direct multi-horizon model: the next several values after a detrended window.
+    /// Times past training are then answered a block at a time, as <c>Forecast</c> does, instead of by repeating the
+    /// one-step forecast.</param>
+    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions,
+        Func<Vector<T>, Vector<T>>? forecastBlock = null)
     {
         predictions = new Vector<T>(0);
-        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions);
+        Func<Vector<T>, int, Vector<T>>? forecastSteps = forecastBlock is null
+            ? null
+            : (detrended, steps) => DetrendedBlocks(detrended, steps, window, forecastBlock);
+        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions, forecastSteps);
+    }
+
+    /// <summary>The <paramref name="steps"/> detrended values after <paramref name="detrended"/>, one block at a time.</summary>
+    private Vector<T> DetrendedBlocks(Vector<T> detrended, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    {
+        var history = new List<T>(detrended.ToArray());
+        var result = new List<T>(steps);
+        while (result.Count < steps)
+        {
+            T[] block = forecastBlock(LookbackWindow(history, history.Count, window)).ToArray();
+            if (block.Length == 0) throw new InvalidOperationException("A block forecast returned no values.");
+            foreach (T value in block.Take(steps - result.Count).Select(v => GuardPrediction(v)))
+            {
+                result.Add(value);
+                history.Add(value);
+            }
+        }
+
+        return new Vector<T>(result.ToArray());
     }
 
     /// <summary>
@@ -1290,6 +1481,106 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return WithTrend(new Vector<T>(forecast), end);
     }
 
+    /// <summary>
+    /// The <paramref name="steps"/> values after <paramref name="history"/> from a direct multi-horizon model, which
+    /// forecasts a block of values from one lookback window (TiDE's H-step decoder): each block joins the history the
+    /// next one reads, so a forecast longer than the block continues from the model's own forecasts. The history is
+    /// treated as <see cref="ForecastFromWindows"/> treats it (extended to the left, fitted trend out and back in).
+    /// </summary>
+    private protected Vector<T> ForecastBlocksFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, Vector<T>> forecastBlock)
+    {
+        if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (forecastBlock == null) throw new ArgumentNullException(nameof(forecastBlock));
+        if (history.Length == 0) throw new ArgumentException("History cannot be empty.", nameof(history));
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+
+        int end = EndOf(history.Length);
+        var extended = new List<T>(WithoutTrend(history, end).ToArray());
+        var forecast = new List<T>(steps);
+        while (forecast.Count < steps)
+        {
+            var block = forecastBlock(LookbackWindow(extended, extended.Count, window));
+            if (block.Length == 0) throw new InvalidOperationException("A forecast block must hold at least one value.");
+            var kept = GuardPredictions(Tensor<T>.FromVector(block.GetSubVector(0, Math.Min(block.Length, steps - forecast.Count))));
+            forecast.AddRange(kept.ToArray());
+            extended.AddRange(kept.ToArray());
+        }
+
+        return WithTrend(new Vector<T>(forecast.ToArray()), end);
+    }
+
+    /// <summary>
+    /// The value after <paramref name="window"/> from a model that reads windows with the fitted trend taken out
+    /// (one trained through <see cref="SeriesWindows"/>): the window, given without times, is taken to end where
+    /// training ended (or where it ends itself, when it is longer), as <see cref="ForecastFromWindows"/> takes a
+    /// history; the trend of the times it covers comes out, <paramref name="forecastNext"/> answers in the model's
+    /// own terms, and the trend of the next time goes back. So it is the first step of the model's
+    /// <c>Forecast</c> of the same values. For a model that fitted no trend the offsets are zero and the window
+    /// reaches <paramref name="forecastNext"/> as it is.
+    /// </summary>
+    private protected T NextAfterWindow(Vector<T> window, Func<Vector<T>, T> forecastNext)
+    {
+        if (window is null) throw new ArgumentNullException(nameof(window), "Input window cannot be null.");
+        if (forecastNext is null) throw new ArgumentNullException(nameof(forecastNext));
+        if (window.Length == 0) throw new ArgumentException("Input window cannot be empty.", nameof(window));
+        int end = EndOf(window.Length);
+        // Guarded in the model's own terms before the trend goes back, as ForecastFromWindows guards each step.
+        return NumOps.Add(GuardPrediction(forecastNext(WithoutTrend(window, end))), NumOps.FromDouble(TrendOffsetAt(end)));
+    }
+
+    /// <summary>
+    /// True for a model whose <c>Forecast(history, steps)</c> already continues a window of recent values the way
+    /// <see cref="Predict(Vector{T}, int)"/> is meant to (with its fitted trend, or its direct multi-step head), or
+    /// whose <see cref="PredictSingle"/> does not take a history at all (lags newest first, one feature row):
+    /// <see cref="Predict(Vector{T}, int)"/> then returns that forecast rather than the generic recursion over
+    /// <see cref="PredictSingle"/>, which would read every slid window as ending where training ended, or hand a
+    /// history to an input that rejects it.
+    /// </summary>
+    private protected virtual bool LookbackPredictIsForecast => false;
+
+    /// <summary>
+    /// The lookback of a model whose network forecasts a whole horizon directly from one window of the most recent
+    /// values (N-BEATS, N-HiTS), or zero for any other. When it is positive, <see cref="Forecast"/> runs
+    /// <see cref="ForecastWindowDirect"/> on the last that many values of the history, and past the model's horizon
+    /// continues from its own forecasts.
+    /// </summary>
+    private protected virtual int DirectForecastLookback => 0;
+
+    /// <summary>The direct horizon forecast after one window of <see cref="DirectForecastLookback"/> values.</summary>
+    private protected virtual Vector<T> ForecastWindowDirect(Vector<T> window) =>
+        throw new NotSupportedException("This model does not forecast a horizon directly from a window.");
+
+    // Forecast for a model with a direct multi-step head: the last `lookback` values of the history, then its
+    // horizon forecasts, each block of them joining the window the next block reads.
+    private Vector<T> ForecastDirectFromHistory(Vector<T> history, int steps, int lookback)
+    {
+        if (history.Length < lookback)
+        {
+            throw new ArgumentException(
+                $"History length ({history.Length}) must be at least the lookback window ({lookback}): the model forecasts from the last {lookback} values.",
+                nameof(history));
+        }
+
+        Vector<T> window = history.GetSubVector(history.Length - lookback, lookback);
+        var blocks = new List<Vector<T>>();
+        int produced = 0;
+        while (produced < steps)
+        {
+            Vector<T> block = GuardPredictions(Tensor<T>.FromVector(ForecastWindowDirect(window)));
+            int taken = Math.Min(block.Length, steps - produced);
+            if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
+            Vector<T> kept = block.GetSubVector(0, taken);
+            blocks.Add(kept);
+            produced += taken;
+            window = taken >= lookback
+                ? kept.GetSubVector(taken - lookback, lookback)
+                : Vector<T>.Concatenate(window.GetSubVector(taken, lookback - taken), kept);
+        }
+
+        return Vector<T>.Concatenate(blocks.ToArray());
+    }
+
     protected virtual void ValidatePredictionInput(Matrix<T> input)
     {
         if (input == null)
@@ -1303,12 +1594,16 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>
     /// Generates a prediction for a single input vector.
     /// </summary>
-    /// <param name="input">The input feature vector.</param>
+    /// <param name="input">The input vector, in the layout the implementing model documents (see
+    /// <see cref="ITimeSeriesModel{T}.PredictSingle"/>).</param>
     /// <returns>The predicted value.</returns>
     /// <remarks>
     /// <para>
     /// This abstract method must be implemented by derived classes to generate a prediction
-    /// for a single input vector using the model-specific algorithm.
+    /// for a single input vector using the model-specific algorithm. The meaning of <paramref name="input"/> is
+    /// model-specific and each implementation documents it and rejects an input of the wrong length with an
+    /// <see cref="ArgumentException"/>. To forecast the values after a history, use
+    /// <see cref="Forecast(Vector{T}, int)"/>.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -1363,6 +1658,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");
+        }
+
+        if (LookbackPredictIsForecast)
+        {
+            return Forecast(lookback, horizon);
         }
 
         var window = lookback.Clone();
@@ -1593,14 +1893,20 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Serialize trained state
         writer.Write(IsTrained);
 
-        // Serialize model parameters if trained
-        if (IsTrained)
-        {
-            // Nested network serializers materialize lazy weights. Do that before capturing this
-            // model's manifest so SerializeCore cannot grow the layout after the snapshot is saved.
-            if (Components.Count > 0)
-                _parameterRegistry.MaterializeCheckpointSources();
+        // Nested network serializers materialize lazy weights. Do that before capturing this
+        // model's manifest so SerializeCore cannot grow the layout after the snapshot is saved.
+        if (Components.Count > 0)
+            _parameterRegistry.MaterializeCheckpointSources();
 
+        // The registry is the one owner of the components' weights, so it is written whenever its
+        // layout is resolved -- not only once trained. An untrained model's layers used to travel
+        // only as declared state, and a trained one's travelled twice.
+        bool writeParameters = Components.Count > 0
+            ? IsTrained || _parameterRegistry.ParameterLayout.ParameterCount.HasValue
+            : IsTrained || ModelParameters.Length > 0;
+        writer.Write(writeParameters);
+        if (writeParameters)
+        {
             // The manifest-backed registry is the source of truth. ModelParameters remains the
             // fallback for legacy models that have not migrated a concrete storage surface yet.
             var parameterSnapshot = Components.Count > 0
@@ -1619,7 +1925,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 writer.Write(value);
             }
             WriteParameterCheckpointLayout(writer, parameterLayout);
+        }
 
+        if (IsTrained)
+        {
             var metrics = LastEvaluationMetrics.ToArray();
             using var metricBuffer = Engine.TensorCast<T, double>(new Tensor<T>(
                 metrics.Select(metric => metric.Value).ToArray(), new[] { metrics.Length }));
@@ -1678,6 +1987,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // exactly as it did before this existed.
         byte[] envelopedData = data;
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ClearStateBeforeRestore();
+        // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
+        // than this instance's previous fit; one that carries it restores it below.
+        _trainedFeatureColumns = UnknownFeatureWidth;
         data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
@@ -1721,8 +2034,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             AiDotNet.Models.Parameters.ParameterLayoutSnapshot? checkpointLayout = null;
             bool restoreParametersAfterCore = false;
 
-            // Deserialize model parameters if trained
-            if (IsTrained)
+            // Version 2 flags the parameter block; before it, the block was present exactly when trained.
+            bool hasParameters = serializationVersion >= 2 ? reader.ReadBoolean() : IsTrained;
+            if (hasParameters)
             {
                 int parameterCount = reader.ReadInt32();
                 long remainingValueBytes = reader.BaseStream.Length - reader.BaseStream.Position;
@@ -1738,6 +2052,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 }
                 if (serializationVersion >= 1)
                     checkpointLayout = ReadParameterCheckpointLayout(reader, parameterCount);
+            }
+
+            if (IsTrained)
+            {
                 // Deserialize evaluation metrics
                 int metricsCount = reader.ReadInt32();
                 LastEvaluationMetrics.Clear();
@@ -1775,8 +2093,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                     // The compatibility tail, however, points AT ModelParameters; preloading that
                     // tail with the entire flat checkpoint would count every generated buffer a
                     // second time after DeserializeCore materializes it.
-                    if (!_legacyModelParametersRegistered)
+                    // An untrained model's ModelParameters is not a fitted vector; only the registry
+                    // slots are restored for it.
+                    if (!_legacyModelParametersRegistered && IsTrained)
                         ModelParameters = parameterSnapshot.Clone();
+                    else
+                        _modelParametersDirty = !_legacyModelParametersRegistered;
 
                     var currentLayout = _parameterRegistry.ParameterLayout;
                     if (checkpointLayout is null)
@@ -1800,7 +2122,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                         // model such as Prophet owns several independently resizable fitted fields,
                         // which is intentionally ambiguous to the legacy positional API but exact
                         // in the persisted stable-ID manifest.
-                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                        _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
                     }
                 }
             }
@@ -1816,7 +2138,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 if (checkpointLayout is null)
                     _parameterRegistry.SetParameters(parameterSnapshot);
                 else
-                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout);
+                    _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
             }
 
             // The generator marks only trainable CLR storage whose precision can exceed T for this
@@ -1830,6 +2152,42 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         {
             throw new InvalidOperationException("Failed to deserialize model data. The data may be corrupted or incompatible with this model version.", ex);
         }
+
+        // The stable-ID restore loads every slot the checkpoint names and leaves the rest at their construction
+        // values, so a checkpoint from an earlier version can load "successfully" while lacking fitted state the
+        // model now forecasts from. Such a model is refused here rather than returned trained and unusable.
+        if (IsTrained && MissingFittedState() is string missing)
+        {
+            IsTrained = false;
+            throw new InvalidOperationException(
+                $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
+                "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
+        }
+    }
+
+    /// <summary>
+    /// Describes fitted state a trained model needs but a just-loaded checkpoint did not supply, or returns null when
+    /// nothing is missing. <see cref="Deserialize"/> calls it after every slot has been restored and, on a non-null
+    /// answer, clears the trained flag and throws an <see cref="InvalidOperationException"/> asking for retraining.
+    /// </summary>
+    /// <returns>A short noun phrase naming the missing state (for example "the training series"), or null.</returns>
+    private protected virtual string? MissingFittedState() => null;
+
+    /// <summary>
+    /// Whether a stable-ID checkpoint must supply every parameter slot this model declares. When true, a checkpoint
+    /// that leaves any slot unmatched (one saved by a version with a different architecture) is refused with an error
+    /// naming those slots instead of loading with them at their initialization. Off by default because some models
+    /// rebuild part of their parameter topology in their own deserialization.
+    /// </summary>
+    private protected virtual bool RequiresEveryParameterSlotOnRestore => false;
+
+    /// <summary>
+    /// Clears optional fitted state before <see cref="Deserialize"/> restores a checkpoint, so state a checkpoint does
+    /// not carry (one saved before that state existed) ends up as it is in a fresh model rather than keeping this
+    /// instance's previous fit. Slots the checkpoint does carry are restored over it.
+    /// </summary>
+    private protected virtual void ClearStateBeforeRestore()
+    {
     }
 
     private static void WriteParameterCheckpointLayout(
@@ -2702,6 +3060,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Reset trained flag
         IsTrained = false;
+        _trainedFeatureColumns = UnknownFeatureWidth;
 
         _baselineLevel = 0.0;
         _baselineSlope = 0.0;
@@ -2805,6 +3164,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (steps <= 0)
         {
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        int directLookback = DirectForecastLookback;
+        if (directLookback > 0)
+        {
+            return ForecastDirectFromHistory(history, steps, directLookback);
         }
 
         if (history.Length < Options.LagOrder)

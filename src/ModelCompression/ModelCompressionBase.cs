@@ -370,16 +370,8 @@ public abstract class ModelCompressionBase<T> : IModelCompressionStrategy<T>
     /// </summary>
     protected Vector<T> MatrixToVector(Matrix<T> matrix)
     {
-        var data = new T[matrix.Rows * matrix.Columns];
-        int idx = 0;
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                data[idx++] = matrix[i, j];
-            }
-        }
-        return new Vector<T>(data);
+        // Row-major copy of the whole matrix.
+        return new Vector<T>(matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns).ToArray());
     }
 
     /// <summary>
@@ -387,16 +379,14 @@ public abstract class ModelCompressionBase<T> : IModelCompressionStrategy<T>
     /// </summary>
     protected Matrix<T> VectorToMatrix(Vector<T> vector, int rows, int cols)
     {
+        // Fill row-major from the start of the vector; any cells past its end stay default.
         var matrix = new Matrix<T>(rows, cols);
-        int idx = 0;
         int length = Math.Min(vector.Length, rows * cols);
-        for (int i = 0; i < rows && idx < length; i++)
+        if (length > 0)
         {
-            for (int j = 0; j < cols && idx < length; j++)
-            {
-                matrix[i, j] = vector[idx++];
-            }
+            vector.AsSpan().Slice(0, length).CopyTo(matrix.AsWritableSpan());
         }
+
         return matrix;
     }
 

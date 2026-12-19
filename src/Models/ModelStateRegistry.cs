@@ -99,6 +99,100 @@ public static class ModelStateEnvelope
     /// it. <paramref name="hasFallibleCommit"/> reports whether that action can still throw (see
     /// <see cref="ModelStateRegistry{T}.StageAll"/>).
     /// </summary>
+    /// <summary>
+    /// Streaming form of <see cref="AppendOwned{T}(ModelStateRegistry{T}, byte[])"/>: writes the declared-state
+    /// block and trailer at the destination's current position, directly after a payload that was streamed there.
+    /// </summary>
+    /// <remarks>
+    /// The byte layout is identical to the array form, so a payload written either way reads back either way.
+    /// </remarks>
+    internal static void AppendOwned<T>(ModelStateRegistry<T> state, Stream destination)
+    {
+        if (destination is null) throw new ArgumentNullException(nameof(destination));
+        if (state is null || state.Count == 0) return;
+
+        using var block = new AiDotNet.Helpers.ChunkedMemoryStream(int.MaxValue, length => new NotSupportedException(
+            $"The declared-state block would be {length:N0} bytes; its trailer records the length as a 32-bit value."));
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        using (var writer = new BinaryWriter(block, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            state.WriteAll(writer);
+            writer.Flush();
+        }
+
+        block.Position = 0;
+        block.CopyTo(destination);
+        using var trailer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        trailer.Write((int)block.Length);
+        trailer.Write(Magic);
+        trailer.Flush();
+    }
+
+    /// <summary>
+    /// Streaming form of the extract methods: applies the declared-state block found at the end of
+    /// <paramref name="payload"/> and returns the length of the model payload in front of it.
+    /// </summary>
+    /// <param name="state">The declared state to restore, or an empty registry to only locate the payload end.</param>
+    /// <param name="payload">A seekable stream holding exactly one serialized payload, positioned anywhere.</param>
+    /// <param name="restoreAfterParameters">
+    /// Null restores every entry; true or false restores only the entries that apply after or before parameters.
+    /// </param>
+    /// <returns>The inner payload length. The stream is left at position 0.</returns>
+    internal static long ReadOwned<T>(ModelStateRegistry<T> state, Stream payload, bool? restoreAfterParameters)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        if (!payload.CanSeek)
+            throw new ArgumentException("Reading a declared-state trailer needs a seekable stream.", nameof(payload));
+
+        long length = payload.Length;
+        long innerLength = length;
+        if (length >= TrailerLength)
+        {
+            payload.Position = length - TrailerLength;
+            var trailer = new byte[TrailerLength];
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            int magic = BitConverter.ToInt32(trailer, sizeof(int));
+            long candidateInner = length - TrailerLength - blockLength;
+            if (magic == Magic && blockLength >= 0 && candidateInner >= 0)
+            {
+                innerLength = candidateInner;
+                if (state is not null && state.Count > 0)
+                {
+                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, innerLength, blockLength);
+                    using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
+                    using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
+                    if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
+                    else if (restoreAfterParameters.Value) state.ReadAfterParameters(reader);
+                    else state.ReadBeforeParameters(reader);
+                }
+            }
+            else
+            {
+                // A payload older than every declared entry still owes its absent resets and layout migrations.
+                state?.RestoreAbsent(restoreAfterParameters);
+            }
+        }
+        else
+        {
+            state?.RestoreAbsent(restoreAfterParameters);
+        }
+
+        payload.Position = 0;
+        return innerLength;
+    }
+
+    private static void ReadExactly(Stream source, byte[] buffer)
+    {
+        int read = 0;
+        while (read < buffer.Length)
+        {
+            int n = source.Read(buffer, read, buffer.Length - read);
+            if (n == 0) throw new EndOfStreamException("The serialized payload ended inside its declared-state trailer.");
+            read += n;
+        }
+    }
+
     internal static Action Stage<T>(
         ModelStateRegistry<T> state, byte[] payload, out byte[] inner, out bool hasFallibleCommit)
     {
@@ -177,20 +271,27 @@ public static class ModelStateEnvelope
     internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
+    private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
+    {
+        state?.RestoreAbsent(restoreAfterParameters);
+        return payload;
+    }
+
     private static byte[] Extract<T>(
         ModelStateRegistry<T> state,
         byte[] payload,
         bool? restoreAfterParameters)
     {
         if (payload is null) throw new ArgumentNullException(nameof(payload));
-        if (payload.Length < TrailerLength) return payload;
+        // A payload older than every declared entry carries no block, and still owes its layout migrations.
+        if (payload.Length < TrailerLength) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return payload;
+        if (magic != Magic) return WithoutBlock(state, payload, restoreAfterParameters);
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return payload;
+        if (blockLength < 0 || innerLength < 0) return WithoutBlock(state, payload, restoreAfterParameters);
 
         if (state is not null && state.Count > 0)
         {
@@ -315,6 +416,58 @@ public sealed class ModelStateRegistry<T>
         // the earlier ones applied.
         public Func<BinaryReader, Action> Stage = _ => NoOp;
         public bool RestoreAfterParameters;
+        // Read from older payloads, never written: the value now travels elsewhere in the payload.
+        public bool ReadOnly;
+        // Every payload of the current format carries it; one without it is rejected on load.
+        public bool Required;
+        // Installs the entry's meaning when a payload lacks it (a checkpoint written before it was declared). Runs in
+        // the after-parameters phase only; null for entries that simply keep their current value.
+        public Action? OnAbsent;
+        // An after-parameters entry whose bytes are also staged (validated, then discarded) in the before-parameters
+        // phase, so a malformed entry rejects the load before the flat parameter vector is installed. Only the commit
+        // (for example a layout migration) waits for the parameters.
+        public bool ValidateBeforeParameters;
+        // Resets the member to its absent value when a payload lacks the entry, so a restore never keeps this
+        // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
+        // phase that restores the entry, so migrations see the payload's state rather than the instance's.
+        public Action? ResetWhenAbsent;
+    }
+
+    /// <summary>
+    /// Requires every payload to carry an already-declared entry: <see cref="StageAll"/> throws
+    /// <see cref="InvalidDataException"/> when the state block lacks it, before anything is installed. Entries not
+    /// marked keep restoring from payloads without them. Emitted by the state generator for members marked
+    /// <see cref="AiDotNet.Attributes.RequiredStateAttribute"/>.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    internal void RequiredInPayload(string name)
+    {
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.Required = true;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
+    }
+
+    /// <summary>
+    /// Keeps restoring an already-declared entry from payloads that carry it, and stops writing it. Used when
+    /// a value's persistence has moved to another owner (the parameter registry) but files written while
+    /// the entry was its only copy must still restore it.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    public void ReadOnlyFromLegacyPayloads(string name)
+    {
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.ReadOnly = true;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>Gets the number of declared state entries.</summary>
@@ -603,6 +756,98 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Declares the version of a model's persisted layout, and the migration that maps a checkpoint of an older layout
+    /// onto the current one.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="currentVersion">The layout this version writes; at least 1.</param>
+    /// <param name="migrate">
+    /// Receives the layout the checkpoint was saved with and maps it onto the current one; a no-op when it equals
+    /// <paramref name="currentVersion"/>. Checkpoints written before the version was declared carry no entry and
+    /// report version 0.
+    /// </param>
+    /// <remarks>
+    /// The migration runs after the flat parameter vector has been restored, so it can reorder restored values. A
+    /// checkpoint from a newer, unknown layout is refused with an <see cref="InvalidDataException"/> naming both
+    /// versions, rather than being read under the wrong layout.
+    /// </remarks>
+    internal void DeclareLayoutVersion(string name, int currentVersion, Action<int> migrate)
+    {
+        if (migrate is null) throw new ArgumentNullException(nameof(migrate));
+        if (currentVersion < 1)
+            throw new ArgumentOutOfRangeException(nameof(currentVersion), "The current layout version must be at least 1.");
+
+        Add(name,
+            w => w.Write(currentVersion),
+            r =>
+            {
+                int saved = r.ReadInt32();
+                if (saved < 0 || saved > currentVersion)
+                {
+                    throw new InvalidDataException(
+                        $"State '{name}': this checkpoint uses layout version {saved}, and this version reads layout " +
+                        $"versions 0 to {currentVersion}. Load it with the library version that saved it.");
+                }
+
+                return new FallibleCommit(() => migrate(saved)).Run;
+            },
+            restoreAfterParameters: true);
+        _entries[_entries.Count - 1].OnAbsent = new FallibleCommit(() => migrate(0)).Run;
+        // The version bytes are checked before the parameters are replaced, so a malformed or unknown-version entry
+        // leaves the model untouched; only the migration itself runs after the parameters.
+        _entries[_entries.Count - 1].ValidateBeforeParameters = true;
+    }
+
+    /// <summary>
+    /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
+    /// before any state was declared is migrated like one whose block lacks the entry.
+    /// </summary>
+    internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
+
+    /// <summary>
+    /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
+    /// so its reset runs, and (outside the before-parameters phase) the absent-entry migrations run after the resets.
+    /// </summary>
+    /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
+    internal void RestoreAbsent(bool? restoreAfterParameters)
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
+        }
+
+        if (restoreAfterParameters == false) return;
+        foreach (var entry in _entries)
+        {
+            if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
+        }
+    }
+
+    private static bool InPhase(Entry entry, bool? restoreAfterParameters)
+        => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
+
+    /// <summary>
+    /// Resets an already-declared member to its absent value whenever a payload lacks its entry, before anything
+    /// else of that restore is applied. Without it a checkpoint written before the entry existed keeps the restoring
+    /// instance's previous value (for example subsets from an earlier fit), and a migration cannot tell that the
+    /// payload never provided it.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    /// <param name="reset">Installs the member's absent value.</param>
+    internal void ResetWhenAbsent(string name, Action reset)
+    {
+        if (reset is null) throw new ArgumentNullException(nameof(reset));
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.ResetWhenAbsent = reset;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
+    }
+
+    /// <summary>
     /// Declares a deterministic repair that runs after the flat parameter vector has been restored.
     /// </summary>
     /// <param name="name">A stable name, unique within the model.</param>
@@ -799,6 +1044,27 @@ public sealed class ModelStateRegistry<T>
         }
 
         return copy;
+    }
+
+    /// <summary>
+    /// Captures the continuation state of <paramref name="random"/> and returns an action that puts it back into the
+    /// same instance, for restore steps that must allocate through code which draws from the model's generator.
+    /// </summary>
+    internal static Action PreserveRandomContinuation(Random random)
+    {
+        if (random is null) throw new ArgumentNullException(nameof(random));
+        var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            WriteRandomState(writer, random);
+        }
+
+        return () =>
+        {
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: false);
+            ReadRandomState(reader, random, set: null, "continuation");
+        };
     }
 
     private static Random ReadRandomIntoNewInstance(BinaryReader reader, string name)
@@ -1822,6 +2088,34 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void DeclareChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set)
         where TChild : class, IModelSerializer
+        => DeclareTypedChild(name, get, set, createForType: null);
+
+    /// <summary>
+    /// Declares an assignable child, recorded with its concrete type, that the parent knows how to build for a
+    /// recorded type the default construction convention cannot create.
+    /// </summary>
+    /// <typeparam name="TChild">The child's concrete or abstract serializer type.</typeparam>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="get">Reads the current child, if materialized.</param>
+    /// <param name="set">Installs a child constructed from the serialized state.</param>
+    /// <param name="createForType">
+    /// Builds an empty child of the recorded type, or returns null to fall back to the default convention.
+    /// </param>
+    /// <remarks>
+    /// A neural-architecture-search model's best model is a supernet built around the parent's search space, so it
+    /// has no parameterless constructor and the default convention could not create one. Only the parent holds the
+    /// search space, so restoring into a freshly constructed parent failed. The payload is identical to the
+    /// overload without a factory.
+    /// </remarks>
+    public void DeclareChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set, Func<Type, TChild?> createForType)
+        where TChild : class, IModelSerializer
+    {
+        if (createForType is null) throw new ArgumentNullException(nameof(createForType));
+        DeclareTypedChild(name, get, set, createForType);
+    }
+
+    private void DeclareTypedChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set, Func<Type, TChild?>? createForType)
+        where TChild : class, IModelSerializer
         => Add(name,
             w =>
             {
@@ -1829,9 +2123,7 @@ public sealed class ModelStateRegistry<T>
                 if (child is null) { w.Write(-1); return; }
                 var bytes = child.Serialize();
                 w.Write(TypedChildMarker);
-                w.Write(child.GetType().AssemblyQualifiedName
-                    ?? child.GetType().FullName
-                    ?? child.GetType().Name);
+                w.Write(TypeKey(child.GetType()));
                 w.Write(bytes.Length);
                 w.Write(bytes);
             },
@@ -1857,14 +2149,32 @@ public sealed class ModelStateRegistry<T>
 
                 var bytes = r.ReadBytes(length);
                 var child = get();
-                if (child is null)
+                if (child is not null
+                    && (typeName.Length == 0 || string.Equals(TypeKey(child.GetType()), typeName, StringComparison.Ordinal)))
                 {
-                    child = CreateChild<TChild>(name, typeName);
-                    set(child);
+                    if (length > 0) child.Deserialize(bytes);
+                    return;
                 }
 
-                if (length > 0) child.Deserialize(bytes);
+                // No child yet, or one of a different type than the payload recorded: the bytes belong to the
+                // recorded type, so build that, load it, and only then publish it in place of the old one.
+                var replacement = CreateFromFactory(createForType, typeName) ?? CreateChild<TChild>(name, typeName);
+                if (length > 0) replacement.Deserialize(bytes);
+                set(replacement);
+                if (child is IDisposable previous && !ReferenceEquals(previous, replacement)) previous.Dispose();
             }));
+
+    private static TChild? CreateFromFactory<TChild>(Func<Type, TChild?>? createForType, string typeName)
+        where TChild : class, IModelSerializer
+    {
+        if (createForType is null || string.IsNullOrEmpty(typeName)) return null;
+        Type? recordedType = Type.GetType(typeName, throwOnError: false);
+        if (recordedType is null) return null;
+        var created = createForType(recordedType);
+        return created is not null && created.GetType() == recordedType ? created : null;
+    }
+
+    private static string TypeKey(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
 
     /// <summary>
     /// Declares an assignable fitted child whose parent already owns the canonical construction
@@ -2013,6 +2323,27 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void DeclareChildList<TChild>(string name, Func<List<TChild>?> get)
         where TChild : class, IModelSerializer
+        => DeclareChildListCore(name, get, null);
+
+    /// <summary>Declares an assignable list of nested models that a fresh instance may not have built yet.</summary>
+    /// <typeparam name="TChild">The child type.</typeparam>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="get">Reads the children, in a stable order.</param>
+    /// <param name="set">Installs a new list when the field is still null at restore time.</param>
+    /// <remarks>
+    /// An ensemble that builds its members in <c>Fit</c> holds a null list until it is fitted, so restoring in place
+    /// into a freshly constructed instance had no list to grow and dropped every member; the parameter vector that
+    /// follows then disagreed with the empty component collection. The payload is identical to the in-place overload.
+    /// </remarks>
+    public void DeclareChildList<TChild>(string name, Func<List<TChild>?> get, Action<List<TChild>?> set)
+        where TChild : class, IModelSerializer
+    {
+        if (set is null) throw new ArgumentNullException(nameof(set));
+        DeclareChildListCore(name, get, set);
+    }
+
+    private void DeclareChildListCore<TChild>(string name, Func<List<TChild>?> get, Action<List<TChild>?>? set)
+        where TChild : class, IModelSerializer
         => Add(name,
             w =>
             {
@@ -2037,6 +2368,11 @@ public sealed class ModelStateRegistry<T>
                 int count = carriesTypes ? r.ReadInt32() : header;
                 if (count < 0) return;
                 var children = get();
+                if (children is null && set is not null)
+                {
+                    children = new List<TChild>(count);
+                    set(children);
+                }
                 for (int i = 0; i < count; i++)
                 {
                     string typeName = carriesTypes ? r.ReadString() : string.Empty;
@@ -2877,10 +3213,16 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void WriteAll(BinaryWriter writer)
     {
-        writer.Write(_entries.Count);
+        int written = 0;
+        foreach (var entry in _entries)
+        {
+            if (!entry.ReadOnly) written++;
+        }
+        writer.Write(written);
 
         foreach (var entry in _entries)
         {
+            if (entry.ReadOnly) continue;
             writer.Write(entry.Name);
 
             using var buffer = new MemoryStream();
@@ -2932,6 +3274,7 @@ public sealed class ModelStateRegistry<T>
         // Stage every entry first, then commit: nothing is installed until the whole block has been read and
         // validated, so a corrupt or truncated entry leaves the target exactly as it was.
         var commits = new List<Action>(count);
+        var present = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             for (int i = 0; i < count; i++)
@@ -2943,11 +3286,30 @@ public sealed class ModelStateRegistry<T>
                 var bytes = reader.ReadBytes(length);
                 if (bytes.Length != length)
                     throw new InvalidDataException($"State '{name}' is truncated: expected {length} bytes, got {bytes.Length}.");
+                present.Add(name);
 
-                if (!byName.TryGetValue(name, out var entry)
-                    || (restoreAfterParameters.HasValue
-                        && entry.RestoreAfterParameters != restoreAfterParameters.Value))
+                if (!byName.TryGetValue(name, out var entry)) continue;
+                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value)
                 {
+                    if (restoreAfterParameters.Value == false && entry.ValidateBeforeParameters)
+                    {
+                        // Validate now, install later: the staged commit is discarded, and the after-parameters
+                        // phase stages the same bytes again.
+                        using var validationBuffer = new MemoryStream(bytes);
+                        using var validationReader = new BinaryReader(validationBuffer, System.Text.Encoding.UTF8, leaveOpen: true);
+                        Action validated;
+                        try
+                        {
+                            validated = entry.Stage(validationReader);
+                        }
+                        catch (EndOfStreamException ex)
+                        {
+                            throw new InvalidDataException($"State '{name}' is truncated: {length} bytes cannot hold its value.", ex);
+                        }
+
+                        (validated.Target as IDisposable)?.Dispose();
+                    }
+
                     continue;
                 }
 
@@ -2955,6 +3317,39 @@ public sealed class ModelStateRegistry<T>
                 using var inner = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
                 commits.Add(entry.Stage(inner));
             }
+
+            foreach (var entry in _entries)
+            {
+                if (!entry.Required || present.Contains(entry.Name)) continue;
+                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
+                throw new InvalidDataException(
+                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
+                    "version of the model. Refit the model and save it again.");
+            }
+
+            // Entries the payload predates install their absent meaning (a layout-version migration), after every
+            // staged entry. Never in the before-parameters phase: the migration may rewrite restored parameters,
+            // which exist only after it (a single-phase read restores everything, so it runs there too).
+            if (restoreAfterParameters != false)
+            {
+                foreach (var entry in _entries)
+                {
+                    if (entry.OnAbsent is null || !entry.RestoreAfterParameters || present.Contains(entry.Name)) continue;
+                    commits.Add(entry.OnAbsent);
+                }
+            }
+
+            // Members the payload does not carry go back to their absent value first, ahead of every commit of the
+            // phase, so nothing restored after them (a migration above all) reads the instance's previous value.
+            var resets = new List<Action>();
+            foreach (var entry in _entries)
+            {
+                if (entry.ResetWhenAbsent is null || present.Contains(entry.Name) || !InPhase(entry, restoreAfterParameters))
+                    continue;
+                resets.Add(entry.ResetWhenAbsent);
+            }
+
+            commits.InsertRange(0, resets);
         }
         catch
         {

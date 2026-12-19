@@ -101,6 +101,47 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     public abstract Tensor<T> Inpaint(Tensor<T> frames, Tensor<T> masks);
 
     /// <summary>
+    /// Runs a frame-list inpainting graph on a clip tensor: <paramref name="frames"/> <c>[N, C, H, W]</c> and
+    /// <paramref name="masks"/> <c>[N, 1, H, W]</c> (or <c>[N, H, W]</c>) are split into per-frame <c>[C, H, W]</c> /
+    /// <c>[1, H, W]</c> tensors, inpainted by <paramref name="inpaintList"/>, and stacked back to <c>[N, C, H, W]</c>.
+    /// Models whose real graph is the per-frame list path route their tensor overload through this, so both overloads
+    /// run the same propagation.
+    /// </summary>
+    protected Tensor<T> InpaintClipThroughFrameList(Tensor<T> frames, Tensor<T> masks,
+        Func<List<Tensor<T>>, List<Tensor<T>>, List<Tensor<T>>> inpaintList)
+    {
+        if (frames is null) throw new ArgumentNullException(nameof(frames));
+        if (masks is null) throw new ArgumentNullException(nameof(masks));
+        if (inpaintList is null) throw new ArgumentNullException(nameof(inpaintList));
+        if (frames.Rank != 4)
+            throw new ArgumentException($"Frames must be [numFrames, channels, height, width]; got rank {frames.Rank}.", nameof(frames));
+
+        int n = frames.Shape[0], c = frames.Shape[1], h = frames.Shape[2], w = frames.Shape[3];
+        if (masks.Rank == 3) masks = Engine.Reshape(masks, new[] { masks.Shape[0], 1, masks.Shape[1], masks.Shape[2] });
+        if (masks.Rank != 4 || masks.Shape[0] != n || masks.Shape[1] != 1 || masks.Shape[2] != h || masks.Shape[3] != w)
+            throw new ArgumentException(
+                $"Masks must be [{n}, 1, {h}, {w}]; got [{string.Join(", ", masks.Shape.ToArray())}].", nameof(masks));
+
+        var frameList = new List<Tensor<T>>(n);
+        var maskList = new List<Tensor<T>>(n);
+        for (int i = 0; i < n; i++)
+        {
+            frameList.Add(Engine.Reshape(Engine.TensorNarrow(frames, 0, i, 1), new[] { c, h, w }));
+            maskList.Add(Engine.Reshape(Engine.TensorNarrow(masks, 0, i, 1), new[] { 1, h, w }));
+        }
+
+        var outputs = inpaintList(frameList, maskList);
+        var stacked = new Tensor<T>[outputs.Count];
+        for (int i = 0; i < outputs.Count; i++)
+        {
+            var frame = outputs[i];
+            stacked[i] = frame.Rank == 4 ? frame : Engine.Reshape(frame, new[] { 1, frame.Shape[0], frame.Shape[1], frame.Shape[2] });
+        }
+
+        return Engine.TensorConcatenate(stacked, axis: 0);
+    }
+
+    /// <summary>
     /// Propagates known pixel values from neighboring frames to fill masked regions.
     /// </summary>
     /// <param name="frames">Input frames with masked regions.</param>

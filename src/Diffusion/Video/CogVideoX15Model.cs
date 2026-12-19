@@ -107,14 +107,8 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
         int defaultFPS = DEFAULT_FPS,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            options ?? CreateDefaultOptions(),
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -131,18 +125,18 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2560,
-            numLayers: 36,
-            numHeads: 20,
+            hiddenSize: PredictorSize.HiddenSize ?? 2560,
+            numLayers: PredictorSize.NumLayers ?? 36,
+            numHeads: PredictorSize.NumHeads ?? 20,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 4,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 4,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.18215);
@@ -165,4 +159,18 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
         metadata.SetProperty("default_frames", DEFAULT_NUM_FRAMES);
         return metadata;
     }
+
+    /// <summary>
+    /// The checkpoint's noise process (THUDM/CogVideoX1.5-5B: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction).
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.012,
+            BetaSchedule = BetaSchedule.ScaledLinear,
+            PredictionType = DiffusionPredictionType.VPrediction,
+            TimestepSpacing = TimestepSpacing.Trailing,
+            RescaleBetasZeroSnr = true
+        };
 }

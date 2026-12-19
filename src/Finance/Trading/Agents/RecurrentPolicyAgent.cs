@@ -87,6 +87,10 @@ public sealed partial class RecurrentPolicyAgent<T> : IPortfolioAgent<T>, IDispo
         _gamma = NumOps.FromDouble(gamma);
         _rng = RandomHelper.CreateSeededRandom(seed);
 
+        // Arm the per-layer initialization seed scope before any layer is built: this agent is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(seed);
         _cell = new DeepARLstmCellTape<T>(stateDim, hidden, seed);
         double stddev = Math.Sqrt(2.0 / hidden);
         _meanW = CreateRandom(new[] { actionDim, hidden }, stddev, seed + 7);
@@ -166,6 +170,14 @@ public sealed partial class RecurrentPolicyAgent<T> : IPortfolioAgent<T>, IDispo
         _actions.Add(PolicyGradientRollout<T>.Column(action, _actionDim));
         _rewards.Add(reward);
         _episodeDone = done;
+
+        // The next action belongs to a new episode, so it must start from the zero state the BPTT replay assumes
+        // (ReplayMeans runs every episode from zero). Carrying the finished episode's (h, c) into the next one made
+        // the acting policy differ from the policy being trained (#3004).
+        if (done)
+        {
+            ResetHidden();
+        }
     }
 
     /// <inheritdoc />

@@ -156,9 +156,7 @@ internal sealed class WhisperSpeechCore<T>
 
     private static double[] Samples(Tensor<T> audio)
     {
-        var values = new double[audio.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(audio.GetFlat(i));
-        return values;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>Mono audio at <paramref name="sampleRate"/> resampled as torchaudio's <c>Resample</c> does.</summary>
@@ -211,10 +209,13 @@ internal sealed class WhisperSpeechCore<T>
     /// ECAPA-TDNN).</summary>
     public Tensor<T> SpeakerEmbedding(Tensor<T> recording, int sampleRate)
     {
+        // The result outlives this call: build it outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and keep its tensors in storage of their own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var wave = Resampled(recording, sampleRate, 16000);
         if (wave.Length > 30 * 16000) wave = wave.Take(30 * 16000).ToArray();
         using var scope = new NoGradScope<T>();
-        return Speaker.Embed(wave);
+        return ArenaOwnership.Owned(Speaker.Embed(wave));
     }
 
     /// <summary>The default speaker (the release's vector, or zeros for another embedding size).</summary>
@@ -222,7 +223,7 @@ internal sealed class WhisperSpeechCore<T>
     {
         int size = _o.SpeakerEmbeddingSize;
         var values = size == DefaultSpeaker.Length ? DefaultSpeaker : new double[size];
-        return new Tensor<T>(new[] { size }, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { size });
     }
 
     // ---------------------------------------------------------------- synthesis

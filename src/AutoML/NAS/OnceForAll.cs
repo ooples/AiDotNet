@@ -120,17 +120,17 @@ namespace AiDotNet.AutoML.NAS
             // Stage 2+: Add elastic depth
             config.Depth = (_currentTrainingStage >= 2)
                 ? _elasticDepths[_random.Next(_elasticDepths.Count)]
-                : _elasticDepths[_elasticDepths.Count - 1];  // Largest depth
+                : _elasticDepths.Max();  // Largest depth
 
             // Stage 3+: Add elastic expansion ratio
             config.ExpansionRatio = (_currentTrainingStage >= 3)
                 ? _elasticExpansionRatios[_random.Next(_elasticExpansionRatios.Count)]
-                : _elasticExpansionRatios[_elasticExpansionRatios.Count - 1];  // Largest expansion
+                : _elasticExpansionRatios.Max();  // Largest expansion
 
             // Stage 4: Add elastic width
             config.WidthMultiplier = (_currentTrainingStage >= 4)
                 ? _elasticWidths[_random.Next(_elasticWidths.Count)]
-                : _elasticWidths[_elasticWidths.Count - 1];  // Largest width
+                : _elasticWidths.Max();  // Largest width
 
             return config;
         }
@@ -320,36 +320,68 @@ namespace AiDotNet.AutoML.NAS
         }
 
         /// <summary>
-        /// Gets shared weights for a specific layer configuration
+        /// Gets the shared weights of a layer for a sub-network that uses <paramref name="rows"/> x
+        /// <paramref name="cols"/> of them: the leading block W[:rows, :cols] of the supernet matrix (OFA, Cai et al.
+        /// 2020, Sec. 3.2: a smaller sub-network keeps the leading, most important channels). The first request for a
+        /// key creates the supernet matrix at the requested size; later requests may not exceed it.
         /// </summary>
+        /// <returns>The supernet matrix itself for a full-size request, otherwise a copy of its leading block.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">A size is not positive or exceeds the supernet matrix.</exception>
         public Matrix<T> GetSharedWeights(string layerKey, int rows, int cols)
         {
-            if (!_sharedWeights.ContainsKey(layerKey))
+            if (layerKey is null)
+                throw new ArgumentNullException(nameof(layerKey));
+            if (rows <= 0)
+                throw new ArgumentOutOfRangeException(nameof(rows), rows, "The slice needs at least one row.");
+            if (cols <= 0)
+                throw new ArgumentOutOfRangeException(nameof(cols), cols, "The slice needs at least one column.");
+
+            if (!_sharedWeights.TryGetValue(layerKey, out var weights))
             {
-                var weights = new Matrix<T>(rows, cols);
-                for (int i = 0; i < rows; i++)
-                {
-                    for (int j = 0; j < cols; j++)
-                    {
-                        weights[i, j] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                    }
-                }
+                weights = AiDotNetEngine.Current.TensorRandomUniformRange(new[] { rows, cols },
+                    _ops.FromDouble(-0.05), _ops.FromDouble(0.05), _random.Next()).ToMatrix();
                 _sharedWeights[layerKey] = weights;
                 _sharedGradients[layerKey] = new Matrix<T>(rows, cols);
             }
 
-            return _sharedWeights[layerKey];
+            if (rows > weights.Rows)
+                throw new ArgumentOutOfRangeException(nameof(rows), rows,
+                    $"The supernet matrix of '{layerKey}' has only {weights.Rows} rows.");
+            if (cols > weights.Columns)
+                throw new ArgumentOutOfRangeException(nameof(cols), cols,
+                    $"The supernet matrix of '{layerKey}' has only {weights.Columns} columns.");
+
+            if (rows == weights.Rows && cols == weights.Columns)
+                return weights;
+
+            return AiDotNetEngine.Current.TensorSlice(Tensor<T>.FromMatrix(weights), new[] { 0, 0 }, new[] { rows, cols })
+                .ToMatrix();
         }
 
+        /// <summary>The number of supernet training epochs (bounded by the search's time limit).</summary>
+        internal int SupernetEpochs { get; set; } = 50;
+
+        /// <summary>The supernet training mini-batch size.</summary>
+        internal int SupernetBatchSize { get; set; } = 64;
+
+        /// <summary>The sub-network the last search selected.</summary>
+        internal SubNetworkConfig? SelectedConfig { get; private set; }
+
+        /// <summary>The validation loss of every ranked sub-network in the last search, in ranking order.</summary>
+        internal IReadOnlyList<(SubNetworkConfig Config, double ValidationLoss)> Ranking { get; private set; }
+            = Array.Empty<(SubNetworkConfig, double)>();
+
         /// <summary>
-        /// Searches for the best sub-network architecture from the OFA supernet.
-        /// Samples multiple sub-networks, evaluates each on validation data, and returns the best one.
+        /// Searches for the best sub-network of a supernet trained with progressive shrinking.
         /// </summary>
         /// <remarks>
-        /// OFA's key insight is that the supernet is pre-trained with progressive shrinking,
-        /// so any sampled sub-network is already well-trained. However, different sub-networks
-        /// have different accuracy/efficiency trade-offs, so we evaluate multiple candidates
-        /// on validation data to find the best one within the given time limit.
+        /// Once-for-All (Cai et al. 2020, Sec. 3.2): one weight-sharing supernet with elastic kernel size (centered
+        /// taps through learned kernel transformation matrices), depth (the first d blocks), expansion ratio and width
+        /// (leading hidden units) is trained with progressive shrinking. The training is split into five phases: the
+        /// full network alone, then, with <see cref="SetTrainingStage"/> 1 to 4, elastic kernel, depth, expansion and
+        /// width are unlocked in turn. Every step of a shrinking phase trains the full network on the targets and one
+        /// sampled sub-network with knowledge distillation from the full network. Every distinct sub-network is then
+        /// ranked by its validation loss with the shared weights, and the lowest-loss one is returned.
         /// </remarks>
         protected override Architecture<T> SearchArchitecture(
             Tensor<T> inputs,
@@ -361,78 +393,76 @@ namespace AiDotNet.AutoML.NAS
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var startTime = DateTime.UtcNow;
-            SubNetworkConfig bestConfig = SampleSubNetwork();
-            T bestScore = EvaluateSubNetworkOnValidation(bestConfig, validationInputs, validationTargets);
-            int candidatesEvaluated = 1;
+            var trainRows = ElasticSupernet<T>.ToRows(inputs);
+            var trainTargets = ElasticSupernet<T>.ToRows(targets);
+            var validationRows = ElasticSupernet<T>.ToRows(validationInputs);
+            var validationTargetRows = ElasticSupernet<T>.ToRows(validationTargets);
+            int features = trainRows.Shape[1];
 
-            // Sample and evaluate sub-networks until time limit is reached
-            // Use at least 10 candidates for a meaningful search, or as many as time allows
-            const int minCandidates = 10;
-            const int maxCandidates = 100;
+            int Hidden(SubNetworkConfig config) => Math.Max(1, (int)Math.Round(features * config.WidthMultiplier * config.ExpansionRatio));
+            ElasticSubnet ToSubnet(SubNetworkConfig config) => new ElasticSubnet(config.Depth, Hidden(config), config.KernelSize);
 
-            while (candidatesEvaluated < maxCandidates)
+            var largest = new SubNetworkConfig
+            {
+                Depth = _elasticDepths.Max(),
+                WidthMultiplier = _elasticWidths.Max(),
+                KernelSize = _elasticKernelSizes.Max(),
+                ExpansionRatio = _elasticExpansionRatios.Max()
+            };
+
+            var supernet = new ElasticSupernet<T>(features, trainTargets.Shape[1], largest.Depth, Hidden(largest),
+                _elasticKernelSizes, kernelTransforms: true, _random);
+
+            int count = trainRows.Shape[0];
+            int batchSize = Math.Max(1, Math.Min(SupernetBatchSize, Math.Max(1, count)));
+            int totalSteps = Math.Max(1, SupernetEpochs * ((count + batchSize - 1) / batchSize));
+            const int phases = 5;
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            supernet.Train(trainRows, trainTargets, SupernetEpochs, batchSize, _random,
+                (step, batchRows, batchTargets) =>
+                {
+                    int phase = Math.Min(phases - 1, (int)((long)step * phases / totalSteps));
+                    if (phase == 0)
+                        return (new[] { ToSubnet(largest) }, 0);
+
+                    SetTrainingStage(phase);
+                    return (new[] { ToSubnet(largest), ToSubnet(SampleSubNetwork()) }, 0);
+                },
+                distillationWeight: 0.5, stopwatch, timeLimit, cancellationToken);
+
+            var candidates = new List<SubNetworkConfig>();
+            var seen = new HashSet<ElasticSubnet>();
+            foreach (int depth in _elasticDepths)
+                foreach (double width in _elasticWidths)
+                    foreach (int expansion in _elasticExpansionRatios)
+                        foreach (int kernel in _elasticKernelSizes)
+                        {
+                            var config = new SubNetworkConfig
+                            {
+                                Depth = depth,
+                                WidthMultiplier = width,
+                                ExpansionRatio = expansion,
+                                KernelSize = kernel
+                            };
+                            if (seen.Add(ToSubnet(config)))
+                                candidates.Add(config);
+                        }
+
+            var ranking = new List<(SubNetworkConfig Config, double ValidationLoss)>(candidates.Count);
+            foreach (var config in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                // Check time limit after minimum candidates evaluated
-                if (candidatesEvaluated >= minCandidates && DateTime.UtcNow - startTime >= timeLimit)
-                {
+                // One deadline covers training and ranking: training may have used it up, so once one candidate is
+                // scored (the reserved evaluation) no further evaluation starts after the time limit.
+                if (ranking.Count > 0 && timeLimit > TimeSpan.Zero && stopwatch.Elapsed >= timeLimit)
                     break;
-                }
-
-                var candidateConfig = SampleSubNetwork();
-                T candidateScore = EvaluateSubNetworkOnValidation(candidateConfig, validationInputs, validationTargets);
-                candidatesEvaluated++;
-
-                // Keep track of best
-                if (_ops.GreaterThan(candidateScore, bestScore))
-                {
-                    bestScore = candidateScore;
-                    bestConfig = candidateConfig;
-                }
+                ranking.Add((config, supernet.Loss(validationRows, validationTargetRows, ToSubnet(config))));
             }
 
-            return ConfigToArchitecture(bestConfig);
-        }
-
-        /// <summary>
-        /// Evaluates a sub-network configuration on validation data.
-        /// Returns an estimated accuracy score based on network capacity and validation metrics.
-        /// </summary>
-        private T EvaluateSubNetworkOnValidation(SubNetworkConfig config,
-            Tensor<T> validationInputs, Tensor<T> validationTargets)
-        {
-            // Estimate network capacity score based on configuration
-            // Higher depth, width, and expansion typically mean higher accuracy potential
-            double capacityScore = config.Depth * config.WidthMultiplier *
-                                   Math.Log(config.ExpansionRatio + 1) *
-                                   Math.Sqrt(config.KernelSize);
-
-            // Normalize capacity score to 0-1 range
-            double maxPossibleCapacity = _elasticDepths.Max() * _elasticWidths.Max() *
-                                         Math.Log(_elasticExpansionRatios.Max() + 1) *
-                                         Math.Sqrt(_elasticKernelSizes.Max());
-            double normalizedCapacity = capacityScore / maxPossibleCapacity;
-
-            // If validation data is provided, use it to compute a data-dependent score
-            if (validationInputs != null && validationTargets != null)
-            {
-                // Use validation data dimensions to adjust the score
-                // Larger configurations may overfit on small validation sets
-                int validationSize = validationInputs.Shape.Length > 0 ? validationInputs.Shape[0] : 1;
-
-                // Penalize very large networks on small validation sets (potential overfitting)
-                double overfitPenalty = 0.0;
-                if (validationSize < 100 && normalizedCapacity > 0.8)
-                {
-                    overfitPenalty = (normalizedCapacity - 0.8) * 0.5;
-                }
-
-                normalizedCapacity -= overfitPenalty;
-            }
-
-            return _ops.FromDouble(Math.Max(0, Math.Min(1.0, normalizedCapacity)));
+            ranking = ranking.Where(r => !double.IsNaN(r.ValidationLoss)).OrderBy(r => r.ValidationLoss).ToList();
+            Ranking = ranking;
+            SelectedConfig = ranking.Count > 0 ? ranking[0].Config : largest;
+            return ConfigToArchitecture(SelectedConfig);
         }
     }
 

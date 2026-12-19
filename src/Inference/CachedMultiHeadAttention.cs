@@ -263,24 +263,13 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
 
     private void InitializeMatrix(Tensor<T> matrix, T scale)
     {
-        for (int i = 0; i < matrix.Shape[0]; i++)
-        {
-            for (int j = 0; j < matrix.Shape[1]; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
-    }
-
-    private void InitializeMatrix(Matrix<T> matrix, T scale)
-    {
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                matrix[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
+        // Uniform(−0.5, 0.5)·scale, drawn row by row in the same order as before.
+        int count = matrix.Shape[0] * matrix.Shape[1];
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = Random.NextDouble() - 0.5;
+        var scaled = Engine.Multiply(new Vector<T>(ConversionsHelper.FromDoubles<T>(draws)), scale);
+        scaled.AsSpan().CopyTo(matrix.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(matrix);
     }
 
     /// <summary>
@@ -340,7 +329,9 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
         // Apply RoPE with position offset for incremental decoding
         if (_ropeLayer != null)
         {
-            int startPosition = _cache.CurrentLength;
+            // The absolute position of the first new token: under a sliding window the stored length stops at
+            // WindowSize after eviction, but positions keep advancing (Mistral-style sliding-window attention).
+            int startPosition = _cache.GetLayerPosition(_layerIndex);
             (queries, newKeys) = _ropeLayer.ApplyRoPE(queries, newKeys, startPosition);
         }
 
@@ -433,88 +424,7 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
     /// Standard scaled dot-product attention implementation.
     /// </summary>
     private Tensor<T> StandardAttention(Tensor<T> query, Tensor<T> key, Tensor<T> value, bool useCausalMask)
-    {
-        int batchSize = query.Shape[0];
-        int numHeads = query.Shape[1];
-        int seqLenQ = query.Shape[2];
-        int seqLenKV = key.Shape[2];
-        int headDim = query.Shape[3];
-
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(headDim));
-        T negInf = NumOps.FromDouble(double.NegativeInfinity);
-
-        var output = new Tensor<T>(new[] { batchSize, numHeads, seqLenQ, headDim });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int h = 0; h < numHeads; h++)
-            {
-                // Compute attention scores
-                var scores = new T[seqLenQ, seqLenKV];
-                for (int i = 0; i < seqLenQ; i++)
-                {
-                    // Find position in full sequence for causal masking
-                    int queryPos = seqLenKV - seqLenQ + i; // Position in full KV sequence
-
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        if (useCausalMask && j > queryPos)
-                        {
-                            scores[i, j] = negInf;
-                            continue;
-                        }
-
-                        T dot = NumOps.Zero;
-                        for (int d = 0; d < headDim; d++)
-                        {
-                            T qVal = query[new[] { b, h, i, d }];
-                            T kVal = key[new[] { b, h, j, d }];
-                            dot = NumOps.Add(dot, NumOps.Multiply(qVal, kVal));
-                        }
-                        scores[i, j] = NumOps.Multiply(dot, scale);
-                    }
-                }
-
-                // Apply softmax row-wise
-                for (int i = 0; i < seqLenQ; i++)
-                {
-                    // Find max
-                    T maxScore = negInf;
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        if (NumOps.GreaterThan(scores[i, j], maxScore))
-                        {
-                            maxScore = scores[i, j];
-                        }
-                    }
-
-                    // Compute exp and sum
-                    T sumExp = NumOps.Zero;
-                    var weights = new T[seqLenKV];
-                    for (int j = 0; j < seqLenKV; j++)
-                    {
-                        weights[j] = NumOps.Exp(NumOps.Subtract(scores[i, j], maxScore));
-                        sumExp = NumOps.Add(sumExp, weights[j]);
-                    }
-
-                    // Normalize and compute output
-                    for (int d = 0; d < headDim; d++)
-                    {
-                        T sum = NumOps.Zero;
-                        for (int j = 0; j < seqLenKV; j++)
-                        {
-                            T weight = NumericalStabilityHelper.SafeDiv(weights[j], sumExp);
-                            T vVal = value[new[] { b, h, j, d }];
-                            sum = NumOps.Add(sum, NumOps.Multiply(weight, vVal));
-                        }
-                        output[new[] { b, h, i, d }] = sum;
-                    }
-                }
-            }
-        }
-
-        return output;
-    }
+        => StandardAttentionMath.Compute(query, key, value, useCausalMask);
 
     /// <summary>
     /// Updates parameters using computed gradients.
@@ -598,18 +508,6 @@ public partial class CachedMultiHeadAttention<T> : LayerBase<T>, IShapeContract
         return diagnostics;
     }
 
-    private Tensor<T> MatrixToTensorUnused(Matrix<T> matrix)
-    {
-        var tensor = new Tensor<T>(new[] { matrix.Rows, matrix.Columns });
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                tensor[i, j] = matrix[i, j];
-            }
-        }
-        return tensor;
-    }
 
     internal override Dictionary<string, string> GetMetadata()
     {

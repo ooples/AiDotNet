@@ -273,9 +273,10 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             double startTime = windowIdx * TimeResolution;
             var scores = ClassifyWindow(windows[windowIdx]);
+            var scoreValues = ConversionsHelper.ToDoubles<T>(scores);
             for (int i = 0; i < scores.Length && i < ClassLabels.Count; i++)
             {
-                double score = NumOps.ToDouble(scores[i]);
+                double score = scoreValues[i];
                 if (score >= thresholdValue)
                 {
                     allEvents.Add(new AudioEvent<T>
@@ -583,10 +584,7 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(ASTStreamingSession));
 
-                for (int i = 0; i < audioChunk.Length; i++)
-                {
-                    _buffer.Add(audioChunk[i]);
-                }
+                _buffer.AddRange(audioChunk.ToArray());
 
                 while (_buffer.Count >= _windowSamples)
                 {
@@ -594,11 +592,12 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                     var scores = _detector.ClassifyWindow(window);
 
                     double thresholdValue = _detector.NumOps.ToDouble(_threshold);
+                    var scoreValues = ConversionsHelper.ToDoubles<T>(scores);
                     for (int i = 0; i < scores.Length && i < _detector.ClassLabels.Count; i++)
                     {
                         _currentState[_detector.ClassLabels[i]] = scores[i];
 
-                        if (_detector.NumOps.ToDouble(scores[i]) >= thresholdValue)
+                        if (scoreValues[i] >= thresholdValue)
                         {
                             var evt = new AudioEvent<T>
                             {

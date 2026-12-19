@@ -159,14 +159,17 @@ public partial class InstantIDModel<T> : LatentDiffusionModelBase<T>
     {
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: [1, 2, 4],
-            numResBlocks: 2, attentionResolutions: [4, 2],
-            contextDim: CROSS_ATTENTION_DIM, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4],
+            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2],
+            contextDim: CROSS_ATTENTION_DIM, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.13025, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.13025, seed: seed);
     }
 
     #endregion

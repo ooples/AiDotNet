@@ -52,7 +52,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
-///     inputHeight: 96, inputWidth: 7, inputDepth: 1, outputSize: 24);
+///     inputSize: 7, outputSize: 7); // 7 series in, the same 7 series forecast 24 steps ahead
 ///
 /// // Training mode with FFT-based period discovery and inception convolutions
 /// var model = new TimesNet&lt;double&gt;(architecture);
@@ -92,29 +92,29 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     private ILayer<T>? _embeddingLayer;
 
     /// <summary>
-    /// Convolutional layers in TimesBlocks.
+    /// Dropout applied to the embedding.
     /// </summary>
-    private readonly List<ILayer<T>> _convLayers = [];
+    private ILayer<T>? _embeddingDropout;
 
     /// <summary>
-    /// Feedforward layers in TimesBlocks.
+    /// The time-axis projection seq_len -> seq_len + pred_len (the reference's <c>predict_linear</c>).
     /// </summary>
-    private readonly List<ILayer<T>> _ffnLayers = [];
+    private ILayer<T>? _predictLinear;
 
     /// <summary>
-    /// Dropout layers.
+    /// Per TimesBlock, the first Inception block's kernels (d_model -> d_ff), averaged.
     /// </summary>
-    private readonly List<ILayer<T>> _dropoutLayers = [];
+    private readonly List<List<ILayer<T>>> _inceptionUp = [];
 
     /// <summary>
-    /// Layer normalization layers.
+    /// Per TimesBlock, the second Inception block's kernels (d_ff -> d_model), averaged.
+    /// </summary>
+    private readonly List<List<ILayer<T>>> _inceptionDown = [];
+
+    /// <summary>
+    /// Layer normalization applied to each TimesBlock's output.
     /// </summary>
     private readonly List<ILayer<T>> _normLayers = [];
-
-    /// <summary>
-    /// Final layer normalization.
-    /// </summary>
-    private ILayer<T>? _finalNorm;
 
     /// <summary>
     /// Output projection layer.
@@ -266,10 +266,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+    ?? CreateRecipeOptimizer(_options.LearningRate);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
@@ -319,10 +316,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+    ?? CreateRecipeOptimizer(_options.LearningRate);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
@@ -365,6 +359,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            // Custom layers replace the defaults one for one, so the forward can find them.
+            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
@@ -378,6 +374,14 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
+    /// Opts out of the base linear lazy-shape pre-resolution, as TSMixer does. The walk runs
+    /// <see cref="NeuralNetworkBase{T}.Layers"/> in order without the transposes and folds of <see cref="Forward"/>:
+    /// it would bind the predict-linear Dense (which reads the TIME axis of a transpose) to the model dimension and
+    /// the Inception convolutions to a [B, S, C] tensor. Every layer resolves on the first real forward instead.
+    /// </summary>
+    protected override int[]? TryGetArchitectureInputShape() => null;
+
+    /// <summary>
     /// Extracts references to specific layers from the layer collection.
     /// </summary>
     /// <remarks>
@@ -388,39 +392,32 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </remarks>
     private void ExtractLayerReferences()
     {
-        int idx = 0;
-
-        // Embedding layer
-        if (Layers.Count > idx)
-            _embeddingLayer = Layers[idx++];
-
-        // TimesBlock layers
-        for (int i = 0; i < _numLayers; i++)
+        // Layout of LayerHelper.CreateDefaultTimesNetLayers: embedding, embedding dropout, predict-linear,
+        // then per block numKernels up-convs, numKernels down-convs and a norm, then the output projection.
+        int numKernels = (_convKernelSize + 1) / 2;
+        int expected = 3 + _numLayers * (2 * numKernels + 1) + 1;
+        if (Layers.Count != expected)
         {
-            // Conv layer
-            if (Layers.Count > idx)
-                _convLayers.Add(Layers[idx++]);
-
-            // FFN layers (2 dense layers)
-            if (Layers.Count > idx)
-                _ffnLayers.Add(Layers[idx++]);
-            if (Layers.Count > idx)
-                _ffnLayers.Add(Layers[idx++]);
-
-            // Dropout
-            if (Layers.Count > idx)
-                _dropoutLayers.Add(Layers[idx++]);
-
-            // Layer norm
-            if (Layers.Count > idx)
-                _normLayers.Add(Layers[idx++]);
+            throw new InvalidOperationException(
+                $"TimesNet expected {expected} default layers for {_numLayers} block(s) of {numKernels} Inception kernel(s), " +
+                $"but has {Layers.Count}.");
         }
 
-        // Final norm and output projection
-        if (Layers.Count > idx)
-            _finalNorm = Layers[idx++];
-        if (Layers.Count > idx)
-            _outputProjection = Layers[idx];
+        int idx = 0;
+        _embeddingLayer = Layers[idx++];
+        _embeddingDropout = Layers[idx++];
+        _predictLinear = Layers[idx++];
+
+        for (int i = 0; i < _numLayers; i++)
+        {
+            _inceptionUp.Add(Layers.GetRange(idx, numKernels));
+            idx += numKernels;
+            _inceptionDown.Add(Layers.GetRange(idx, numKernels));
+            idx += numKernels;
+            _normLayers.Add(Layers[idx++]);
+        }
+
+        _outputProjection = Layers[idx];
     }
 
     /// <summary>
@@ -439,7 +436,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         if (layers.Count < 4)
         {
             throw new ArgumentException(
-                "TimesNet requires at least 4 layers: embedding, conv, norm, and output projection.",
+                "TimesNet requires at least 4 layers: embedding, embedding dropout, predict-linear and output projection, " +
+                "with each TimesBlock's Inception kernels and norm between the last two.",
                 nameof(layers));
         }
     }
@@ -451,27 +449,10 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the TimesNet model, Predict produces predictions from input data. This is the main inference step of the TimesNet architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
-    }
-
-    /// <summary>
-    /// Training-mode forward: calls <see cref="Forward"/> directly so
-    /// <c>_dropoutLayers</c> between the Inception blocks fire during
-    /// backprop. Default would go through <c>ForecastNative</c>, which
-    /// disables training mode first.
-    /// </summary>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
-    {
-        return Forward(input);
-    }
+    // Predict and the training forward are deliberately NOT overridden. The base routes Predict through Forecast and the
+    // training forward through ForecastChecked, so all three reach ForecastCore and share its RevIN normalization: the
+    // network always sees normalized input and its output is always compared and returned in the de-normalized space.
+    // The previous overrides skipped RevIN, so the network trained on raw-scale input and Forecast fed it normalized input.
 
     /// <summary>
     /// Propagates training mode to every layer. The base class only flips
@@ -499,81 +480,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         var activations = new Dictionary<string, Tensor<T>>();
-
-        var current = input;
-        if (current.Rank == 1)
-            current = current.Reshape(1, current.Shape[0], 1);
-        else if (current.Rank == 2)
-            current = current.Reshape(current.Shape[0], current.Shape[1], 1);
-
-        int layerIdx = 0;
-
-        if (_embeddingLayer is not null)
-        {
-            current = _embeddingLayer.Forward(current);
-            activations[$"Layer_{layerIdx++}_{_embeddingLayer.GetType().Name}"] = current.Clone();
-        }
-
-        int ffnIdx = 0;
-        for (int i = 0; i < _convLayers.Count; i++)
-        {
-            var residual = current;
-
-            int batchSize = current.Shape[0];
-            int seqLen = current.Shape[1];
-            int channels = current.Shape[2];
-            var convInput = Engine.Reshape(
-                Engine.TensorPermute(current, new[] { 0, 2, 1 }),
-                new[] { batchSize, channels, 1, seqLen });
-            var convOutput = _convLayers[i].Forward(convInput);
-            activations[$"Layer_{layerIdx++}_{_convLayers[i].GetType().Name}"] = convOutput.Clone();
-
-            int outSeqLen = convOutput.Shape[3];
-            int outChannels = convOutput.Shape[1];
-            current = Engine.Reshape(
-                Engine.TensorPermute(convOutput, new[] { 0, 3, 1, 2 }),
-                new[] { batchSize, outSeqLen, outChannels });
-
-            if (ffnIdx < _ffnLayers.Count)
-            {
-                current = _ffnLayers[ffnIdx].Forward(current);
-                activations[$"Layer_{layerIdx++}_{_ffnLayers[ffnIdx].GetType().Name}"] = current.Clone();
-                ffnIdx++;
-            }
-            if (ffnIdx < _ffnLayers.Count)
-            {
-                current = _ffnLayers[ffnIdx].Forward(current);
-                activations[$"Layer_{layerIdx++}_{_ffnLayers[ffnIdx].GetType().Name}"] = current.Clone();
-                ffnIdx++;
-            }
-
-            if (i < _dropoutLayers.Count)
-            {
-                current = _dropoutLayers[i].Forward(current);
-                activations[$"Layer_{layerIdx++}_{_dropoutLayers[i].GetType().Name}"] = current.Clone();
-            }
-
-            current = AddResidualConnection(residual, current);
-
-            if (i < _normLayers.Count)
-            {
-                current = _normLayers[i].Forward(current);
-                activations[$"Layer_{layerIdx++}_{_normLayers[i].GetType().Name}"] = current.Clone();
-            }
-        }
-
-        if (_finalNorm is not null)
-        {
-            current = _finalNorm.Forward(current);
-            activations[$"Layer_{layerIdx++}_{_finalNorm.GetType().Name}"] = current.Clone();
-        }
-
-        if (_outputProjection is not null)
-        {
-            current = _outputProjection.Forward(current);
-            activations[$"Layer_{layerIdx++}_{_outputProjection.GetType().Name}"] = current.Clone();
-        }
-
+        Forward(PromoteToSeriesBatch(input), activations);
         return activations;
     }
 
@@ -641,6 +548,10 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        // The single normalization path: Predict (through Forecast), Forecast and the training forward (through
+        // ForecastChecked) all arrive here, so the network always sees RevIN-normalized input and returns, and is
+        // trained in, the de-normalized output space (Kim et al. 2022; the reference TimesNet forecast path).
+        historicalData = PromoteToSeriesBatch(historicalData);
         if (_useInstanceNormalization)
             historicalData = ApplyInstanceNormalization(historicalData);
 
@@ -749,85 +660,251 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// 4. Output Projection: Generate predictions
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations = null)
     {
-        // Per Wu et al. 2023 ("TimesNet: Temporal 2D-Variation Modeling for
-        // General Time Series Analysis"), TimesNet operates on
-        // [batch, sequence_length, features]. Univariate inputs from the
-        // forecasting test harness arrive as rank-1 [contextLength] or
-        // rank-2 [batch, contextLength]; promote them so the downstream
-        // shape math (current.Shape[1] / [2]) does not OOR.
-        var current = input;
-        if (current.Rank == 1)
-            current = current.Reshape(1, current.Shape[0], 1);
-        else if (current.Rank == 2)
-            current = current.Reshape(current.Shape[0], current.Shape[1], 1);
-
-        // Embedding
-        if (_embeddingLayer is not null)
+        if (_embeddingLayer is null || _embeddingDropout is null || _predictLinear is null || _outputProjection is null)
         {
-            current = _embeddingLayer.Forward(current);
+            throw new InvalidOperationException(
+                "TimesNet's layers are not initialized. Custom layers must follow the CreateDefaultTimesNetLayers layout.");
         }
 
-        // TimesBlock layers
-        int ffnIdx = 0;
-        for (int i = 0; i < _convLayers.Count; i++)
+        int layerIdx = 0;
+        void Record(ILayer<T> layer, Tensor<T> value)
         {
-            var residual = current;
-
-            // Convolution expects NCHW; reshape [B, S, C] -> [B, C, 1, S].
-            // Engine.TensorPermute / Engine.Reshape so the gradient tape
-            // records both ops — Tensor<T>.Transpose / .Reshape skip the tape
-            // (TrainWithTape:2787 uses Engine.Reshape for the same reason),
-            // breaking gradient flow back through the conv layer and leaving
-            // every parameter at zero gradient (the failing
-            // GradientFlow_ShouldBeNonZeroAndFinite invariant).
-            int batchSize = current.Shape[0];
-            int seqLen = current.Shape[1];
-            int channels = current.Shape[2];
-            var convInput = Engine.Reshape(
-                Engine.TensorPermute(current, new[] { 0, 2, 1 }),
-                new[] { batchSize, channels, 1, seqLen });
-            var convOutput = _convLayers[i].Forward(convInput);
-
-            // Reshape back to [B, S, C] via tape-tracked permute + reshape.
-            int outSeqLen = convOutput.Shape[3];
-            int outChannels = convOutput.Shape[1];
-            current = Engine.Reshape(
-                Engine.TensorPermute(convOutput, new[] { 0, 3, 1, 2 }),
-                new[] { batchSize, outSeqLen, outChannels });
-
-            // FFN (2 layers)
-            if (ffnIdx < _ffnLayers.Count)
-                current = _ffnLayers[ffnIdx++].Forward(current);
-            if (ffnIdx < _ffnLayers.Count)
-                current = _ffnLayers[ffnIdx++].Forward(current);
-
-            // Dropout
-            if (i < _dropoutLayers.Count)
-                current = _dropoutLayers[i].Forward(current);
-
-            // Residual connection
-            current = AddResidualConnection(residual, current);
-
-            // Layer norm
-            if (i < _normLayers.Count)
-                current = _normLayers[i].Forward(current);
+            if (activations is not null)
+                activations[$"Layer_{layerIdx++}_{layer.GetType().Name}"] = value.Clone();
         }
 
-        // Final normalization
-        if (_finalNorm is not null)
+        // Per Wu et al. 2023, TimesNet operates on [batch, sequence_length, features].
+        var current = PromoteToSeriesBatch(input);
+
+        // Token embedding and its dropout: [B, L, C] -> [B, L, d_model].
+        current = _embeddingLayer.Forward(current);
+        Record(_embeddingLayer, current);
+        current = _embeddingDropout.Forward(current);
+        Record(_embeddingDropout, current);
+
+        // predict_linear over the TIME axis (the reference forecast path): [B, L, D] -> [B, D, L] -> [B, D, L + H]
+        // -> [B, L + H, D], so the TimesBlocks model a series that already spans the forecast window.
+        var extended = _predictLinear.Forward(Engine.TensorPermute(current, new[] { 0, 2, 1 }));
+        Record(_predictLinear, extended);
+        current = Engine.Reshape(
+            Engine.TensorPermute(extended, new[] { 0, 2, 1 }),
+            new[] { extended.Shape[0], extended.Shape[2], extended.Shape[1] });
+
+        Action<ILayer<T>, Tensor<T>>? recorder = activations is null ? null : new Action<ILayer<T>, Tensor<T>>(Record);
+        for (int i = 0; i < _normLayers.Count; i++)
         {
-            current = _finalNorm.Forward(current);
+            current = TimesBlock(current, _inceptionUp[i], _inceptionDown[i], recorder);
+            current = _normLayers[i].Forward(current);
+            Record(_normLayers[i], current);
         }
 
-        // Output projection
-        if (_outputProjection is not null)
-        {
-            current = _outputProjection.Forward(current);
-        }
+        // Output projection d_model -> c_out at every step, then the last pred_len steps (AdjustToPredictionHorizon).
+        current = _outputProjection.Forward(current);
+        Record(_outputProjection, current);
 
         return AdjustToPredictionHorizon(current);
+    }
+
+    /// <summary>
+    /// One TimesBlock (Wu et al. 2023, section 3.2; Time-Series-Library <c>TimesBlock</c>).
+    /// </summary>
+    /// <param name="x">The block input, [B, T, d_model].</param>
+    /// <param name="up">The first Inception block's kernels (d_model -> d_ff).</param>
+    /// <param name="down">The second Inception block's kernels (d_ff -> d_model).</param>
+    /// <param name="record">Receives each kernel's output for the first period, when capturing activations.</param>
+    /// <returns>The block output, [B, T, d_model].</returns>
+    /// <remarks>
+    /// The top-k frequencies of the batch- and channel-averaged amplitude spectrum give the periods T / f
+    /// (<c>FFT_for_Period</c>). For each period the series is zero-padded to a whole number of periods, folded
+    /// into a [B, d_model, T / p, p] image, passed through Inception -> GELU -> Inception and unfolded; the k
+    /// results are summed with weights softmax(amplitude of each sample at those frequencies), and the input is
+    /// added back. Choosing the frequencies is an index selection with no gradient, as in the reference; the
+    /// convolutions, the folding and the amplitude weights stay on the tape.
+    /// </remarks>
+    private Tensor<T> TimesBlock(Tensor<T> x, List<ILayer<T>> up, List<ILayer<T>> down, Action<ILayer<T>, Tensor<T>>? record)
+    {
+        int batch = x.Shape[0];
+        int length = x.Shape[1];
+        int channels = x.Shape[2];
+
+        var values = new float[x.Length];
+        NumOps.ToFloatSpan(x.Contiguous().AsSpan().Slice(0, x.Length), values);
+        int[] frequencies = TopFrequencies(values, batch, length, channels, _topK);
+
+        // softmax over the k amplitudes of each sample: [B, k].
+        var weights = Engine.Softmax(PeriodAmplitudes(x, frequencies), axis: 1);
+
+        var seriesShape = new[] { batch, length, channels };
+        Tensor<T>? aggregated = null;
+        for (int i = 0; i < frequencies.Length; i++)
+        {
+            int period = length / frequencies[i];
+            int rows = (length + period - 1) / period;
+            int padded = rows * period;
+
+            var series = padded == length
+                ? x
+                : Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { batch, padded - length, channels }) }, 1);
+
+            // 1-D -> 2-D: [B, rows * p, N] -> [B, rows, p, N] -> [B, N, rows, p].
+            var grid = Engine.Reshape(
+                Engine.TensorPermute(Engine.Reshape(series, new[] { batch, rows, period, channels }), new[] { 0, 3, 1, 2 }),
+                new[] { batch, channels, rows, period });
+
+            var hidden = Engine.GELU(Inception(grid, up, i == 0 ? record : null));
+            var folded = Inception(hidden, down, i == 0 ? record : null);
+
+            // 2-D -> 1-D: [B, N, rows, p] -> [B, rows, p, N] -> [B, rows * p, N], then the first T steps.
+            var unfolded = Engine.Reshape(
+                Engine.TensorPermute(folded, new[] { 0, 2, 3, 1 }),
+                new[] { batch, padded, channels });
+            if (padded != length)
+                unfolded = Engine.TensorSlice(unfolded, new[] { 0, 0, 0 }, seriesShape);
+
+            var weight = Engine.TensorBroadcastTo(
+                Engine.Reshape(Engine.TensorSlice(weights, new[] { 0, i }, new[] { batch, 1 }), new[] { batch, 1, 1 }),
+                seriesShape);
+            var weighted = Engine.TensorMultiply(unfolded, weight);
+            aggregated = aggregated is null ? weighted : Engine.TensorAdd(aggregated, weighted);
+        }
+
+        // Residual connection.
+        return aggregated is null ? x : Engine.TensorAdd(aggregated, x);
+    }
+
+    /// <summary>
+    /// An Inception block (Time-Series-Library <c>Inception_Block_V1</c>): the mean of the kernels' outputs.
+    /// </summary>
+    private Tensor<T> Inception(Tensor<T> grid, List<ILayer<T>> kernels, Action<ILayer<T>, Tensor<T>>? record)
+    {
+        Tensor<T>? sum = null;
+        foreach (var kernel in kernels)
+        {
+            var output = kernel.Forward(grid);
+            record?.Invoke(kernel, output);
+            sum = sum is null ? output : Engine.TensorAdd(sum, output);
+        }
+
+        if (sum is null)
+            throw new InvalidOperationException("An Inception block needs at least one kernel.");
+
+        return kernels.Count == 1 ? sum : Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / kernels.Count));
+    }
+
+    /// <summary>
+    /// The amplitude of each sample's spectrum at the chosen frequencies, averaged over channels: [B, k]
+    /// (the reference's <c>abs(xf).mean(-1)[:, top_list]</c>), computed as a DFT projection so it stays on the tape.
+    /// </summary>
+    private Tensor<T> PeriodAmplitudes(Tensor<T> x, int[] frequencies)
+    {
+        int batch = x.Shape[0];
+        int length = x.Shape[1];
+        int channels = x.Shape[2];
+        int k = frequencies.Length;
+
+        // Column j holds cos / sin(2 pi f_j t / T) for t = 0..T-1.
+        var cosine = new float[length * k];
+        var sine = new float[length * k];
+        for (int j = 0; j < k; j++)
+        {
+            for (int t = 0; t < length; t++)
+            {
+                double angle = 2.0 * Math.PI * ((long)frequencies[j] * t % length) / length;
+                cosine[t * k + j] = (float)Math.Cos(angle);
+                sine[t * k + j] = (float)Math.Sin(angle);
+            }
+        }
+
+        var cosineValues = new T[cosine.Length];
+        var sineValues = new T[sine.Length];
+        NumOps.FromFloatSpan(cosine, cosineValues);
+        NumOps.FromFloatSpan(sine, sineValues);
+        var cosineBasis = new Tensor<T>(new[] { length, k }, new Vector<T>(cosineValues));
+        var sineBasis = new Tensor<T>(new[] { length, k }, new Vector<T>(sineValues));
+
+        var rows = Engine.Reshape(Engine.TensorPermute(x, new[] { 0, 2, 1 }), new[] { batch * channels, length });
+        var real = Engine.TensorMatMul(rows, cosineBasis);
+        var imaginary = Engine.TensorMatMul(rows, sineBasis);
+        var magnitude = Engine.TensorSqrt(Engine.TensorAddScalar(
+            Engine.TensorAdd(Engine.TensorMultiply(real, real), Engine.TensorMultiply(imaginary, imaginary)),
+            NumOps.FromDouble(1e-6)));
+        return Engine.ReduceMean(Engine.Reshape(magnitude, new[] { batch, channels, k }), new[] { 1 }, keepDims: false);
+    }
+
+    /// <summary>
+    /// The top-k frequencies of the rFFT amplitude spectrum averaged over batch and channels, the zero frequency
+    /// excluded (Time-Series-Library <c>FFT_for_Period</c>). The period of frequency f is <c>length / f</c>.
+    /// </summary>
+    /// <param name="values">The series, laid out [batch, length, channels].</param>
+    /// <param name="batch">The batch size.</param>
+    /// <param name="length">The series length T.</param>
+    /// <param name="channels">The channel count.</param>
+    /// <param name="k">How many frequencies to return; at most <c>length / 2</c>.</param>
+    /// <returns>The frequencies, strongest first; ties go to the lower frequency.</returns>
+    internal static int[] TopFrequencies(ReadOnlySpan<float> values, int batch, int length, int channels, int k)
+    {
+        int bins = length / 2;
+        if (k < 1 || k > bins)
+            throw new ArgumentOutOfRangeException(nameof(k), $"TopK must be between 1 and {bins} for a series of {length} steps.");
+
+        // twiddle[m] = exp(-2 pi i m / T); bin f at step t uses m = f * t mod T.
+        var cosine = new double[length];
+        var sine = new double[length];
+        for (int m = 0; m < length; m++)
+        {
+            double angle = 2.0 * Math.PI * m / length;
+            cosine[m] = Math.Cos(angle);
+            sine[m] = Math.Sin(angle);
+        }
+
+        var amplitude = new double[bins + 1];
+        var column = new double[length];
+        for (int b = 0; b < batch; b++)
+        {
+            for (int n = 0; n < channels; n++)
+            {
+                int offset = b * length * channels + n;
+                for (int t = 0; t < length; t++)
+                    column[t] = values[offset + t * channels];
+
+                for (int f = 1; f <= bins; f++)
+                {
+                    double re = 0.0, im = 0.0;
+                    int m = 0;
+                    for (int t = 0; t < length; t++)
+                    {
+                        re += column[t] * cosine[m];
+                        im -= column[t] * sine[m];
+                        m += f;
+                        if (m >= length) m -= length;
+                    }
+
+                    amplitude[f] += Math.Sqrt(re * re + im * im);
+                }
+            }
+        }
+
+        // The batch/channel mean does not change the order, so the sum is ranked directly; frequency 0 is skipped
+        // (the reference zeroes it).
+        return Enumerable.Range(1, bins)
+            .OrderByDescending(f => amplitude[f])
+            .ThenBy(f => f)
+            .Take(k)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Promotes univariate input to [batch, sequence, features]: rank-1 [L] to [1, L, 1], rank-2 [B, L] to [B, L, 1].
+    /// </summary>
+    private Tensor<T> PromoteToSeriesBatch(Tensor<T> input)
+    {
+        if (input.Rank == 1)
+            return Engine.Reshape(input, new[] { 1, input.Shape[0], 1 });
+        if (input.Rank == 2)
+            return Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 });
+        return input;
     }
 
     /// <summary>
@@ -979,15 +1056,22 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
             int batchSize = input.Shape[0];
             int horizonLen = input.Shape[1];
             int features = input.Shape[2];
+            int storedFeatures = _instanceMean.Shape[2];
+            if (_instanceMean.Shape[0] != batchSize || (storedFeatures != features && storedFeatures != 1))
+            {
+                throw new InvalidOperationException(
+                    $"RevIN cannot de-normalize a [{batchSize}, {horizonLen}, {features}] forecast with statistics of " +
+                    $"{_instanceMean.Shape[0]} instance(s) x {storedFeatures} feature(s): the forecast must have the " +
+                    "input's feature count. Set NumFeatures to the input's feature count or disable UseInstanceNormalization.");
+            }
 
-            // x * std + mean with the (batch, feature) statistics broadcast over time (detached, as before).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            // x * std + mean with the (batch, feature) statistics broadcast over time. The statistics are constants
+            // (detached when they were taken), but the affine map itself stays on the tape: the training forward runs
+            // through here, and detaching it would cut every gradient off from the network.
             var shape = new[] { batchSize, horizonLen, features };
-            var statShape = new[] { batchSize, 1, features };
-            var std = Engine.TensorBroadcastTo(Engine.TensorSlice(_instanceStd, new[] { 0, 0, 0 }, statShape), shape);
-            var mean = Engine.TensorBroadcastTo(Engine.TensorSlice(_instanceMean, new[] { 0, 0, 0 }, statShape), shape);
-            var x = Engine.Reshape(input.Contiguous(), shape);
-            return Engine.Reshape(Engine.TensorAdd(Engine.TensorMultiply(x, std), mean), input._shape);
+            var std = Engine.TensorBroadcastTo(_instanceStd, shape);
+            var mean = Engine.TensorBroadcastTo(_instanceMean, shape);
+            return Engine.TensorAdd(Engine.TensorMultiply(input, std), mean);
         }
     }
 

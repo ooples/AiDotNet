@@ -13,8 +13,8 @@ using AiDotNet.Data.Structures;
 namespace AiDotNet.MetaLearning.Algorithms;
 
 /// <summary>
-/// Implementation of In-Context RL: meta-RL via in-context learning without
-/// explicit gradient updates at test time.
+/// Implementation of In-Context RL: meta-RL that adapts with support-gradient steps modulated by a learned
+/// context of the adaptation history.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -22,8 +22,9 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// growing context buffer. The context buffer stores compressed representations of past
 /// (input, prediction, loss) triplets. A context aggregator (learned attention-like
 /// mechanism) combines the buffer entries into a context vector that modulates the
-/// model's parameters. At test time, no gradients are needed — the model improves
-/// purely by observing more support examples in its context.
+/// model's parameters on top of plain support-gradient steps. The context entries are encoded support
+/// gradients, so adaptation needs them at test time too; each step lowers the support loss and the learned
+/// modulation shapes where those steps lead.
 /// </para>
 /// <para><b>Algorithm:</b>
 /// <code>
@@ -31,7 +32,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 ///   h_i = hash(input_i, prediction_i), l_i = loss_i
 ///
 /// Context aggregation: c = Σ_i softmax(-l_i / τ) * h_i  (loss-weighted average)
-/// Parameter modulation: θ' = θ + W_c * c
+/// Parameter modulation: θ_k = θ_0 - α Σ_{j&lt;k} ∇L_support(θ_j) + W_c * c_k
 ///
 /// Meta-training: build context sequentially
 ///   For step k:
@@ -60,9 +61,11 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
 {
 
     private readonly InContextRLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _contextDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     /// <summary>Context encoder parameters: gradient → context entry.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -85,8 +88,16 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
             throw new ArgumentOutOfRangeException(nameof(options), "ContextEmbeddingDim must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _contextDim = options.ContextEmbeddingDim;
+        SizeForMetaModel();
+    }
+
+    /// <summary>Sizes the context encoder and modulation projection from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_contextEncoderParams), nameof(_modulationParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _compressedDim = Math.Min(_paramDim, 64);
 
         // Context encoder: compressedDim → contextDim
@@ -98,6 +109,14 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         _modulationParams = new Vector<T>(_contextDim * _compressedDim);
         for (int i = 0; i < _modulationParams.Length; i++)
             _modulationParams[i] = NumOps.FromDouble(0.01 * (RandomGenerator.NextDouble() - 0.5));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>
@@ -142,14 +161,21 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
 
     /// <summary>
     /// The in-context loop: each step records (support loss, encoded gradient) in a buffer of at most
-    /// ContextBufferSize entries and sets theta = theta_0 + modulation(aggregated context), cycled over the
-    /// parameters. <paramref name="contextLosses"/> receives the final buffer's losses.
+    /// ContextBufferSize entries, takes an inner gradient step on the support loss, and sets
+    /// theta = descended + modulation(aggregated context), cycled over the parameters.
+    /// <paramref name="contextLosses"/> receives the final buffer's losses.
     /// </summary>
+    /// <remarks>
+    /// The step used to be theta_0 + modulation alone: no learning step was taken, and the untrained modulation
+    /// (about 1e-5) raised the support loss (#3034). The support-gradient descent is what makes the adapted model
+    /// fit its task; the learned context modulation is added on top of it.
+    /// </remarks>
     private Vector<T> AdaptInContext(IMetaLearningTask<T, TInput, TOutput> task, Vector<T> initParams, out List<T> contextLosses)
     {
         var contextEntries = new List<Vector<T>>();
         contextLosses = new List<T>();
         var currentParams = initParams.Clone();
+        var descended = initParams.GetSubVector(0, _paramDim);
 
         for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
         {
@@ -169,9 +195,13 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
                 contextLosses.RemoveAt(0);
             }
 
-            // Aggregate context and modulate parameters
+            // Inner gradient step on the support loss
+            descended = ApplyInnerGradients(descended, ClipGradients(grad).GetSubVector(0, _paramDim),
+                _algoOptions.InnerLearningRate, step == 0);
+
+            // Aggregate context and modulate the descended parameters
             var modulation = ComputeModulation(AggregateContext(contextEntries, contextLosses));
-            currentParams = Engine.Add(initParams.GetSubVector(0, _paramDim), ParameterModulation.Cycle(Engine, modulation, _paramDim));
+            currentParams = Engine.Add(descended, ParameterModulation.Cycle(Engine, modulation, _paramDim));
         }
 
         return currentParams;

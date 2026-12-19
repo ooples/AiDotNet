@@ -144,14 +144,10 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
-            scheduler ?? new DPMSolverMultistepScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(),
+            // The scheduler samples the noise process of the options (PixArt-Sigma-XL-2-1024-MS: DPM-Solver++ 2M,
+            // linear betas 0.0001 to 0.02, epsilon).
+            scheduler ?? new DPMSolverMultistepScheduler<T>((options ?? CreateDefaultOptions()).CreateSchedulerConfig()),
             architecture)
     {
         _conditioner = conditioner;
@@ -171,9 +167,9 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
         // DiT-XL/2: 28 layers, 1152 hidden, 16 heads
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 1152,
-            numLayers: 28,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 1152,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
             seed: seed);
@@ -181,9 +177,9 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.13025,
             seed: seed);
     }
@@ -245,4 +241,17 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// PixArt-Sigma's noise process (PixArt-alpha/PixArt-Sigma-XL-2-1024-MS): linear betas 0.0001 to 0.02 over 1000 steps, epsilon prediction.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            TimestepSpacing = TimestepSpacing.Linspace
+        };
 }

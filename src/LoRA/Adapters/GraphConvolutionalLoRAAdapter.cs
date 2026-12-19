@@ -158,22 +158,22 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     }
 
     /// <summary>
-    /// Performs forward pass through both base graph layer and LoRA layer.
+    /// Performs the forward pass of the graph layer with its primary weight adapted by the LoRA update.
     /// </summary>
     /// <param name="input">Input node features tensor.</param>
-    /// <returns>Sum of base layer output and LoRA adaptation.</returns>
+    /// <returns>The adapted graph layer's output.</returns>
     /// <exception cref="InvalidOperationException">Thrown when adjacency matrix is not set.</exception>
     /// <remarks>
     /// <para>
-    /// The forward pass computes:
-    /// output = graph_layer(input, adjacency) + lora_layer(input)
-    ///
-    /// Note that the LoRA layer operates on raw features without the graph structure,
-    /// providing a feature-space adaptation that complements the graph-aware base layer.
+    /// For GraphConvolutionalLayer, GraphSAGELayer, GraphAttentionLayer and GraphIsomorphismLayer the low-rank
+    /// update is applied inside the graph operator: the layer runs with its primary weight W replaced by
+    /// W + A·B·scaling, so a GCN computes Â X (W + ΔW) + b, GraphSAGE adds ΔW to its self-weight, a GAT adds ΔW to
+    /// every head's weight (it feeds the attention scores as well), and GIN adds it to its first MLP weight. <see cref="MergeToOriginalLayer"/> folds the same ΔW into the same weight, so the
+    /// merged layer reproduces this forward exactly. Other graph layers keep the feature-space form
+    /// graph_layer(input) + lora_layer(input).
     /// </para>
-    /// <para><b>For Beginners:</b> The graph layer aggregates neighbor information using the
-    /// adjacency matrix. The LoRA layer learns to adjust the output features directly.
-    /// Together, they provide adapted graph representations.
+    /// <para><b>For Beginners:</b> The adapter learns a small correction to the graph layer's weight matrix and
+    /// runs the graph layer with the corrected weight, so neighbour aggregation sees the correction too.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -184,17 +184,13 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
-        // Forward through base graph layer (uses adjacency matrix internally)
+        if (_baseLayer is IPrimaryWeightDeltaGraphLayer<T> weightDeltaLayer)
+            return weightDeltaLayer.ForwardWithPrimaryWeightDelta(input, _loraLayer.WeightDeltaTensor());
+
+        // Feature-space adaptation for a graph layer without a primary-weight hook.
         Tensor<T> baseOutput = _baseLayer.Forward(input);
-
-        // Forward through LoRA layer (feature-space adaptation)
         Tensor<T> loraOutput = _loraLayer.Forward(input);
-
-        // Sum the outputs
-        Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
-
-
-        return result;
+        return Engine.TensorAdd(baseOutput, loraOutput);
     }
 
     /// <summary>
@@ -203,8 +199,9 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     /// <returns>A new graph layer with LoRA weights merged into its parameters.</returns>
     /// <remarks>
     /// <para>
-    /// This creates a standalone graph layer that incorporates the LoRA adaptation.
-    /// The merged layer behaves identically to the adapter but without the LoRA overhead.
+    /// This creates a standalone copy of the graph layer (same configuration: activation, aggregator, heads,
+    /// normalization) whose primary weight is W + ΔW. For GraphConvolutionalLayer, GraphSAGELayer,
+    /// GraphAttentionLayer and GraphIsomorphismLayer (first MLP weight) it behaves identically to the adapter.
     /// </para>
     /// <para><b>For Beginners:</b> After training with LoRA, you can "bake in" the adaptation
     /// to create a single layer for deployment. This is faster for inference since it doesn't
@@ -213,83 +210,58 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     /// </remarks>
     public override ILayer<T> MergeToOriginalLayer()
     {
-        // Get the LoRA weight contribution as a matrix
+        // The LoRA delta, [inputFeatures, outputFeatures] row-major: the layout of a graph layer's primary weight.
         Matrix<T> loraWeights = _loraLayer.MergeWeights();
-
-        // Get base layer parameters
         Vector<T> baseParams = _baseLayer.GetParameters();
 
-        // Calculate weight dimensions
-        int inputSize = InputFeatures;
-        int outputSize = OutputFeatures;
-        int weightCount = inputSize * outputSize;
+        // The delta's [rows, columns] is the primary weight's: [in, out] for GCN / SAGE / GAT, [in, mlpHidden] for GIN.
+        int inputSize = loraWeights.Rows;
+        int outputSize = loraWeights.Columns;
 
-        // A GAT layer that concatenates several heads produces numHeads * outputFeatures outputs, so its
-        // LoRA delta spans every head while the leading weight block holds only one head's
-        // [inputFeatures, outputFeatures] matrix. There is no single block to add that delta to.
-        if (_baseLayer is GraphAttentionLayer<T> { ConcatenateHeads: true, NumHeads: > 1 } concatenatedGat)
+        Vector<T> mergedParams;
+        if (_baseLayer is GraphAttentionLayer<T> gat)
         {
-            throw new NotSupportedException(
-                $"Merging a LoRA adapter into a GraphAttentionLayer with concatenateHeads=true and " +
-                $"numHeads={concatenatedGat.NumHeads} is not supported: the adapter's delta covers " +
-                $"{concatenatedGat.NumHeads} concatenated heads ({inputSize}x{concatenatedGat.NumHeads * outputSize}) " +
-                $"but the layer stores a separate [{inputSize}x{outputSize}] weight block per head.");
+            // The weight block is [numHeads, inputFeatures, outputFeatures]; the forward adds ΔW to every head.
+            int heads = gat.NumHeads;
+            var perHead = Engine.TensorTile(
+                Engine.Reshape(Tensor<T>.FromMatrix(loraWeights), [1, inputSize, outputSize]), [heads, 1, 1]);
+            mergedParams = AddFlatWeightsToParameters(
+                baseParams, Engine.Reshape(perHead, [heads * inputSize, outputSize]).ToMatrix(), heads * inputSize * outputSize);
+        }
+        else
+        {
+            // GCN: _weights; GraphSAGE: _selfWeights; GIN: _mlpWeights1 - the leading block of the parameters.
+            mergedParams = AddFlatWeightsToParameters(baseParams, loraWeights, inputSize * outputSize);
         }
 
-        // Merge the main weight matrix (first weightCount parameters). Graph layers store their
-        // weights as [inputFeatures, outputFeatures] row-major, the same layout as loraWeights,
-        // so the row-major flattening lines up. Remaining parameters (biases, etc.) are unchanged.
-        Vector<T> mergedParams = AddFlatWeightsToParameters(baseParams, loraWeights, weightCount);
-
-        // Clone the appropriate layer type
         return CloneGraphLayerWithParameters(mergedParams);
     }
 
     /// <summary>
-    /// Creates a clone of the base graph layer with the specified parameters.
+    /// The rank a network-wide LoRA request can use on <paramref name="layer"/>: a rank-r factorization of an
+    /// [inputFeatures, outputFeatures] weight needs r &lt;= min(inputFeatures, outputFeatures), so a narrow layer
+    /// (for example a 3-class output layer under the default rank 8) gets its full rank instead of throwing.
+    /// </summary>
+    internal static int RankFor(IGraphConvolutionLayer<T> layer, int requestedRank)
+    {
+        int maxRank = layer is IPrimaryWeightDeltaGraphLayer<T> deltaLayer
+            ? Math.Min(deltaLayer.PrimaryWeightShape.Rows, deltaLayer.PrimaryWeightShape.Columns)
+            : Math.Min(layer.InputFeatures, layer.OutputFeatures);
+        return maxRank > 0 ? Math.Min(requestedRank, maxRank) : requestedRank;
+    }
+
+    /// <summary>
+    /// A copy of the base graph layer, with its full configuration, carrying <paramref name="parameters"/>.
     /// </summary>
     private ILayer<T> CloneGraphLayerWithParameters(Vector<T> parameters)
     {
-        ILayer<T> merged;
-
-        if (_baseLayer is GraphConvolutionalLayer<T> gcnLayer)
-        {
-            merged = new GraphConvolutionalLayer<T>(
-                gcnLayer.InputFeatures,
-                gcnLayer.OutputFeatures,
-                (IActivationFunction<T>?)null);
-        }
-        else if (_baseLayer is GraphAttentionLayer<T> gatLayer)
-        {
-            // Named arguments: the fourth positional parameter is the LeakyReLU slope (alpha), not the
-            // dropout rate, and the head layout must survive the clone.
-            merged = new GraphAttentionLayer<T>(
-                gatLayer.InputFeatures,
-                gatLayer.OutputFeatures,
-                numHeads: gatLayer.NumHeads,
-                alpha: gatLayer.Alpha,
-                dropoutRate: gatLayer.DropoutRate,
-                concatenateHeads: gatLayer.ConcatenateHeads);
-        }
-        else if (_baseLayer is GraphSAGELayer<T> sageLayer)
-        {
-            merged = new GraphSAGELayer<T>(
-                sageLayer.InputFeatures,
-                sageLayer.OutputFeatures);
-        }
-        else if (_baseLayer is GraphIsomorphismLayer<T> ginLayer)
-        {
-            merged = new GraphIsomorphismLayer<T>(
-                ginLayer.InputFeatures,
-                ginLayer.OutputFeatures);
-        }
-        else
+        if (_baseLayer is not LayerBase<T> baseLayer)
         {
             throw new InvalidOperationException(
-                $"Graph layer type {_baseLayer.GetType().Name} is not supported for merging. " +
-                "Supported types: GraphConvolutionalLayer, GraphAttentionLayer, GraphSAGELayer, GraphIsomorphismLayer.");
+                $"Graph layer type {_baseLayer.GetType().Name} is not supported for merging: it is not a LayerBase<{typeof(T).Name}>.");
         }
 
+        ILayer<T> merged = baseLayer.Clone();
         merged.SetParameters(parameters);
         return merged;
     }

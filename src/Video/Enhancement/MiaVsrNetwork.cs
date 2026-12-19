@@ -351,6 +351,9 @@ internal sealed class MiaVsrNetwork<T>
 
     private static Tensor<T> BuildRelativeIndex(int window)
     {
+        // Kept for the object's lifetime: built outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, into storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         int w2 = window * window, span = 2 * window - 1;
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
@@ -369,7 +372,7 @@ internal sealed class MiaVsrNetwork<T>
         var dy = engine.TensorAddScalar(engine.TensorSubtract(queryRow, keyRow), offset);
         var dx = engine.TensorAddScalar(engine.TensorSubtract(queryColumn, keyColumn), offset);
         var index = engine.TensorAdd(engine.TensorMultiplyScalar(dy, numOps.FromDouble(span)), dx);
-        return engine.Reshape(index, new[] { w2 * w2 });
+        return ArenaOwnership.Owned(engine.Reshape(index, new[] { w2 * w2 }));
     }
 
     private static Tensor<T> ToTokens(IEngine engine, Tensor<T> image)

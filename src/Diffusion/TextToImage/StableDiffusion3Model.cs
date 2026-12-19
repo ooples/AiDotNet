@@ -186,7 +186,13 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 1.0,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 3.0 (stable-diffusion-3-medium scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0)
+            {
+                // StableDiffusion3Pipeline calls set_timesteps(N) without sigmas, so the scheduler builds its own grid
+                // linspace(1, sigma_min, N) (sigma_min the shifted training sigma of 1 / 1000) and shifts it.
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+            },
             architecture)
     {
         _conditioner = conditioner;
@@ -217,20 +223,21 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
         // MMDiT with joint text-image attention
         _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
             inputChannels: SD3_LATENT_CHANNELS,
-            hiddenSize: hiddenSize,
-            numJointLayers: numLayers,
-            numHeads: numHeads,
+            hiddenSize: PredictorSize.HiddenSize ?? hiddenSize,
+            numJointLayers: PredictorSize.NumLayers ?? numLayers,
+            numHeads: PredictorSize.NumHeads ?? numHeads,
             patchSize: 2,
             contextDim: SD3_CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? 0);
 
         // 16-channel VAE with different scale factor than SD 1.5/SDXL
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: SD3_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 1.5305,
             seed: seed);
     }

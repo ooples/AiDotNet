@@ -75,23 +75,33 @@ public partial class YOLOv8Backbone<T> : YoloStagedBackboneBase<T>
     /// <summary>Creates the backbone.</summary>
     /// <param name="options">Model size and input channels; defaults to Nano over three channels.</param>
     public YOLOv8Backbone(YoloBackboneOptions? options = null)
-        : base($"YOLOv8Backbone-{YoloBackboneOptions.OrDefault(options).Size}", YoloBackboneOptions.OrDefault(options).InChannels)
+        : base($"YOLOv8Backbone-{YoloBackboneOptions.OrDefault(options).Size}", YoloBackboneOptions.OrDefault(options))
     {
         var resolved = YoloBackboneOptions.OrDefault(options);
         resolved.Validate();
+        foreach (var stage in CreateStages(resolved.Size)) AddStage(stage);
         var s = YoloScale.ForV8(resolved.Size);
+        CompleteStages(new[] { 4, 6, 9 }, new[] { s.Channels(256), s.Channels(512), s.Channels(1024) });
+    }
+
+    /// <summary>The backbone's stages in YAML order (ultralytics <c>model.0</c> onward), at the given scale.</summary>
+    internal static List<LayerBase<T>> CreateStages(ModelSize size)
+    {
+        var s = YoloScale.ForV8(size);
         int c64 = s.Channels(64), c128 = s.Channels(128), c256 = s.Channels(256), c512 = s.Channels(512), c1024 = s.Channels(1024);
-        AddStage(new YoloConv<T>(c64, 3, 2));                       // 0  P1/2
-        AddStage(new YoloConv<T>(c128, 3, 2));                      // 1  P2/4
-        AddStage(new C2fBlock<T>(c128, s.Repeats(3), true));        // 2
-        AddStage(new YoloConv<T>(c256, 3, 2));                      // 3  P3/8
-        AddStage(new C2fBlock<T>(c256, s.Repeats(6), true));        // 4  -> P3
-        AddStage(new YoloConv<T>(c512, 3, 2));                      // 5  P4/16
-        AddStage(new C2fBlock<T>(c512, s.Repeats(6), true));        // 6  -> P4
-        AddStage(new YoloConv<T>(c1024, 3, 2));                     // 7  P5/32
-        AddStage(new C2fBlock<T>(c1024, s.Repeats(3), true));       // 8
-        AddStage(new SPPFLayer<T>(c1024, c1024, 5));                // 9  -> P5
-        CompleteStages(new[] { 4, 6, 9 }, new[] { c256, c512, c1024 });
+        return new List<LayerBase<T>>
+        {
+            new YoloConv<T>(c64, 3, 2),                       // 0  P1/2
+            new YoloConv<T>(c128, 3, 2),                      // 1  P2/4
+            new C2fBlock<T>(c128, s.Repeats(3), true),        // 2
+            new YoloConv<T>(c256, 3, 2),                      // 3  P3/8
+            new C2fBlock<T>(c256, s.Repeats(6), true),        // 4  -> P3
+            new YoloConv<T>(c512, 3, 2),                      // 5  P4/16
+            new C2fBlock<T>(c512, s.Repeats(6), true),        // 6  -> P4
+            new YoloConv<T>(c1024, 3, 2),                     // 7  P5/32
+            new C2fBlock<T>(c1024, s.Repeats(3), true),       // 8
+            new SPPFLayer<T>(c1024, c1024, 5),                // 9  -> P5
+        };
     }
 }
 
@@ -116,7 +126,7 @@ public partial class YOLOv8Neck<T> : YoloPanNeckBase<T>
     {
     }
 
-    private static YoloPanBlocks<T> BuildBlocks(ModelSize size)
+    internal static YoloPanBlocks<T> BuildBlocks(ModelSize size)
     {
         var s = YoloScale.ForV8(size);
         int c256 = s.Channels(256), c512 = s.Channels(512), c1024 = s.Channels(1024);

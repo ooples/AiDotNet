@@ -139,7 +139,8 @@ public sealed class AnthropicController : ControllerBase
             Temperature = request.Temperature ?? 1.0,
             TopP = request.TopP ?? 1.0,
             TopK = request.TopK ?? 0,
-            EosTokenId = ctx.EosTokenId
+            EosTokenId = ctx.EosTokenId,
+            StopTokenIds = ctx.StopTokenIds
         };
 
         var stops = request.ResolveStop();
@@ -335,6 +336,9 @@ public sealed class AnthropicController : ControllerBase
         public int[] PromptTokenIds { get; set; } = Array.Empty<int>();
         public int PromptTokenCount => PromptTokenIds.Length;
         public int? EosTokenId { get; set; }
+
+        // Every end token the model's config declares besides the tokenizer's EOS (Llama 3 lists two).
+        public List<int> StopTokenIds { get; set; } = new();
     }
 
     private bool TryPrepare(
@@ -378,7 +382,8 @@ public sealed class AnthropicController : ControllerBase
             ModelName = modelName,
             NumericType = info.NumericType,
             Tokenizer = tokenizer,
-            EosTokenId = eos >= 0 ? eos : null
+            EosTokenId = eos >= 0 ? eos : null,
+            StopTokenIds = new List<int>(_tokenizers.GetStopTokenIds(modelName))
         };
         return true;
     }

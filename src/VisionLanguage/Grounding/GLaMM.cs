@@ -230,8 +230,8 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         var resized = SpatialResampling.ResizeBicubicAntialias(Engine, image, newH, newW);
         int top = (int)((newH - side) / 2.0), left = (int)((newW - side) / 2.0);
         var cropped = Engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { image.Shape[0], 3, side, side });
-        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(ClipMean.Select(NumOps.FromDouble).ToArray()));
-        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(ClipStd.Select(s => NumOps.FromDouble(1 / s)).ToArray()));
+        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipMean)));
+        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipStd.Select(s => 1 / s).ToArray())));
         var shape = cropped._shape;
         return Engine.TensorMultiply(Engine.TensorSubtract(cropped, Engine.TensorBroadcastTo(mean, shape)), Engine.TensorBroadcastTo(scale, shape));
     }
@@ -289,9 +289,9 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         {
             var (embeddings, _, _) = Network.Multimodal(ids, null, imageFeatures, regionFeatures, Tokenizer.BboxId);
             var (_, logits) = Network.Llm.ForwardWithLogits(embeddings);
-            int last = logits.Shape[1] - 1, vocabulary = logits.Shape[2], next = 0;
-            for (int v = 1; v < vocabulary; v++)
-                if (NumOps.GreaterThan(logits[0, last, v], logits[0, last, next])) next = v;
+            int last = logits.Shape[1] - 1, vocabulary = logits.Shape[2];
+            int next = AiDotNet.Audio.AudioEngineOps.FirstArgMaxSequential(Engine,
+                Engine.TensorSlice(logits, new[] { 0, last, 0 }, new[] { 1, 1, vocabulary }));
             ids.Add(next);
             if (next == Tokenizer.EosId) break;
         }
@@ -321,12 +321,13 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         var (input, inputH, inputW) = GroundingInput(batch);
         int h = batch.Shape[2], w = batch.Shape[3];
         var logits = Network.DecodeMasks(seg, Network.Sam.EncodeImage(input), inputH, inputW, h, w);
+        // logits is [masks, h, w]; a pixel is on where its logit is above zero (a NaN logit stays off).
+        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         for (int i = 0; i < seg.Shape[0]; i++)
         {
-            var mask = new Tensor<T>(new[] { h, w });
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++) mask[y, x] = NumOps.GreaterThan(logits[i, y, x], NumOps.Zero) ? NumOps.One : NumOps.Zero;
-            masks.Add(mask);
+            var on = new double[h * w];
+            for (int p = 0; p < on.Length; p++) on[p] = values[i * h * w + p] > 0 ? 1.0 : 0.0;
+            masks.Add(new Tensor<T>(ConversionsHelper.FromDoubles<T>(on), new[] { h, w }));
         }
         return masks;
     }
@@ -338,11 +339,15 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         if (string.IsNullOrWhiteSpace(expression)) throw new ArgumentException("The expression is empty.", nameof(expression));
         var batch = Single(image);
         var answer = Chat(batch, $"Can you segment the {expression.Trim().ToLowerInvariant()} in this image?");
-        var union = new Tensor<T>(new[] { batch.Shape[2], batch.Shape[3] });
+        int pixels = batch.Shape[2] * batch.Shape[3];
+        var unionValues = new double[pixels];
         foreach (var mask in answer.Masks)
-            for (int i = 0; i < union.Length; i++)
-                if (!NumOps.Equals(mask[i], NumOps.Zero)) union[i] = NumOps.One;
-        return union;
+        {
+            var values = ConversionsHelper.ToDoubles<T>(mask.ToArray().AsSpan(0, pixels));
+            for (int i = 0; i < pixels; i++)
+                if (values[i] != 0) unionValues[i] = 1.0;
+        }
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(unionValues), new[] { batch.Shape[2], batch.Shape[3] });
     }
 
     /// <summary>Grounded conversation generation with the official prompt: a detailed description whose phrases
@@ -384,7 +389,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
             {
                 var mask = sample.Masks![m];
                 if (mask.Length != h * w) throw new ArgumentException($"Mask {m} must be [{h}, {w}], the image's size.", nameof(sample));
-                for (int i = 0; i < h * w; i++) masks[m * h * w + i] = mask[i];
+                mask.ToArray().AsSpan(0, h * w).CopyTo(masks.AsWritableSpan().Slice(m * h * w, h * w));
             }
         }
         return (ids, labels, batch, masks);

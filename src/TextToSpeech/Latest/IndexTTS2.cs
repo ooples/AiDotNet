@@ -257,9 +257,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
 
     private readonly ConditionalWeakTable<TtsVoice<T>, PromptInfo> _prompts = new();
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     private Tensor<T> ResampleTorchaudio(double[] samples, int from, int to) =>
         from == to ? Wave(samples) : AudioHelper<T>.ResampleBandLimited(Engine, Wave(samples), from, to);
@@ -333,17 +333,20 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
 
     private PromptInfo PromptOf(Tensor<T> audioAtRate, double[] samples, int sampleRate)
     {
+        // Cached per voice across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         var audio16k = ResampleTorchaudio(samples, sampleRate, _options.SemanticSampleRate);
-        var features = SemanticFeatures(Doubles(audio16k));
+        var features = ArenaOwnership.Owned(SemanticFeatures(Doubles(audio16k)));
         return new PromptInfo
         {
             Samples = samples,
             SampleRate = sampleRate,
             Features = features,
-            Quantized = SemanticCodec.Embed(SemanticCodec.EncodeNormalized(features)),
-            Mel = MelSpectrogram(audioAtRate),
-            Style = Style(audio16k),
+            Quantized = ArenaOwnership.Owned(SemanticCodec.Embed(SemanticCodec.EncodeNormalized(features))),
+            Mel = ArenaOwnership.Owned(MelSpectrogram(audioAtRate)),
+            Style = ArenaOwnership.Owned(Style(audio16k)),
         };
     }
 
@@ -521,11 +524,12 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         var o = _options;
         var tokenizer = o.EmotionModelPath is { } dir && File.Exists(Path.Combine(dir, "tokenizer.json"))
             ? OuteTTSTokenizers.FromFile(Path.Combine(dir, "tokenizer.json")) : OuteTTSTokenizers.Qwen3;
-        _t2e = new IndexTtsTextToEmotion<T>(Engine, _t2eLayers, EmotionConfiguration(o), tokenizer, o.EmotionLabels,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed + 11));
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => _t2e = new IndexTtsTextToEmotion<T>(Engine, _t2eLayers, EmotionConfiguration(o), tokenizer,
+            o.EmotionLabels, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed + 11)));
         ComponentLayers.AddRange(_t2eLayers);
-        if (o.EmotionModelPath is { } path && File.Exists(Path.Combine(path, "model.safetensors"))) LoadTextToEmotionState(_t2e, path);
-        return _t2e;
+        if (o.EmotionModelPath is { } path && File.Exists(Path.Combine(path, "model.safetensors"))) LoadTextToEmotionState(_t2e!, path);
+        return _t2e!;
     }
 
     internal static LlamaConfiguration EmotionConfiguration(IndexTTS2Options o) => new()
@@ -634,9 +638,9 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         if (frames < 1) return Array.Empty<double>();
         var condition = Engine.TensorConcatenate(new[] { promptCondition, SemanticToMel.Regulator.Forward(semantic, frames) }, 0);
         int total = condition.Shape[0];
-        var draws = new T[total * o.MelChannels];
-        for (int i = 0; i < draws.Length; i++) draws[i] = Ops.FromDouble(IndexTtsOps.Gaussian(random));
-        var noise = new Tensor<T>(draws, new[] { total, o.MelChannels });
+        var draws = new double[total * o.MelChannels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { total, o.MelChannels });
         var mel = SemanticToMel.Solve(condition, prompt.Mel, prompt.Style, noise, o.DiffusionSteps, o.Guidance);
         var wave = Vocoder.Forward(Engine.Reshape(Engine.TensorTranspose(mel), new[] { 1, o.MelChannels, mel.Shape[0] }));
         return Doubles(wave);

@@ -253,21 +253,22 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: RIFF_LATENT_CHANNELS,
             outputChannels: RIFF_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Standard SD 1.5 VAE
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: RIFF_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         // GPU-accelerated Griffin-Lim for spectrogram inversion
@@ -372,28 +373,28 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = _unet.PredictNoise(latents, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(latents, timestep, promptEmbedding);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0 && negativeEmbedding != null && promptEmbedding != null)
+                {
+                    var condPred = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                    var uncondPred = _unet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(modelInput, timestep, promptEmbedding);
+                }
+                return noisePrediction;
+            });
         }
 
         // Decode to spectrogram image
@@ -474,28 +475,28 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         var uncondEmbed = _conditioner.GetUnconditionalEmbedding(1);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop with interpolated embedding
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
-
-            if (effectiveGuidanceScale > 1.0)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoise(latents, timestep, interpolatedEmbed);
-                var uncondPred = _unet.PredictNoise(latents, timestep, uncondEmbed);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoise(latents, timestep, interpolatedEmbed);
-            }
+                Tensor<T> noisePrediction;
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                if (effectiveGuidanceScale > 1.0)
+                {
+                    var condPred = _unet.PredictNoise(modelInput, timestep, interpolatedEmbed);
+                    var uncondPred = _unet.PredictNoise(modelInput, timestep, uncondEmbed);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoise(modelInput, timestep, interpolatedEmbed);
+                }
+                return noisePrediction;
+            });
         }
 
         return DecodeFromLatent(latents);

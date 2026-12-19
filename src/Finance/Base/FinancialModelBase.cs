@@ -426,6 +426,50 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     #region Forecast Head
 
     /// <summary>
+    /// Runs a <see cref="Conv1DLayer{T}"/> (built with zero padding) as a causal convolution over a
+    /// <c>[batch, steps, channels]</c> sequence and returns <c>[batch, steps, outChannels]</c>.
+    /// </summary>
+    /// <param name="convolution">The convolution, constructed with <c>padding: 0</c>.</param>
+    /// <param name="perStep">The sequence, <c>[batch, steps, channels]</c> or an unbatched <c>[steps, channels]</c>.</param>
+    /// <param name="leftPadding">Zeros prepended on the time axis: <c>(kernelSize - 1) * dilation</c>.</param>
+    /// <remarks>
+    /// <para>
+    /// A causal convolution (van den Oord et al. 2016, WaveNet; Bai et al. 2018, TCN) lets output step <c>t</c> see only
+    /// inputs <c>t, t - d, ..., t - (k - 1)d</c>. The reference TCN pads <c>(k - 1)d</c> on both sides and chomps the
+    /// trailing <c>(k - 1)d</c> outputs; padding only the left side gives the same outputs without computing the ones
+    /// that are thrown away. The permutes, the padding and the convolution are engine ops, so the training forward
+    /// records them on the gradient tape.
+    /// </para>
+    /// </remarks>
+    private protected Tensor<T> CausalConv1D(ILayer<T> convolution, Tensor<T> perStep, int leftPadding)
+    {
+        if (convolution is null) throw new ArgumentNullException(nameof(convolution));
+        if (perStep is null) throw new ArgumentNullException(nameof(perStep));
+        if (leftPadding < 0) throw new ArgumentOutOfRangeException(nameof(leftPadding));
+
+        bool unbatched = perStep.Rank == 2;
+        var sequence = unbatched ? Engine.Reshape(perStep, new[] { 1, perStep.Shape[0], perStep.Shape[1] }) : perStep;
+        if (sequence.Rank != 3)
+            throw new ArgumentException(
+                $"A causal convolution needs [batch, steps, channels] input; got [{string.Join(", ", perStep.Shape)}].",
+                nameof(perStep));
+
+        int batch = sequence.Shape[0], channels = sequence.Shape[2];
+        var channelsFirst = Engine.TensorPermute(sequence, new[] { 0, 2, 1 });          // [B, C, T]
+        if (leftPadding > 0)
+        {
+            var zeros = new Tensor<T>(new[] { batch, channels, leftPadding });
+            channelsFirst = Engine.TensorConcatenate(new[] { zeros, channelsFirst.Contiguous() }, 2);
+        }
+
+        var convolved = convolution.Forward(channelsFirst.Contiguous());               // [B, C_out, T]
+        var stepsLast = Engine.TensorPermute(convolved, new[] { 0, 2, 1 }).Contiguous(); // [B, T, C_out]
+        return unbatched
+            ? Engine.Reshape(stepsLast, new[] { stepsLast.Shape[1], stepsLast.Shape[2] })
+            : stepsLast;
+    }
+
+    /// <summary>
     /// The forecast a per-step head made at the last input step: [..., steps, horizon] becomes [..., horizon].
     /// </summary>
     /// <remarks>
@@ -941,6 +985,45 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
         _lossHistory.Add(currentLoss);
         if (_lossHistory.Count > 1000)
             _lossHistory.RemoveAt(0);
+    }
+
+    /// <summary>
+    /// Builds the optimizer a model trains with when the caller supplies none: the paper recipe the model declares with
+    /// <c>[PaperOptimizer]</c>, run at <paramref name="learningRate"/>, or Adam at <paramref name="learningRate"/> when the
+    /// model declares no recipe.
+    /// </summary>
+    /// <param name="learningRate">The model's configured learning rate (its options' <c>LearningRate</c>), or null when
+    /// the model's options have none, in which case the recipe's rate (or Adam's default) applies.</param>
+    /// <param name="warmupSteps">A warmup the model's options configure, applied to the recipe (0 for none).</param>
+    /// <remarks>
+    /// Every model's configured <c>LearningRate</c> reaches the optimizer through here. Asking the factory for the recipe
+    /// without the rate returned the paper's optimizer at the paper's rate whenever a recipe was declared, so the fallback
+    /// that read the option never ran and the option had no effect. The options' defaults are the paper rates, so a model
+    /// left at its defaults still trains at the published rate.
+    /// </remarks>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateRecipeOptimizer(
+        double? learningRate = null, int warmupSteps = 0)
+    {
+        try
+        {
+            if (learningRate is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
+                throw new ArgumentOutOfRangeException(nameof(learningRate), rate, "LearningRate must be finite and positive.");
+
+            return AiDotNet.Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(
+                       this, warmupStepsOverride: warmupSteps, learningRateOverride: learningRate)
+                ?? (learningRate is { } configured
+                    ? new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = configured })
+                    : new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        }
+        catch
+        {
+            // Called from constructors, some after they opened an ONNX session: the half-built model is never returned,
+            // so nothing else can dispose that session.
+            OnnxSession?.Dispose();
+            OnnxSession = null;
+            throw;
+        }
     }
 
     /// <summary>

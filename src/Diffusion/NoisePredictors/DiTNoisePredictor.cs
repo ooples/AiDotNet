@@ -209,6 +209,10 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     // Lazy initialization state
     private int _numClasses;
     private List<DiTBlock>? _customBlocks;
+    // A latch for the graph EnsureLayersInitialized builds, not model state. Restoring a saved `true` into a
+    // fresh predictor told it the graph existed when it did not, so loading a saved DiT into a new instance
+    // found zero parameter slots and failed. The weights travel in the payload; the graph is rebuilt here.
+    [Scratch]
     private volatile bool _layersInitialized;
     private readonly object _initLock = new();
 
@@ -299,6 +303,11 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     /// Gets the number of layers.
     /// </summary>
     public int NumLayers => _numLayers;
+
+    /// <summary>
+    /// Gets the number of attention heads.
+    /// </summary>
+    public int NumHeads => _numHeads;
 
     /// <summary>
     /// Gets the patch size.
@@ -612,7 +621,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
             ? new[] { noisySample, timeEmbed, conditioning }
             : new[] { noisySample, timeEmbed };
         return streaming.Complete(
-            PredictCompiledMulti(inputs, () => Forward(noisySample, timeEmbed, conditioning)));
+            PredictCompiledMulti(inputs, x => Forward(x[0], x[1], x.Count > 2 ? x[2] : null)));
     }
 
     /// <inheritdoc />
@@ -646,7 +655,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
             ? new[] { noisySample, timeEmbedding, conditioning }
             : new[] { noisySample, timeEmbedding };
         return streaming.Complete(
-            PredictCompiledMulti(inputs, () => Forward(noisySample, timeEmbedding, conditioning)));
+            PredictCompiledMulti(inputs, x => Forward(x[0], x[1], x.Count > 2 ? x[2] : null)));
     }
 
     /// <summary>
@@ -858,7 +867,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
         // diffusion denoise loop's per-step arena Reset(), which recycles arena-rented scratch. Renting it
         // aliased recycled scratch -> the cached posEmbed corrupted between steps -> non-deterministic Predict.
         var posEmbed = new Tensor<T>(new[] { 1, numPatches, _hiddenSize });
-        var span = posEmbed.AsWritableSpan();
+        var values = new double[numPatches * _hiddenSize];
 
         for (int pos = 0; pos < numPatches; pos++)
         {
@@ -867,13 +876,15 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 var freq = Math.Pow(10000.0, -i / (double)_hiddenSize);
                 var angle = pos * freq;
 
-                span[pos * _hiddenSize + i] = NumOps.FromDouble(Math.Sin(angle));
+                values[pos * _hiddenSize + i] = Math.Sin(angle);
                 if (i + 1 < _hiddenSize)
                 {
-                    span[pos * _hiddenSize + i + 1] = NumOps.FromDouble(Math.Cos(angle));
+                    values[pos * _hiddenSize + i + 1] = Math.Cos(angle);
                 }
             }
         }
+
+        ConversionsHelper.FromDoubles<T>(values, posEmbed.AsWritableSpan());
 
         return posEmbed;
     }
@@ -1199,10 +1210,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 $"offset={offset}, p.Length={p.Length}, buffer.Length={dst.Length}. " +
                 $"ParameterCount under-counted this layer's actual parameter count.");
         }
-        for (int i = 0; i < p.Length; i++)
-        {
-            dst[offset + i] = p[i];
-        }
+        p.AsSpan().CopyTo(dst.AsWritableSpan().Slice(offset, p.Length));
         offset += p.Length;
     }
 
@@ -1210,10 +1218,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     {
         int count = checked((int)layer.ParameterCount);
         var p = new T[count];
-        for (int i = 0; i < count; i++)
-        {
-            p[i] = parameters[offset + i];
-        }
+        parameters.AsSpan().Slice(offset, count).CopyTo(p);
         layer.SetParameters(new Vector<T>(p));
         return offset + count;
     }
@@ -1544,7 +1549,7 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 $"buffer only has {dst.Length} slots. Likely cause: a lazy-shape resolve " +
                 $"changed this layer's parameter count after ParameterCount was sampled.");
         }
-        for (int i = 0; i < g.Length; i++) dst[offset + i] = g[i];
+        g.AsSpan().CopyTo(dst.AsWritableSpan().Slice(offset, g.Length));
         offset += g.Length;
     }
 

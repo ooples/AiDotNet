@@ -117,8 +117,6 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     {
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_vae);
-        RegisterParameterComponent(_addEmbeddingLinear1);
-        RegisterParameterComponent(_addEmbeddingLinear2);
     }
 
     #region Constants
@@ -242,17 +240,6 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     private int _conditioner2Version;
 
     /// <summary>
-    /// First layer of SDXL's learned add-embedding MLP (linear -> SiLU), mapping the pooled text embedding
-    /// concatenated with the Fourier features of the six size/crop conditions to the U-Net's time-embedding width.
-    /// </summary>
-    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T> _addEmbeddingLinear1;
-
-    /// <summary>
-    /// Second layer of the add-embedding MLP (linear), whose output is added to the projected time embedding.
-    /// </summary>
-    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T> _addEmbeddingLinear2;
-
-    /// <summary>
     /// Fourier features per size/crop condition (SDXL's addition_time_embed_dim: 256 for a 1280-wide time
     /// embedding, kept at the same 1/5 ratio of the configured width).
     /// </summary>
@@ -365,25 +352,27 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         _conditioner1 = conditioner1;
         _conditioner2 = useDualEncoder ? conditioner2 : null;
 
-        InitializeLayers(unet, vae, seed);
-
-        // SDXL add-embedding (Podell et al., 2023; diffusers TimestepEmbedding over text_embeds + time_ids),
-        // sized from the U-Net's configured time-embedding width rather than the paper's fixed 1280.
+        // SDXL add-embedding inputs (Podell et al., 2023; diffusers text_embeds + time_ids): the pooled text embedding
+        // and the Fourier features of the six size/crop conditions, projected by the U-Net's add_embedding.
         var pooledCandidate = _useDualEncoder && _conditioner2 is not null ? _conditioner2 : _conditioner1;
         _pooledTextSource = pooledCandidate is not null && pooledCandidate.ProducesPooledOutput ? pooledCandidate : null;
-        _pooledSequenceDim = _pooledTextSource?.EmbeddingDimension ?? _crossAttentionDim;
+        // Without a pooling encoder the pooled text is the token mean of the second encoder's columns: the trailing
+        // ones after CLIP ViT-L's 768 in the dual-encoder concatenation (1280, OpenCLIP ViT-bigG, for SDXL's 2048).
+        _pooledSequenceDim = _pooledTextSource?.EmbeddingDimension
+            ?? (_useDualEncoder && _crossAttentionDim > ClipViTLWidth ? _crossAttentionDim - ClipViTLWidth : _crossAttentionDim);
         _pooledTextDim = _pooledTextSource is AiDotNet.Diffusion.Conditioning.TextConditioningBase<T> textSource
             ? textSource.PooledEmbeddingDimension
             : _pooledSequenceDim;
-        int timeEmbeddingDim = _unet.TimeEmbeddingDim;
+        int timeEmbeddingDim = unet?.TimeEmbeddingDim ?? 4 * (PredictorSize.BaseChannels ?? 320);
         _additionTimeEmbedDim = AdditionTimeEmbedDim(timeEmbeddingDim);
-        _addEmbeddingLinear1 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
-            timeEmbeddingDim, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.SiLUActivation<T>(),
-            AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
-        _addEmbeddingLinear1.ResolveShapesOnly(new[] { _pooledTextDim + (MicroConditionCount * _additionTimeEmbedDim) });
-        _addEmbeddingLinear2 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
-            timeEmbeddingDim, (IActivationFunction<T>?)null, AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
-        _addEmbeddingLinear2.ResolveShapesOnly(new[] { timeEmbeddingDim });
+        int addEmbeddingInputDim = _pooledTextDim + (MicroConditionCount * _additionTimeEmbedDim);
+
+        InitializeLayers(unet, vae, addEmbeddingInputDim, seed);
+        if (_unet.AddEmbeddingInputDim != addEmbeddingInputDim)
+            throw new ArgumentException(
+                $"SDXL's U-Net needs an add-embedding of input width {addEmbeddingInputDim} (pooled text {_pooledTextDim} + " +
+                $"{MicroConditionCount} x {_additionTimeEmbedDim} Fourier features); the given U-Net has {_unet.AddEmbeddingInputDim}.",
+                nameof(unet));
 
         // Allocate the 4-stage chain that mirrors SDXL's
         // {cond1, cond2, unet, vae-decode} pipeline. Each stage's host is
@@ -403,25 +392,31 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// Initializes the U-Net and VAE layers.
     /// </summary>
     [MemberNotNull(nameof(_unet), nameof(_vae))]
-    private void InitializeLayers(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
+    private void InitializeLayers(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int addEmbeddingInputDim, int? seed)
     {
+        // stabilityai/stable-diffusion-xl-base-1.0 unet: block_out_channels [320, 640, 1280], down blocks
+        // DownBlock2D + 2 x CrossAttnDownBlock2D, transformer_layers_per_block [1, 2, 10], cross_attention_dim 2048,
+        // addition_embed_type text_time with projection_class_embeddings_input_dim 2816 (2,567,463,684 parameters).
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: SDXL_LATENT_CHANNELS,
             outputChannels: SDXL_LATENT_CHANNELS,
-            baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 },
+            baseChannels: PredictorSize.BaseChannels ?? 320,
+            channelMultipliers: new[] { 1, 2, 4 },
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2 },
             contextDim: _crossAttentionDim,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: new[] { 1, 2, 10 },
+            addEmbeddingInputDim: addEmbeddingInputDim);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: SDXL_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }
 
@@ -562,8 +557,8 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
                 width, height);
 
             // Add micro-conditioning to embeddings
-            var promptAdded = ComputeAddedTimeEmbedding(promptEmbedding, microCond);
-            var negativeAdded = negativeEmbedding != null ? ComputeAddedTimeEmbedding(negativeEmbedding, microCond) : promptAdded;
+            var promptAdded = ComputeAddConditions(promptEmbedding, microCond);
+            var negativeAdded = negativeEmbedding != null ? ComputeAddConditions(negativeEmbedding, microCond) : promptAdded;
 
             // Calculate latent dimensions
             var latentHeight = height / SDXL_VAE_SCALE_FACTOR;
@@ -575,29 +570,28 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             var latents = SampleNoiseTensor(latentShape, rng);
 
             // Set up scheduler
-            Scheduler.SetTimesteps(numInferenceSteps);
+            SetSchedulerTimesteps(numInferenceSteps, latentShape);
+            latents = ScaleInitialNoise(latents);
 
             // Denoising loop
             foreach (var timestep in Scheduler.Timesteps)
             {
-                Tensor<T> noisePrediction;
-
-                if (useCFG && negativeEmbedding != null)
+                latents = DenoiseStep(latents, timestep, modelInput =>
                 {
-                    var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                    var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, negativeEmbedding, negativeAdded);
-                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-                }
-                else
-                {
-                    noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                }
+                    Tensor<T> noisePrediction;
 
-                // Scheduler step
-                var latentVector = latents.ToVector();
-                var noiseVector = noisePrediction.ToVector();
-                latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-                latents = new Tensor<T>(latentShape, latentVector);
+                    if (useCFG && negativeEmbedding != null)
+                    {
+                        var condPred = _unet.PredictNoiseWithAddConditions(modelInput, timestep, promptEmbedding, promptAdded);
+                        var uncondPred = _unet.PredictNoiseWithAddConditions(modelInput, timestep, negativeEmbedding, negativeAdded);
+                        noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                    }
+                    else
+                    {
+                        noisePrediction = _unet.PredictNoiseWithAddConditions(modelInput, timestep, promptEmbedding, promptAdded);
+                    }
+                    return noisePrediction;
+                });
             }
 
             // Decode to image
@@ -767,8 +761,8 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             originalWidth.Value, originalHeight.Value,
             cropTop, cropLeft,
             width, height);
-        var promptAdded = ComputeAddedTimeEmbedding(promptEmbedding, microCond);
-        var negativeAdded = negativeEmbedding != null ? ComputeAddedTimeEmbedding(negativeEmbedding, microCond) : promptAdded;
+        var promptAdded = ComputeAddConditions(promptEmbedding, microCond);
+        var negativeAdded = negativeEmbedding != null ? ComputeAddConditions(negativeEmbedding, microCond) : promptAdded;
 
         var latentHeight = height / SDXL_VAE_SCALE_FACTOR;
         var latentWidth = width / SDXL_VAE_SCALE_FACTOR;
@@ -776,11 +770,13 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Cancellation observed at the boundary, NOT mid-step — a half-applied
             // UNet forward would leave the scheduler in an inconsistent state.
             cancellationToken.ThrowIfCancellationRequested();
@@ -789,7 +785,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             if (useCFG && negativeEmbedding != null)
             {
                 // Run conditional and unconditional UNet predictions concurrently
-                // when CFG is engaged. Both branches use identical (latents, t)
+                // when CFG is engaged. Both branches use identical (modelInput, t)
                 // inputs and differ only in the conditioning embedding, so they
                 // compete only for engine resources — for CPU engines that's a
                 // wash, but for GPU engines with separate streams the second
@@ -798,30 +794,27 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
                 // The add-embedding enters through the synchronous U-Net overload, so each prediction is dispatched
                 // to a worker and the caller of GenerateAsync is not blocked for the denoising loop. The two
                 // branches stay sequential: they share one U-Net and its activation state.
-                var stepLatents = latents;
+                var stepLatents = modelInput;
                 int stepTimestep = timestep;
                 var condPred = await System.Threading.Tasks.Task.Run(
-                    () => _unet.PredictNoiseWithAddedTimeEmbedding(stepLatents, stepTimestep, promptEmbedding, promptAdded),
+                    () => _unet.PredictNoiseWithAddConditions(stepLatents, stepTimestep, promptEmbedding, promptAdded),
                     cancellationToken).ConfigureAwait(false);
                 var negative = negativeEmbedding;
                 var uncondPred = await System.Threading.Tasks.Task.Run(
-                    () => _unet.PredictNoiseWithAddedTimeEmbedding(stepLatents, stepTimestep, negative, negativeAdded),
+                    () => _unet.PredictNoiseWithAddConditions(stepLatents, stepTimestep, negative, negativeAdded),
                     cancellationToken).ConfigureAwait(false);
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
             {
-                var stepLatents = latents;
+                var stepLatents = modelInput;
                 int stepTimestep = timestep;
                 noisePrediction = await System.Threading.Tasks.Task.Run(
-                    () => _unet.PredictNoiseWithAddedTimeEmbedding(stepLatents, stepTimestep, promptEmbedding, promptAdded),
+                    () => _unet.PredictNoiseWithAddConditions(stepLatents, stepTimestep, promptEmbedding, promptAdded),
                     cancellationToken).ConfigureAwait(false);
             }
-
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+            latents = new Tensor<T>(latents._shape,
+                Scheduler.Step(noisePrediction.ToVector(), timestep, latents.ToVector(), NumOps.Zero));
 
             stepIndex++;
             progress?.Report(stepIndex);
@@ -883,8 +876,8 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             originalWidth.Value, originalHeight.Value,
             cropTop, cropLeft,
             width, height);
-        var promptAdded = ComputeAddedTimeEmbedding(promptEmbedding, microCond);
-        var negativeAdded = negativeEmbedding != null ? ComputeAddedTimeEmbedding(negativeEmbedding, microCond) : promptAdded;
+        var promptAdded = ComputeAddConditions(promptEmbedding, microCond);
+        var negativeAdded = negativeEmbedding != null ? ComputeAddConditions(negativeEmbedding, microCond) : promptAdded;
 
         var latentHeight = height / SDXL_VAE_SCALE_FACTOR;
         var latentWidth = width / SDXL_VAE_SCALE_FACTOR;
@@ -892,31 +885,31 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        latents = ScaleInitialNoise(latents);
 
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
-            // Check at the boundary, NOT mid-step — a half-applied UNet
-            // forward would leave the scheduler in an inconsistent state.
-            cancellationToken.ThrowIfCancellationRequested();
-
-            Tensor<T> noisePrediction;
-            if (useCFG && negativeEmbedding != null)
+            latents = DenoiseStep(latents, timestep, modelInput =>
             {
-                var condPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-                var uncondPred = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, negativeEmbedding, negativeAdded);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = _unet.PredictNoiseWithAddedTimeEmbedding(latents, timestep, promptEmbedding, promptAdded);
-            }
+                // Check at the boundary, NOT mid-step — a half-applied UNet
+                // forward would leave the scheduler in an inconsistent state.
+                cancellationToken.ThrowIfCancellationRequested();
 
-            var latentVector = latents.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latents = new Tensor<T>(latentShape, latentVector);
+                Tensor<T> noisePrediction;
+                if (useCFG && negativeEmbedding != null)
+                {
+                    var condPred = _unet.PredictNoiseWithAddConditions(modelInput, timestep, promptEmbedding, promptAdded);
+                    var uncondPred = _unet.PredictNoiseWithAddConditions(modelInput, timestep, negativeEmbedding, negativeAdded);
+                    noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
+                }
+                else
+                {
+                    noisePrediction = _unet.PredictNoiseWithAddConditions(modelInput, timestep, promptEmbedding, promptAdded);
+                }
+                return noisePrediction;
+            });
 
             stepIndex++;
             progress?.Report(stepIndex);
@@ -1098,6 +1091,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     private const int MicroConditionCount = 6;
 
+    /// <summary>Width of CLIP ViT-L/14's text embedding, the first encoder of SDXL's dual-encoder concatenation.</summary>
+    private const int ClipViTLWidth = 768;
+
     /// <summary>
     /// SDXL's addition_time_embed_dim for a time embedding of <paramref name="timeEmbeddingDim"/> values: the
     /// paper's 256 per condition for 1280, i.e. one fifth, rounded down to an even count (at least 2).
@@ -1105,26 +1101,25 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     internal static int AdditionTimeEmbedDim(int timeEmbeddingDim) => Math.Max(2, timeEmbeddingDim / 10 * 2);
 
     /// <summary>
-    /// The SDXL add-embedding for a text embedding and its micro-conditions:
-    /// <c>linear_2(SiLU(linear_1([pooled_text, fourier(time_ids)])))</c>, which the U-Net adds to its projected
+    /// The SDXL added conditions for a text embedding and its micro-conditions, <c>[pooled_text, fourier(time_ids)]</c>
+    /// (diffusers' <c>text_embeds</c> and <c>time_ids</c>), which the U-Net's add-embedding projects and adds to its
     /// time embedding (Podell et al., 2023, section 2.2).
     /// </summary>
     /// <param name="textEmbedding">The text embedding [batch, tokens, width].</param>
     /// <param name="microCond">The six size/crop conditions [1, 6].</param>
-    internal Tensor<T> ComputeAddedTimeEmbedding(Tensor<T> textEmbedding, Tensor<T> microCond)
+    internal Tensor<T> ComputeAddConditions(Tensor<T> textEmbedding, Tensor<T> microCond)
     {
         var pooled = PoolTextEmbedding(textEmbedding);
         int batch = pooled._shape[0];
         var timeIds = FourierEmbedConditions(microCond, _additionTimeEmbedDim);
         if (batch > 1)
             timeIds = Engine.TensorBroadcastTo(timeIds, new[] { batch, timeIds._shape[1] });
-        var input = Engine.TensorConcatenate(new[] { pooled, timeIds }, 1);
-        return _addEmbeddingLinear2.Forward(_addEmbeddingLinear1.Forward(input));
+        return Engine.TensorConcatenate(new[] { pooled, timeIds }, 1);
     }
 
     /// <summary>
     /// The pooled text embedding [batch, pooledDim]: the pooled output of the text encoder that provides one
-    /// (its columns are the trailing ones of the dual-encoder concatenation), otherwise the token mean.
+    /// (its columns are the trailing ones of the dual-encoder concatenation), otherwise the token mean of those columns.
     /// </summary>
     internal Tensor<T> PoolTextEmbedding(Tensor<T> textEmbedding)
     {
@@ -1132,7 +1127,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int width = shape[shape.Length - 1];
         int batch = shape.Length >= 2 ? shape[0] : 1;
         int tokens = textEmbedding.Length / (batch * width);
-        if (width < _pooledSequenceDim || (_pooledTextSource is null && width != _pooledSequenceDim))
+        if (width < _pooledSequenceDim)
             throw new ArgumentException(
                 $"The text embedding is {width} wide but the SDXL add-embedding expects {_pooledSequenceDim}.",
                 nameof(textEmbedding));
@@ -1151,7 +1146,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             return pooled.Reshape(new[] { batch, _pooledTextDim });
         }
 
-        return Engine.ReduceMean(sequence, new[] { 1 }, false);
+        var trailing = width == _pooledSequenceDim
+            ? sequence
+            : Engine.TensorNarrow(sequence, 2, width - _pooledSequenceDim, _pooledSequenceDim);
+        return Engine.ReduceMean(trailing, new[] { 1 }, false);
     }
 
     /// <summary>
@@ -1281,6 +1279,77 @@ public class SDXLRefiner<T>
     private readonly Random _random;
 
     /// <summary>
+    /// The SDXL refiner's U-Net (stabilityai/stable-diffusion-xl-refiner-1.0 unet config): block_out_channels
+    /// [384, 768, 1536, 1536] with cross-attention at the middle two levels, four transformer blocks per attention
+    /// site, cross_attention_dim 1280 (OpenCLIP ViT-bigG) and a text_time add-embedding of input width 2560 (the
+    /// 1280-wide pooled text plus five 256-wide Fourier embeddings: original size, crop and aesthetic score);
+    /// 2,259,526,660 parameters.
+    /// </summary>
+    /// <param name="architecture">Optional architecture.</param>
+    /// <param name="seed">Optional random seed.</param>
+    public static UNetNoisePredictor<T> CreateRefinerUNet(NeuralNetworkArchitecture<T>? architecture = null, int? seed = null) =>
+        new UNetNoisePredictor<T>(
+            architecture: architecture,
+            inputChannels: 4,
+            outputChannels: 4,
+            baseChannels: 384,
+            channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocks: 2,
+            attentionResolutions: new[] { 2, 4 },
+            contextDim: 1280,
+            numHeads: 20,
+            inputHeight: 128,
+            seed: seed,
+            transformerLayersPerBlock: new[] { 4, 4, 4, 4 },
+            addEmbeddingInputDim: 1280 + (RefinerConditionCount * 256));
+
+    /// <summary>
+    /// Number of refiner micro-conditions (diffusers' requires_aesthetics_score): original (height, width), crop
+    /// (top, left) and the aesthetic score.
+    /// </summary>
+    private const int RefinerConditionCount = 5;
+
+    /// <summary>
+    /// The refiner's added conditions for a text embedding: the pooled text (the token mean of the text embedding's
+    /// trailing columns) and the Fourier features of [height, width, 0, 0, aestheticScore], or null when the refiner
+    /// U-Net has no add-embedding.
+    /// </summary>
+    private Tensor<T>? RefinerAddConditions(Tensor<T> textEmbedding, int height, int width, double aestheticScore)
+    {
+        int addDim = _refinerUNet.AddEmbeddingInputDim;
+        if (addDim == 0) return null;
+        int fourierDim = SDXLModel<T>.AdditionTimeEmbedDim(_refinerUNet.TimeEmbeddingDim);
+        int pooledDim = addDim - (RefinerConditionCount * fourierDim);
+        var shape = textEmbedding._shape;
+        int embeddingWidth = shape[shape.Length - 1];
+        int batch = shape.Length >= 2 ? shape[0] : 1;
+        if (pooledDim <= 0 || embeddingWidth < pooledDim)
+            throw new ArgumentException(
+                $"The refiner add-embedding reads {pooledDim} pooled text columns; the text embedding is {embeddingWidth} wide.",
+                nameof(textEmbedding));
+        var engine = AiDotNetEngine.Current;
+        var sequence = textEmbedding.Reshape(new[] { batch, textEmbedding.Length / (batch * embeddingWidth), embeddingWidth });
+        var pooled = engine.ReduceMean(
+            engine.TensorNarrow(sequence, 2, embeddingWidth - pooledDim, pooledDim), new[] { 1 }, false);
+        var conditions = new Tensor<T>(new[] { 1, RefinerConditionCount });
+        var span = conditions.AsWritableSpan();
+        span[0] = NumOps.FromDouble(height);
+        span[1] = NumOps.FromDouble(width);
+        span[2] = NumOps.Zero;
+        span[3] = NumOps.Zero;
+        span[4] = NumOps.FromDouble(aestheticScore);
+        var timeIds = SDXLModel<T>.FourierEmbedConditions(conditions, fourierDim);
+        if (batch > 1)
+            timeIds = engine.TensorBroadcastTo(timeIds, new[] { batch, timeIds._shape[1] });
+        return engine.TensorConcatenate(new[] { pooled, timeIds }, 1);
+    }
+
+    private Tensor<T> RefinerPredict(Tensor<T> latent, int timestep, Tensor<T>? embedding, Tensor<T>? addConditions) =>
+        embedding is not null && addConditions is not null
+            ? _refinerUNet.PredictNoiseWithAddConditions(latent, timestep, embedding, addConditions)
+            : _refinerUNet.PredictNoise(latent, timestep, embedding);
+
+    /// <summary>
     /// Initializes a new SDXL refiner.
     /// </summary>
     /// <param name="refinerUNet">The refiner U-Net.</param>
@@ -1346,40 +1415,51 @@ public class SDXLRefiner<T>
             }
         }
 
+        // diffusers' refiner defaults: aesthetic_score 6.0 for the prompt and 2.5 for the negative prompt, with the
+        // image's pixel size as the original size and no crop.
+        int pixelHeight = image._shape[image._shape.Length - 2];
+        int pixelWidth = image._shape[image._shape.Length - 1];
+        var promptAdd = promptEmbedding is null ? null : RefinerAddConditions(promptEmbedding, pixelHeight, pixelWidth, 6.0);
+        var negativeAdd = negativeEmbedding is null ? null : RefinerAddConditions(negativeEmbedding, pixelHeight, pixelWidth, 2.5);
+
         // Set up scheduler for refining (partial denoising)
+        if (_scheduler is IImageSequenceLengthAware sequenceAware && latent._shape.Length >= 2)
+            sequenceAware.SetImageSequenceLength(
+                latent._shape[latent._shape.Length - 2] * latent._shape[latent._shape.Length - 1]);
         _scheduler.SetTimesteps(numInferenceSteps);
+        // DenoiseStep does not touch the denoiser: a scheduler with continuous model timesteps (EDM's c_noise)
+        // needs its map installed on the refiner U-Net, and any stale map from an earlier scheduler removed.
+        _refinerUNet.SetContinuousTimestepMap(_scheduler is IContinuousModelTimesteps continuous
+            ? continuous.ModelTimestep
+            : null);
         var startStep = (int)(numInferenceSteps * (1.0 - denoiseStrength));
+        var remainingTimesteps = _scheduler.Timesteps.Skip(startStep).ToArray();
 
-        // Add noise at the starting point
-        var rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : _random;
-        var noise = SampleNoise(latent._shape, rng);
-
-        var startTimestep = _scheduler.Timesteps.Skip(startStep).FirstOrDefault();
-        latent = AddNoiseAtTimestep(latent, noise, startTimestep);
-
-        // Denoising loop (only the remaining steps)
-        foreach (var timestep in _scheduler.Timesteps.Skip(startStep))
+        // Add noise at the starting point. Zero strength leaves no steps to run, so the input latent is kept
+        // unchanged rather than noised with nothing to remove that noise.
+        if (remainingTimesteps.Length > 0)
         {
-            Tensor<T> noisePrediction;
+            var rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : _random;
+            var noise = SampleNoise(latent._shape, rng);
+            latent = DiffusionSamplingSteps.NoiseToTimestep(_scheduler, latent, noise, remainingTimesteps[0]);
+        }
 
-            if (promptEmbedding != null && negativeEmbedding != null)
+        // Denoising loop (only the remaining steps), in the scheduler's sampling coordinates
+        foreach (var timestep in remainingTimesteps)
+        {
+            latent = DiffusionSamplingSteps.DenoiseStep(_scheduler, latent, timestep, modelInput =>
             {
-                var condPred = _refinerUNet.PredictNoise(latent, timestep, promptEmbedding);
-                var uncondPred = _refinerUNet.PredictNoise(latent, timestep, negativeEmbedding);
+                if (promptEmbedding != null && negativeEmbedding != null)
+                {
+                    var condPred = RefinerPredict(modelInput, timestep, promptEmbedding, promptAdd);
+                    var uncondPred = RefinerPredict(modelInput, timestep, negativeEmbedding, negativeAdd);
 
-                // Apply guidance (typically lower for refiner, around 5.0)
-                noisePrediction = ApplyGuidance(uncondPred, condPred, 5.0);
-            }
-            else
-            {
-                noisePrediction = _refinerUNet.PredictNoise(latent, timestep, null);
-            }
+                    // Apply guidance (typically lower for refiner, around 5.0)
+                    return ApplyGuidance(uncondPred, condPred, 5.0);
+                }
 
-            // Scheduler step
-            var latentVector = latent.ToVector();
-            var noiseVector = noisePrediction.ToVector();
-            latentVector = _scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
-            latent = new Tensor<T>(latent._shape, latentVector);
+                return _refinerUNet.PredictNoise(modelInput, timestep, null);
+            });
         }
 
         // Decode back to image
@@ -1395,31 +1475,9 @@ public class SDXLRefiner<T>
         var noise = new Tensor<T>(shape);
         var span = noise.AsWritableSpan();
 
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.FromDouble(rng.NextGaussian());
-        }
+        SeededNoiseTensors.WriteNextGaussian(span, rng);
 
         return noise;
-    }
-
-    /// <summary>
-    /// Adds noise at a specific timestep.
-    /// </summary>
-    private Tensor<T> AddNoiseAtTimestep(Tensor<T> latent, Tensor<T> noise, int timestep)
-    {
-        // Simplified noise addition based on timestep
-        // In practice, this uses the scheduler's alpha values
-        var alpha = 1.0 - (timestep / 1000.0);
-        var sigma = Math.Sqrt(1.0 - alpha * alpha);
-
-        // result = alpha * latent + sigma * noise
-        var engine = AiDotNetEngine.Current;
-        var alphaT = NumOps.FromDouble(alpha);
-        var sigmaT = NumOps.FromDouble(sigma);
-        var scaledLatent = engine.TensorMultiplyScalar<T>(latent, alphaT);
-        var scaledNoise = engine.TensorMultiplyScalar<T>(noise, sigmaT);
-        return engine.TensorAdd<T>(scaledLatent, scaledNoise);
     }
 
     /// <summary>

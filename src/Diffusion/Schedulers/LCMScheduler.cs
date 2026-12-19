@@ -49,6 +49,13 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
     private readonly int _originalInferenceSteps;
 
     /// <summary>
+    /// The consistency-model boundary-condition constants of diffusers' LCMScheduler
+    /// (<c>sigma_data</c> and <c>timestep_scaling</c>).
+    /// </summary>
+    private const double LcmSigmaData = 0.5;
+    private const double LcmTimestepScaling = 10.0;
+
+    /// <summary>
     /// Initializes a new instance of the LCM scheduler.
     /// </summary>
     /// <param name="config">Configuration for the scheduler including beta schedule parameters.</param>
@@ -92,20 +99,24 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
         if (inferenceSteps <= 0)
             throw new ArgumentOutOfRangeException(nameof(inferenceSteps), "Inference steps must be positive.");
 
-        // LCM uses evenly spaced timesteps from the original schedule
-        // The spacing is based on the original inference steps, not training timesteps
-        // Guard: prevents stride=0 when _originalInferenceSteps > TrainTimesteps
+        if (inferenceSteps > _originalInferenceSteps)
+            throw new ArgumentOutOfRangeException(nameof(inferenceSteps),
+                $"Inference steps ({inferenceSteps}) cannot exceed the original inference steps ({_originalInferenceSteps}) the LCM was distilled on.");
+
+        // diffusers LCMScheduler.set_timesteps: the distillation timesteps are
+        // lcm_origin_timesteps = range(1, originalSteps + 1) * c - 1 (c = trainTimesteps / originalSteps), i.e.
+        // 999, 979, ..., 19 for 50 original steps, and the inference schedule takes the entries at
+        // floor(linspace(0, originalSteps, inferenceSteps, endpoint=False)) of that list, highest first.
+        // Guard: prevents c = 0 when _originalInferenceSteps > TrainTimesteps
         int originalStride = Math.Max(1, Config.TrainTimesteps / _originalInferenceSteps);
-        int lcmStride = Math.Max(1, _originalInferenceSteps / inferenceSteps);
 
         var timestepList = new List<int>();
         for (int i = 0; i < inferenceSteps; i++)
         {
-            // Map LCM steps to original timestep positions
-            int originalStep = _originalInferenceSteps - 1 - i * lcmStride;
-            originalStep = Math.Max(0, originalStep);
-            int timestep = Math.Min(originalStep * originalStride, Config.TrainTimesteps - 1);
-            timestepList.Add(timestep);
+            int index = (int)Math.Floor(i * ((double)_originalInferenceSteps / inferenceSteps));
+            int originalStep = _originalInferenceSteps - index; // range(1, originalSteps + 1) reversed
+            int timestep = originalStep * originalStride - 1;
+            timestepList.Add(Math.Min(Math.Max(timestep, 0), Config.TrainTimesteps - 1));
         }
 
         // Apply LCM-specific timestep schedule
@@ -119,8 +130,8 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
     /// <param name="timestep">The current timestep in the diffusion process.</param>
     /// <param name="sample">The current noisy sample.</param>
     /// <param name="eta">
-    /// Stochasticity parameter (0-1). Default 0 for deterministic LCM.
-    /// Small values (0.1-0.3) can improve diversity.
+    /// Stochasticity parameter (0-1): the share of fresh noise in the re-noising. 0 is deterministic,
+    /// 1 (with <paramref name="noise"/>) is diffusers' LCM sampling; the noise variance is 1 - alpha_next for every eta.
     /// </param>
     /// <param name="noise">Random noise for stochastic sampling when eta > 0.</param>
     /// <returns>The denoised sample for the previous timestep.</returns>
@@ -128,8 +139,9 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
     /// <para>
     /// LCM step procedure:
     /// 1. The model predicts x_0 (the clean image) directly
-    /// 2. Add noise at the next timestep level: x_{t-1} = sqrt(alpha_{t-1}) * x_0 + sqrt(1-alpha_{t-1}) * noise
-    /// 3. At the final step, return x_0 directly (no noise added)
+    /// 2. Apply the boundary condition denoised = c_out * x_0 + c_skip * x_t and re-noise it to the next
+    ///    timestep: x_next = sqrt(alpha_next) * denoised + sqrt(1-alpha_next) * noise
+    /// 3. At the final step, return the denoised sample (no noise added)
     ///
     /// This is much simpler than traditional schedulers because the consistency model
     /// already learned to predict the final output in one step.
@@ -166,6 +178,14 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
 
         predOriginal = ClipSampleIfNeeded(predOriginal);
 
+        // Consistency-model boundary condition (diffusers get_scalings_for_boundary_condition_discrete with
+        // sigma_data = 0.5 and timestep_scaling = 10): denoised = c_out * x_0 + c_skip * x_t.
+        double scaledTimestep = timestep * LcmTimestepScaling;
+        double boundaryDenominator = scaledTimestep * scaledTimestep + LcmSigmaData * LcmSigmaData;
+        T cSkip = NumOps.FromDouble(LcmSigmaData * LcmSigmaData / boundaryDenominator);
+        T cOut = NumOps.FromDouble(scaledTimestep / Math.Sqrt(boundaryDenominator));
+        var denoised = Engine.Add(Engine.Multiply(predOriginal, cOut), Engine.Multiply(sample, cSkip));
+
         // Find the next timestep in the schedule
         int stepIndex = FindTimestepIndex(timestep);
         var timesteps = Timesteps;
@@ -173,7 +193,7 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
         // If this is the last step, return the clean prediction
         if (stepIndex >= timesteps.Length - 1)
         {
-            return predOriginal;
+            return denoised;
         }
 
         // Get alpha_cumprod for the next (lower noise) timestep
@@ -182,26 +202,26 @@ public sealed class LCMScheduler<T> : NoiseSchedulerBase<T>
         T sqrtAlphaCumprodNext = NumOps.Sqrt(alphaCumprodNext);
         T sqrtOneMinusAlphaCumprodNext = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprodNext));
 
-        // LCM forward step: add noise at the next timestep level
-        // x_{t-1} = sqrt(alpha_{t-1}) * x_0 + sqrt(1 - alpha_{t-1}) * eps
-        var signalPart = Engine.Multiply(predOriginal, sqrtAlphaCumprodNext);
-
-        // For deterministic LCM, compute the noise from the current sample
-        // eps = (x_t - sqrt(alpha_t) * x_0) / sqrt(1 - alpha_t)
+        // LCM re-noises the denoised sample to the next timestep:
+        // x_next = sqrt(alpha_next) * denoised + sqrt(1 - alpha_next) * z, with z a unit-variance noise.
+        // diffusers draws z fresh (eta = 1 here). For eta in [0, 1) z mixes the noise implied by the current
+        // sample with the fresh noise, z = sqrt(1 - eta^2) * eps_implied + eta * noise, so the variance stays
+        // 1 - alpha_next for every eta (eta = 0 is the deterministic schedule).
         var scaledOriginal = Engine.Multiply(predOriginal, sqrtAlphaCumprod);
         var residual = Engine.Subtract(sample, scaledOriginal);
-        var impliedNoise = Engine.Divide(residual, sqrtOneMinusAlphaCumprod);
+        var renoise = Engine.Divide(residual, sqrtOneMinusAlphaCumprod);
 
-        var noisePart = Engine.Multiply(impliedNoise, sqrtOneMinusAlphaCumprodNext);
-        var prevSample = Engine.Add(signalPart, noisePart);
-
-        // Add stochastic noise if eta > 0
         if (NumOps.GreaterThan(eta, NumOps.Zero) && noise != null)
         {
-            T noiseScale = NumOps.Multiply(eta, sqrtOneMinusAlphaCumprodNext);
-            var stochasticNoise = Engine.Multiply(noise, noiseScale);
-            prevSample = Engine.Add(prevSample, stochasticNoise);
+            double etaValue = Math.Min(1.0, NumOps.ToDouble(eta));
+            var keptNoise = Engine.Multiply(renoise, NumOps.FromDouble(Math.Sqrt(1.0 - etaValue * etaValue)));
+            var freshNoise = Engine.Multiply(noise, NumOps.FromDouble(etaValue));
+            renoise = Engine.Add(keptNoise, freshNoise);
         }
+
+        var signalPart = Engine.Multiply(denoised, sqrtAlphaCumprodNext);
+        var noisePart = Engine.Multiply(renoise, sqrtOneMinusAlphaCumprodNext);
+        var prevSample = Engine.Add(signalPart, noisePart);
 
         return prevSample;
     }

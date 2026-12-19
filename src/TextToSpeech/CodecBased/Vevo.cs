@@ -206,9 +206,15 @@ public partial class Vevo<T> : TtsModelBase<T>
 
     /// <summary>Amphion's <c>g2p_</c>: the phone string and the phone ids of <paramref name="text"/> in
     /// <paramref name="language"/>.</summary>
-    public (string Phonemes, int[] Ids) Phonemize(string text, string language) =>
-        (_phonemizer ??= new AmphionPhonemizer<T>(Engine, () => _options.PolyphoneModelPath, () => _options.OpenJTalkDictionaryPath, nameof(VevoOptions)))
-        .Phonemize(text, language);
+    public (string Phonemes, int[] Ids) Phonemize(string text, string language)
+    {
+        (string Phonemes, int[] Ids) result = default;
+        // The phonemizer builds its polyphone model and BERT on first use: give them this model's construction sequence
+        BuildFromConstructionSequence(() => result =
+            (_phonemizer ??= new AmphionPhonemizer<T>(Engine, () => _options.PolyphoneModelPath, () => _options.OpenJTalkDictionaryPath, nameof(VevoOptions)))
+            .Phonemize(text, language));
+        return result;
+    }
 
     /// <inheritdoc />
     /// <remarks>The text's phone ids in <see cref="VevoOptions.Language"/>.</remarks>
@@ -225,9 +231,10 @@ public partial class Vevo<T> : TtsModelBase<T>
         if (tensor.Length > _options.MaxTextLength)
             throw new ArgumentException($"The input contains {tensor.Length} phones; the configured limit is {_options.MaxTextLength}.", name);
         var ids = new int[tensor.Length];
+        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
         for (int i = 0; i < ids.Length; i++)
         {
-            ids[i] = (int)Math.Round(Ops.ToDouble(tensor.GetFlat(i)));
+            ids[i] = (int)Math.Round(values[i]);
             if (ids[i] < 0 || ids[i] >= _options.PhoneVocabulary)
                 throw new ArgumentOutOfRangeException(name, $"Phone ids lie in [0, {_options.PhoneVocabulary}).");
         }
@@ -236,9 +243,9 @@ public partial class Vevo<T> : TtsModelBase<T>
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
 
     /// <summary>A recording at the model's rate as <c>load_wav</c> makes it (librosa's soxr resampling).</summary>
     internal Tensor<T> AtModelRate(Tensor<T> recording, int sampleRate) =>
@@ -295,7 +302,10 @@ public partial class Vevo<T> : TtsModelBase<T>
     internal Reference ReferenceOf(Tensor<T> audio)
     {
         if (_references.TryGetValue(audio, out var r)) return r;
-        r = new Reference { Audio = audio, Audio16k = AtContentRate(audio) };
+        // Cached per recording across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+            r = new Reference { Audio = audio, Audio16k = ArenaOwnership.Owned(AtContentRate(audio)) };
         _references.Add(audio, r);
         return r;
     }
@@ -305,7 +315,10 @@ public partial class Vevo<T> : TtsModelBase<T>
     private Tensor<T> MelOf(Reference r)
     {
         if (r.Mel is null)
-            using (new NoGradScope<T>()) r.Mel = Mel(r.Audio);
+        {
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using (new NoGradScope<T>()) r.Mel = ArenaOwnership.Owned(Mel(r.Audio));
+        }
         return r.Mel;
     }
 
@@ -355,8 +368,9 @@ public partial class Vevo<T> : TtsModelBase<T>
         var prompt = MelOf(timbre);
         int target = condition.Shape[0] - prompt.Shape[0];
         if (target < 1) throw new InvalidOperationException("Nothing to generate: the timbre reference's mel is as long as the whole condition.");
-        var noise = new Tensor<T>(new[] { target, o.MelChannels });
-        for (int i = 0; i < noise.Length; i++) noise[i] = Ops.FromDouble(IndexTtsOps.Gaussian(random));
+        var draws = new double[target * o.MelChannels];
+        for (int i = 0; i < draws.Length; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { target, o.MelChannels });
         var mel = Flow.Solve(condition, prompt, noise, o.FlowSteps, o.Guidance, o.GuidanceRescale);
         var wave = Vocoder.Forward(Engine.Reshape(Engine.TensorTranspose(mel), new[] { 1, o.MelChannels, target }));
         return Wave(Doubles(wave));

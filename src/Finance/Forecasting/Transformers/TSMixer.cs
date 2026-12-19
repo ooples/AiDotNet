@@ -50,7 +50,9 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
-///     inputHeight: 96, inputWidth: 7, inputDepth: 1, outputSize: 24);
+///     inputSize: 7, outputSize: 7); // 7 series in, the same 7 series forecast 24 steps ahead
+///
+/// // Input [batch, 96, 7]; Predict, Forecast and Train all use [batch, 24, 7]
 ///
 /// // Training mode with alternating time/feature mixing layers
 /// var model = new TSMixer&lt;double&gt;(architecture);
@@ -131,6 +133,11 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     private ILayer<T>? _temporalProjection;
+
+    /// <summary>
+    /// Layer normalization after the last mixer block.
+    /// </summary>
+    private ILayer<T>? _finalNorm;
 
     /// <summary>
     /// Output projection layer.
@@ -317,10 +324,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+    ?? CreateRecipeOptimizer(_options.LearningRate);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
     }
 
@@ -368,10 +372,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+    ?? CreateRecipeOptimizer(_options.LearningRate);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
@@ -465,7 +466,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // Final layer normalization
         if (layerIndex < Layers.Count)
         {
-            layerIndex++; // Skip the final norm - it's processed with remaining layers
+            _finalNorm = Layers[layerIndex++];
         }
 
         // Temporal projection
@@ -517,36 +518,9 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </remarks>
     public override bool SupportsTraining => _useNativeMode;
 
-    /// <summary>
-    /// Performs prediction on the given input.
-    /// </summary>
-    /// <param name="input">Input tensor with shape [batch, sequence, features].</param>
-    /// <returns>Prediction tensor with shape [batch, horizon, features].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method takes your historical data and produces predictions.
-    /// It automatically chooses between native and ONNX execution based on how the model was created.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return _useNativeMode ? Forward(input) : ForecastOnnx(input);
-    }
-
-    /// <summary>
-    /// Tape-aware training forward. Calls <see cref="Forward"/> directly — the
-    /// same path <see cref="Predict"/> uses — so the training output shape
-    /// matches the Predict target shape. Delegating to the default
-    /// FinancialModelBase.ForwardForTraining → Forecast path produced a
-    /// different shape (e.g. [1, 4, 8] vs Predict's [1, 8, 8]) and the MSE
-    /// loss rejected the pair.
-    /// </summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        if (!_useNativeMode)
-            throw new InvalidOperationException("Training is only supported in native mode.");
-        return Forward(input);
-    }
+    // Predict and the training forward are deliberately NOT overridden: the base routes Predict through Forecast and the
+    // training forward through ForecastChecked, so all three reach ForecastCore -> Forward and produce the same
+    // [batch, horizon, features] forecast, which is the shape a training target has.
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -625,7 +599,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // the inner pass overwrote the stored statistics with those of the already-normalized input, so the outer
         // de-normalization restored the wrong scale. Only the ONNX graph needs RevIN around it here.
         if (_useNativeMode)
-            return ForecastNative(historicalData, _predictionHorizon);
+            return ForecastNative(historicalData);
 
         if (_useRevIN)
             historicalData = ApplyRevIN(historicalData, normalize: true);
@@ -812,42 +786,47 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
                 $"NumFeatures={_numFeatures}, HiddenDim={_hiddenDim}.");
         }
 
-        // Mixer blocks - TSMixer alternates between time-mixing and feature-mixing
-        // Time-mixing requires transposing to [batch, features, seq] so Dense operates on seq dimension
-        // Feature-mixing operates on [batch, seq, features] so Dense operates on features dimension
-        int blockLayerIdx = 0;
-        foreach (var layer in _mixerBlocks)
+        // Mixer blocks (Chen et al. 2023, Fig. 1 and the reference res_block). Each block is two residual MLPs:
+        //   time mixing:    x = x + Dropout(TimeMLP(Norm(x)^T)^T)   (the Dense layers act on the time axis)
+        //   feature mixing: x = x + Dropout(FeatureMLP(Norm(x)))    (the Dense layers act on the feature axis)
+        // Engine.TensorPermute (tape-safe), not Tensor.Transpose, so the time-mixing layers receive gradients (#1678).
+        const int layersPerBlock = 8;
+        for (int block = 0; block + layersPerBlock <= _mixerBlocks.Count; block += layersPerBlock)
         {
-            // Within each block of 8 layers:
-            // 0-3: Time-mixing (LayerNorm, Dense, Dense, Dropout) - need transpose
-            // 4-7: Feature-mixing (LayerNorm, Dense, Dense, Dropout) - no transpose
-            int positionInBlock = blockLayerIdx % 8;
-            bool isTimeMixingLayer = positionInBlock < 4;
+            var residual = current;
+            var mixed = _mixerBlocks[block].Forward(current);
+            mixed = Engine.TensorPermute(mixed, [0, 2, 1]);   // [batch, seq, hidden] -> [batch, hidden, seq]
+            mixed = _mixerBlocks[block + 1].Forward(mixed);
+            mixed = _mixerBlocks[block + 2].Forward(mixed);
+            mixed = Engine.TensorPermute(mixed, [0, 2, 1]);   // back to [batch, seq, hidden]
+            mixed = _mixerBlocks[block + 3].Forward(mixed);
+            current = Engine.TensorAdd(mixed, residual);
 
-            if (isTimeMixingLayer && layer is not LayerNormalizationLayer<T> && layer is not DropoutLayer<T>)
-            {
-                // Time-mixing Dense layers: transpose to [batch, features, seq], apply, transpose back.
-                // Issue #1678: Engine.TensorPermute (tape-safe), NOT tensor.Transpose. The raw
-                // Tensor<T>.Transpose returns a stride-only view with no autodiff-tape link, severing the
-                // gradient around layer.Forward so the time-mixing layers (and everything upstream) never
-                // train. Engine.TensorPermute records the permutation on the tape (PermuteBackward).
-                current = Engine.TensorPermute(current, [0, 2, 1]);  // [batch, seq, features] -> [batch, features, seq]
-                current = layer.Forward(current);
-                current = Engine.TensorPermute(current, [0, 2, 1]);  // [batch, features, seq] -> [batch, seq, features]
-            }
-            else
-            {
-                current = layer.Forward(current);
-            }
-            blockLayerIdx++;
+            residual = current;
+            mixed = _mixerBlocks[block + 4].Forward(current);
+            mixed = _mixerBlocks[block + 5].Forward(mixed);
+            mixed = _mixerBlocks[block + 6].Forward(mixed);
+            mixed = _mixerBlocks[block + 7].Forward(mixed);
+            current = Engine.TensorAdd(mixed, residual);
         }
 
-        // Process remaining layers (final norm, projections)
-        int mixerEndIndex = 1 + _mixerBlocks.Count; // 1 for input projection
-        for (int i = mixerEndIndex; i < Layers.Count; i++)
+        if (_finalNorm is not null)
+            current = _finalNorm.Forward(current);
+
+        if (_temporalProjection is null || _outputProjection is null)
         {
-            current = Layers[i].Forward(current);
+            throw new InvalidOperationException(
+                "TSMixer needs a temporal projection and an output projection after its mixer blocks.");
         }
+
+        // Temporal projection Linear(L -> H) over the TIME axis (the paper's final projection):
+        // [batch, L, hidden] -> [batch, hidden, L] -> [batch, hidden, H] -> [batch, H, hidden].
+        current = Engine.TensorPermute(current, [0, 2, 1]);
+        current = _temporalProjection.Forward(current);
+        current = Engine.TensorPermute(current, [0, 2, 1]);
+
+        // Output projection hidden -> features at each forecast step: [batch, H, features].
+        current = _outputProjection.Forward(current);
 
         // Apply RevIN de-normalization if enabled
         if (_useRevIN)
@@ -862,7 +841,6 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// Performs native forecasting using the built-in layers.
     /// </summary>
     /// <param name="historicalData">Historical data for context.</param>
-    /// <param name="horizon">Number of steps to forecast.</param>
     /// <returns>Forecast tensor.</returns>
     /// <remarks>
     /// <para>
@@ -870,7 +848,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// in native mode. It processes the input through all layers and formats the output.
     /// </para>
     /// </remarks>
-    private Tensor<T> ForecastNative(Tensor<T> historicalData, int horizon)
+    private Tensor<T> ForecastNative(Tensor<T> historicalData)
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
@@ -888,11 +866,14 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         }
 
         int steps = output.Length / perInstance;
-        var shaped = Engine.Reshape(output.Contiguous(), new[] { batch, steps, _numFeatures });
-        int totalSteps = Math.Min(Math.Min(horizon, _predictionHorizon), steps);
-        return totalSteps == steps
-            ? shaped
-            : Engine.TensorSlice(shaped, new[] { 0, 0, 0 }, new[] { batch, totalSteps, _numFeatures });
+        if (steps != _predictionHorizon)
+        {
+            throw new InvalidOperationException(
+                $"TSMixer's forward produced {steps} steps, but its temporal projection maps to the prediction horizon " +
+                $"of {_predictionHorizon}.");
+        }
+
+        return Engine.Reshape(output, new[] { batch, steps, _numFeatures });
     }
 
     /// <summary>
@@ -955,40 +936,47 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         if (normalize)
         {
             if (input.Length == 0) return input;
-            // Mean and std for this instance, detached as before: the stats are constants for the affine map below.
-            // The statistics stay one-element tensors: a compiled plan recomputes them from each input instead of
-            // freezing the traced input's values, and an inference trace does not have to cross to the host.
+            int steps = input.Rank >= 2 ? input.Shape[input.Rank - 2] : input.Length;
+            var shape = RevInShape(input, steps);
+            var x = Engine.Reshape(input, shape);
+
+            // Mean and std per instance and channel over the time axis, detached: the stats are constants for the
+            // affine map below. They stay tensors so a compiled plan recomputes them from each input.
             Tensor<T> mean;
             Tensor<T> std;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                var flat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
+                var timeAxis = new[] { 1 };
                 if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
                 {
-                    var wide = flat.Cast<double>();
-                    var wideMean = Engine.TensorDivideScalar(Engine.ReduceSum(wide, new[] { 0 }, keepDims: true), (double)input.Length);
+                    // Low-precision types: take the statistics in double (the squared deviations overflow Half).
+                    var wide = x.Contiguous().Cast<double>();
+                    var wideMean = Engine.TensorDivideScalar(Engine.ReduceSum(wide, timeAxis, keepDims: true), (double)steps);
+                    var deviation = Engine.TensorSubtract(wide, Engine.TensorBroadcastTo(wideMean, shape));
                     var variance = Engine.TensorDivideScalar(
-                        Engine.ReduceSum(Engine.TensorSquare(Engine.TensorSubtract(wide, wideMean)), new[] { 0 }, keepDims: true), (double)input.Length);
+                        Engine.ReduceSum(Engine.TensorSquare(deviation), timeAxis, keepDims: true), (double)steps);
                     mean = wideMean.Cast<T>();
-                    std = Engine.TensorAddScalar(Engine.TensorSqrt(variance), 1e-5).Cast<T>();
+                    std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, RevInEpsilon)).Cast<T>();
                 }
                 else
                 {
-                    // Keep supported compiled types on the tensor trace; Cast reads host storage.
-                    var count = NumOps.FromDouble(input.Length);
-                    mean = Engine.TensorDivideScalar(Engine.ReduceSum(flat, new[] { 0 }, keepDims: true), count);
+                    var count = NumOps.FromDouble(steps);
+                    mean = Engine.TensorDivideScalar(Engine.ReduceSum(x, timeAxis, keepDims: true), count);
+                    var deviation = Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, shape));
                     var variance = Engine.TensorDivideScalar(
-                        Engine.ReduceSum(Engine.TensorSquare(Engine.TensorSubtract(flat, mean)), new[] { 0 }, keepDims: true), count);
-                    std = Engine.TensorAddScalar(Engine.TensorSqrt(variance), NumOps.FromDouble(1e-5));
+                        Engine.ReduceSum(Engine.TensorSquare(deviation), timeAxis, keepDims: true), count);
+                    std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(RevInEpsilon)));
                 }
             }
 
-            // Store for de-normalization
+            // Store for de-normalization: [instances, 1, channels].
             _instanceMean = mean;
             _instanceStd = std;
 
-            // Normalize: (input - mean) / std
-            return Engine.TensorDivide(Engine.TensorSubtract(input, mean), std);
+            var normalized = Engine.TensorDivide(
+                Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, shape)),
+                Engine.TensorBroadcastTo(std, shape));
+            return Engine.Reshape(normalized, input._shape);
         }
         else
         {
@@ -998,8 +986,23 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
                 return input;
             }
 
-            // De-normalize: input * std + mean, the one-element statistics broadcast over the tensor.
-            return Engine.TensorAdd(Engine.TensorMultiply(input, _instanceStd), _instanceMean);
+            int instances = _instanceMean.Shape[0];
+            int channels = _instanceMean.Shape[2];
+            if (input.Length % (instances * channels) != 0)
+            {
+                throw new InvalidOperationException(
+                    $"RevIN cannot de-normalize {input.Length} values with statistics of {instances} instance(s) x " +
+                    $"{channels} channel(s).");
+            }
+
+            // input * std + mean, per instance and channel, broadcast over the forecast steps; on the tape so the
+            // training loss reaches the network.
+            var shape = new[] { instances, input.Length / (instances * channels), channels };
+            var x = Engine.Reshape(input, shape);
+            var restored = Engine.TensorAdd(
+                Engine.TensorMultiply(x, Engine.TensorBroadcastTo(_instanceStd, shape)),
+                Engine.TensorBroadcastTo(_instanceMean, shape));
+            return Engine.Reshape(restored, input._shape);
         }
     }
 

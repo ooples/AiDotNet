@@ -394,16 +394,15 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
         // The token grid is derived from the ACTUAL input spatial dims, not the model's
         // configured _height/_width: the test harness runs at a reduced resolution
         // (e.g. 32x32), so the encoder produces (H/P)*(W/P) tokens for THIS input and the
-        // reassemble must match. The DPT decoder upsamples by exactly the patch factor
-        // (four 2x upsamples = 16x = the patch size), so the output resolution tracks the
-        // input at any size.
+        // reassemble must match. The decoder's four 2x upsamples give 16x the grid, which is the
+        // input size only at PatchSize 16; DecodeDepth resizes to the input before the head.
         int inputH = image.Shape[image.Rank - 2];
         int inputW = image.Shape[image.Rank - 1];
         int gridH = inputH / _patchSize;
         int gridW = inputW / _patchSize;
         var tokens = EncodeImage(image);                        // [B, N, numFeatures]
         var featureMap = ReassembleTokensToMap(tokens, gridH, gridW); // [B, numFeatures, gridH, gridW]
-        return DecodeDepth(featureMap);                         // [B, 1, H, W]
+        return DecodeDepth(featureMap, inputH, inputW);         // [B, 1, H, W]
     }
 
     // Encoder: patch-embed (Layers[0]) -> transformer blocks -> final LayerNorm, returning
@@ -450,15 +449,40 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
     // no manual sigmoid (which would sever the tape) is applied. Upsampling is done only by
     // the UpsamplingLayers in the stack; the previous manual Upsample2x between layers
     // double-upsampled and threw IndexOutOfRange in CpuEngine.Upsample.
-    private Tensor<T> DecodeDepth(Tensor<T> featureMap)
+    private Tensor<T> DecodeDepth(Tensor<T> featureMap, int inputH, int inputW)
     {
         var decoded = featureMap;
         int decoderStartIdx = _numEncoderBlocks + 2; // first layer after the encoder LayerNorm
-        for (int i = decoderStartIdx; i < Layers.Count; i++)
+        int headIdx = Layers.Count - 1;
+        for (int i = decoderStartIdx; i < headIdx; i++)
         {
             decoded = Layers[i].Forward(decoded);
         }
-        return decoded;
+
+        // The upsampling path yields 16x the token grid, i.e. the input size only when PatchSize is 16. The DPT head
+        // of Depth Anything V2 bilinearly interpolates (align_corners = True) to patch grid * patch size before its
+        // output convolution, and the prediction is interpolated to the image size, so resize to the input here
+        // (#3092: PatchSize 8 gave a 2x map, DINOv2's 14 a 16/14 one).
+        // The resize goes ahead of the head only when the head is known to keep the spatial size (the default
+        // stride-1, same-padded output convolution); a caller-supplied head that resamples (an upsampling last layer,
+        // say) would otherwise scale the already-resized map past the input size, so any other head runs first and
+        // its output is resized.
+        if (headIdx < decoderStartIdx)
+            return ResizeTo(decoded, inputH, inputW);
+        var head = Layers[headIdx];
+        if (head is ConvolutionalLayer<T> conv && conv.Stride == 1 && 2 * conv.Padding == conv.KernelSize - 1)
+            return head.Forward(ResizeTo(decoded, inputH, inputW));
+        return ResizeTo(head.Forward(decoded), inputH, inputW);
+    }
+
+    /// <summary>Bilinearly resizes (align_corners = True) a feature map to the input size when it differs.</summary>
+    private Tensor<T> ResizeTo(Tensor<T> map, int inputH, int inputW)
+    {
+        int h = map.Shape[map.Rank - 2];
+        int w = map.Shape[map.Rank - 1];
+        return h != inputH || w != inputW
+            ? Engine.Interpolate(map, new[] { inputH, inputW }, InterpolateMode.Bilinear, true)
+            : map;
     }
 
     // Tape-aware batch add/remove. These MUST go through Engine.Reshape (not a raw

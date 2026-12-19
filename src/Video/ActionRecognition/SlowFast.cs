@@ -125,6 +125,12 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
     private readonly List<ILayer<T>> _fusionLayers = [];
 
     /// <summary>
+    /// Fast-to-slow lateral connections (Feichtenhofer et al. 2019, Sec. 3.4), one after each fast stage except the
+    /// last. Same dual-indexing contract as <see cref="_fastLayers"/>.
+    /// </summary>
+    private readonly List<ILayer<T>> _lateralLayers = [];
+
+    /// <summary>
     /// Index range markers into the unified Layers list. Layers is laid out as
     /// [slow... | fast... | fusion...]; these counts let Forward / ForwardForTraining
     /// route the dual-pathway DAG without separate-list lookups.
@@ -382,8 +388,28 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         if (_fusionLayers.Count == 0)
             throw new InvalidOperationException("Fusion layers not initialized. Fusion layers collection is empty.");
 
+        // A real forward sizes every lazy layer, so ParameterCount must not probe afterwards: its probe would re-size
+        // the stems for its own clip and lock the real clips out (#3092). That is recorded only once the forward has
+        // succeeded (a clip rejected before any layer ran sizes nothing); while it runs, _forwardDepth keeps a
+        // parameter query from starting a probe inside it.
+        _forwardDepth++;
+        try
+        {
+            var fused = ForwardPathways(input);
+            _shapesProbed = true;
+            return fused;
+        }
+        finally
+        {
+            _forwardDepth--;
+        }
+    }
+
+    private Tensor<T> ForwardPathways(Tensor<T> input)
+    {
         // SlowFast dual-pathway architecture:
-        // Input is expected as [batch, channels, frames, height, width] or [batch, channels * frames, height, width]
+        // Input is [batch, frames, channels, height, width] (the declared layout), [batch, channels, frames, height,
+        // width], or frame-stacked [batch, frames * channels, height, width]; see ToFrameStackedLayout.
         // Slow pathway: subsampled frames (every alpha-th frame)
         // Fast pathway: all frames
         //
@@ -391,19 +417,24 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         // Forward routes the DAG by indexing into Layers ranges plus the per-pathway
         // mirror lists (which point at the same instances).
 
-        // Run slow pathway: Layers[0 .. _slowLayerCount)
-        var slowInput = SubsampleFrames(input, _alpha);
-        var slowResult = slowInput;
-        for (int i = 0; i < _slowLayerCount; i++)
-        {
-            slowResult = Layers[i].Forward(slowResult);
-        }
+        input = ToFrameStackedLayout(input);
 
-        // Run fast pathway
+        // Slow pathway: Layers[0 .. _slowLayerCount); fast pathway: _fastLayers. The two run stage by stage, and
+        // after every fast stage but the last a lateral connection maps the fast features into the slow pathway,
+        // where they are concatenated along channels before the next slow stage (Sec. 3.4, fusion by
+        // concatenation, 2 * beta * C output channels).
+        var slowResult = SubsampleFrames(input, _alpha);
         var fastResult = input;
-        foreach (var layer in _fastLayers)
+        int stages = Math.Max(_slowLayerCount, _fastLayers.Count);
+        for (int stage = 0; stage < stages; stage++)
         {
-            fastResult = layer.Forward(fastResult);
+            if (stage < _slowLayerCount) slowResult = Layers[stage].Forward(slowResult);
+            if (stage < _fastLayers.Count) fastResult = _fastLayers[stage].Forward(fastResult);
+            if (stage < _lateralLayers.Count && stage < _slowLayerCount - 1)
+            {
+                var lateral = _lateralLayers[stage].Forward(fastResult);
+                slowResult = ConcatenateTensors(slowResult, lateral);
+            }
         }
 
         // Concatenate slow and fast pathway outputs along channel dimension
@@ -437,6 +468,36 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
     /// of truth.
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// Brings a rank-5 clip to the frame-stacked <c>[B, T * C, H, W]</c> layout the pathways read (frame-major: the
+    /// channels of frame t are <c>t * C .. t * C + C - 1</c>). <c>[B, T, C, H, W]</c> (the declared layout) is a
+    /// reshape; <c>[B, C, T, H, W]</c> (PySlowFast's layout) is recognized by its channel axis and permuted first.
+    /// </summary>
+    internal Tensor<T> ToFrameStackedLayout(Tensor<T> input)
+    {
+        if (input.Rank != 5) return input;
+
+        int channelsPerFrame = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+        int batch = input.Shape[0], h = input.Shape[3], w = input.Shape[4];
+        if (input.Shape[2] == channelsPerFrame)
+        {
+            // [B, T, C, H, W]
+            return Engine.Reshape(input, [batch, input.Shape[1] * channelsPerFrame, h, w]);
+        }
+
+        if (input.Shape[1] == channelsPerFrame)
+        {
+            // [B, C, T, H, W] -> [B, T, C, H, W]
+            var frameMajor = Engine.TensorPermute(input, [0, 2, 1, 3, 4]);
+            return Engine.Reshape(frameMajor, [batch, input.Shape[2] * channelsPerFrame, h, w]);
+        }
+
+        throw new ArgumentException(
+            $"SlowFast expects a rank-5 clip as [batch, frames, {channelsPerFrame}, height, width] or "
+            + $"[batch, {channelsPerFrame}, frames, height, width]; got [{string.Join(", ", input.Shape.ToArray())}].",
+            nameof(input));
+    }
 
     /// <summary>
     /// Subsamples frames by taking every n-th frame.
@@ -536,20 +597,26 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
 
     private bool _shapesProbed;
 
+    /// <summary>How many forwards are running; a probe never starts inside one.</summary>
+    private int _forwardDepth;
+
     /// <inheritdoc/>
     /// <remarks>
     /// SlowFast's forward is a parallel dual-pathway DAG (slow + fast pathways, then a channel-concat
     /// fusion), not a sequential pass over the flat Layers list, so the base linear walk mis-sizes the
     /// fusion convs (it resolved one to the fused feature width while the real forward feeds the stem
     /// width, throwing "Expected input depth 512, but got 3"). Resolve every lazy conv through a real
-    /// forward on a small dummy clip shaped like the generic temporal-video InputShape instead.
+    /// forward on a small dummy clip of the configured frame count instead, and only when no real forward has
+    /// sized the layers yet.
     /// </remarks>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_shapesProbed || _slowLayerCount == 0) return;
-        _shapesProbed = true;
+        if (_shapesProbed || _forwardDepth > 0 || _slowLayerCount == 0) return;
         int c = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
-        _ = PredictCore(new Tensor<T>([4, c, 32, 32]));
+        // One clip of the configured length (SlowFrames * Alpha frames, [batch, frames, channels, H, W]). The old
+        // [4, c, 32, 32] probe read as four one-frame clips and sized the frame-stacked stems for a single frame.
+        // The probe's forward sets _shapesProbed when it succeeds, and _forwardDepth stops it from probing again.
+        _ = PredictCore(new Tensor<T>([1, _fastFrames, c, 32, 32]));
     }
 
     /// <summary>
@@ -604,6 +671,7 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         {
             ClearLayers();
             _fastLayers.Clear();
+            _lateralLayers.Clear();
             _fusionLayers.Clear();
             _slowLayerCount = 0;
             _fastLayerCount = 0;
@@ -617,6 +685,7 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         IEnumerable<ILayer<T>> slowSrc;
         IEnumerable<ILayer<T>> fastSrc;
         IEnumerable<ILayer<T>> fusionSrc;
+        IEnumerable<ILayer<T>> lateralSrc = Array.Empty<ILayer<T>>();
 
         if (hasCustomLayers && Architecture.Layers != null && _customFastLayers != null && _customFusionLayers != null)
         {
@@ -642,6 +711,7 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
                 inputChannels, inputHeight, inputWidth, _fastChannels);
             fusionSrc = LayerHelper<T>.CreateSlowFastFusionLayers(
                 _slowChannels, _fastChannels, featureHeight, featureWidth, _numClasses);
+            lateralSrc = LayerHelper<T>.CreateSlowFastLateralLayers(_fastChannels);
         }
 
         // Materialize once. Each ILayer instance gets shared by both the
@@ -652,12 +722,13 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         var slowList = slowSrc.ToList();
         var fastList = fastSrc.ToList();
         var fusionList = fusionSrc.ToList();
+        var lateralList = lateralSrc.ToList();
 
         _slowLayerCount = slowList.Count;
         _fastLayerCount = fastList.Count;
         _fusionLayerCount = fusionList.Count;
 
-        // Unified flat layout in Layers: [slow... | fast... | fusion...]. This
+        // Unified flat layout in Layers: [slow... | fast... | lateral... | fusion...]. This
         // makes base.GetParameters / base.ParameterCount / base.SetTrainingMode /
         // TapeTrainingStep.CollectParameters(Layers) cover all three pathways
         // without per-method overrides — the previous design hid fast and
@@ -665,9 +736,11 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         // collected and their parameters never updated during training.
         Layers.AddRange(slowList);
         Layers.AddRange(fastList);
+        Layers.AddRange(lateralList);
         Layers.AddRange(fusionList);
 
         _fastLayers.AddRange(fastList);
+        _lateralLayers.AddRange(lateralList);
         _fusionLayers.AddRange(fusionList);
     }
 

@@ -228,6 +228,36 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     protected const double DefaultRevInEpsilon = 1e-5;
 
     /// <summary>
+    /// RevIN forward (Kim et al. 2022) per instance, returning the statistics so <see cref="DenormalizeInstance"/> can put
+    /// the forecast back on the input's scale. The statistics belong to the caller's own call: concurrent predictions on
+    /// one model each restore their forecast with their own window's mean and std.
+    /// </summary>
+    private protected Tensor<T> NormalizeInstanceReversibly(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out mean, out std);
+
+    /// <summary>
+    /// RevIN reverse (Kim et al. 2022): <c>forecast * std + mean</c> with the statistics returned by the same call's
+    /// <see cref="NormalizeInstanceReversibly"/>, one pair per batch row. RevIN is reversible by construction; a model
+    /// that normalizes without this step forecasts in normalized space, so <c>P(a x + b) = P(x)</c>.
+    /// </summary>
+    private protected Tensor<T> DenormalizeInstance(Tensor<T> forecast, Vector<T> mean, Vector<T> std)
+    {
+        if (forecast is null) throw new ArgumentNullException(nameof(forecast));
+        if (mean is null) throw new ArgumentNullException(nameof(mean));
+        if (std is null) throw new ArgumentNullException(nameof(std));
+        int batch = forecast.Rank > 1 ? forecast.Shape[0] : 1;
+        if (mean.Length != batch || std.Length != batch || forecast.Length % batch != 0)
+            throw new InvalidOperationException(
+                $"The forecast has {batch} rows but the instance normalization had {mean.Length}.");
+
+        var meanT = new Tensor<T>(new[] { batch, 1 }, mean);
+        var stdT = new Tensor<T>(new[] { batch, 1 }, std);
+        var work = Engine.Reshape(forecast, new[] { batch, forecast.Length / batch });
+        var restored = Engine.TensorAdd(Engine.TensorMultiply(work, stdT), meanT);
+        return Engine.Reshape(restored, (int[])forecast._shape.Clone());
+    }
+
+    /// <summary>
     /// RevIN forward over each INSTANCE: every non-batch element of a row is normalized together,
     /// giving one mean/std per batch row.
     /// </summary>
@@ -311,6 +341,203 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         std = ToVectorOffTape(stdT, features);
 
         return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// RevIN forward per (INSTANCE, FEATURE): a <c>[batch, steps, features]</c> input (a rank-1 or rank-2 input is one
+    /// instance) is normalized over its time axis only, giving one mean/std per batch row and feature.
+    /// </summary>
+    /// <param name="input">The history, laid out row-major as [batch, steps, features], [steps, features] or flat.</param>
+    /// <param name="numFeatures">The feature (channel) count, the trailing axis.</param>
+    /// <param name="epsilon">Variance floor; see <see cref="DefaultRevInEpsilon"/>.</param>
+    /// <param name="mean">Receives the statistics as a [batch, 1, features] tensor, for <see cref="DenormalizePerInstanceFeature"/>.</param>
+    /// <param name="std">Receives sqrt(variance + epsilon) as a [batch, 1, features] tensor.</param>
+    /// <returns>The normalized tensor, in the input's shape.</returns>
+    /// <remarks>
+    /// This is the reference RevIN (Kim et al. 2022; PatchTST's <c>x.mean(dim=1, keepdim=True)</c>): each series in a
+    /// batch is normalized by its own statistics, so a row's forecast cannot depend on the other rows of its batch.
+    /// Pooling the reduction over the batch axis as well made one series' forecast move from about 10 to over 1000 when
+    /// a series near 1000 shared its batch (#2915), and normalized every training sample with its batch-mates' statistics.
+    /// </remarks>
+    private protected Tensor<T> NormalizePerInstanceFeatureOnTape(
+        Tensor<T> input, int numFeatures, double epsilon, out Tensor<T> mean, out Tensor<T> std)
+    {
+        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
+        int instanceSize = batchSize > 0 ? input.Length / batchSize : 0;
+        if (numFeatures <= 0 || instanceSize < numFeatures)
+            throw new ArgumentException(
+                $"RevIN needs at least one time step for every feature: each of the {batchSize} instance(s) has {instanceSize} values for {numFeatures} features.",
+                nameof(input));
+        if (instanceSize % numFeatures != 0)
+        {
+            if (batchSize != 1)
+                throw new ArgumentException(
+                    $"RevIN needs whole time steps for every feature in a batch: each of the {batchSize} instances has {instanceSize} values for {numFeatures} features.",
+                    nameof(input));
+            return NormalizePartialStepInstance(input, numFeatures, epsilon, out mean, out std);
+        }
+
+        int steps = instanceSize / numFeatures;
+        var series = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { batchSize, steps, numFeatures });
+        var reduceAxis = new[] { 1 };
+
+        var meanT = Engine.ReduceMean(series, reduceAxis, keepDims: true);        // [batch, 1, features]
+        var centered = Engine.TensorSubtract(series, meanT);
+        var varianceT = Engine.ReduceMean(
+            Engine.TensorMultiply(centered, centered), reduceAxis, keepDims: true);
+        var stdT = Engine.TensorSqrt(Engine.TensorAddScalar(varianceT, NumOps.FromDouble(epsilon)));
+        var normalized = Engine.TensorDivide(centered, stdT);
+        RescaleIfOverflowed(series, reduceAxis, epsilon, ref normalized, ref meanT, ref stdT);
+
+        mean = meanT;
+        std = stdT;
+        return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// <see cref="NormalizePerInstanceFeatureOnTape"/> for ONE flat instance whose trailing time step is partial: element i
+    /// belongs to feature i % F, the last step reaches only some features, and each feature is normalized by its OWN
+    /// sample count (one more for the features the partial step reaches).
+    /// </summary>
+    /// <remarks>
+    /// The flat input is zero-padded to whole steps and a 0/1 mask of the same layout keeps the padding out of every
+    /// sum, so the mean is sum(x) / count and the variance sum(mask (x - mean)^2) / count per feature. When a direct sum
+    /// overflows (Half), the statistics are taken in units of c = max |x| + 1 instead, as the whole-step path does.
+    /// </remarks>
+    private Tensor<T> NormalizePartialStepInstance(
+        Tensor<T> input, int numFeatures, double epsilon, out Tensor<T> mean, out Tensor<T> std)
+    {
+        int length = input.Length;
+        int steps = (length + numFeatures - 1) / numFeatures;
+        int padding = steps * numFeatures - length;
+        var flat = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { length });
+
+        Tensor<T> mask;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            mask = Engine.Reshape(
+                Engine.TensorConcatenate(new[]
+                {
+                    Engine.TensorFullLike(new Tensor<T>(new[] { length }), NumOps.One),
+                    new Tensor<T>(new[] { padding }),
+                }, 0),
+                new[] { 1, steps, numFeatures });
+        }
+
+        var counts = Engine.ReduceSum(mask, new[] { 1 }, true);                       // [1, 1, features]
+
+        Tensor<T> Normalize(Tensor<T> values, T eps, out Tensor<T> meanT, out Tensor<T> stdT)
+        {
+            var series = Engine.Reshape(
+                Engine.TensorConcatenate(new[] { values, new Tensor<T>(new[] { padding }) }, 0),
+                new[] { 1, steps, numFeatures });
+            meanT = Engine.TensorDivide(Engine.ReduceSum(series, new[] { 1 }, true), counts);
+            var centered = Engine.TensorMultiply(Engine.TensorSubtract(series, meanT), mask);
+            var varianceT = Engine.TensorDivide(
+                Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 1 }, true), counts);
+            stdT = Engine.TensorSqrt(Engine.TensorAddScalar(varianceT, eps));
+            var normalized = Engine.Reshape(Engine.TensorDivide(centered, stdT), new[] { steps * numFeatures });
+            return Engine.TensorNarrow(normalized, 0, 0, length).Contiguous();
+        }
+
+        var result = Normalize(flat, NumOps.FromDouble(epsilon), out var directMean, out var directStd);
+        bool finite;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            finite = (TensorReductionHelper.AllFinite(Engine, directMean) && TensorReductionHelper.AllFinite(Engine, directStd))
+                || !TensorReductionHelper.AllFinite(Engine, flat);
+        }
+
+        if (!finite)
+        {
+            T scale;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                scale = NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(flat)), NumOps.One);
+            T unitEpsilon = NumOps.Divide(NumOps.FromDouble(epsilon), NumOps.Multiply(scale, scale));
+            result = Normalize(Engine.TensorDivideScalar(flat, scale), unitEpsilon, out var unitMean, out var unitStd);
+            directMean = Engine.TensorMultiplyScalar(unitMean, scale);
+            directStd = Engine.TensorMultiplyScalar(unitStd, scale);
+        }
+
+        mean = directMean;
+        std = directStd;
+        return Engine.Reshape(result, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// RevIN reverse for <see cref="NormalizePerInstanceFeatureOnTape"/>: <c>output * std + mean</c>, with each batch
+    /// row and feature restored by its own statistics.
+    /// </summary>
+    /// <param name="output">The normalized-domain output, [batch, horizon, features] or one instance's [horizon, features] / flat.</param>
+    /// <param name="mean">The [batch, 1, features] means the forward produced.</param>
+    /// <param name="std">The [batch, 1, features] standard deviations the forward produced.</param>
+    /// <returns>The output in the input's units, in the output's shape.</returns>
+    /// <remarks>The statistics are treated as constants, as in the paper's affine reverse.</remarks>
+    private protected Tensor<T> DenormalizePerInstanceFeature(Tensor<T> output, Tensor<T> mean, Tensor<T> std)
+    {
+        int batchSize = mean.Shape[0];
+        int numFeatures = mean.Shape[mean.Rank - 1];
+        int rowWidth = batchSize * numFeatures;
+        if (rowWidth <= 0 || output.Length % rowWidth != 0)
+            throw new ArgumentException(
+                $"The output has {output.Length} values, which is not a whole number of steps for {batchSize} instance(s) of {numFeatures} features.",
+                nameof(output));
+
+        var series = Engine.Reshape(
+            output.IsContiguous ? output : output.Contiguous(), new[] { batchSize, output.Length / rowWidth, numFeatures });
+        var restored = Engine.TensorAdd(Engine.TensorMultiply(series, std), mean);
+        return Engine.Reshape(restored, (int[])output._shape.Clone());
+    }
+
+    /// <summary>
+    /// Predicts a <c>[batch, steps, features]</c> input one row at a time and stacks the per-row results along a new
+    /// leading batch axis, so each row's forecast is exactly what that row gets when predicted alone.
+    /// </summary>
+    /// <param name="input">The input; anything that is not rank 3 with more than one row goes straight to <paramref name="predictOne"/>.</param>
+    /// <param name="predictOne">The model's single-series prediction.</param>
+    /// <returns>The per-row predictions stacked as [batch, ...] (a row result with a leading axis of 1 keeps it as the batch axis).</returns>
+    /// <remarks>
+    /// For models whose core treats its whole input as ONE series (tokenizing the flat buffer, pooling lag features,
+    /// or sampling a single diffusion chain). Without it a batch of B series silently came back as a single forecast:
+    /// un-normalized, the two series merged, or only one row's (#2915).
+    /// </remarks>
+    private protected Tensor<T> PredictEachRow(Tensor<T> input, Func<Tensor<T>, Tensor<T>> predictOne)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (predictOne is null) throw new ArgumentNullException(nameof(predictOne));
+        if (input.Rank != 3 || input.Shape[0] <= 1)
+            return predictOne(input);
+
+        int batchSize = input.Shape[0];
+        var source = input.IsContiguous ? input : input.Contiguous();
+        var rows = new Tensor<T>[batchSize];
+        for (int b = 0; b < batchSize; b++)
+        {
+            var row = Engine.TensorNarrow(source, 0, b, 1).Contiguous();
+            var predicted = predictOne(row);
+            if (predicted.Rank < 2 || predicted.Shape[0] != 1)
+            {
+                var stacked = new int[predicted.Rank + 1];
+                stacked[0] = 1;
+                Array.Copy(predicted._shape, 0, stacked, 1, predicted.Rank);
+                predicted = Engine.Reshape(predicted.IsContiguous ? predicted : predicted.Contiguous(), stacked);
+            }
+
+            if (b > 0 && !ShapesMatch(predicted._shape, rows[0]._shape))
+                throw new InvalidOperationException(
+                    $"Batch row {b} predicted shape [{string.Join(", ", predicted._shape)}] but row 0 predicted [{string.Join(", ", rows[0]._shape)}].");
+            rows[b] = predicted;
+        }
+
+        return Engine.TensorConcatenate(rows, 0);
+    }
+
+    private static bool ShapesMatch(int[] a, int[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (a[i] != b[i]) return false;
+        return true;
     }
 
     /// <summary>Normalizes each row of a [rows, cols] tensor over its columns, on the tape.</summary>
@@ -651,11 +878,43 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// The symmetrically normalized adjacency D^-1/2 A D^-1/2 of an [n, n] adjacency, with D the row sums (degrees) of
+    /// <paramref name="adjacency"/>. A node whose degree is not positive keeps a zero row and column instead of a
+    /// division by zero. Detached and owned by the caller, for graphs kept for the model's lifetime.
+    /// </summary>
+    /// <remarks>
+    /// With A + I this is the renormalized propagation matrix of the first-order graph convolution
+    /// (Kipf and Welling 2017; STGCN, Yu et al. 2018, eq. 7); its negation is the scaled Laplacian
+    /// 2 L / lambda_max - I with lambda_max = 2 that Chebyshev convolutions use.
+    /// </remarks>
+    private protected Tensor<T> SymmetricNormalizedAdjacency(Tensor<T> adjacency)
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int n = adjacency.Shape[0];
+        var square = new[] { n, n };
+        var matrix = Engine.Reshape(adjacency.Contiguous(), square);
+        var degree = Engine.ReduceSum(matrix, new[] { 1 }, false);
+        var positive = Engine.TensorGreaterThan(degree, NumOps.Zero);
+        var safeDegree = Engine.TensorWhere(positive, degree, Engine.TensorFullLike(degree, NumOps.One));
+        var invSqrt = Engine.TensorWhere(
+            positive,
+            Engine.TensorDivide(Engine.TensorFullLike(degree, NumOps.One), Engine.TensorSqrt(safeDegree)),
+            Engine.TensorZerosLike(degree));
+        var rowScale = Engine.TensorBroadcastTo(Engine.Reshape(invSqrt, new[] { n, 1 }), square);
+        var columnScale = Engine.TensorBroadcastTo(Engine.Reshape(invSqrt, new[] { 1, n }), square);
+        return ArenaOwnership.Owned(Engine.TensorMultiply(Engine.TensorMultiply(matrix, rowScale), columnScale));
+    }
+
+    /// <summary>
     /// The graph models' default adjacency when none is given: weight 1 on the diagonal, exp(-|i - j| / range)
     /// for nodes within range = max(1, n / 10) of each other, 0 elsewhere; optionally divided by each row's sum.
     /// </summary>
     private protected Tensor<T> ProximityAdjacency(int numNodes, bool rowNormalize)
     {
+        // Callers keep the graph for the model's lifetime: build it outside any caller's TensorArena, which would
+        // reissue an engine result's buffer after Reset/Dispose, and return storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int range = Math.Max(1, numNodes / 10);
         var distance = new int[numNodes * numNodes];
@@ -679,10 +938,10 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var adjacency = Engine.TensorWhere(
             Engine.TensorEquals(distances, NumOps.Zero), Engine.TensorFullLike(weights, NumOps.One), connected);
         if (!rowNormalize || numNodes == 0)
-            return adjacency;
+            return ArenaOwnership.Owned(adjacency);
 
         // Every row holds its diagonal 1, so each row sum is positive.
-        return Engine.TensorDivide(
-            adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square));
+        return ArenaOwnership.Owned(Engine.TensorDivide(
+            adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square)));
     }
 }

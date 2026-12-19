@@ -77,8 +77,9 @@ public partial class TemporalShiftLayer<T> : LayerBase<T>, IShapeContract
         // there is nothing to move; either way the module is a no-op rather than an error.
         if (frames < 2 || shift < 1) return input;
 
-        // Split channels into: [0, shift) shift forward in time, [shift, 2*shift) shift
-        // backward, the remainder untouched.
+        // Split channels as the reference TSM shift() does (mit-han-lab temporal_shift.py):
+        // [0, shift) takes frame t+1 ("shift left"), [shift, 2*shift) takes frame t-1
+        // ("shift right"), the remainder is untouched.
         var forwardGroup = Engine.TensorNarrow(input, dim: channelAxis, start: 0, length: shift);
         var backwardGroup = Engine.TensorNarrow(input, dim: channelAxis, start: shift, length: Math.Min(shift, channels - shift));
 
@@ -87,8 +88,8 @@ public partial class TemporalShiftLayer<T> : LayerBase<T>, IShapeContract
             ? Engine.TensorNarrow(input, dim: channelAxis, start: consumed, length: channels - consumed)
             : null;
 
-        var shiftedForward = ShiftAlongTime(forwardGroup, timeAxis, frames, forward: true);
-        var shiftedBackward = ShiftAlongTime(backwardGroup, timeAxis, frames, forward: false);
+        var shiftedForward = ShiftAlongTime(forwardGroup, timeAxis, frames, forward: false);
+        var shiftedBackward = ShiftAlongTime(backwardGroup, timeAxis, frames, forward: true);
 
         var parts = staticGroup is null
             ? new[] { shiftedForward, shiftedBackward }

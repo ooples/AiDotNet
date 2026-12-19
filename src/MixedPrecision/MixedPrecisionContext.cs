@@ -267,12 +267,15 @@ public class MixedPrecisionContext : IDisposable
             var name = kvp.Key;
             var masterParams = kvp.Value;
             // Convert FP32 master to FP16 working
-            var workingParams = new Vector<Half>(masterParams.Length);
+            var source = masterParams.AsSpan();
+            var halves = new Half[source.Length];
 
-            for (int i = 0; i < masterParams.Length; i++)
+            for (int i = 0; i < source.Length; i++)
             {
-                workingParams[i] = (Half)masterParams[i];
+                halves[i] = (Half)BitConverterHelper.Fp16RoundTrip(source[i]);
             }
+
+            var workingParams = new Vector<Half>(halves);
 
             _workingWeights[name] = workingParams;
         }
@@ -311,12 +314,13 @@ public class MixedPrecisionContext : IDisposable
             throw new KeyNotFoundException($"Parameter '{parameterName}' not found. Available parameters: {string.Join(", ", ParameterNames)}");
         }
 
-        var result = new Vector<float>(masterParams.Length);
-        for (int i = 0; i < masterParams.Length; i++)
+        var source = masterParams.AsSpan();
+        var rounded = new float[source.Length];
+        for (int i = 0; i < source.Length; i++)
         {
-            result[i] = BitConverterHelper.Bf16RoundTrip(masterParams[i]);
+            rounded[i] = BitConverterHelper.Bf16RoundTrip(source[i]);
         }
-        return result;
+        return new Vector<float>(rounded);
     }
 
     /// <summary>
@@ -416,9 +420,11 @@ public class MixedPrecisionContext : IDisposable
         }
 
         // Simple SGD update: params -= learningRate * gradients
-        for (int i = 0; i < masterParams.Length; i++)
+        var parameters = masterParams.AsWritableSpan();
+        var gradientValues = gradients.AsSpan();
+        for (int i = 0; i < parameters.Length; i++)
         {
-            masterParams[i] -= learningRate * gradients[i];
+            parameters[i] -= learningRate * gradientValues[i];
         }
     }
 
@@ -441,11 +447,14 @@ public class MixedPrecisionContext : IDisposable
     public bool PrepareGradientsForUpdate(Vector<Half> gradientsHalf, out Vector<float> gradientsFloat)
     {
         // Step 1: Cast FP16 gradients to FP32
-        gradientsFloat = new Vector<float>(gradientsHalf.Length);
-        for (int i = 0; i < gradientsHalf.Length; i++)
+        var halves = gradientsHalf.AsSpan();
+        var floats = new float[halves.Length];
+        for (int i = 0; i < halves.Length; i++)
         {
-            gradientsFloat[i] = (float)gradientsHalf[i];
+            floats[i] = (float)halves[i];
         }
+
+        gradientsFloat = new Vector<float>(floats);
 
         // Step 2: Unscale and check for overflow
         bool isValid = LossScaler.UnscaleGradientsAndCheck(gradientsFloat);

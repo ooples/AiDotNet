@@ -266,20 +266,21 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: ANIMATEDIFF_LATENT_CHANNELS,
             outputChannels: ANIMATEDIFF_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
             architecture: Architecture,
-            numHeads: 8);
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: ANIMATEDIFF_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            latentScaleFactor: LATENT_SCALE);
+            latentScaleFactor: LATENT_SCALE,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion
@@ -375,15 +376,17 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Process all frames with motion-aware prediction
-            var condPred = PredictWithMotionModules(latents, timestep, promptEmbedding);
+            var condPred = PredictWithMotionModules(modelInput, timestep, promptEmbedding);
             var noisePrediction = negativeEmbedding != null && guidanceScale > 1.0
                 ? ApplyGuidanceVideo(
-                    PredictWithMotionModules(latents, timestep, negativeEmbedding),
+                    PredictWithMotionModules(modelInput, timestep, negativeEmbedding),
                     condPred, guidanceScale)
                 : condPred;
 
@@ -412,7 +415,8 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         var videoLatentShape = new[] { 1, totalFrames, LatentChannels, latentHeight, latentWidth };
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        latents = ScaleInitialNoise(latents);
 
         // Calculate window positions
         var windowStride = ContextLength - ContextOverlap;
@@ -420,6 +424,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Accumulator for blending overlapping predictions
             var accumulatedNoise = new Tensor<T>(videoLatentShape);
             var accumulatedWeights = new Tensor<T>(new[] { 1, totalFrames, 1, 1, 1 });
@@ -431,7 +436,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
                 var windowSize = endFrame - startFrame;
 
                 // Extract window latents
-                var windowLatents = ExtractFrameWindow(latents, startFrame, windowSize);
+                var windowLatents = ExtractFrameWindow(modelInput, startFrame, windowSize);
 
                 // Predict noise for this window
                 var condPred = PredictWithMotionModules(windowLatents, timestep, promptEmbedding);
@@ -703,6 +708,11 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max (the image frame
+        // below is clean, so it is inserted after the scaling)
+        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        latents = ScaleInitialNoise(latents);
+
         // Copy first frame from image latent (with noise aug)
         if (noiseAugStrength > 0)
         {
@@ -716,11 +726,10 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
             InsertFrameLatent(latents, imageLatent, 0);
         }
 
-        Scheduler.SetTimesteps(numInferenceSteps);
-
         foreach (var timestep in Scheduler.Timesteps)
         {
-            var noisePrediction = PredictVideoNoise(latents, timestep, imageLatent, motionEmbed);
+            var modelInput = ScaleModelInputForStep(latents, timestep);
+            var noisePrediction = PredictVideoNoise(modelInput, timestep, imageLatent, motionEmbed);
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
 
             // Preserve first frame by re-injecting (optional, can be controlled)

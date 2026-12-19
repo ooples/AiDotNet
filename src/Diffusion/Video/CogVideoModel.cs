@@ -179,14 +179,8 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = 8,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ?? CreateDefaultOptions(variant),
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions(variant)).CreateSchedulerConfig(setAlphaToOne: true)),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -213,18 +207,22 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
 
         _videoUnet = videoUnet ?? new VideoUNetPredictor<T>(
             inputChannels: COG_LATENT_CHANNELS,
-            baseChannels: baseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? baseChannels,
             contextDim: COG_CROSS_ATTENTION_DIM,
-            numTemporalLayers: 2,
-            seed: seed);
+            numTemporalLayers: PredictorSize.NumTemporalLayers ?? 2,
+            seed: seed,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // CogVideoX's 3D causal VAE (Yang et al. 2024, section 2.1): 8x8 spatial and 4x temporal compression into
         // 16 channels, the first frame kept on its own, so 49 frames are 13 latent frames.
         _temporalVae = temporalVae ?? new Causal3DVAE<T>(
             inputChannels: 3,
             latentChannels: COG_LATENT_CHANNELS,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 3,
             temporalCompression: 4,
-            seed: seed);
+            seed: seed,
+            baseChannels: VaeSize.BaseChannels);
     }
 
     #endregion
@@ -285,4 +283,20 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// The checkpoint's noise process (THUDM/CogVideoX-2b and -5b: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction, zero terminal SNR, trailing spacing). Its sampler also sets set_alpha_to_one, which the default scheduler configures.
+    /// </summary>
+    private static DiffusionModelOptions<T> CreateDefaultOptions(string variant) => new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.012,
+            BetaSchedule = BetaSchedule.ScaledLinear,
+            PredictionType = DiffusionPredictionType.VPrediction,
+            TimestepSpacing = TimestepSpacing.Trailing,
+            RescaleBetasZeroSnr = true,
+            // THUDM/CogVideoX-2b: snr_shift_scale 3.0; CogVideoX-5b: 1.0.
+            SnrShiftScale = variant == "2B" ? 3.0 : 1.0
+        };
 }

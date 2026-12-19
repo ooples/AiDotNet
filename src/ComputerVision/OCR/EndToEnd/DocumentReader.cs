@@ -155,45 +155,21 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private Tensor<T> PreprocessDocument(Tensor<T> image)
     {
-        int batch = image.Shape[0];
-        int channels = image.Shape[1];
-        int height = image.Shape[2];
-        int width = image.Shape[3];
-
-        var result = new Tensor<T>(image._shape);
-
-        // Detect pixel range by sampling a few values to determine if normalized [0,1] or [0,255]
-        double maxVal = 0;
-        for (int i = 0; i < Math.Min(100, image.Length); i++)
-        {
-            maxVal = Math.Max(maxVal, Math.Abs(NumOps.ToDouble(image[i])));
-        }
+        // Decide the pixel convention ([0, 1] or 0-255) from the whole page, not from a sample: the first
+        // values of a page are its top margin, often dark, and a 0-255 page read as [0, 1] had every
+        // brighter pixel clipped to 1.
+        double maxVal = image.Length == 0 ? 0.0 : NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(image)));
         bool isNormalized = maxVal <= 1.0;
         double midpoint = isNormalized ? 0.5 : 128.0;
         double rangeMax = isNormalized ? 1.0 : 255.0;
 
-        // Convert to grayscale-like processing and enhance
-        for (int b = 0; b < batch; b++)
-        {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    for (int c = 0; c < channels; c++)
-                    {
-                        double val = NumOps.ToDouble(image[b, c, h, w]);
-
-                        // Simple contrast enhancement (works with both [0,1] and [0,255] ranges)
-                        val = (val - midpoint) * 1.2 + midpoint;
-                        val = MathHelper.Clamp(val, 0, rangeMax);
-
-                        result[b, c, h, w] = NumOps.FromDouble(val);
-                    }
-                }
-            }
-        }
-
-        return result;
+        // Simple contrast enhancement (works with both [0,1] and [0,255] ranges):
+        // (v - midpoint) * 1.2 + midpoint = 1.2 v - 0.2 midpoint, clamped to the range.
+        const double gain = 1.2;
+        var stretched = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(image, NumOps.FromDouble(gain)),
+            NumOps.FromDouble(midpoint * (1.0 - gain)));
+        return Engine.TensorClamp(stretched, NumOps.Zero, NumOps.FromDouble(rangeMax));
     }
 
     private DocumentLayout<T> AnalyzeLayout(
@@ -376,11 +352,50 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     #region ModelBase Overrides
 
-    /// <inheritdoc />
-    public override Tensor<T> Predict(Tensor<T> input) => PreprocessDocument(input);
+    /// <summary>
+    /// Runs the full document pipeline (<see cref="ReadDocument"/>) and returns one row per recognized word,
+    /// <c>[words, 6]</c>: confidence, text length, x1, y1, x2, y2 (the layout of <c>SceneTextReader.Predict</c>).
+    /// </summary>
+    public override Tensor<T> Predict(Tensor<T> input)
+    {
+        var words = ReadDocument(input).Blocks
+            .SelectMany(block => block.Lines)
+            .SelectMany(line => line.Words)
+            .ToList();
+        if (words.Count == 0)
+            return new Tensor<T>([0, 6]);
 
-    /// <inheritdoc />
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) { }
+        // Text lengths convert to T in one pass; the rest are already T and are laid out row-major.
+        var lengths = new Tensor<double>(words.Select(w => (double)w.Text.Length).ToArray(), [words.Count])
+            .Cast<T>().ToArray();
+        var rows = new T[words.Count * 6];
+        for (int i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            int row = i * 6;
+            rows[row] = word.Confidence;
+            rows[row + 1] = lengths[i];
+            if (word.Box is not null)
+            {
+                rows[row + 2] = word.Box.X1;
+                rows[row + 3] = word.Box.Y1;
+                rows[row + 4] = word.Box.X2;
+                rows[row + 5] = word.Box.Y2;
+            }
+        }
+
+        return new Tensor<T>(rows, [words.Count, 6]);
+    }
+
+    /// <summary>
+    /// Not supported: the detector and the recognizer need different targets (text maps and character
+    /// sequences), which a single expected-output tensor cannot carry. Train each component on its own data.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
+        => throw new NotSupportedException(
+            "DocumentReader is an inference pipeline: train its text detector and recognizer separately (they need "
+            + "text-map and character-sequence targets), then compose them.");
 
     /// <inheritdoc />
     public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -18,7 +18,8 @@ namespace AiDotNet.Classification.MultiLabel;
 ///
 /// <para><b>How it works:</b>
 /// <list type="number">
-/// <item>Randomly partition labels into overlapping subsets of size k</item>
+/// <item>Draw m distinct k-labelsets uniformly without replacement from the C(L, k) possible ones
+/// (RAkELo, Algorithm 1 of the paper); m is capped at C(L, k)</item>
 /// <item>Train a Label Powerset classifier on each subset</item>
 /// <item>Combine predictions by voting across all classifiers that predict each label</item>
 /// </list>
@@ -27,9 +28,16 @@ namespace AiDotNet.Classification.MultiLabel;
 /// <para><b>Key parameters:</b>
 /// <list type="bullet">
 /// <item><b>k:</b> Size of each labelset (default: 3). Larger k captures more correlations but has more classes.</item>
-/// <item><b>numLabelsets:</b> Number of random labelsets to create (default: 2*numLabels)</item>
+/// <item><b>numLabelsets:</b> Number of random labelsets to create (default: 2*numLabels, at most C(L, k))</item>
 /// </list>
 /// </para>
+///
+/// <para><b>Voting:</b> this implementation uses a <i>soft</i> vote. For each label, the score is the
+/// average over the labelset models that contain the label of that model's marginal probability of the
+/// label (the sum of its class probabilities over the label combinations that include the label).
+/// The paper instead averages the 0/1 decisions of each model's single most probable labelset. Both
+/// threshold the averaged vote at 0.5; the soft vote also yields calibrated-looking scores from
+/// <c>PredictMultiLabelProbabilities</c> and agrees with the hard vote on the large majority of entries.</para>
 ///
 /// <para><b>Reference:</b> Tsoumakas et al., "Random k-Labelsets for Multilabel Classification" (2011)</para>
 /// </remarks>
@@ -69,6 +77,9 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// The random labelsets (each is an array of label indices).
     /// </summary>
     private List<int[]> _labelsets;
+
+    /// <summary>The k-labelsets drawn at training time, each sorted ascending.</summary>
+    internal IReadOnlyList<int[]> Labelsets => _labelsets;
 
     /// <summary>
     /// Weight matrices for each labelset classifier.
@@ -138,11 +149,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         _labelCombinationMaps.Clear();
         _inverseLabelMaps.Clear();
 
-        for (int i = 0; i < NumLabelsets; i++)
-        {
-            var labelset = GenerateRandomLabelset(effectiveLabelsetSize);
-            _labelsets.Add(labelset);
-        }
+        _labelsets.AddRange(SampleDistinctLabelsets(NumLabels, effectiveLabelsetSize, NumLabelsets));
 
         // Train a Label Powerset classifier for each labelset
         int numSamples = features.Rows;
@@ -241,7 +248,81 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     }
 
     /// <summary>
-    /// Generates a random labelset of the specified size.
+    /// Draws <paramref name="count"/> distinct k-labelsets uniformly without replacement from the
+    /// C(<paramref name="numLabels"/>, <paramref name="size"/>) possible ones (RAkELo: each chosen set is
+    /// removed before the next draw). The count is capped at C(L, k). Each labelset is sorted ascending.
+    /// </summary>
+    private List<int[]> SampleDistinctLabelsets(int numLabels, int size, int count)
+    {
+        var result = new List<int[]>();
+        if (numLabels <= 0 || size <= 0 || count <= 0) return result;
+
+        // Saturate no lower than the request, so a request above the enumeration cutoff is not truncated to it.
+        long total = BinomialSaturating(numLabels, size, Math.Max(EnumerationLimit + 1, (long)count));
+        int target = (int)Math.Min(count, total);
+
+        // Enumerate only when the request is at least half the population: a sparse request is cheaper to
+        // rejection-sample (fewer than two draws per accepted set on average) than to materialize every subset.
+        if (total <= EnumerationLimit && target >= total - target)
+        {
+            // Enumerate every k-subset, then a partial Fisher-Yates shuffle picks the first `target`.
+            var all = new List<int[]>((int)total);
+            var current = new int[size];
+            for (int i = 0; i < size; i++) current[i] = i;
+            while (true)
+            {
+                all.Add((int[])current.Clone());
+                int pos = size - 1;
+                while (pos >= 0 && current[pos] == numLabels - size + pos) pos--;
+                if (pos < 0) break;
+                current[pos]++;
+                for (int i = pos + 1; i < size; i++) current[i] = current[i - 1] + 1;
+            }
+
+            for (int i = 0; i < target; i++)
+            {
+                int pick = i + _random.Next(all.Count - i);
+                (all[i], all[pick]) = (all[pick], all[i]);
+                result.Add(all[i]);
+            }
+
+            return result;
+        }
+
+        // The request is sparse relative to C(L, k): rejection-sample a uniform k-subset until it is new.
+        var seen = new HashSet<string>();
+        while (result.Count < target)
+        {
+            var labelset = GenerateRandomLabelset(size);
+            if (seen.Add(string.Join(",", labelset)))
+            {
+                result.Add(labelset);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Above this many k-labelsets, <see cref="SampleDistinctLabelsets"/> rejection-samples instead of enumerating.</summary>
+    private const long EnumerationLimit = 100_000;
+
+    /// <summary>C(n, k), saturating at <paramref name="cap"/> to avoid overflow.</summary>
+    private static long BinomialSaturating(int n, int k, long cap)
+    {
+        if (k < 0 || k > n) return 0;
+        k = Math.Min(k, n - k);
+        double value = 1;
+        for (int i = 1; i <= k; i++)
+        {
+            value = value * (n - k + i) / i;
+            if (value >= cap) return cap;
+        }
+
+        return (long)Math.Round(value);
+    }
+
+    /// <summary>
+    /// Generates a uniformly random labelset of the specified size (sorted ascending).
     /// </summary>
     private int[] GenerateRandomLabelset(int size)
     {
@@ -259,7 +340,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     }
 
     /// <summary>
-    /// Predicts multi-label probabilities using RAkEL voting.
+    /// Predicts multi-label probabilities using RAkEL (soft) voting.
     /// </summary>
     public override Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
     {
@@ -321,6 +402,29 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
         return Engine.TensorGather(Engine.TensorArange<T>(0, 2), new Tensor<int>(flags, new[] { flags.Length }), 0)
             .Reshape(numClasses, labelsetSize);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The per-labelset weight matrices travel only as the flat parameter vector, which carries their values but not
+    /// their shapes. A freshly constructed classifier has no matrices, so loading threw "Expected 0 parameters". Their
+    /// shapes are now saved as (rows, columns) pairs and the matrices rebuilt before the values are restored.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<int[]>(
+            "RAkELClassifier.LabelsetWeightShapes",
+            () => _labelsetWeights.SelectMany(w => new[] { w.Rows, w.Columns }).ToArray(),
+            shapes =>
+            {
+                if (shapes is null) return;
+                if (shapes.Length % 2 != 0)
+                    throw new System.IO.InvalidDataException("RAkEL labelset weight shapes must come in (rows, columns) pairs.");
+                _labelsetWeights = new List<Matrix<T>>(shapes.Length / 2);
+                for (int i = 0; i < shapes.Length; i += 2)
+                    _labelsetWeights.Add(new Matrix<T>(shapes[i], shapes[i + 1]));
+            });
     }
 
     /// <inheritdoc />

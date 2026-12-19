@@ -13,7 +13,7 @@ namespace AiDotNet.Regression;
 /// <para>
 /// AdaBoost.R2 (Adaptive Boosting for Regression) is an extension of the AdaBoost algorithm for regression tasks.
 /// It works by training a sequence of weak regressors (decision trees) on repeatedly modified versions of the data.
-/// The predictions from all regressors are then combined through a weighted majority vote to produce the final prediction.
+/// The predictions from all regressors are then combined through a weighted median (the regression analogue of a weighted vote) to produce the final prediction.
 /// </para>
 /// <para>
 /// In AdaBoost.R2, each training sample is assigned a weight that determines its importance during training.
@@ -148,7 +148,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// The training process consists of the following steps:
     /// 1. Initialize sample weights equally for all training samples.
     /// 2. For the specified number of estimators:
-    ///    a. Train a decision tree on the weighted data.
+    ///    a. Train a decision tree on rows drawn with replacement in proportion to their weights.
     ///    b. Calculate prediction errors for each sample.
     ///    c. Compute the weighted average error.
     ///    d. If the average error is â‰¥ 0.5, stop the training (the learner is too weak).
@@ -179,21 +179,20 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
         int n = x.Rows;
 
-        var treeOptions = new DecisionTreeOptions
-        {
-            MaxDepth = _options.MaxDepth,
-            MinSamplesSplit = _options.MinSamplesSplit,
-            MaxFeatures = _options.MaxFeatures,
-            SplitCriterion = _options.SplitCriterion
-        };
-
+        // Every inherited tree option reaches the trees (MinSamplesLeaf, MinImpurityDecrease and UseSoftTree were dropped)
+        var treeOptions = _options.CreateMemberTreeOptions(null);
 
         for (int i = 0; i < _options.NumberOfEstimators; i++)
         {
             treeOptions.Seed = _random.Next();
 
+            // Drucker (1997) AdaBoost.R2: each regressor is grown on a sample of n rows drawn WITH REPLACEMENT with
+            // probability proportional to the current weights (scikit-learn's AdaBoostRegressor does the same). This
+            // fitted every tree on all rows with the weights as case weights, which is a different estimator and left
+            // the seed with nothing to do.
             var tree = new DecisionTreeRegression<T>(treeOptions, Regularization);
-            tree.TrainWithWeights(x, y, sampleWeights);
+            int[] drawn = DrawWeightedBootstrap(sampleWeights, n);
+            tree.Train(x.GetRows(drawn), RegressionEngineOps.Gather(y, drawn));
 
             var predictions = tree.Predict(x);
 
@@ -204,7 +203,18 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             T averageError = CalculateAverageError(errors, sampleWeights, maxError);
 
             if (NumOps.GreaterThanOrEquals(averageError, NumOps.FromDouble(0.5)))
+            {
+                // As scikit-learn's AdaBoostRegressor: a learner this weak ends the boosting, but the first one is
+                // kept (here with unit weight), so the model always predicts with a fitted learner rather than zeros.
+                // A tree option that forbids every split (e.g. MinSamplesLeaf above half the rows) gives a constant
+                // first learner, the training mean of its bootstrap sample.
+                if (_ensemble.Count == 0)
+                {
+                    _ensemble.Add((tree, NumOps.One));
+                }
+
                 break;
+            }
 
             T effectiveError = NumOps.LessThan(averageError, NumOps.FromDouble(1e-10))
                 ? NumOps.FromDouble(1e-10)
@@ -235,7 +245,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// 2. For each decision tree in the ensemble:
     ///    a. Generate predictions for all input samples.
     ///    b. Multiply the predictions by the tree's weight.
-    /// 3. Compute the weighted average of all tree predictions for each sample.
+    /// 3. Take the weighted median of all tree predictions for each sample.
     /// 4. Apply regularization to the final predictions (if regularization is enabled).
     /// 
     /// The predictions are processed in parallel to improve performance on multi-core systems.
@@ -246,7 +256,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// 1. Each decision tree in the ensemble makes its own prediction for each input sample
     /// 2. These predictions are weighted by how well each tree performed during training
     ///    (better trees have more influence on the final result)
-    /// 3. The weighted predictions are averaged to produce the final prediction for each sample
+    /// 3. The weighted median of the predictions is the final prediction for each sample
     /// 
     /// The method uses parallel processing to make predictions faster on computers with multiple
     /// processing cores. This means that multiple trees can make their predictions simultaneously,
@@ -279,22 +289,44 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             return Engine.Divide(result0, sumWeights);
         }
 
-        var tasks = _ensemble.Select(treeWeight => Task.Run(() =>
-        {
-            var (tree, weight) = treeWeight;
-            var prediction = tree.Predict(input);
-            return (prediction, weight);
-        }));
-
+        var tasks = _ensemble.Select(treeWeight => Task.Run(() => treeWeight.Tree.Predict(input)));
         var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
-        var result = Engine.FillZero<T>(input.Rows);
-        foreach (var (prediction, weight) in predictions)
+        // Drucker's AdaBoost.R2 predicts the WEIGHTED MEDIAN of the regressors, weights log(1/beta): the smallest
+        // prediction whose cumulative weight reaches half the total. (This returned the weighted mean, which lets one
+        // badly wrong regressor drag every prediction.)
+        var stacked = Engine.TensorStack(predictions.Select(p => p.AsTensor()).ToArray(), 0);
+        return WeightedMedian(stacked, input.Rows);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("A weighted median walks each row's sorted predictions accumulating weights until half the total.")]
+    private Vector<T> WeightedMedian(Tensor<T> stacked, int rows)
+    {
+        var weights = _ensemble.Select(e => NumOps.ToDouble(e.Weight)).ToArray();
+        var (sorted, order) = Engine.TensorSort(stacked, 0, false);
+        var sortedValues = sorted.ToArray();
+        var sortedOrder = order.ToArray();
+        int estimators = weights.Length;
+        double half = 0.5 * weights.Sum();
+        var result = new T[rows];
+        for (int row = 0; row < rows; row++)
         {
-            result = Engine.Add(result, Engine.Multiply(prediction, weight));
+            double cumulative = 0.0;
+            int pick = estimators - 1;
+            for (int k = 0; k < estimators; k++)
+            {
+                cumulative += weights[sortedOrder[(k * rows) + row]];
+                if (cumulative >= half)
+                {
+                    pick = k;
+                    break;
+                }
+            }
+
+            result[row] = sortedValues[(pick * rows) + row];
         }
 
-        return Engine.Divide(result, sumWeights);
+        return new Vector<T>(result);
     }
 
     /// <summary>
@@ -321,6 +353,21 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// attention in the next round of training.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Draws <paramref name="count"/> row indices with replacement, each row with probability proportional to its
+    /// weight: inverse-CDF sampling of the normalized cumulative weights.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("System.Random yields one uniform per draw; the search over the CDF is an engine op.")]
+    private int[] DrawWeightedBootstrap(Vector<T> sampleWeights, int count)
+    {
+        var cumulative = Engine.TensorCumSum(Tensor<T>.FromVector(sampleWeights), 0).ToVector();
+        var cdf = Engine.Divide(cumulative, cumulative[cumulative.Length - 1]);
+        var uniforms = new Vector<T>(Enumerable.Range(0, count).Select(_ => NumOps.FromDouble(_random.NextDouble())).ToArray());
+        var drawn = Engine.TensorSearchSorted(Tensor<T>.FromVector(cdf), Tensor<T>.FromVector(uniforms), true).ToArray();
+        int last = sampleWeights.Length - 1;
+        return drawn.Select(i => Math.Min(i, last)).ToArray();
+    }
+
     private T CalculateAverageError(Vector<T> errors, Vector<T> sampleWeights, T maxError)
     {
         if (NumOps.Equals(maxError, NumOps.Zero))

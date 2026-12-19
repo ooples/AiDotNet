@@ -65,11 +65,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("Model data cannot be empty.", nameof(modelData));
 
         ModelPersistenceGuard.EnforceBeforeLoad();
-        var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>());
+        var result = new AiModelResult<T, TInput, TOutput>();
         using (ModelPersistenceGuard.InternalOperation())
         {
             result.Deserialize(modelData);
         }
+        // After the model is deserialized: the loss-attribution report measures it.
+        AttachDiagnostics(result);
 
         // Automatically reattach Graph RAG components if they were configured on this builder
         // Graph RAG components cannot be serialized (file handles, WAL, etc.), so we reattach
@@ -82,7 +84,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Reattach tokenizer if configured
         if (_tokenizer != null)
         {
-            result.AttachTokenizer(_tokenizer, _tokenizationConfig);
+            result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
         }
 
         return result;
@@ -1818,6 +1820,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <inheritdoc/>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureExport(ExportConfig? config = null)
     {
+        config?.Validate();
         _exportConfig = config;
         return this;
     }

@@ -413,10 +413,46 @@ public partial class ECAPATDNNSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVe
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
+    /// <remarks>
+    /// A waveform <c>[samples]</c> or <c>[batch, samples]</c> becomes speechbrain's ECAPA input: its <c>Fbank</c>
+    /// (25 ms Hamming STFT every 10 ms, <see cref="ECAPATDNNSpeakerOptions.NumMels"/> HTK-mel bands, 10 log10 floored
+    /// 80 dB below the maximum, sentence mean removed), <c>[frames, NumMels]</c> or <c>[batch, frames, NumMels]</c>.
+    /// No front end was ever assigned, so the raw waveform reached the encoder and every
+    /// <c>ExtractEmbedding(waveform)</c> threw. Input that is already time-major features (rank 3, or rank 2 whose
+    /// last axis is <c>NumMels</c>) passes through unchanged.
+    /// </remarks>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
         if (MfccExtractor is not null) return MfccExtractor.Extract(rawAudio);
-        return rawAudio;
+        if (rawAudio.Rank >= 3 || (rawAudio.Rank == 2 && rawAudio.Shape[1] == _options.NumMels)) return rawAudio;
+
+        var filters = _fbankFilters ??= SpeechBrainFbank.Filters(_options.NumMels, _options.SampleRate);
+        var all = rawAudio.Cast<double>().ToArray();
+        if (rawAudio.Rank == 1) return FbankTensor(all, filters);
+        if (rawAudio.Rank != 2)
+            throw new ArgumentException(
+                $"ECAPA-TDNN audio must be [samples] or [batch, samples]; got rank {rawAudio.Rank}.", nameof(rawAudio));
+
+        int batch = rawAudio.Shape[0], samples = rawAudio.Shape[1];
+        var items = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var wave = new double[samples];
+            Array.Copy(all, b * samples, wave, 0, samples);
+            items[b] = FbankTensor(wave, filters);
+        }
+        return Engine.TensorStack(items, 0);
+    }
+
+    private double[,]? _fbankFilters;
+
+    private static Tensor<T> FbankTensor(double[] wave, double[,] filters)
+    {
+        var features = SpeechBrainFbank.Features(wave, filters);
+        int frames = features.GetLength(0), mels = features.GetLength(1);
+        var flat = new double[frames * mels];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<double>(flat, [frames, mels]).Cast<T>();
     }
 
     /// <inheritdoc />

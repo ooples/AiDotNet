@@ -315,7 +315,10 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
         {
             string dir = _options.G2pwDirectory
                 ?? throw new InvalidOperationException("Chinese after v1 reads G2PW; set GPTSoVITSOptions.G2pwDirectory to G2PWModel_1.1.");
-            var model = new G2pwModel<T>(Engine, _g2pwLayers, new G2pwConfiguration());
+            G2pwModel<T>? built = null;
+            // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+            BuildFromConstructionSequence(() => built = new G2pwModel<T>(Engine, _g2pwLayers, new G2pwConfiguration()));
+            var model = built!;
             var weights = new AiDotNet.ComputerVision.Weights.WeightLoader().LoadWeights(Path.Combine(dir, "g2pW.onnx"));
             model.Load((name, _) =>
             {
@@ -352,10 +355,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
         }
         int width = Bert.Configuration.Hidden;
         var rows = new List<double[]>();
+        int stride = hidden.Shape[2];
+        var states = ConversionsHelper.ToDoubles<T>(hidden.ToArray());
         for (int i = 0; i < wordToPhones.Count; i++)
         {
-            var row = new double[width];
-            for (int h = 0; h < width; h++) row[h] = Ops.ToDouble(hidden[0, i + 1, h]);
+            var row = states.AsSpan((i + 1) * stride, width).ToArray();
             for (int r = 0; r < wordToPhones[i]; r++) rows.Add(row);
         }
         return rows.ToArray();
@@ -364,18 +368,17 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
     private Tensor<T> BertTensor(IReadOnlyList<double[]> rows)
     {
         int width = _options.BertHidden;
-        var t = new Tensor<T>(new[] { rows.Count, width });
-        for (int i = 0; i < rows.Count; i++)
-            for (int h = 0; h < width; h++) t[i, h] = Ops.FromDouble(rows[i][h]);
-        return t;
+        var values = new double[rows.Count * width];
+        for (int i = 0; i < rows.Count; i++) Array.Copy(rows[i], 0, values, i * width, width);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { rows.Count, width });
     }
 
     // ---------------------------------------------------------------- audio features
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
     private static Tensor<T> Wave(IReadOnlyList<double> samples) =>
-        new(new[] { samples.Count }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+        new(new[] { samples.Count }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples.ToArray())));
 
     // torchaudio's Resample (get_spepc, the v3+ reference mel, 2-get-sv) — the release's default resampler.
     private Tensor<T> ResampleTorchaudio(double[] samples, int from, int to) =>
@@ -490,6 +493,9 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
 
     private PromptInfo PromptOf(double[] samples, int sampleRate, string? promptText)
     {
+        // Cached per voice across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         if (string.IsNullOrEmpty(promptText) && IsCfm) throw new ArgumentException($"{VersionName} needs the reference's text.", nameof(promptText));
         var info = new PromptInfo { Generation = _weightsGeneration, Samples = samples, SampleRate = sampleRate, PromptText = promptText };
@@ -515,6 +521,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
             info.Features = cfm.DecodeFeatures(info.Codes!, info.Phones, info.Style);
             info.Mel = cfm.ReferenceMel(ResampleTorchaudio(samples, sampleRate, cfm.MelSampleRate));
         }
+        info.Spectrogram = ArenaOwnership.Owned(info.Spectrogram);
+        info.SpeakerEmbedding = ArenaOwnership.OwnedOrNull(info.SpeakerEmbedding);
+        info.Style = ArenaOwnership.OwnedOrNull(info.Style);
+        info.Features = ArenaOwnership.OwnedOrNull(info.Features);
+        info.Mel = ArenaOwnership.OwnedOrNull(info.Mel);
         return info;
     }
 
@@ -619,9 +630,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
             if (tokens.Count == 0) return Array.Empty<double>();
             Tensor<T> Gaussian(int[] shape)
             {
-                var noise = new Tensor<T>(shape);
-                for (int i = 0; i < noise.Length; i++) noise.SetFlat(i, Ops.FromDouble(AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random)));
-                return noise;
+                int count = 1;
+                foreach (int size in shape) count *= size;
+                var draws = new double[count];
+                for (int i = 0; i < count; i++) draws[i] = AiDotNet.TextToSpeech.Latest.IndexTtsOps.Gaussian(random);
+                return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
             }
             if (!IsCfm)
                 return Doubles(SoVits.Decode(tokens, phones, new[] { prompt.Spectrogram }, IsV2Pro ? new[] { prompt.SpeakerEmbedding } : null,

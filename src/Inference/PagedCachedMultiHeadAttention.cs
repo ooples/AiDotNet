@@ -48,7 +48,7 @@ namespace AiDotNet.Inference;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAwareInferenceLayer<T>, IShapeContract
+public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAwareInferenceLayer<T>, IShapeContract, IRotaryScalingHost
 {
     private readonly int _headCount;
     private readonly int _kvHeadCount;
@@ -59,6 +59,12 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
     // Positional encoding
     private RotaryPositionalEncodingLayer<T>? _ropeLayer;
     private ALiBiPositionalBiasLayer<T>? _alibiLayer;
+    private int _positionalMaxSequenceLength = 2048;
+
+    // The per-pair inverse frequencies and cos/sin factor the single-token span rotation uses, taken from _ropeLayer
+    // (so a Hugging Face rope_scaling rule applies there too). Null without RoPE.
+    private double[]? _spanRopeFrequencies;
+    private double _spanRopeScale = 1.0;
 
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
     private Tensor<T> _queryWeights;
@@ -240,14 +246,18 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         int maxSequenceLength = 2048)
     {
         PositionalEncoding = encodingType;
+        _positionalMaxSequenceLength = maxSequenceLength;
         _ropeLayer = null;
         _alibiLayer = null;
+        _spanRopeFrequencies = null;
+        _spanRopeScale = 1.0;
 
         switch (encodingType)
         {
             case PositionalEncodingType.Rotary:
                 _ropeLayer = new RotaryPositionalEncodingLayer<T>(
                     maxSequenceLength, _headDimension, ropeTheta);
+                RefreshSpanRope();
                 break;
             case PositionalEncodingType.ALiBi:
                 _alibiLayer = new ALiBiPositionalBiasLayer<T>(_headCount, maxSequenceLength);
@@ -328,6 +338,8 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         }
 
         var output = new Tensor<T>([batchSize, seqLen, embDim]);
+        var outputValues = output.AsWritableSpan();
+        var inputValues = input.ToArray();
 
         // Callers (Forward / ForwardWithContext) only invoke this in inference mode with a kernel,
         // but capture a non-null local so the per-token kernel calls are flow-checked.
@@ -404,13 +416,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
             float[]? alibiSlopes = null;
             if (_alibiLayer != null)
             {
-                alibiSlopes = new float[_headCount];
-                for (int h = 0; h < _headCount; h++)
-                {
-                    // ALiBi slope for head h: 2^(-8h/H) where H is total heads
-                    double exponent = -8.0 * (h + 1) / _headCount;
-                    alibiSlopes[h] = (float)Math.Pow(2.0, exponent);
-                }
+                alibiSlopes = AlibiSlopeHelper.ComputeSlopesSingle(_headCount);
             }
 
             int projDim = _headCount * _headDimension;       // query/output projection width
@@ -441,7 +447,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
                 {
                     for (int d = 0; d < embDim; d++)
                     {
-                        hidden[d] = Convert.ToSingle(input[b, t, d]);
+                        hidden[d] = Convert.ToSingle(inputValues[(b * seqLen + t) * embDim + d]);
                     }
 
                     if (_ropeLayer != null || _alibiLayer != null)
@@ -513,12 +519,9 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
                     }
 
                     // Add bias and activation.
-                    for (int d = 0; d < embDim; d++)
-                    {
-                        T value = NumOps.FromDouble(tokenOut[d]);
-                        value = NumOps.Add(value, _outputBias[d]);
-                        output[b, t, d] = activation.Activate(value);
-                    }
+                    var tokenValues = new T[embDim];
+                    FloatsToT(tokenOut, tokenValues);
+                    BiasActivate(tokenValues, 1, activation).CopyTo(outputValues.Slice((b * seqLen + t) * embDim, embDim));
 
                     // Advance the LOCAL position (the per-call context owns position now). The legacy
                     // Forward path advances the instance _currentPosition itself after this returns.
@@ -579,12 +582,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         float[]? alibiSlopes = null;
         if (_alibiLayer != null)
         {
-            alibiSlopes = new float[_headCount];
-            for (int h = 0; h < _headCount; h++)
-            {
-                double exponent = -8.0 * (h + 1) / _headCount;
-                alibiSlopes[h] = (float)Math.Pow(2.0, exponent);
-            }
+            alibiSlopes = AlibiSlopeHelper.ComputeSlopesSingle(_headCount);
         }
 
         // Attention output accumulates into a flat [rows, projDim] buffer fed to the batched output GEMM.
@@ -646,10 +644,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
                     kernel.ComputeTiledPagedAttention(q, sequenceId, LayerIndex, a, scale,
                         alibiSlopes: alibiSlopes, queryPosition: position);
 
-                    for (int d = 0; d < projDim; d++)
-                    {
-                        attnData[qRowBase + d] = NumOps.FromDouble(a[d]);
-                    }
+                    FloatsToT(a, attnData.AsSpan(qRowBase, projDim));
 
                     position++;
                 }
@@ -666,20 +661,18 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         // Batched output projection (one Engine GEMM) + bias + activation.
         var attn2D = new Tensor<T>(attnData, new[] { rows, projDim });
         var o2D = Engine.TensorMatMul(attn2D, (_woTensor ?? throw new InvalidOperationException("_woTensor is null where it is required."))); // [rows, embDim]
-        var oFlat = o2D.AsSpan();
+        var projected = o2D.AsSpan();
         var output = new Tensor<T>([batchSize, seqLen, embDim]);
+        var outputValues = output.AsWritableSpan();
         for (int b = 0; b < batchSize; b++)
         {
+            // Only the row's valid tokens are activated and written, in token order: a stateful activation (one
+            // that draws random numbers per call, for example) must not see the padded tail. That tail stays zero.
             int rowLen = rowLengths is not null ? rowLengths[b] : seqLen;
-            for (int t = 0; t < rowLen; t++)
-            {
-                int rowBase = (b * seqLen + t) * embDim;
-                for (int d = 0; d < embDim; d++)
-                {
-                    T value = NumOps.Add(oFlat[rowBase + d], _outputBias[d]);
-                    output[b, t, d] = activation.Activate(value);
-                }
-            }
+            if (rowLen <= 0) continue;
+            int rowBase = b * seqLen * embDim;
+            BiasActivate(projected.Slice(rowBase, rowLen * embDim), rowLen, activation)
+                .CopyTo(outputValues.Slice(rowBase, rowLen * embDim));
         }
 
         return output;
@@ -744,10 +737,7 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
             {
                 int dst = (b * seqLen + t) * projDim;
                 int lo = t * projDim;
-                for (int d = 0; d < projDim; d++)
-                {
-                    attnData[dst + d] = NumOps.FromDouble(attnLocal[lo + d]);
-                }
+                FloatsToT(attnLocal.AsSpan(lo, projDim), attnData.AsSpan(dst, projDim));
             }
         }
         finally
@@ -778,15 +768,30 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
 
     private static Tensor<T> MatrixToTensor(Matrix<T> m)
     {
-        var t = new Tensor<T>([m.Rows, m.Columns]);
-        for (int i = 0; i < m.Rows; i++)
-        {
-            for (int j = 0; j < m.Columns; j++)
-            {
-                t[i, j] = m[i, j];
-            }
-        }
-        return t;
+        return new Tensor<T>(m.AsSpan().ToArray(), new[] { m.Rows, m.Columns });
+    }
+
+    // Converts float values to T through double; float → double is exact, so each value is the one
+    // NumOps.FromDouble would have received.
+    private static void FloatsToT(ReadOnlySpan<float> source, Span<T> destination)
+    {
+        var values = new double[source.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = source[i];
+        ConversionsHelper.FromDoubles<T>(values, destination);
+    }
+
+    // activation(values + bias) for `rows` row-major rows of the embedding width, with the bias add as one engine op.
+    private T[] BiasActivate(ReadOnlySpan<T> values, int rows, IActivationFunction<T> activation)
+    {
+        int width = _outputBias.Length;
+        var bias = _outputBias.AsSpan();
+        var tiledBias = new T[rows * width];
+        for (int r = 0; r < rows; r++) bias.CopyTo(tiledBias.AsSpan(r * width, width));
+
+        var sum = Engine.Add(new Vector<T>(values.Slice(0, rows * width).ToArray()), new Vector<T>(tiledBias)).AsSpan();
+        var result = new T[sum.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = activation.Activate(sum[i]);
+        return result;
     }
 
     private Tensor<T> ForwardStateless(Tensor<T> input)
@@ -825,21 +830,8 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         var projected = merged.Multiply(_outputWeights);
 
         int batch = projected.Shape[0];
-        var output = new Tensor<T>([batch, seqLen, _embeddingDimension]);
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int s = 0; s < seqLen; s++)
-            {
-                for (int o = 0; o < _embeddingDimension; o++)
-                {
-                    T value = NumOps.Add(projected[b, s, o], _outputBias[o]);
-                    output[b, s, o] = activation.Activate(value);
-                }
-            }
-        }
-
-        return output;
+        var activated = BiasActivate(projected.ToArray(), batch * seqLen, activation);
+        return new Tensor<T>(activated, new[] { batch, seqLen, _embeddingDimension });
     }
 
     private (Tensor<T> Q, Tensor<T> K, Tensor<T> V) ComputeQkv(Tensor<T> input)
@@ -899,19 +891,19 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
     /// </summary>
     private void ApplyRoPEToSpan(Span<float> projected, int position, int headCount)
     {
-        if (_ropeLayer == null) return;
+        var frequencies = _spanRopeFrequencies;
+        if (_ropeLayer == null || frequencies is null) return;
 
-        double theta = _ropeLayer.Theta;
+        double scale = _spanRopeScale;
 
         for (int h = 0; h < headCount; h++)
         {
             int offset = h * _headDimension;
             for (int d = 0; d < _headDimension / 2; d++)
             {
-                double freq = 1.0 / Math.Pow(theta, 2.0 * d / _headDimension);
-                double angle = position * freq;
-                float cos = (float)Math.Cos(angle);
-                float sin = (float)Math.Sin(angle);
+                double angle = position * frequencies[d];
+                float cos = (float)(scale * Math.Cos(angle));
+                float sin = (float)(scale * Math.Sin(angle));
 
                 float x0 = projected[offset + 2 * d];
                 float x1 = projected[offset + 2 * d + 1];
@@ -991,13 +983,15 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
         int inDim = matrix.Rows;
         int outDim = matrix.Columns;
         var data = new float[outDim * inDim];
+        var values = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
 
+        // Transpose [inDim, outDim] into the kernel's [outDim, inDim] layout.
         for (int o = 0; o < outDim; o++)
         {
             int rowOffset = o * inDim;
             for (int i = 0; i < inDim; i++)
             {
-                data[rowOffset + i] = Convert.ToSingle(matrix[i, o]);
+                data[rowOffset + i] = (float)values[i * outDim + o];
             }
         }
 
@@ -1125,12 +1119,50 @@ public partial class PagedCachedMultiHeadAttention<T> : LayerBase<T>, IContextAw
 
     internal override Dictionary<string, string> GetMetadata()
     {
-        return new Dictionary<string, string>
+        var metadata = new Dictionary<string, string>
         {
             ["HeadCount"] = _headCount.ToString(),
             ["UseCausalMask"] = _useCausalMask.ToString(),
             ["EnableWeightOnlyQuantization"] = EnableWeightOnlyQuantization.ToString(),
             ["PositionalEncoding"] = PositionalEncoding.ToString()
         };
+        if (_ropeLayer is not null)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            metadata["RoPETheta"] = _ropeLayer.Theta.ToString("R", ci);
+            metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
+            if (_ropeLayer.Scaling is { } scaling) metadata[AiDotNet.NeuralNetworks.Layers.RotaryScaling.MetadataKey] = scaling.Serialize();
+        }
+        return metadata;
+    }
+
+    /// <summary>The Hugging Face <c>rope_scaling</c> rule on this layer's RoPE, or null.</summary>
+    internal RotaryScaling? RotaryScaling => _ropeLayer?.Scaling;
+
+    /// <summary>
+    /// Rebuilds the configured RoPE with <paramref name="scaling"/> (null for plain RoPE), keeping its base frequency and
+    /// table length. The paged decode rotates one position at a time with fixed frequencies, so a rule whose frequencies
+    /// depend on the sequence length (LongRoPE, dynamic NTK) is not supported here.
+    /// </summary>
+    internal void ConfigureRotaryScaling(RotaryScaling? scaling)
+    {
+        var rope = _ropeLayer;
+        if (PositionalEncoding != PositionalEncodingType.Rotary || rope is null)
+            throw new InvalidOperationException("Rotary scaling requires rotary positional encoding to be configured first.");
+        if (scaling is { IsLengthDependent: true })
+            throw new NotSupportedException(
+                $"{nameof(PagedCachedMultiHeadAttention<T>)} cannot apply the length-dependent '{scaling.RopeType}' rope scaling.");
+        _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
+        RefreshSpanRope();
+    }
+
+    RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;
+
+    void IRotaryScalingHost.ConfigureRotaryScaling(RotaryScaling? scaling) => ConfigureRotaryScaling(scaling);
+
+    private void RefreshSpanRope()
+    {
+        _spanRopeFrequencies = _ropeLayer?.InverseFrequencies(1);
+        _spanRopeScale = _ropeLayer?.AttentionScaling ?? 1.0;
     }
 }

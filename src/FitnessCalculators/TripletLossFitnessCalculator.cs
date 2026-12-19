@@ -140,6 +140,7 @@ public class TripletLossFitnessCalculator<T, TInput, TOutput> : FitnessCalculato
     /// - It returns matrices containing all the valid triplets found
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Per-anchor label matching with random positive/negative sampling; compares class labels, not buffer arithmetic.")]
     private (Matrix<T> Anchor, Matrix<T> Positive, Matrix<T> Negative) PrepareTripletData(Matrix<T> X, Vector<T> y)
     {
         var classes = y.Distinct().ToList();

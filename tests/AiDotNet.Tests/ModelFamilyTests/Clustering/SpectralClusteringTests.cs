@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.Spectral;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
@@ -19,6 +20,16 @@ public class SpectralClusteringTests : ClusteringModelTestBase
         => new SpectralClustering<double>(new AiDotNet.Clustering.Options.SpectralOptions<double>
         {
             NumClusters = 1,
+            Seed = 42
+        });
+
+    // gamma is in inverse squared data units (default 1.0, as in scikit-learn): on data scaled by s the same
+    // affinity graph needs gamma / s^2, since exp(-(gamma / s^2) (s d)^2) = exp(-gamma d^2).
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModelForScaledData(double scale)
+        => new SpectralClustering<double>(new AiDotNet.Clustering.Options.SpectralOptions<double>
+        {
+            NumClusters = NumClusters,
+            Gamma = 1.0 / (scale * scale),
             Seed = 42
         });
 
@@ -48,4 +59,13 @@ public class SpectralClusteringTests : ClusteringModelTestBase
         Assert.Equal(2.0, flipped[0, 1]);
         Assert.Equal(-1.0, flipped[1, 1]);
     }
+
+    protected override string Reference => "sklearn.cluster.SpectralClustering(n_clusters=3, affinity='rbf', gamma=0.2)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference, int seed)
+        => new SpectralClustering<double>(new SpectralOptions<double>
+        {
+            NumClusters = 3, Affinity = AffinityType.RBF, Gamma = 0.2, AssignLabels = SpectralAssignment.KMeans, Seed = seed
+        });
 }

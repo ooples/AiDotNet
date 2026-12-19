@@ -78,6 +78,12 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         var mfccOptions = options ?? new MfccOptions();
         if (mfccOptions.NumCoefficients < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MfccOptions.NumCoefficients must be non-negative.");
+        // A DCT-II over N bands has N independent coefficients: coefficient N is identically 0 and c(2N - k) = -c(k),
+        // so asking for more coefficients than bands returns aliases, not features.
+        if (mfccOptions.NumCoefficients > mfccOptions.NumMels)
+            throw new ArgumentOutOfRangeException(nameof(options),
+                $"MfccOptions.NumCoefficients ({mfccOptions.NumCoefficients}) cannot exceed MfccOptions.NumMels " +
+                $"({mfccOptions.NumMels}): a DCT over {mfccOptions.NumMels} mel bands has only that many independent coefficients.");
         if (mfccOptions.IncludeEnergy && mfccOptions.NumCoefficients == 0)
             throw new ArgumentException(
                 "MfccOptions.IncludeEnergy replaces the first coefficient and requires NumCoefficients >= 1.", nameof(options));
@@ -87,7 +93,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         _appendDelta = mfccOptions.AppendDelta;
         _appendDeltaDelta = mfccOptions.AppendDeltaDelta;
 
-        // Create mel spectrogram with log compression
+        // Create mel spectrogram with log compression. The window length and centering are forwarded to the STFT
+        // (librosa's win_length and center): a WindowLength shorter than FftSize is a zero-padded window, and
+        // CenterPad = false frames the raw signal without the nFft/2 reflect padding.
         _melSpectrogram = new MelSpectrogram<T>(
             sampleRate: mfccOptions.SampleRate,
             nMels: mfccOptions.NumMels,
@@ -95,7 +103,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             hopLength: mfccOptions.HopLength,
             fMin: mfccOptions.FMin,
             fMax: mfccOptions.FMax,
-            logMel: true);
+            logMel: true,
+            windowLength: mfccOptions.EffectiveWindowLength,
+            center: mfccOptions.CenterPad);
 
         // Precompute DCT-II matrix
         _dctMatrix = CreateDctMatrix(mfccOptions.NumMels, _numCoefficients);
@@ -124,11 +134,15 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
                 melSpec,
                 Engine.TensorTranspose(Engine.TensorSlice(DctTensor(), [0, 0], [_numCoefficients, numMels])));
 
-        // Optionally replace first coefficient with energy: log(max(sum_m exp(mel), 1e-10))
+        // Optionally replace first coefficient with the log energy ln(max(sum_m power_m, 1e-10)). The mel
+        // spectrogram is in dB (10 log10 power), so the power is 10^(dB / 10) = exp(dB ln(10) / 10); exp(dB)
+        // made the coefficient about max_m dB_m instead.
         if (_includeEnergy && numFrames > 0)
         {
             var energy = numMels > 0
-                ? Engine.ReduceSum(Engine.TensorExp(melSpec), [1], keepDims: true) // Undo log
+                ? Engine.ReduceSum(
+                    Engine.TensorExp(Engine.TensorMultiplyScalar(melSpec, NumOps.FromDouble(Math.Log(10.0) / 10.0))),
+                    [1], keepDims: true)
                 : new Tensor<T>([numFrames, 1]);
             T floor = NumOps.FromDouble(1e-10);
             var logEnergy = Engine.TensorLog(Engine.TensorWhere(

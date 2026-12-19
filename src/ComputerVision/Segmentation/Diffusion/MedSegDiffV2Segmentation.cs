@@ -1,9 +1,10 @@
 ﻿using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
@@ -12,257 +13,235 @@ using Microsoft.ML.OnnxRuntime;
 namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
 
 /// <summary>
-/// MedSegDiff-V2 Segmentation: Diffusion-based medical image segmentation pipeline.
+/// MedSegDiff-V2 (Wu et al., AAAI 2024): a conditional denoising diffusion model that generates a segmentation mask
+/// from noise, guided by the image.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Diffusion-based medical segmentation. High-precision medical boundary delineation.
-///
-/// Common use cases:
-/// - Diffusion-based medical segmentation
-/// - High-precision medical boundary delineation
-/// - Stochastic segmentation for uncertainty estimation
-/// - Multi-modal medical image segmentation
+/// <b>For Beginners:</b> The model learns to remove noise from a noisy mask while looking at the image. To segment,
+/// it starts from pure noise and denoises step by step; several such samples are fused into the final mask.
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - Conditional diffusion model for segmentation mask denoising
-/// - Spectrum-Space Former for frequency and spatial features
-/// - Iterative refinement via reverse diffusion process
-/// - Handles ambiguous medical image boundaries
+/// <b>Architecture</b> (KidsWithTokens/MedSegDiff, <c>guided_diffusion/unet.py</c>, <c>UNetModel_newpreview</c>): an
+/// improved-DDPM UNet over the concatenated image and noisy mask (residual blocks with timestep embeddings,
+/// self-attention at the configured resolutions), with the anchor condition: a highway UNet over the image whose
+/// localization maps are added to the input features, and whose anchor output is the calibration map. The network
+/// predicts the noise and the learned-range variance.
+/// </para>
+/// <para>
+/// <b>Training</b> (the repository's <c>SpacedDiffusion</c>, 1000 linear-schedule steps): the noise-prediction loss
+/// (the paper's MSE unless another loss is given), the variational bound of the learned variance, and ten times the
+/// calibration MSE against the mask, at a timestep drawn uniformly per sample. Optimizer: AdamW, rate 1e-4, no weight
+/// decay, EMA 0.9999 (<c>segmentation_train.py</c>).
+/// </para>
+/// <para>
+/// <b>Prediction</b>: the reverse diffusion from noise, <see cref="MedSegDiffV2SegmentationOptions.EnsembleSize"/> samples fused by the STAPLE
+/// stand-in the repository uses (the mean), giving per-channel foreground probabilities <c>[(B,) classes, H, W]</c>.
+/// With one class the mask is binary (the repository's setting); with several, each class has a channel.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Wu et al., "MedSegDiff-V2: Diffusion-based Medical Image Segmentation with Transformer", AAAI 2024.
 /// </para>
 /// </remarks>
-/// <example>
-/// <code>
-/// var trainingMasks = Tensor&lt;double&gt;.CreateRandom(1, 3, 32, 32);
-/// var medicalImage = Tensor&lt;double&gt;.CreateRandom(1, 3, 32, 32);
-/// var trainingImages = Tensor&lt;double&gt;.CreateRandom(4, 3, 32, 32);
-/// // Use AiModelBuilder facade for medical image segmentation
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.BinaryClassification,
-///     inputHeight: 256, inputWidth: 256, inputDepth: 3, outputSize: 1);
-///
-/// var builder = new AiModelBuilder&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt;()
-///     .ConfigureModel(new MedSegDiffV2Segmentation&lt;double&gt;(architecture));
-///
-/// var result = builder.Build(trainingImages, trainingMasks);
-/// var segmentation = result.Predict(medicalImage);
-/// </code>
-/// </example>
 [ModelDomain(ModelDomain.Vision)]
-[ModelCategory(ModelCategory.Transformer)]
+[ModelDomain(ModelDomain.Healthcare)]
+[ModelCategory(ModelCategory.Diffusion)]
 [ModelTask(ModelTask.Segmentation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("MedSegDiff-V2: Diffusion-based Medical Image Segmentation with Transformer", "https://arxiv.org/abs/2301.11798", Year = 2023, Authors = "Junde Wu, Wei Ji, Huazhu Fu, Min Xu, Yueming Jin, Yanwu Xu")]
-public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBase<T>
+[ResearchPaper("MedSegDiff-V2: Diffusion-based Medical Image Segmentation with Transformer", "https://arxiv.org/abs/2301.11798", Year = 2024, Authors = "Junde Wu, Wei Ji, Huazhu Fu, Min Xu, Yueming Jin, Yanwu Xu")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.0, EmaDecay = 0.9999,
+                Source = "KidsWithTokens/MedSegDiff segmentation_train.py and train_util.py: AdamW, lr 1e-4, weight_decay 0, ema_rate 0.9999.")]
+public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
+    private static readonly string[] ModalitiesSupported = ["CT", "MRI_T1", "MRI_T2", "Ultrasound"];
     private readonly MedSegDiffV2SegmentationOptions _options;
-
-    #region Fields
-    // Only MedSegDiff-V2's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from MedicalSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-
-    /// <summary>Modalities this diffusion segmentation pipeline was trained on.</summary>
-    private static readonly string[] _modalities = ["CT", "MRI_T1", "MRI_T2", "Ultrasound"];
-    #endregion
-
-    #region Properties
-    /// <summary>
-    /// Gets whether using native mode (trainable) or ONNX mode (inference only).
-    /// </summary>
-    internal bool UseNativeMode => _useNativeMode;
+    private MedSegDiffV2Diffusion<T>? _diffusion;
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     /// <inheritdoc />
     public override bool Supports3D => false;
-    #endregion
 
-    #region Constructors
+    internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The diffusion over the native network.</summary>
+    internal MedSegDiffV2Diffusion<T> Diffusion => _diffusion ?? throw new InvalidOperationException("MedSegDiff-V2 has no native network in ONNX mode.");
+
+    /// <summary>The native network.</summary>
+    internal MedSegDiffV2Network<T> Network => Diffusion.Network;
+
     /// <summary>
-    /// Initializes MedSegDiffV2Segmentation in native (trainable) mode.
+    /// Initializes MedSegDiff-V2 in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: the paper's AdamW recipe).</param>
+    /// <param name="lossFunction">The noise-prediction loss (default: <see cref="MeanSquaredErrorLoss{T}"/>, the paper's
+    /// MSE); the variational-bound and calibration terms are always added.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable MedSegDiffV2Segmentation model.
-    /// </para>
-    /// </remarks>
     public MedSegDiffV2Segmentation(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MedSegDiffV2SegmentationOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new MedSegDiffV2SegmentationOptions()).NumClasses, _modalities)
+        : base(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<T>(),
+            (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
-        ApplyMedSegDiffDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [64, 128, 256, 512];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
     }
 
     /// <summary>
-    /// Initializes MedSegDiffV2Segmentation in ONNX (inference-only) mode.
+    /// Initializes MedSegDiff-V2 in ONNX (inference-only) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained MedSegDiffV2Segmentation from ONNX for inference.
-    /// </para>
-    /// </remarks>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public MedSegDiffV2Segmentation(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         MedSegDiffV2SegmentationOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new MedSegDiffV2SegmentationOptions()).NumClasses, _modalities)
+        // The options are checked before the base opens the session.
+        : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        _options = options; Options = _options;
-        ApplyMedSegDiffDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [64, 128, 256, 512];
-        _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
+        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
+        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Restores MedSegDiff-V2's own 256x256 fallback for unspecified input geometry.
-    /// </summary>
-    /// <remarks>
-    /// SegmentationModelBase falls back to 512x512 when the architecture leaves the input size
-    /// unset; MedSegDiff-V2 has always fallen back to 256x256, so that stays the model's own rule.
-    /// </remarks>
-    private void ApplyMedSegDiffDefaultGeometry(NeuralNetworkArchitecture<T> architecture)
+    // A validated copy: the model keeps the settings it was built with.
+    private static MedSegDiffV2SegmentationOptions Snapshot(MedSegDiffV2SegmentationOptions? options)
     {
-        if (architecture.InputHeight <= 0) _height = 256;
-        if (architecture.InputWidth <= 0) _width = 256;
+        var copy = new MedSegDiffV2SegmentationOptions(options ?? new MedSegDiffV2SegmentationOptions());
+        copy.Validate();
+        return copy;
     }
-    #endregion
 
-    #region Public Methods
-    #endregion
+    /// <summary>Loads a KidsWithTokens/MedSegDiff <c>UNetModel_newpreview</c> state dict.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 
-    #region Private Methods
     /// <inheritdoc />
+    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
+
+    /// <inheritdoc />
+    /// <remarks>The fused foreground probabilities <c>[(B,) classes, H, W]</c> of the reverse diffusion, sampled with a
+    /// generator seeded by the options' seed (42 when unset), so a prediction is reproducible.</remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
+        => MedSegDiffV2Runtime<T>.Segment(Engine, Diffusion, input, _options.EnsembleSize, _options.Seed ?? 42);
+
+    /// <inheritdoc />
+    /// <remarks>A diffusion model's training forward is the denoising objective, which
+    /// <see cref="DefineTrainingObjectives"/> declares; a plain training forward samples as prediction does.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>The native output has the input's resolution already; an ONNX export's is resampled as before.</summary>
+    private protected override bool ResamplesToInputResolution => !_useNativeMode;
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized when the network is built.</remarks>
+    protected override void ResolveLazyLayerShapes()
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The network is not a chain of its layers, so the activations are those a forward pass records.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
+
+    /// <summary>
+    /// One training step: the target masks are binarized (see the class remarks), a timestep is drawn uniformly per
+    /// sample and the mask noised, and the step minimizes the noise loss plus the variational bound plus ten times the
+    /// calibration loss.
+    /// </summary>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_useNativeMode) return null;
+        var diffusion = Diffusion;
+        var (image, mask) = MedSegDiffV2Runtime<T>.TrainingPair(Engine, Network.Configuration, input, expectedOutput);
+        int batch = image.Shape[0];
+        var timesteps = new int[batch];
+        for (int b = 0; b < batch; b++) timesteps[b] = _trainingRandom.Next(diffusion.Steps);
+        var noise = MedSegDiffV2Diffusion<T>.Gaussian(mask.Shape.ToArray(), _trainingRandom);
+        var data = diffusion.TrainingData(image, mask, timesteps, noise);
+        var loss = LossFunction;
+        return new[] { new AiDotNet.Training.TrainingObjective<T>(data.ToArray(), d => diffusion.Loss(d, loss)) };
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.DiffusionDenoising;
+
+    /// <summary>The supplied mask is the x_0 the denoiser learns to recover.</summary>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The training objective over a fixed quadrature of timesteps with seeded noise, in evaluation mode, so
+    /// two evaluations of an unchanged model agree.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode) throw new InvalidOperationException("The training objective is only defined in native mode.");
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var (image, mask) = MedSegDiffV2Runtime<T>.TrainingPair(Engine, Network.Configuration, input, target);
+            return NumOps.FromDouble(Diffusion.DeterministicObjective(image, mask, LossFunction));
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
     }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
         if (_onnxSession is null) throw new InvalidOperationException("ONNX session is not initialized.");
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var onnxInput = CvTensorOps<T>.ToOnnxFloat(input);
-        string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "images";
-        var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-        using var results = _onnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-        var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        return MedicalUNetIO<T>.RunOnnx(_onnxSession, input, 2);
     }
 
-    // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase.
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the encoder and decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _diffusion is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateMedSegDiffV2SegmentationEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateMedSegDiffV2SegmentationDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("MedSegDiff-V2 builds the paper's network; custom layers are not supported.");
+        var configuration = MedSegDiffV2Settings.Configuration(_options, Math.Max(1, _channels), _numClasses, _height, _options.DropRate);
+        var layers = new List<LayerBase<T>>();
+        var network = new MedSegDiffV2Network<T>(Engine, layers, configuration);
+        int seed = _options.Seed ?? 42;
+        network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        _diffusion = new MedSegDiffV2Diffusion<T>(Engine, network, _options.DiffusionSteps);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "MedSegDiffV2Segmentation" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "MedSegDiffV2Segmentation" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses },
+            { "ModelChannels", _options.ModelChannels }, { "DiffusionSteps", _options.DiffusionSteps },
+            { "EnsembleSize", _options.EnsembleSize }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count },
+        },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
-    // Dispose of the ONNX session and the _disposed latch are handled by SegmentationModelBase.
-    #endregion
-
-    #region IMedicalSegmentation Implementation
-    // NumClasses / InputHeight / InputWidth / IsOnnxMode / Segment / SupportedModalities /
-    // Supports2D / SupportsFewShot all arrive from MedicalSegmentationBase.
-
     /// <inheritdoc />
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)
-    {
-        var output = Predict(slice);
-        var labels = Common.SegmentationTensorOps.ArgmaxAlongClassDim(output);
-        var probs = Common.SegmentationTensorOps.SoftmaxAlongClassDim(output);
-        int h = labels.Shape[0], w = labels.Shape[1];
-        int numC = probs.Shape[0];
-        var structures = new List<SegmentedStructure>();
-        for (int c = 0; c < numC; c++)
-        {
-            int area = 0; double confSum = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                    if ((int)NumOps.ToDouble(labels[y, x]) == c) { area++; confSum += NumOps.ToDouble(probs[c, y, x]); }
-            if (area > 0)
-                structures.Add(new SegmentedStructure { ClassId = c, Name = $"Class_{c}", VolumeOrArea = area, MeanConfidence = confSum / area });
-        }
-        return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
-    }
+        => MedSegDiffV2Runtime<T>.SliceResult(Engine, Predict(slice), logits: !_useNativeMode);
+
     /// <inheritdoc />
     public override MedicalSegmentationResult<T> SegmentVolume(Tensor<T> volume) => SegmentSlice(volume);
 
     /// <inheritdoc />
-    public override MedicalSegmentationResult<T> SegmentFewShot(
-        Tensor<T> queryImage, Tensor<T> supportImages, Tensor<T> supportMasks)
+    public override MedicalSegmentationResult<T> SegmentFewShot(Tensor<T> queryImage, Tensor<T> supportImages, Tensor<T> supportMasks)
         => SegmentSlice(queryImage);
-    #endregion
 }

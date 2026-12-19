@@ -27,6 +27,14 @@ namespace AiDotNet.Diffusion.Control;
 /// contains a working QR code. When you scan the generated image with a QR reader,
 /// it works as a real QR code, but the image looks like art rather than a plain barcode.
 /// </para>
+/// <para>
+/// Control path: a ControlNet (Zhang et al. 2023) built for this model's U-Net. A trainable copy of the U-Net's encoder
+/// and middle block reads the noisy latent, timestep and text plus the encoded control image; its outputs pass through
+/// zero-initialized 1x1 convolutions and are added to the U-Net's skip connections and middle block, scaled by the
+/// conditioning strength. The copy starts from the U-Net's weights and the zero convolutions at zero, so an untrained
+/// ControlNet leaves the base prediction unchanged.
+/// The control image is the single-channel QR code pattern.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -53,7 +61,7 @@ namespace AiDotNet.Diffusion.Control;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Adding Conditional Control to Text-to-Image Diffusion Models", "https://arxiv.org/abs/2302.05543")]
-public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>
+public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <inheritdoc />
     /// <remarks>Registration order is serialization order, and matches the
@@ -61,16 +69,23 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(_baseUNet);
-        RegisterParameterComponent(_controlEncoder);
+        RegisterParameterComponent(_controlNet);
         RegisterParameterComponent(_vae);
     }
 
     private const int LATENT_CHANNELS = 4;
+
+    /// <summary>The VAE's spatial downsampling: the control image is this many times the latent's size.</summary>
+    private const int CONTROL_VAE_SCALE_FACTOR = 8;
     private const double DEFAULT_GUIDANCE = 10.0;
 
     private UNetNoisePredictor<T> _baseUNet;
     private StandardVAE<T> _vae;
-    private ControlNetEncoder<T> _controlEncoder;
+    /// <summary>
+    /// The ControlNet: a trainable copy of the U-Net's encoder and middle block whose zero-convolution outputs are added
+    /// to the U-Net's skip connections and middle block (Zhang et al. 2023, sections 3.2-3.3).
+    /// </summary>
+    private ControlNetBranch<T> _controlNet;
     private readonly IConditioningModule<T>? _conditioner;
 
     /// <inheritdoc />
@@ -109,28 +124,73 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>
         InitializeLayers(baseUNet, vae, seed);
     }
 
-    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlEncoder))]
+    [MemberNotNull(nameof(_baseUNet), nameof(_vae), nameof(_controlNet))]
     private void InitializeLayers(UNetNoisePredictor<T>? baseUNet, StandardVAE<T>? vae, int? seed)
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
+            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
 
-        // Per the ControlNet paper the control branch is a trainable copy of the base UNet's encoder,
-        // so it must mirror the base UNet's channel configuration (else the injected control residuals
-        // would not align with the UNet feature maps). Derive its width/depth from _baseUNet rather than
-        // hardcoding SD1.5's 320/[1,2,4,4], so an injected tiny base UNet yields a matching tiny branch.
-        _controlEncoder = new ControlNetEncoder<T>(
-            inputChannels: 1, baseChannels: _baseUNet.BaseChannels,
-            channelMultipliers: _baseUNet.ChannelMultipliers, seed: seed);
+        _controlNet = new ControlNetBranch<T>(_baseUNet, hintChannels: 3);
     }
 
 
+    /// <summary>The ControlNet that reads the control image.</summary>
+    internal ControlNetBranch<T> ControlNet => _controlNet;
+
+    /// <summary>
+    /// Generates an image whose structure follows <paramref name="controlImage"/>: the control path acts inside the
+    /// noise predictor at every denoising step.
+    /// </summary>
+    /// <param name="prompt">The text prompt.</param>
+    /// <param name="controlImage">The QR code pattern, one channel, [1, 1, height, width].</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="width">Output width in pixels.</param>
+    /// <param name="height">Output height in pixels.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
+    /// <param name="conditioningStrength">How strongly the control acts (the scale of its contribution; 0 turns it off).</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    public virtual Tensor<T> GenerateWithControl(
+        string prompt,
+        Tensor<T> controlImage,
+        string? negativePrompt = null,
+        int width = 512,
+        int height = 512,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        double conditioningStrength = 1.0,
+        int? seed = null)
+    {
+        var encoded = _controlNet.EncodeHint(controlImage);
+        return SampleWithNoisePrediction(
+            prompt, negativePrompt,
+            new[] { 1, LATENT_CHANNELS, height / CONTROL_VAE_SCALE_FACTOR, width / CONTROL_VAE_SCALE_FACTOR },
+            numInferenceSteps, guidanceScale, seed,
+            (latents, timestep, conditioning) => _controlNet.PredictNoise(_baseUNet, latents, timestep, conditioning, encoded, conditioningStrength));
+    }
+
+    /// <summary>Predicts noise for one denoising step with the control path reading <paramref name="controlImage"/>.</summary>
+    internal Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> controlImage, double strength = 1.0)
+    {
+        var encoded = _controlNet.EncodeHint(controlImage);
+        return _controlNet.PredictNoise(_baseUNet, noisyLatent, timestep, conditioning, encoded, strength);
+    }
+
+    /// <summary>
+    /// Carries the ControlNet's initialized state to a clone: the weights move through the base clone, but the copy is
+    /// taken from the base on first use, and a clone of a trained model must not replace its weights with the base's.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => _controlNet.IsInitialized = ((ControlNetQRModel<T>)source)._controlNet.IsInitialized;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

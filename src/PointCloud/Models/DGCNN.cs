@@ -385,7 +385,11 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     public Vector<T> ClassifyPointCloud(Tensor<T> pointCloud)
     {
         var output = Predict(pointCloud);
-        return new Vector<T>(output.Data.ToArray());
+
+        // The head emits raw logits (it trains with CrossEntropyWithLogitsLoss); the contract returns class
+        // probabilities summing to 1.
+        var probabilities = Engine.Softmax(output.Reshape(new[] { 1, output.Length }), axis: 1);
+        return new Vector<T>(probabilities.Data.ToArray());
     }
 
     /// <inheritdoc />
@@ -632,30 +636,33 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
     private int[,] BuildKNNGraph(Tensor<T> features, int k)
     {
         int numPoints = features.Shape[0];
+        // A cloud smaller than k has only numPoints candidates (the point itself included).
+        k = Math.Min(k, numPoints);
         var knnIndices = new int[numPoints, k];
 
         // Vectorized k-NN using IEngine operations
         // Compute pairwise squared distances: [numPoints, numPoints]
         var distancesSq = Engine.PairwiseDistanceSquared(features, features);
 
-        // Set diagonal to large value to exclude self-connections
-        T largeVal = NumOps.FromDouble(1e30);
+        // The graph INCLUDES the self-loop (Wang et al. 2019, Sec. 3.1: "the graph includes self-loop"),
+        // exactly as the reference knn() does: topk of -||x_i - x_j||^2 over every j, so point i is its
+        // own first neighbour and contributes the PointNet-style edge feature [x_i, 0]. The diagonal is
+        // pinned to its exact value 0 so rounding in the ||a||^2 + ||b||^2 - 2ab expansion can never push
+        // a point behind a near-duplicate neighbour. Excluding it (the former 1e30 diagonal) replaced the
+        // self term with the (k+1)-th neighbour and changed every EdgeConv output.
+        var distanceValues = distancesSq.AsWritableSpan();
+        var zero = NumOps.Zero;
         for (int i = 0; i < numPoints; i++)
         {
-            distancesSq[i, i] = largeVal;
+            distanceValues[(i * numPoints) + i] = zero;
         }
 
         // Get k smallest distances per row (largest=false)
         var (_, indices) = Engine.TopK(distancesSq, k, axis: 1, largest: false);
 
         // Copy to int[,] result array
-        for (int i = 0; i < numPoints; i++)
-        {
-            for (int j = 0; j < k; j++)
-            {
-                knnIndices[i, j] = indices[i, j];
-            }
-        }
+        var flatIndices = indices.ToArray();
+        Buffer.BlockCopy(flatIndices, 0, knnIndices, 0, numPoints * k * sizeof(int));
 
         return knnIndices;
     }
@@ -713,7 +720,8 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
         // changes under finite differences while its analytical gradient points at different edge
         // slots. Keeping ReduceMax only as the selector preserves exact DGCNN max aggregation while
         // making the differentiable path explicit and independently checkable.
-        var maxMask = new Tensor<T>([numPoints, k, _outputChannels]);
+        var maskValues = new T[numPoints * k * _outputChannels];
+        var one = NumOps.One;
         for (int point = 0; point < numPoints; point++)
         {
             for (int channel = 0; channel < _outputChannels; channel++)
@@ -726,9 +734,11 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
                 int sourceFlatIndex = argMax[point * _outputChannels + channel];
                 int selectedNeighbor = (sourceFlatIndex / _outputChannels) % k;
                 if ((uint)selectedNeighbor < (uint)k)
-                    maxMask[point, selectedNeighbor, channel] = NumOps.One;
+                    maskValues[((point * k) + selectedNeighbor) * _outputChannels + channel] = one;
             }
         }
+
+        var maxMask = new Tensor<T>(maskValues, new[] { numPoints, k, _outputChannels });
         var pooled = Engine.ReduceSum(
             Engine.TensorMultiply(reshaped, maxMask), new[] { 1 }, keepDims: false); // [P, outC]
 

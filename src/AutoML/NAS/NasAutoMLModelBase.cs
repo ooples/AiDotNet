@@ -96,6 +96,14 @@ namespace AiDotNet.AutoML.NAS
             }
         }
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// The searched model is a supernet over this instance's search space, which it has no way to rebuild on its
+        /// own: restoring into a freshly constructed NAS model failed for want of a supernet to load into.
+        /// </remarks>
+        protected override IFullModel<T, Tensor<T>, Tensor<T>>? CreateBestModelForRestore(Type recordedType)
+            => recordedType == typeof(SuperNet<T>) ? new SuperNet<T>(NasSearchSpace, numNodes: NasNumNodes) : null;
+
         /// <summary>
         /// NAS does not use traditional trial suggestion; architecture search is handled by
         /// <see cref="SearchArchitecture"/>. Returns empty parameters.
@@ -191,6 +199,12 @@ namespace AiDotNet.AutoML.NAS
 
                 alpha.SetRow(fromNode, OneHotLogitRow(alpha.Columns, opIdx, high, low));
             }
+
+            // The cell keeps only the edges the architecture names (per node it names): an unnamed edge is not
+            // part of the searched cell, so it must not run as the default operation.
+            model.KeepOnlyEdges(architecture.Operations
+                .Where(op => opIndex.ContainsKey(op.Item3))
+                .Select(op => (op.Item1 - 1, op.Item2)));
         }
 
         /// <summary>

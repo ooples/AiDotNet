@@ -1,5 +1,14 @@
+using System;
+using System.Buffers;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.KnowledgeDistillation.Strategies;
 
@@ -14,6 +23,20 @@ internal static class DistillationHelper<T>
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private const double Epsilon = 1e-10;
+
+    private static bool IsDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static bool IsDirectCpuDouble()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && GradientTape<double>.Current is null;
+
+    private static bool IsDirectTensor<U>(Tensor<U> tensor)
+        => tensor is not SparseTensor<U> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
     /// True when native arithmetic in <typeparamref name="T"/> cannot carry the temperature's scales: for float, a
@@ -37,6 +60,28 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> Softmax(Vector<T> logits, double temperature)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && !TemperatureNeedsWidePrecision(temperature) && logits.Length > 0)
+        {
+            int n = logits.Length;
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                SoftmaxRowDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan())),
+                    n, 1.0 / temperature);
+            }
+            else
+            {
+                SoftmaxRowFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan())),
+                    n, 1.0f / (float)temperature);
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
@@ -52,6 +97,27 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static T KLDivergence(Vector<T> p, Vector<T> q)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && p.Length == q.Length)
+        {
+            int n = p.Length;
+            if (typeof(T) == typeof(double))
+            {
+                double sum = KLDivergenceRowDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(p.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsSpan())),
+                    n);
+                return Unsafe.As<double, T>(ref sum);
+            }
+            else
+            {
+                float sum = KLDivergenceRowFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(p.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsSpan())),
+                    n);
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
         if (NeedsDoublePrecision)
         {
             var pClampedWide = ClampBelowWide(Tensor<T>.FromVector(p).Cast<double>(), Epsilon);
@@ -72,6 +138,27 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static T CrossEntropy(Vector<T> p, Vector<T> q)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && p.Length == q.Length)
+        {
+            int n = p.Length;
+            if (typeof(T) == typeof(double))
+            {
+                double sum = CrossEntropyRowDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(p.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsSpan())),
+                    n);
+                return Unsafe.As<double, T>(ref sum);
+            }
+            else
+            {
+                float sum = CrossEntropyRowFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(p.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsSpan())),
+                    n);
+                return Unsafe.As<float, T>(ref sum);
+            }
+        }
+
         if (NeedsDoublePrecision)
         {
             var labelsWide = Tensor<T>.FromVector(p).Cast<double>();
@@ -89,6 +176,37 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Matrix<T> SoftmaxRows(Matrix<T> logits, double temperature)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && !TemperatureNeedsWidePrecision(temperature) && logits.Rows > 0 && logits.Columns > 0)
+        {
+            int rows = logits.Rows;
+            int cols = logits.Columns;
+            var result = new Matrix<T>(rows, cols);
+            if (typeof(T) == typeof(double))
+            {
+                double invT = 1.0 / temperature;
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    SoftmaxRowDouble(ref Unsafe.Add(ref src, off), ref Unsafe.Add(ref dst, off), cols, invT);
+                }
+            }
+            else
+            {
+                float invT = 1.0f / (float)temperature;
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    SoftmaxRowFloat(ref Unsafe.Add(ref src, off), ref Unsafe.Add(ref dst, off), cols, invT);
+                }
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
@@ -104,6 +222,40 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> KLDivergenceRows(Matrix<T> p, Matrix<T> q)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && p.Rows == q.Rows && p.Columns == q.Columns)
+        {
+            int rows = p.Rows;
+            int cols = p.Columns;
+            var result = new Vector<T>(rows);
+            if (rows > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        Unsafe.Add(ref dRef, r) = KLDivergenceRowDouble(ref Unsafe.Add(ref pRef, off), ref Unsafe.Add(ref qRef, off), cols);
+                    }
+                }
+                else
+                {
+                    ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        Unsafe.Add(ref dRef, r) = KLDivergenceRowFloat(ref Unsafe.Add(ref pRef, off), ref Unsafe.Add(ref qRef, off), cols);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision)
         {
             var pClampedWide = ClampBelowWide(Tensor<T>.FromMatrix(p).Cast<double>(), Epsilon);
@@ -124,6 +276,40 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> CrossEntropyRows(Matrix<T> p, Matrix<T> q)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && p.Rows == q.Rows && p.Columns == q.Columns)
+        {
+            int rows = p.Rows;
+            int cols = p.Columns;
+            var result = new Vector<T>(rows);
+            if (rows > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        Unsafe.Add(ref dRef, r) = CrossEntropyRowDouble(ref Unsafe.Add(ref pRef, off), ref Unsafe.Add(ref qRef, off), cols);
+                    }
+                }
+                else
+                {
+                    ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(p.AsSpan()));
+                    ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(q.AsSpan()));
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        Unsafe.Add(ref dRef, r) = CrossEntropyRowFloat(ref Unsafe.Add(ref pRef, off), ref Unsafe.Add(ref qRef, off), cols);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision)
         {
             var labelsWide = Tensor<T>.FromMatrix(p).Cast<double>();
@@ -145,6 +331,105 @@ internal static class DistillationHelper<T>
     public static Vector<T> StandardSampleLosses(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && !TemperatureNeedsWidePrecision(temperature)
+            && studentBatchOutput.Rows == teacherBatchOutput.Rows
+            && studentBatchOutput.Columns == teacherBatchOutput.Columns
+            && (trueLabelsBatch is null || (trueLabelsBatch.Rows == studentBatchOutput.Rows && trueLabelsBatch.Columns == studentBatchOutput.Columns))
+            && studentBatchOutput.Rows > 0 && studentBatchOutput.Columns > 0)
+        {
+            int rows = studentBatchOutput.Rows;
+            int cols = studentBatchOutput.Columns;
+            var result = new Vector<T>(rows);
+            bool hasLabels = trueLabelsBatch is not null;
+            if (typeof(T) == typeof(double))
+            {
+                double invT = 1.0 / temperature;
+                double tSq = temperature * temperature;
+                double oneMinusAlpha = 1.0 - alpha;
+                int bufSize = hasLabels ? cols * 3 : cols * 2;
+                double[] scratch = ArrayPool<double>.Shared.Rent(bufSize);
+                try
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(studentBatchOutput.AsSpan()));
+                    ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(teacherBatchOutput.AsSpan()));
+                    ref double yRef = ref trueLabelsBatch is not null
+                        ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(trueLabelsBatch.AsSpan()))
+                        : ref sRef;
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref double sSoft = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                    ref double tSoft = ref Unsafe.Add(ref sSoft, cols);
+                    ref double sProb = ref Unsafe.Add(ref sSoft, cols * 2);
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        ref double sRow = ref Unsafe.Add(ref sRef, off);
+                        ref double tRow = ref Unsafe.Add(ref tRef, off);
+                        SoftmaxRowDouble(ref sRow, ref sSoft, cols, invT);
+                        SoftmaxRowDouble(ref tRow, ref tSoft, cols, invT);
+                        double loss = KLDivergenceRowDouble(ref tSoft, ref sSoft, cols) * tSq;
+                        if (hasLabels)
+                        {
+                            SoftmaxRowDouble(ref sRow, ref sProb, cols, 1.0);
+                            double hard = CrossEntropyRowDouble(ref Unsafe.Add(ref yRef, off), ref sProb, cols);
+                            loss = hard * alpha + loss * oneMinusAlpha;
+                        }
+
+                        Unsafe.Add(ref dRef, r) = loss;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(scratch);
+                }
+            }
+            else
+            {
+                float invT = 1.0f / (float)temperature;
+                float tSq = (float)(temperature * temperature);
+                float alphaF = (float)alpha;
+                float oneMinusAlpha = (float)(1.0 - alpha);
+                int bufSize = hasLabels ? cols * 3 : cols * 2;
+                float[] scratch = ArrayPool<float>.Shared.Rent(bufSize);
+                try
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(studentBatchOutput.AsSpan()));
+                    ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(teacherBatchOutput.AsSpan()));
+                    ref float yRef = ref trueLabelsBatch is not null
+                        ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(trueLabelsBatch.AsSpan()))
+                        : ref sRef;
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref float sSoft = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                    ref float tSoft = ref Unsafe.Add(ref sSoft, cols);
+                    ref float sProb = ref Unsafe.Add(ref sSoft, cols * 2);
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        ref float sRow = ref Unsafe.Add(ref sRef, off);
+                        ref float tRow = ref Unsafe.Add(ref tRef, off);
+                        SoftmaxRowFloat(ref sRow, ref sSoft, cols, invT);
+                        SoftmaxRowFloat(ref tRow, ref tSoft, cols, invT);
+                        float loss = KLDivergenceRowFloat(ref tSoft, ref sSoft, cols) * tSq;
+                        if (hasLabels)
+                        {
+                            SoftmaxRowFloat(ref sRow, ref sProb, cols, 1.0f);
+                            float hard = CrossEntropyRowFloat(ref Unsafe.Add(ref yRef, off), ref sProb, cols);
+                            loss = hard * alphaF + loss * oneMinusAlpha;
+                        }
+
+                        Unsafe.Add(ref dRef, r) = loss;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(scratch);
+                }
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromVector(DistillationHelper<double>.StandardSampleLosses(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
@@ -176,6 +461,124 @@ internal static class DistillationHelper<T>
     public static Matrix<T> StandardSampleGradients(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && !TemperatureNeedsWidePrecision(temperature)
+            && studentBatchOutput.Rows == teacherBatchOutput.Rows
+            && studentBatchOutput.Columns == teacherBatchOutput.Columns
+            && (trueLabelsBatch is null || (trueLabelsBatch.Rows == studentBatchOutput.Rows && trueLabelsBatch.Columns == studentBatchOutput.Columns))
+            && studentBatchOutput.Rows > 0 && studentBatchOutput.Columns > 0)
+        {
+            int rows = studentBatchOutput.Rows;
+            int cols = studentBatchOutput.Columns;
+            var result = new Matrix<T>(rows, cols);
+            bool hasLabels = trueLabelsBatch is not null;
+            if (typeof(T) == typeof(double))
+            {
+                double invT = 1.0 / temperature;
+                double oneMinusAlpha = 1.0 - alpha;
+                int bufSize = hasLabels ? cols * 3 : cols * 2;
+                double[] scratch = ArrayPool<double>.Shared.Rent(bufSize);
+                try
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(studentBatchOutput.AsSpan()));
+                    ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(teacherBatchOutput.AsSpan()));
+                    ref double yRef = ref trueLabelsBatch is not null
+                        ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(trueLabelsBatch.AsSpan()))
+                        : ref sRef;
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref double sSoft = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                    ref double tSoft = ref Unsafe.Add(ref sSoft, cols);
+                    ref double sProb = ref Unsafe.Add(ref sSoft, cols * 2);
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        ref double sRow = ref Unsafe.Add(ref sRef, off);
+                        ref double tRow = ref Unsafe.Add(ref tRef, off);
+                        ref double dRow = ref Unsafe.Add(ref dRef, off);
+                        SoftmaxRowDouble(ref sRow, ref sSoft, cols, invT);
+                        SoftmaxRowDouble(ref tRow, ref tSoft, cols, invT);
+                        if (hasLabels)
+                        {
+                            ref double yRow = ref Unsafe.Add(ref yRef, off);
+                            SoftmaxRowDouble(ref sRow, ref sProb, cols, 1.0);
+                            for (int c = 0; c < cols; c++)
+                            {
+                                double soft = (Unsafe.Add(ref sSoft, c) - Unsafe.Add(ref tSoft, c)) * temperature;
+                                double hard = Unsafe.Add(ref sProb, c) - Unsafe.Add(ref yRow, c);
+                                Unsafe.Add(ref dRow, c) = hard * alpha + soft * oneMinusAlpha;
+                            }
+                        }
+                        else
+                        {
+                            for (int c = 0; c < cols; c++)
+                            {
+                                Unsafe.Add(ref dRow, c) = (Unsafe.Add(ref sSoft, c) - Unsafe.Add(ref tSoft, c)) * temperature;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(scratch);
+                }
+            }
+            else
+            {
+                float tempF = (float)temperature;
+                float invT = 1.0f / tempF;
+                float alphaF = (float)alpha;
+                float oneMinusAlpha = (float)(1.0 - alpha);
+                int bufSize = hasLabels ? cols * 3 : cols * 2;
+                float[] scratch = ArrayPool<float>.Shared.Rent(bufSize);
+                try
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(studentBatchOutput.AsSpan()));
+                    ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(teacherBatchOutput.AsSpan()));
+                    ref float yRef = ref trueLabelsBatch is not null
+                        ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(trueLabelsBatch.AsSpan()))
+                        : ref sRef;
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    ref float sSoft = ref MemoryMarshal.GetReference(scratch.AsSpan());
+                    ref float tSoft = ref Unsafe.Add(ref sSoft, cols);
+                    ref float sProb = ref Unsafe.Add(ref sSoft, cols * 2);
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        ref float sRow = ref Unsafe.Add(ref sRef, off);
+                        ref float tRow = ref Unsafe.Add(ref tRef, off);
+                        ref float dRow = ref Unsafe.Add(ref dRef, off);
+                        SoftmaxRowFloat(ref sRow, ref sSoft, cols, invT);
+                        SoftmaxRowFloat(ref tRow, ref tSoft, cols, invT);
+                        if (hasLabels)
+                        {
+                            ref float yRow = ref Unsafe.Add(ref yRef, off);
+                            SoftmaxRowFloat(ref sRow, ref sProb, cols, 1.0f);
+                            for (int c = 0; c < cols; c++)
+                            {
+                                float soft = (Unsafe.Add(ref sSoft, c) - Unsafe.Add(ref tSoft, c)) * tempF;
+                                float hard = Unsafe.Add(ref sProb, c) - Unsafe.Add(ref yRow, c);
+                                Unsafe.Add(ref dRow, c) = hard * alphaF + soft * oneMinusAlpha;
+                            }
+                        }
+                        else
+                        {
+                            for (int c = 0; c < cols; c++)
+                            {
+                                Unsafe.Add(ref dRow, c) = (Unsafe.Add(ref sSoft, c) - Unsafe.Add(ref tSoft, c)) * tempF;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(scratch);
+                }
+            }
+
+            return result;
+        }
+
         if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromMatrix(DistillationHelper<double>.StandardSampleGradients(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
@@ -206,6 +609,39 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static int ArgMax(Vector<T> vector)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && vector.Length > 0)
+        {
+            int len = vector.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+                double best = src;
+                if (double.IsNaN(best)) return 0;
+                int bestIdx = 0;
+                for (int i = 1; i < len; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (v > best) { best = v; bestIdx = i; }
+                }
+
+                return bestIdx;
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vector.AsSpan()));
+                float best = src;
+                if (float.IsNaN(best)) return 0;
+                int bestIdx = 0;
+                for (int i = 1; i < len; i++)
+                {
+                    float v = Unsafe.Add(ref src, i);
+                    if (v > best) { best = v; bestIdx = i; }
+                }
+
+                return bestIdx;
+            }
+        }
+
         T first = vector[0];
         if (NumOps.IsNaN(first)) return 0;
         int n = vector.Length;
@@ -264,6 +700,76 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<double> RowwiseCosineSimilarityWide(Tensor<T> a, Tensor<T> b)
     {
+        if (IsDirectCpuDouble() && !NeedsDoublePrecision
+            && IsDirectTensor(a) && IsDirectTensor(b)
+            && a.Rank == 2 && b.Rank == 2
+            && a.Shape[0] == b.Shape[0] && a.Shape[1] == b.Shape[1])
+        {
+            int rows = a.Shape[0];
+            int cols = a.Shape[1];
+            var result = new Tensor<double>(new[] { rows });
+            if (rows > 0)
+            {
+                ref double dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+                if (typeof(T) == typeof(double))
+                {
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                    ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        double dotSum = 0.0, na = 0.0, nb = 0.0;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            double av = Unsafe.Add(ref aRef, off + c);
+                            double bv = Unsafe.Add(ref bRef, off + c);
+                            dotSum += av * bv;
+                            na += av * av;
+                            nb += bv * bv;
+                        }
+
+                        double denom = Math.Sqrt(na) * Math.Sqrt(nb);
+                        if (denom > 1e-10)
+                        {
+                            double cos = dotSum / denom;
+                            if (cos > 1.0) cos = 1.0;
+                            else if (cos < -1.0) cos = -1.0;
+                            Unsafe.Add(ref dst, r) = cos;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                    ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        double dotSum = 0.0, na = 0.0, nb = 0.0;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            double av = Unsafe.Add(ref aRef, off + c);
+                            double bv = Unsafe.Add(ref bRef, off + c);
+                            dotSum += av * bv;
+                            na += av * av;
+                            nb += bv * bv;
+                        }
+
+                        double denom = Math.Sqrt(na) * Math.Sqrt(nb);
+                        if (denom > 1e-10)
+                        {
+                            double cos = dotSum / denom;
+                            if (cos > 1.0) cos = 1.0;
+                            else if (cos < -1.0) cos = -1.0;
+                            Unsafe.Add(ref dst, r) = cos;
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
         var wideA = a.Cast<double>();
         var wideB = b.Cast<double>();
         var dot = Engine.ReduceSum(Engine.TensorMultiply(wideA, wideB), [1], keepDims: false);
@@ -297,6 +803,42 @@ internal static class DistillationHelper<T>
     public static Tensor<double> RowLogSumExp(Tensor<double> logits, double epsilon)
     {
         int n = logits.Shape[0], m = logits.Shape[1];
+        if (IsDirectCpuDouble() && IsDirectTensor(logits) && logits.Rank == 2 && n > 0 && m > 0)
+        {
+            var result = new Tensor<double>(new[] { n });
+            ref double src = ref MemoryMarshal.GetReference(logits.AsSpan());
+            ref double dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            bool hasEps = epsilon > 0.0;
+            double logEps = hasEps ? Math.Log(epsilon) : 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                int off = r * m;
+                double maxVal = Unsafe.Add(ref src, off);
+                for (int c = 1; c < m; c++)
+                {
+                    double v = Unsafe.Add(ref src, off + c);
+                    if (double.IsNaN(v) || v > maxVal) maxVal = v;
+                }
+
+                double sum = 0.0;
+                for (int c = 0; c < m; c++)
+                {
+                    sum += Math.Exp(Unsafe.Add(ref src, off + c) - maxVal);
+                }
+
+                double ls = Math.Log(sum) + maxVal;
+                if (hasEps)
+                {
+                    double hi = ls >= logEps ? ls : logEps;
+                    ls = hi + Math.Log(Math.Exp(-Math.Abs(ls - logEps)) + 1.0);
+                }
+
+                Unsafe.Add(ref dst, r) = ls;
+            }
+
+            return result;
+        }
+
         var rowMax = Engine.ReduceMax(logits, [1], keepDims: true);
         var shifted = Engine.TensorExp(Engine.TensorSubtract(logits, Engine.TensorBroadcastTo(rowMax, [n, m])));
         var logSum = Engine.Reshape(
@@ -316,6 +858,32 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<T> StackRows(Vector<T>[] rows)
     {
+        if (IsDirectCpu() && rows.Length > 0 && rows[0] is not null)
+        {
+            int count = rows.Length;
+            int d = rows[0].Length;
+            bool sameLen = true;
+            for (int i = 1; i < count; i++)
+            {
+                if (rows[i] is null || rows[i].Length != d) { sameLen = false; break; }
+            }
+
+            if (sameLen)
+            {
+                var result = new Tensor<T>(new[] { count, d });
+                if (d > 0)
+                {
+                    var dst = result.AsWritableSpan();
+                    for (int i = 0; i < count; i++)
+                    {
+                        rows[i].AsSpan().CopyTo(dst.Slice(i * d, d));
+                    }
+                }
+
+                return result;
+            }
+        }
+
         return Engine.TensorStack(rows.Select(row => Tensor<T>.FromVector(row)).ToArray(), 0);
     }
 
@@ -324,6 +892,26 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T>[] RowsOf(Matrix<T> matrix)
     {
+        if (IsDirectCpu())
+        {
+            int rows = matrix.Rows;
+            int cols = matrix.Columns;
+            var result = new Vector<T>[rows];
+            var src = matrix.AsSpan();
+            for (int r = 0; r < rows; r++)
+            {
+                var row = new Vector<T>(cols);
+                if (cols > 0)
+                {
+                    src.Slice(r * cols, cols).CopyTo(row.AsWritableSpan());
+                }
+
+                result[r] = row;
+            }
+
+            return result;
+        }
+
         return Enumerable.Range(0, matrix.Rows).Select(r => matrix.GetRow(r)).ToArray();
     }
 
@@ -359,6 +947,42 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> RowSums(Tensor<T> matrix)
     {
+        if (IsDirectCpu() && !NeedsDoublePrecision && IsDirectTensor(matrix) && matrix.Rank == 2)
+        {
+            int rows = matrix.Shape[0];
+            int cols = matrix.Shape[1];
+            var result = new Vector<T>(rows);
+            if (rows > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        double sum = 0.0;
+                        for (int c = 0; c < cols; c++) sum += Unsafe.Add(ref src, off + c);
+                        Unsafe.Add(ref dst, r) = sum;
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int off = r * cols;
+                        float sum = 0.0f;
+                        for (int c = 0; c < cols; c++) sum += Unsafe.Add(ref src, off + c);
+                        Unsafe.Add(ref dst, r) = sum;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         return Engine.ReduceSum(matrix, [1], keepDims: false).ToVector();
     }
 
@@ -373,5 +997,111 @@ internal static class DistillationHelper<T>
     private static Tensor<T> ClampBelowNative(Tensor<T> values, T floor)
     {
         return Engine.TensorMax(Tensor<T>.CreateDefault(values.Shape.ToArray(), floor), values);
+    }
+
+    private static void SoftmaxRowDouble(ref double src, ref double dst, int n, double invT)
+    {
+        double maxVal = src * invT;
+        for (int i = 1; i < n; i++)
+        {
+            double v = Unsafe.Add(ref src, i) * invT;
+            if (double.IsNaN(v) || v > maxVal) maxVal = v;
+        }
+
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double e = Math.Exp(Unsafe.Add(ref src, i) * invT - maxVal);
+            Unsafe.Add(ref dst, i) = e;
+            sum += e;
+        }
+
+        double invSum = 1.0 / sum;
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+    }
+
+    private static void SoftmaxRowFloat(ref float src, ref float dst, int n, float invT)
+    {
+        float maxVal = src * invT;
+        for (int i = 1; i < n; i++)
+        {
+            float v = Unsafe.Add(ref src, i) * invT;
+            if (float.IsNaN(v) || v > maxVal) maxVal = v;
+        }
+
+        float sum = 0.0f;
+        for (int i = 0; i < n; i++)
+        {
+            float e = (float)Math.Exp(Unsafe.Add(ref src, i) * invT - maxVal);
+            Unsafe.Add(ref dst, i) = e;
+            sum += e;
+        }
+
+        float invSum = 1.0f / sum;
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+    }
+
+    private static double KLDivergenceRowDouble(ref double p, ref double q, int n)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double pv = Unsafe.Add(ref p, i);
+            double qv = Unsafe.Add(ref q, i);
+            if (pv < Epsilon) pv = Epsilon;
+            if (qv < Epsilon) qv = Epsilon;
+            sum += pv * Math.Log(pv / qv);
+        }
+
+        return sum;
+    }
+
+    private static float KLDivergenceRowFloat(ref float p, ref float q, int n)
+    {
+        const float eps = (float)Epsilon;
+        float sum = 0.0f;
+        for (int i = 0; i < n; i++)
+        {
+            float pv = Unsafe.Add(ref p, i);
+            float qv = Unsafe.Add(ref q, i);
+            if (pv < eps) pv = eps;
+            if (qv < eps) qv = eps;
+            sum += pv * (float)Math.Log(pv / qv);
+        }
+
+        return sum;
+    }
+
+    private static double CrossEntropyRowDouble(ref double p, ref double q, int n)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double qv = Unsafe.Add(ref q, i);
+            if (qv < Epsilon) qv = Epsilon;
+            sum += Unsafe.Add(ref p, i) * Math.Log(qv);
+        }
+
+        return -sum;
+    }
+
+    private static float CrossEntropyRowFloat(ref float p, ref float q, int n)
+    {
+        const float eps = (float)Epsilon;
+        float sum = 0.0f;
+        for (int i = 0; i < n; i++)
+        {
+            float qv = Unsafe.Add(ref q, i);
+            if (qv < eps) qv = eps;
+            sum += Unsafe.Add(ref p, i) * (float)Math.Log(qv);
+        }
+
+        return -sum;
     }
 }

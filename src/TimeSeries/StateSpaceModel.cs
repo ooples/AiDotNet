@@ -117,18 +117,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     private double _tolerance;
 
     /// <summary>
-    /// The transition matrix from the previous iteration, used to check convergence.
-    /// </summary>
-    [Scratch]
-    private Matrix<T> _previousTransitionMatrix;
-
-    /// <summary>
-    /// The observation matrix from the previous iteration, used to check convergence.
-    /// </summary>
-    [Scratch]
-    private Matrix<T> _previousObservationMatrix;
-
-    /// <summary>
     /// The threshold for determining when the parameter updates have converged.
     /// </summary>
     private double _convergenceThreshold = 1e-6;
@@ -160,8 +148,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         _processNoise = Matrix<T>.CreateIdentity(_stateSize);
         _observationNoise = Matrix<T>.CreateIdentity(_observationSize);
         _initialState = new Vector<T>(_stateSize);
-        _previousTransitionMatrix = Matrix<T>.CreateIdentity(_stateSize);
-        _previousObservationMatrix = _observationMatrix.Clone();
         _smoothedStates = new List<Vector<T>>();
     }
 
@@ -214,128 +200,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         }
 
         return (filteredStates, predictedStates, filteredCovariances, predictedCovariances);
-    }
-
-    /// <summary>
-    /// Applies the Kalman smoother to refine the state estimates using all observations.
-    /// </summary>
-    /// <param name="filteredStates">The states estimated by the Kalman filter.</param>
-    /// <param name="predictedStates">The predicted states from the Kalman filter.</param>
-    /// <returns>A tuple containing the smoothed states and their covariances.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// While the Kalman filter only uses past observations to estimate the current state,
-    /// the Kalman smoother uses all observations (past and future) to improve these estimates.
-    /// 
-    /// It's like watching a video of someone walking behind a fence with gaps. The Kalman filter
-    /// is like watching in real-time and guessing where the person is when they're behind the fence.
-    /// The smoother is like rewatching the video and using the knowledge of where they appeared later
-    /// to better guess where they were when hidden.
-    /// 
-    /// This method works backward in time, refining each state estimate using information from future observations.
-    /// </para>
-    /// </remarks>
-    private (List<Vector<T>>, List<Matrix<T>>) KalmanSmoother(
-        List<Vector<T>> filteredStates, List<Vector<T>> predictedStates,
-        List<Matrix<T>> filteredCovariances, List<Matrix<T>> predictedCovariances)
-    {
-        int n = filteredStates.Count;
-        var smoothedStates = new List<Vector<T>>(filteredStates);
-        var smoothedCovariances = new List<Matrix<T>>(filteredCovariances);
-
-        // The last smoothed state/covariance equals the last filtered state/covariance
-        // Cache F^T to avoid recomputing per iteration
-        var fTranspose = _transitionMatrix.Transpose();
-        for (int t = n - 2; t >= 0; t--)
-        {
-            // Rauch-Tung-Striebel smoother gain: L_t = P_t|t * F^T * (P_{t+1|t})^(-1)
-            var predictedCovInverse = predictedCovariances[t + 1].Inverse();
-            var smoothingGain = filteredCovariances[t]
-                .Multiply(fTranspose)
-                .Multiply(predictedCovInverse);
-
-            // Smoothed state: x_t|T = x_t|t + L_t * (x_{t+1|T} - x_{t+1|t})
-            smoothedStates[t] = filteredStates[t].Add(
-                smoothingGain.Multiply(smoothedStates[t + 1].Subtract(predictedStates[t + 1])));
-
-            // Smoothed covariance: P_t|T = P_t|t + L_t * (P_{t+1|T} - P_{t+1|t}) * L_t^T
-            smoothedCovariances[t] = filteredCovariances[t].Add(
-                smoothingGain.Multiply(
-                    smoothedCovariances[t + 1].Subtract(predictedCovariances[t + 1])
-                ).Multiply(smoothingGain.Transpose()));
-        }
-
-        return (smoothedStates, smoothedCovariances);
-    }
-
-    /// <summary>
-    /// Updates the model parameters based on the estimated states.
-    /// </summary>
-    /// <param name="observations">The matrix of observations.</param>
-    /// <param name="smoothedStates">The states estimated by the Kalman smoother.</param>
-    /// <param name="smoothedCovariances">The covariances of the smoothed states.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This is the "learning" part of the model, where it updates its understanding of:
-    /// 
-    /// 1. How the hidden state evolves over time (transition matrix)
-    /// 2. How the hidden state relates to what we observe (observation matrix)
-    /// 3. How much random variation there is in the state evolution (process noise)
-    /// 4. How much measurement error there is in our observations (observation noise)
-    /// 
-    /// It's like a scientist refining their theory based on experimental data. The model
-    /// adjusts its parameters to better explain the patterns seen in the data.
-    /// </para>
-    /// </remarks>
-    private void UpdateParameters(Matrix<T> observations, List<Vector<T>> smoothedStates, List<Matrix<T>> smoothedCovariances)
-    {
-        // Update transition matrix
-        Matrix<T> sumXX = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-        Matrix<T> sumXY = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-
-        for (int t = 1; t < smoothedStates.Count; t++)
-        {
-            sumXX = sumXX.Add(smoothedCovariances[t - 1].Add(smoothedStates[t - 1].OuterProduct(smoothedStates[t - 1])));
-            sumXY = sumXY.Add(smoothedStates[t].OuterProduct(smoothedStates[t - 1]));
-        }
-
-        _transitionMatrix = sumXY.Multiply(sumXX.Inverse());
-
-        // Update observation matrix
-        Matrix<T> sumYX = Matrix<T>.CreateZeros(_observationSize, _stateSize);
-        Matrix<T> sumXX_obs = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-
-        for (int t = 0; t < observations.Rows; t++)
-        {
-            sumYX = sumYX.Add(observations.GetRow(t).OuterProduct(smoothedStates[t]));
-            sumXX_obs = sumXX_obs.Add(smoothedCovariances[t].Add(smoothedStates[t].OuterProduct(smoothedStates[t])));
-        }
-
-        _observationMatrix = sumYX.Multiply(sumXX_obs.Inverse());
-
-        // Update process noise
-        _processNoise = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-        for (int t = 1; t < smoothedStates.Count; t++)
-        {
-            var diff = smoothedStates[t].Subtract(_transitionMatrix.Multiply(smoothedStates[t - 1]));
-            _processNoise = _processNoise.Add(diff.OuterProduct(diff)).Add(smoothedCovariances[t]);
-            _processNoise = _processNoise.Subtract(_transitionMatrix.Multiply(smoothedCovariances[t - 1]).Multiply(_transitionMatrix.Transpose()));
-        }
-
-        _processNoise = _processNoise.Divide(NumOps.FromDouble(smoothedStates.Count - 1));
-
-        // Update observation noise
-        _observationNoise = Matrix<T>.CreateZeros(_observationSize, _observationSize);
-        for (int t = 0; t < observations.Rows; t++)
-        {
-            var diff = observations.GetRow(t).Subtract(_observationMatrix.Multiply(smoothedStates[t]));
-            _observationNoise = _observationNoise.Add(diff.OuterProduct(diff));
-            _observationNoise = _observationNoise.Add(_observationMatrix.Multiply(smoothedCovariances[t]).Multiply(_observationMatrix.Transpose()));
-        }
-
-        _observationNoise = _observationNoise.Divide(NumOps.FromDouble(observations.Rows));
     }
 
     /// <summary>
@@ -506,83 +370,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
     // The Gaussian log-likelihood of the observations given the filter's one-step predictions, or NaN when an
     // innovation covariance is not positive definite.
-    private double LogLikelihood(Matrix<T> observations, List<Vector<T>> predictedStates, List<Matrix<T>> predictedCovariances)
-    {
-        Matrix<T> transposed = _observationMatrix.Transpose();
-        double total = 0.0;
-        for (int t = 0; t < observations.Rows; t++)
-        {
-            Vector<T> innovation = observations.GetRow(t).Subtract(_observationMatrix.Multiply(predictedStates[t]));
-            Matrix<T> spread = _observationMatrix.Multiply(predictedCovariances[t]).Multiply(transposed).Add(_observationNoise);
-            double determinant = Convert.ToDouble(spread.Determinant());
-            if (!(determinant > 0.0))
-            {
-                return double.NaN;
-            }
-
-            double distance = Convert.ToDouble(Engine.DotProduct(innovation, spread.Inverse().Multiply(innovation)));
-            total -= 0.5 * (Math.Log(determinant) + distance + _observationSize * Math.Log(2.0 * Math.PI));
-        }
-
-        return total;
-    }
-
-    /// <summary>
-    /// Checks if the model parameters have converged during training.
-    /// </summary>
-    /// <returns>True if the parameters have converged; otherwise, false.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method checks if the model has finished learning by comparing the current parameter values
-    /// to those from the previous iteration. If they're very similar (the difference is below a threshold),
-    /// we consider the model to have "converged" and stop the training process.
-    /// 
-    /// It's like stopping practice when you're no longer improving significantly - there's no need to
-    /// continue if you're not getting any better.
-    /// </para>
-    /// </remarks>
-    private bool CheckConvergence()
-    {
-        if (_previousTransitionMatrix == null || _previousObservationMatrix == null)
-        {
-            _previousTransitionMatrix = _transitionMatrix.Clone();
-            _previousObservationMatrix = _observationMatrix.Clone();
-            return false;
-        }
-
-        double transitionDiff = CalculateMatrixDifference(_transitionMatrix, _previousTransitionMatrix);
-        double observationDiff = CalculateMatrixDifference(_observationMatrix, _previousObservationMatrix);
-
-        _previousTransitionMatrix = _transitionMatrix.Clone();
-        _previousObservationMatrix = _observationMatrix.Clone();
-
-        return transitionDiff < _convergenceThreshold && observationDiff < _convergenceThreshold;
-    }
-
-    /// <summary>
-    /// Calculates the Frobenius norm of the difference between two matrices.
-    /// </summary>
-    /// <param name="matrix1">The first matrix.</param>
-    /// <param name="matrix2">The second matrix.</param>
-    /// <returns>The Frobenius norm of the difference between the matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method measures how different two matrices are by calculating the square root of the sum
-    /// of the squared differences between corresponding elements. It's like measuring the straight-line
-    /// distance between two points in a multi-dimensional space.
-    /// 
-    /// A smaller value means the matrices are more similar, which indicates that the model parameters
-    /// aren't changing much between iterations.
-    /// </para>
-    /// </remarks>
-    private double CalculateMatrixDifference(Matrix<T> matrix1, Matrix<T> matrix2)
-    {
-        var diff = Engine.MatrixSubtract(matrix1, matrix2);
-        T sumOfSquares = Engine.MatrixSumOfSquares(diff);
-        return Math.Sqrt(Convert.ToDouble(sumOfSquares));
-    }
 
     /// <summary>
     /// Serializes the model's core parameters to a binary writer.
@@ -681,54 +468,42 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 nameof(x));
         }
 
-        // Initialize parameters if needed
-        _previousTransitionMatrix = _transitionMatrix.Clone();
-        _previousObservationMatrix = _observationMatrix.Clone();
+        // The fit is not a training step that recurs, and the fitted matrices and smoothed states outlive the call.
+        // Under the base Train's TensorArena every temporary of every EM pass stayed alive for the whole fit (about
+        // 600 passes on a 200-point series took 25 s against 3 s without), and the arena could reissue the kept
+        // tensors' buffers once it was disposed. Run the fit outside it.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
-        // Run the EM algorithm
-        List<Vector<T>> lastSmoothedStates = new List<Vector<T>>();
-        double previousLikelihood = double.NaN;
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            // E-step: Estimate hidden states
-            var (filteredStates, predictedStates, filteredCovariances, predictedCovariances) = KalmanFilter(observations);
-
-            // EM raises the likelihood of the observations at every pass, and has converged when it stops
-            // rising. The matrices themselves need not settle: a state can be rescaled against the observation
-            // matrix without changing what the model says, so on noisy data they kept drifting and the loop ran
-            // to its last iteration every time.
-            double likelihood = LogLikelihood(observations, predictedStates, predictedCovariances);
-            if (iter > 0 && lastSmoothedStates.Count > 0
-                && (double.IsNaN(likelihood) || Math.Abs(likelihood - previousLikelihood) <= _tolerance * (Math.Abs(previousLikelihood) + 1.0)))
-            {
-                break;
-            }
-
-            previousLikelihood = likelihood;
-            var (smoothedStates, smoothedCovariances) = KalmanSmoother(filteredStates, predictedStates, filteredCovariances, predictedCovariances);
-            lastSmoothedStates = smoothedStates;
-
-            // M-step: Update parameters
-            UpdateParameters(observations, smoothedStates, smoothedCovariances);
-
-            // Check convergence
-            if (CheckConvergence())
-            {
-                break;
-            }
-        }
+        // EM (Shumway and Stoffer) from the current matrices: the E-step smooths the states from the known start
+        // x_0 ~ N(initial state, I) through the last observation with the lag-one covariances, the M-step sets A,
+        // H, Q and R to the maximisers of the expected complete-data likelihood. It stops when a pass raises the
+        // log-likelihood by no more than Tolerance x (|log-likelihood| + 1). (The M-step used to leave out the
+        // lag-one covariances and the transition out of x_0, so its fixed point was not the likelihood's maximum.)
+        var rows = new double[observations.Rows][];
+        for (int t = 0; t < rows.Length; t++) rows[t] = ArimaEstimation.ToDoubles(observations.GetRow(t));
+        var fit = LinearGaussianStateSpaceEm.Estimate(
+            rows, ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
+            ToArray(_processNoise), ToArray(_observationNoise), _maxIterations, _tolerance);
+        _transitionMatrix = FromArray(fit.A);
+        _observationMatrix = FromArray(fit.H);
+        _processNoise = FromArray(fit.Q);
+        _observationNoise = FromArray(fit.R);
 
         // Store smoothed states for use in Predict
-        _smoothedStates = lastSmoothedStates;
+        _smoothedStates = fit.Smoothed.Select(state => ArimaEstimation.ToVector<T>(state)).ToList();
 
         // Populate ModelParameters from transition matrix for GetParameters()
         ModelParameters = _transitionMatrix.ToRowVector();
     }
 
+    // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
+    // so the generic recursion, which hands PredictSingle the history, is not this model's history prediction.
+    private protected override bool LookbackPredictIsForecast => true;
+
     /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
-    /// <param name="input">The input vector containing features for prediction.</param>
+    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value for the given input.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the model has not been properly initialized.</exception>
     /// <remarks>
@@ -751,6 +526,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
+        ValidateFeatureRow(input);
         // Verify that the model has been initialized properly
         if (_transitionMatrix == null || _observationMatrix == null || _initialState == null)
         {
@@ -857,4 +633,31 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // Create and return a new instance with the same options
         return new StateSpaceModel<T>(options);
     }
+
+    private static double[,] ToArray(Matrix<T> matrix)
+    {
+        var result = new double[matrix.Rows, matrix.Columns];
+        for (int i = 0; i < matrix.Rows; i++)
+        {
+            double[] row = ArimaEstimation.ToDoubles(matrix.GetRow(i));
+            for (int j = 0; j < row.Length; j++) result[i, j] = row[j];
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> FromArray(double[,] values)
+    {
+        int rows = values.GetLength(0), columns = values.GetLength(1);
+        var matrix = new Matrix<T>(rows, columns);
+        for (int i = 0; i < rows; i++)
+        {
+            var row = new double[columns];
+            for (int j = 0; j < columns; j++) row[j] = values[i, j];
+            matrix.SetRow(i, ArimaEstimation.ToVector<T>(row));
+        }
+
+        return matrix;
+    }
+
 }

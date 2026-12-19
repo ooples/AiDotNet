@@ -517,7 +517,8 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
 
     /// <summary>
     /// Comparable and concordant pair counts for anchor rows [start, start + length): pair (i, j) is
-    /// comparable when subject i had the event and t_i &lt; t_j; it scores 1 when r_i &gt; r_j and
+    /// comparable when subject i had the event and either t_i &lt; t_j, or t_i = t_j with subject j censored;
+    /// it scores 1 when r_i &gt; r_j and
     /// otherwise 1/2 when |r_i - r_j| &lt; 1e-10 (Harrell's C-index).
     /// </summary>
     private static (double Comparable, double Concordant) ConcordanceBlock(
@@ -531,10 +532,19 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
 
         var anchorEvent = engine.TensorSlice(hadEvent, new[] { start }, new[] { length }).Reshape(anchorColumn);
         var anchorTimes = engine.TensorSlice(times, new[] { start }, new[] { length }).Reshape(anchorColumn);
-        var earlier = engine.TensorLessThan(
-            engine.TensorBroadcastTo(anchorTimes, block),
-            engine.TensorBroadcastTo(times.Reshape(otherRow), block));
-        var comparablePairs = engine.TensorMultiply(engine.TensorBroadcastTo(anchorEvent, block), earlier);
+        var anchorTimeGrid = engine.TensorBroadcastTo(anchorTimes, block);
+        var otherTimeGrid = engine.TensorBroadcastTo(times.Reshape(otherRow), block);
+        var earlier = engine.TensorLessThan(anchorTimeGrid, otherTimeGrid);
+
+        // A subject censored at the anchor's event time is known to have outlived that event, so the pair is
+        // comparable as well (Harrell; lifelines concordance_index, scikit-survival). Two events at the same
+        // time stay excluded.
+        var sameTime = engine.TensorEquals(anchorTimeGrid, otherTimeGrid);
+        var otherCensored = engine.TensorBroadcastTo(
+            engine.TensorSubtract(engine.TensorOnesLike(hadEvent), hadEvent).Reshape(otherRow), block);
+        var tiedWithCensored = engine.TensorMultiply(sameTime, otherCensored);
+        var comparablePairs = engine.TensorMultiply(
+            engine.TensorBroadcastTo(anchorEvent, block), engine.TensorAdd(earlier, tiedWithCensored));
 
         var anchorRisk = engine.TensorSlice(risk, new[] { start }, new[] { length }).Reshape(anchorColumn);
         var riskDiff = engine.TensorSubtract(
@@ -905,7 +915,11 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         var modelData = new Dictionary<string, object>
         {
             { "NumFeatures", NumFeatures },
-            { "IsFitted", IsFitted }
+            { "IsFitted", IsFitted },
+            // The fitted coefficients and curves are the parameter vector. Nothing wrote it, so a model loaded into a
+            // fresh instance came back "fitted" with no coefficients (Cox) or no survival curve (Kaplan-Meier).
+            // Stored as doubles, as the clustering payload is: Newtonsoft.Json has no converter for Half.
+            { "Parameters", GetParameters().AsTensor().Cast<double>().ToArray() }
         };
 
         var modelMetadata = GetModelMetadata();
@@ -952,6 +966,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
 
         NumFeatures = modelDataObj["NumFeatures"]?.ToObject<int>() ?? 0;
         IsFitted = modelDataObj["IsFitted"]?.ToObject<bool>() ?? false;
+
+        var parameterValues = modelDataObj["Parameters"]?.ToObject<double[]>();
+        if (parameterValues is not null && parameterValues.Length > 0)
+        {
+            SetParameters(new Tensor<double>(parameterValues, new[] { parameterValues.Length }).Cast<T>().ToVector());
+        }
     }
 
     /// <summary>

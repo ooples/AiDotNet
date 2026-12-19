@@ -103,11 +103,22 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     private readonly List<FullyConnectedLayer<T>> _outputHeads = new();
     private readonly List<int> _vocabSizes = new();
 
-    // Column tokenization info
+    // Column tokenization. A column with at most NumBins distinct training values (every categorical column, and
+    // numerical ones such as small integer counts) gets one token per observed value (_tokenValues, decoded exactly,
+    // as REaLTabFormer reproduces observed values); a wider numerical column gets NumBins quantile bins (_binEdges,
+    // decoded to the bin centre). Exactly one of the two arrays of a column is non-empty.
     private readonly List<double[]> _binEdges = new();
-    private readonly List<bool> _isNumericalColumn = new();
+    private readonly List<double[]> _tokenValues = new();
     private int _seqLength; // Number of columns
     private int _embDim;
+
+    // Token ids are global: 0 is the beginning-of-row token and token k of column c is 1 + _vocabOffsets[c] + k.
+    private readonly List<int> _vocabOffsets = new();
+    private int _totalVocab;
+
+    // Learned token and position embeddings (GPT-2's wte / wpe), applied to one-hot ids.
+    private EmbeddingLayer<T>? _tokenEmbedding;
+    private EmbeddingLayer<T>? _positionEmbedding;
 
     // Whether custom layers are being used
     private bool _usingCustomLayers;
@@ -184,10 +195,13 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             var relu = new ReLUActivation<T>() as IActivationFunction<T>;
             int d = _embDim;
 
+            // The FFN pairs read the d-wide attention output, not the architecture's input. Built with their input
+            // widths (GPT-2's nn.Linear(in, out)), so the base's sequential shape walk -- which starts from the
+            // architecture input -- cannot size them to the raw column count instead.
             for (int l = 0; l < _options.NumLayers; l++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                Layers.Add(new FullyConnectedLayer<T>(d, identity));
+                Layers.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
             _usingCustomLayers = false;
         }
@@ -212,10 +226,10 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, identity));
+            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
 
             // FFN layers reference the Layers list for user-overridable layers
             if (!_usingCustomLayers && Layers.Count >= (l + 1) * 2)
@@ -225,8 +239,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
             else
             {
-                _ffnLayer1s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                _ffnLayer2s.Add(new FullyConnectedLayer<T>(d, identity));
+                _ffnLayer1s.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                _ffnLayer2s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
 
             _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
@@ -240,11 +254,108 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     {
         _outputHeads.Clear();
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        int d = _embDim;
 
         for (int col = 0; col < _seqLength; col++)
         {
-            _outputHeads.Add(new FullyConnectedLayer<T>(_vocabSizes[col], identity));
+            _outputHeads.Add(new FullyConnectedLayer<T>(_embDim, _vocabSizes[col], identity));
+        }
+    }
+
+    /// <summary>
+    /// Builds the learned token and position embeddings (GPT-2's wte / wpe): tables looked up by id, so no
+    /// vocabulary-wide one-hot input is ever materialized.
+    /// </summary>
+    private void BuildEmbeddings()
+    {
+        _tokenEmbedding = new EmbeddingLayer<T>(_totalVocab, _embDim);
+        _positionEmbedding = new EmbeddingLayer<T>(_seqLength, _embDim);
+    }
+
+    private static void DisposeAuxiliaryLayer(ILayer<T>? layer)
+    {
+        if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+    }
+
+    /// <summary>Disposes and forgets every auxiliary layer (and dropout block) this generator owns.</summary>
+    /// <remarks>
+    /// The generated <c>GetExtraTrainableLayers</c> surfaces these layers' parameters; disposal stays here because the
+    /// base cascades Dispose only into <see cref="NeuralNetworkBase{T}.Layers"/>. DisposeOnceGuard makes the FFN pairs
+    /// that also sit in Layers safe to release from both places.
+    /// </remarks>
+    private void ReleaseAuxiliaryLayers()
+    {
+        DisposeAuxiliaryLayer(_tokenEmbedding);
+        DisposeAuxiliaryLayer(_positionEmbedding);
+        var groups = new IEnumerable<ILayer<T>>[]
+        {
+            _attentionQueryLayers, _attentionKeyLayers, _attentionValueLayers, _attentionOutputLayers,
+            _ffnLayer1s, _ffnLayer2s, _ffnDropouts, _outputHeads,
+        };
+        foreach (var group in groups)
+        {
+            foreach (var layer in group) DisposeAuxiliaryLayer(layer);
+        }
+
+        _tokenEmbedding = null;
+        _positionEmbedding = null;
+        _attentionQueryLayers.Clear();
+        _attentionKeyLayers.Clear();
+        _attentionValueLayers.Clear();
+        _attentionOutputLayers.Clear();
+        _ffnLayer1s.Clear();
+        _ffnLayer2s.Clear();
+        _ffnDropouts.Clear();
+        _outputHeads.Clear();
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) ReleaseAuxiliaryLayers();
+        base.Dispose(disposing);
+    }
+
+    /// <summary>Rebuilds the default feed-forward pairs held in <see cref="NeuralNetworkBase{T}.Layers"/>.</summary>
+    private void RebuildFeedForwardLayers()
+    {
+        // The previous fit's pairs register their weights with the engine; release them before replacing them.
+        foreach (var layer in Layers)
+        {
+            if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+        }
+
+        Layers.Clear();
+        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
+        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
+        for (int l = 0; l < _options.NumLayers; l++)
+        {
+            Layers.Add(new FullyConnectedLayer<T>(_embDim, _options.FeedForwardDimension, relu));
+            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, _embDim, identity));
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="build"/> with a layer-seed sequence derived from <see cref="REaLTabFormerOptions{T}"/>'s
+    /// Seed (when set), so two generators with the same Seed build identical weights; otherwise with the model's own
+    /// construction sequence.
+    /// </summary>
+    private void BuildSeeded(string component, Action build)
+    {
+        if (!_options.Seed.HasValue)
+        {
+            BuildFromConstructionSequence(component, build);
+            return;
+        }
+
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(LayerInitializationSeedScope.ComponentSequence(_options.Seed.Value, component));
+        try
+        {
+            build();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
         }
     }
 
@@ -253,36 +364,88 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Trains the causal transformer by teacher forcing, as REaLTabFormer trains its GPT-2 model: each row is the
+    /// token sequence [BOS, x_0, ..., x_{C-1}], the state at position c (which has seen BOS and columns 0..c-1 only)
+    /// predicts column c through that column's head, and the loss is the mean next-token cross entropy over every
+    /// column of every row in the batch.
+    /// </remarks>
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
     {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (columns is null) throw new ArgumentNullException(nameof(columns));
         int epochCount = epochs ?? _options.Epochs;
-        _columns = columns.ToList();
+        if (epochCount <= 0)
+            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
+        if (data.Rows == 0 || data.Columns == 0)
+            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
+        if (columns.Count != data.Columns)
+            throw new ArgumentException(
+                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
+
+        // From here on the previous model is being replaced: a refit that fails part-way must not leave Generate
+        // sampling an untrained or half-trained network.
+        IsFitted = false;
+
+        // Cloned with the fitted statistics (Min/Max decode Discrete columns).
+        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
         _seqLength = columns.Count;
 
-        // Step 1: Tokenize data
-        PrepareTokenization(data, columns);
-        var tokenizedData = TokenizeData(data);
-
-        // Step 2: Build transformer attention and output heads
-        BuildTransformerAttention();
-        BuildOutputHeads();
-
-        // Step 3: Training loop
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
-        T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
-
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        // A fixed Seed restarts the sampling stream, so every Fit with the same Seed trains and samples identically.
+        if (_options.Seed.HasValue)
         {
-            for (int batch = 0; batch < numBatches; batch++)
-            {
-                int startRow = batch * batchSize;
-                int endRow = Math.Min(startRow + batchSize, data.Rows);
+            _random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
+        }
 
-                for (int row = startRow; row < endRow; row++)
+        // Step 1: Tokenize data
+        PrepareTokenization(data);
+        int[] tokens = TokenizeData(data);
+
+        // Step 2: Build the embeddings, transformer blocks and output heads for this table.
+        ReleaseAuxiliaryLayers();
+        BuildSeeded("REaLTabFormer.Network", () =>
+        {
+            if (!_usingCustomLayers) RebuildFeedForwardLayers();
+            BuildTransformerAttention();
+            BuildEmbeddings();
+            BuildOutputHeads();
+        });
+        InvalidateParameterCountCache();
+        _optimizer.Reset();
+
+        // Step 3: Teacher-forced next-token training over shuffled mini-batches.
+        int rows = data.Rows;
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, rows));
+        var order = Enumerable.Range(0, rows).ToArray();
+        var layers = TrainableLayers();
+
+        SetTrainingMode(true);
+        try
+        {
+            for (int epoch = 0; epoch < epochCount; epoch++)
+            {
+                for (int i = rows - 1; i > 0; i--)
                 {
+                    int j = _random.Next(i + 1);
+                    (order[i], order[j]) = (order[j], order[i]);
+                }
+
+                for (int start = 0; start < rows; start += batchSize)
+                {
+                    int count = Math.Min(batchSize, rows - start);
+                    var batch = new int[count * _seqLength];
+                    for (int r = 0; r < count; r++)
+                    {
+                        Array.Copy(tokens, order[start + r] * _seqLength, batch, r * _seqLength, _seqLength);
+                    }
+
+                    TrainBatch(batch, count, layers);
                 }
             }
+        }
+        finally
+        {
+            SetTrainingMode(false);
         }
 
         IsFitted = true;
@@ -301,72 +464,92 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Autoregressive sampling: column c is drawn from its head applied to the state at position c, which has seen
+    /// BOS and the columns already sampled for that row, with the configured temperature.
+    /// </remarks>
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_outputHeads.Count == 0)
+        if (!IsFitted || _outputHeads.Count == 0 || _tokenEmbedding is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }
 
-        var result = new Matrix<T>(numSamples, _seqLength);
+        if (numSamples <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
 
-        for (int i = 0; i < numSamples; i++)
+        int columnCount = _seqLength;
+        int d = _embDim;
+        var tokens = new int[numSamples * columnCount];
+        int blockRows = GenerationBlockRows();
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            var tokenSequence = new int[_seqLength];
-
-            // Autoregressive generation: left to right
-            for (int col = 0; col < _seqLength; col++)
+            for (int start = 0; start < numSamples; start += blockRows)
             {
-                // Compute embedding for all columns generated so far
-                var embeddings = ComputeEmbeddings(tokenSequence, col + 1);
-
-                // Run through transformer
-                var hiddenStates = TransformerForward(embeddings, col + 1);
-
-                // Get logits for current column from its output head
-                var lastHidden = ExtractColumnHidden(hiddenStates, col);
-                var logits = _outputHeads[col].Forward(VectorToTensor(lastHidden));
-
-                // Sample with temperature
-                int sampledToken = SampleFromLogits(logits, _options.Temperature);
-                tokenSequence[col] = sampledToken;
-            }
-
-            // Detokenize
-            for (int col = 0; col < _seqLength; col++)
-            {
-                result[i, col] = NumOps.FromDouble(DetokenizeValue(col, tokenSequence[col]));
+                int n = Math.Min(blockRows, numSamples - start);
+                for (int col = 0; col < columnCount; col++)
+                {
+                    int length = col + 1;
+                    var ids = InputIds(tokens, start, n, length);
+                    var hidden = Engine.Reshape(HiddenStates(ids, n, length), new[] { n, length, d });
+                    var state = Engine.Reshape(Engine.TensorSlice(hidden, new[] { 0, col, 0 }, new[] { n, 1, d }), new[] { n, d });
+                    int[] sampled = SampleTokens(_outputHeads[col].Forward(state));
+                    for (int r = 0; r < n; r++)
+                    {
+                        tokens[(start + r) * columnCount + col] = sampled[r];
+                    }
+                }
             }
         }
 
-        return result;
+        // Discrete columns: integers inside the training range.
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(Detokenize(tokens, numSamples), _columns);
+    }
+
+    /// <summary>
+    /// Rows sampled per block, bounded by the per-row workspace of the longest prefix (the [heads, C, C] attention
+    /// scores, the [C, max(d, ffn)] hidden states and the widest head's logits), not by row count alone.
+    /// </summary>
+    private int GenerationBlockRows()
+    {
+        const long elementBudget = 1L << 24;
+        long perRow = Math.Max((long)NumHeads * _seqLength * _seqLength,
+            (long)_seqLength * Math.Max(_embDim, _options.FeedForwardDimension));
+        foreach (int vocab in _vocabSizes) perRow = Math.Max(perRow, vocab);
+        long rows = elementBudget / Math.Max(1L, perRow);
+        return (int)Math.Max(1L, Math.Min(SyntheticTensorOps<T>.GenerationBlockRows, rows));
     }
 
     #endregion
 
     #region Tokenization
 
-    private void PrepareTokenization(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
+    private void PrepareTokenization(Matrix<T> data)
     {
         _binEdges.Clear();
-        _isNumericalColumn.Clear();
+        _tokenValues.Clear();
         _vocabSizes.Clear();
+        _vocabOffsets.Clear();
+        int offset = 0;
+        int numBins = Math.Max(1, _options.NumBins);
 
-        for (int col = 0; col < columns.Count; col++)
+        for (int col = 0; col < _seqLength; col++)
         {
-            if (columns[col].IsNumerical)
+            double[] values = ColumnValues(data, col).Where(v => !double.IsNaN(v)).ToArray();
+            Array.Sort(values);
+            double[] distinct = values.Distinct().ToArray();
+
+            if (_columns[col].IsCategorical || distinct.Length <= numBins)
             {
-                _isNumericalColumn.Add(true);
-
-                // Compute bin edges using quantiles
-                var values = new double[data.Rows];
-                for (int i = 0; i < data.Rows; i++)
-                {
-                    values[i] = NumOps.ToDouble(data[i, col]);
-                }
-                Array.Sort(values);
-
-                int numBins = _options.NumBins;
+                // One token per observed value (a column with no finite value gets the single token 0).
+                var levels = distinct.Length > 0 ? distinct : new[] { 0.0 };
+                _tokenValues.Add(levels);
+                _binEdges.Add(Array.Empty<double>());
+                _vocabSizes.Add(levels.Length);
+            }
+            else
+            {
+                // Quantile bins.
                 var edges = new double[numBins + 1];
                 edges[0] = values[0] - 1e-6;
                 edges[numBins] = values[^1] + 1e-6;
@@ -375,255 +558,271 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
                     int idx = (int)((long)b * values.Length / numBins);
                     edges[b] = values[Math.Min(idx, values.Length - 1)];
                 }
+
+                _tokenValues.Add(Array.Empty<double>());
                 _binEdges.Add(edges);
                 _vocabSizes.Add(numBins);
             }
-            else
-            {
-                _isNumericalColumn.Add(false);
-                int numCats = Math.Max(columns[col].NumCategories, 2);
-                _binEdges.Add(Array.Empty<double>());
-                _vocabSizes.Add(numCats);
-            }
+
+            _vocabOffsets.Add(offset);
+            offset += _vocabSizes[col];
         }
+
+        _totalVocab = 1 + offset;
     }
 
-    private Matrix<T> TokenizeData(Matrix<T> data)
+    private static double[] ColumnValues(Matrix<T> data, int col)
+        => Tensor<T>.FromVector(data.GetColumn(col)).Cast<double>().ToArray();
+
+    /// <summary>The per-column token of every cell, row-major [rows, columns].</summary>
+    private int[] TokenizeData(Matrix<T> data)
     {
-        var tokens = new Matrix<T>(data.Rows, _seqLength);
-
-        for (int i = 0; i < data.Rows; i++)
+        int rows = data.Rows;
+        var tokens = new int[rows * _seqLength];
+        for (int col = 0; col < _seqLength; col++)
         {
-            for (int col = 0; col < _seqLength; col++)
+            double[] values = ColumnValues(data, col);
+            for (int i = 0; i < rows; i++)
             {
-                double val = NumOps.ToDouble(data[i, col]);
-                int token;
-
-                if (_isNumericalColumn[col])
-                {
-                    var edges = _binEdges[col];
-                    token = 0;
-                    for (int b = 1; b < edges.Length; b++)
-                    {
-                        if (val >= edges[b]) token = b;
-                        else break;
-                    }
-                    token = Math.Min(token, _vocabSizes[col] - 1);
-                }
-                else
-                {
-                    token = (int)Math.Round(val);
-                    token = Math.Max(0, Math.Min(token, _vocabSizes[col] - 1));
-                }
-
-                tokens[i, col] = NumOps.FromDouble(token);
+                tokens[i * _seqLength + col] = Tokenize(col, values[i]);
             }
         }
 
         return tokens;
     }
 
+    private int Tokenize(int col, double value)
+    {
+        if (double.IsNaN(value)) return 0;
+        var levels = _tokenValues[col];
+        if (levels.Length > 0)
+        {
+            // The observed value's own token; an unseen value takes the nearest one.
+            int index = Array.BinarySearch(levels, value);
+            if (index >= 0) return index;
+            int above = ~index;
+            if (above == 0) return 0;
+            if (above >= levels.Length) return levels.Length - 1;
+            return value - levels[above - 1] <= levels[above] - value ? above - 1 : above;
+        }
+
+        var edges = _binEdges[col];
+        int token = 0;
+        for (int b = 1; b < edges.Length; b++)
+        {
+            if (value >= edges[b]) token = b;
+            else break;
+        }
+
+        return Math.Min(token, _vocabSizes[col] - 1);
+    }
+
     private double DetokenizeValue(int col, int token)
     {
-        if (_isNumericalColumn[col])
+        token = Math.Max(0, Math.Min(token, _vocabSizes[col] - 1));
+        var levels = _tokenValues[col];
+        if (levels.Length > 0) return levels[token];
+
+        // Bin centre
+        var edges = _binEdges[col];
+        return token + 1 < edges.Length ? (edges[token] + edges[token + 1]) / 2.0 : edges[^1];
+    }
+
+    private Matrix<T> Detokenize(int[] tokens, int rows)
+    {
+        var columns = new Tensor<T>[_seqLength];
+        for (int col = 0; col < _seqLength; col++)
         {
-            var edges = _binEdges[col];
-            token = Math.Max(0, Math.Min(token, _vocabSizes[col] - 1));
-            // Return bin center
-            if (token + 1 < edges.Length)
+            var values = new double[rows];
+            for (int r = 0; r < rows; r++)
             {
-                return (edges[token] + edges[token + 1]) / 2.0;
+                values[r] = DetokenizeValue(col, tokens[r * _seqLength + col]);
             }
-            return edges[^1];
+
+            columns[col] = new Tensor<double>(values, new[] { rows, 1 }).Cast<T>();
         }
-        else
+
+        return (columns.Length == 1 ? columns[0] : Engine.TensorConcatenate(columns, 1)).ToMatrix();
+    }
+
+    /// <summary>
+    /// The flat [n * length] global input ids (row r * length + p) of rows start..start+n-1: BOS at position 0 and, at position p, the token of
+    /// column p - 1. Position c therefore carries only the columns before c.
+    /// </summary>
+    private Tensor<int> InputIds(int[] tokens, int start, int n, int length)
+    {
+        var ids = new int[n * length];
+        for (int r = 0; r < n; r++)
         {
-            return Math.Max(0, Math.Min(token, _vocabSizes[col] - 1));
+            int row = (start + r) * _seqLength;
+            for (int p = 1; p < length; p++)
+            {
+                ids[r * length + p] = 1 + _vocabOffsets[p - 1] + tokens[row + p - 1];
+            }
         }
+
+        return new Tensor<int>(ids, new[] { n * length });
     }
 
     #endregion
 
     #region Forward Pass
 
-    private Vector<T> ComputeEmbeddings(int[] tokens, int length)
+    private int NumHeads => _options.NumHeads > 0 && _embDim % _options.NumHeads == 0 ? _options.NumHeads : 1;
+
+    /// <summary>
+    /// The causal transformer over flat [n * length] input ids (row r * length + p): learned token + position embeddings, then per block
+    /// x += Attn(x) and x += Dropout(FFN(x)). Returns the [n * length, d] states, row r * length + p for position p.
+    /// </summary>
+    private Tensor<T> HiddenStates(Tensor<int> ids, int n, int length)
     {
         int d = _embDim;
-        if (length == 0 || d == 0)
-            return new Vector<T>(length * d);
+        var tokenEmbedding = _tokenEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
+        var positionEmbedding = _positionEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
 
-        // Token embedding: the token index scaled to [-1, 1] (0 for a single-token vocabulary), times 0.1.
-        var tokenIds = new int[length];
-        Array.Copy(tokens, tokenIds, Math.Min(tokens.Length, length));
-        var vocab = new Tensor<int>(_vocabSizes.GetRange(0, length).ToArray(), new[] { length, 1 }).Cast<T>();
-        var token = new Tensor<int>(tokenIds, new[] { length, 1 }).Cast<T>();
-        var spread = Engine.TensorSubtractScalar(vocab, NumOps.One);
-        var scaled = Engine.TensorSubtractScalar(
-            Engine.TensorDivide(Engine.TensorMultiplyScalar(token, NumOps.FromDouble(2.0)), spread), NumOps.One);
-        var tokenScale = Engine.TensorWhere(
-            Engine.TensorGreaterThan(vocab, NumOps.One), scaled, Engine.TensorZerosLike(scaled));
+        // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
+        // The ids are flattened by copying the host data, not by a Reshape: under a traced training step a Reshape is
+        // a lazy node, and the lookup then read it back on the host, so the compiled-step guard refused to replay the
+        // objective after the first fused steps had run.
+        var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
+            tokenEmbedding.GetMaterializedEmbeddingTable(), new Tensor<int>(ids.ToArray(), new[] { n * length }));
+        var positionRows = Engine.TensorEmbeddingLookup<T, int>(
+            positionEmbedding.GetMaterializedEmbeddingTable(),
+            new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));
+        var x = Engine.TensorAdd(
+            Engine.Reshape(tokenRows, new[] { n * length, d }),
+            Engine.TensorTile(Engine.Reshape(positionRows, new[] { length, d }), new[] { n, 1 }));
 
-        // Position encoding: sin(pos / 10000^(j/d)) on even j, cos(pos / 10000^((j-1)/d)) on odd j.
-        // The angles are formed in double: in a narrow T such as Half, pos * scale is off by up to half a radian.
-        var pairIndex = new Tensor<int>(
-            Enumerable.Range(0, d).Select(j => j - (j % 2)).ToArray(), new[] { 1, d }).Cast<double>();
-        var inverseScale = Engine.TensorExp(
-            Engine.TensorMultiplyScalar(pairIndex, -Math.Log(10000.0) / d));
-        var angles = Engine.TensorMatMul(
-            Engine.Reshape(Engine.TensorArange<double>(0, length, 1), new[] { length, 1 }), inverseScale);  // [length, d]
-        var isEven = Engine.TensorBroadcastTo(new Tensor<int>(
-            Enumerable.Range(0, d).Select(j => j % 2 == 0 ? 1 : 0).ToArray(), new[] { 1, d }).Cast<double>(), new[] { length, d });
-        var positionEncoding = Engine.TensorWhere(isEven, Engine.TensorSin(angles), Engine.TensorCos(angles)).Cast<T>();
-
-        // Combine token and position
-        var combined = Engine.TensorAdd(
-            Engine.TensorBroadcastTo(Engine.TensorMultiplyScalar(tokenScale, NumOps.FromDouble(0.1)), new[] { length, d }),
-            positionEncoding);
-        return Engine.Reshape(combined, new[] { length * d }).ToVector();
-    }
-
-    private Vector<T> TransformerForward(Vector<T> embeddings, int seqLen)
-    {
-        int d = _embDim;
-        var current = embeddings;
+        // Additive causal mask: position i never attends to a later position j.
+        int heads = NumHeads;
+        var mask = SyntheticTensorOps<T>.CausalAttentionMask(n * heads, length);
 
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            // Causal self-attention
-            current = CausalSelfAttention(current, seqLen, l);
-
-            // Feed-forward network per position
-            current = FeedForwardPerPosition(current, seqLen, l);
+            x = Engine.TensorAdd(x, CausalSelfAttention(x, n, length, l, mask));
+            x = Engine.TensorAdd(x, FeedForward(x, l));
         }
 
-        return current;
+        return x;
     }
 
-    private Vector<T> CausalSelfAttention(Vector<T> input, int seqLen, int layerIdx)
+    /// <summary>Multi-head causal self-attention of [n * length, d] states, returning the projected [n * length, d] update.</summary>
+    private Tensor<T> CausalSelfAttention(Tensor<T> x, int n, int length, int layerIdx, Tensor<T> mask)
     {
         int d = _embDim;
-        if (seqLen == 0 || d == 0)
-            return new Vector<T>(seqLen * d);
+        int heads = NumHeads;
+        int headDim = d / heads;
 
-        // Every position's query/key/value row in one batch: [seqLen, d] (positions past the input read as 0).
-        var x = Engine.Reshape(Tensor<T>.FromVector(TensorToVector(Tensor<T>.FromVector(input), seqLen * d)), new[] { seqLen, d });
-        var query = Engine.Reshape(_attentionQueryLayers[layerIdx].Forward(x), new[] { seqLen, d });
-        var key = Engine.Reshape(_attentionKeyLayers[layerIdx].Forward(x), new[] { seqLen, d });
-        var value = Engine.Reshape(_attentionValueLayers[layerIdx].Forward(x), new[] { seqLen, d });
+        Tensor<T> SplitHeads(Tensor<T> t) => Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(t, new[] { n, length, heads, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { n * heads, length, headDim });
 
-        // Causal attention: position pos attends over keys [0, pos] with softmax(q . k / sqrt(d)).
+        var query = SplitHeads(_attentionQueryLayers[layerIdx].Forward(x));
+        var key = SplitHeads(_attentionKeyLayers[layerIdx].Forward(x));
+        var value = SplitHeads(_attentionValueLayers[layerIdx].Forward(x));
+
         var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorMatMul(query, Engine.TensorTranspose(key)), NumOps.FromDouble(1.0 / Math.Sqrt(d)));
-        var future = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(
-                Engine.Reshape(Engine.TensorArange<int>(0, seqLen, 1), new[] { 1, seqLen }),
-                Engine.Reshape(Engine.TensorArange<int>(0, seqLen, 1), new[] { seqLen, 1 })),
-            0).Cast<T>();
-        scores = Engine.TensorWhere(
-            future, Engine.TensorFullLike(scores, NumOps.FromDouble(double.NegativeInfinity)), scores);
-        var weights = Engine.TensorSoftmax(scores, 1);
-
-        // Weighted sum of values, output projection + residual
-        var attended = Engine.TensorMatMul(weights, value);
-        var projected = Engine.Reshape(_attentionOutputLayers[layerIdx].Forward(attended), new[] { seqLen, d });
-        return Engine.Reshape(Engine.TensorAdd(projected, x), new[] { seqLen * d }).ToVector();
+            Engine.BatchMatMul(query, Engine.TensorPermute(key, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
+        var weights = Engine.TensorSoftmax(Engine.TensorAdd(scores, mask), 2);
+        var attended = Engine.BatchMatMul(weights, value);   // [n * heads, length, headDim]
+        var merged = Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(attended, new[] { n, heads, length, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { n * length, d });
+        return Engine.Reshape(_attentionOutputLayers[layerIdx].Forward(merged), new[] { n * length, d });
     }
 
-    private Vector<T> FeedForwardPerPosition(Vector<T> input, int seqLen, int layerIdx)
+    /// <summary>Position-wise feed-forward of [n * length, d] states, with the block's residual dropout.</summary>
+    private Tensor<T> FeedForward(Tensor<T> x, int layerIdx)
     {
-        int d = _embDim;
-        if (seqLen == 0 || d == 0)
-            return new Vector<T>(seqLen * d);
-
-        // Every position through the feed-forward block in one batch: [seqLen, d].
-        var x = Engine.Reshape(Tensor<T>.FromVector(TensorToVector(Tensor<T>.FromVector(input), seqLen * d)), new[] { seqLen, d });
-        var hidden = _ffnLayer1s[layerIdx].Forward(x);
-        var ffnOut = _ffnLayer2s[layerIdx].Forward(hidden);
+        var ffnOut = _ffnLayer2s[layerIdx].Forward(_ffnLayer1s[layerIdx].Forward(x));
         if (layerIdx < _ffnDropouts.Count)
         {
             _ffnDropouts[layerIdx].SetTrainingMode(IsTrainingMode);
             ffnOut = _ffnDropouts[layerIdx].Forward(ffnOut);
         }
 
-        // Residual connection
-        var output = Engine.TensorAdd(Engine.Reshape(ffnOut, new[] { seqLen, d }), x);
-        return Engine.Reshape(output, new[] { seqLen * d }).ToVector();
-    }
-
-    private Vector<T> ExtractColumnHidden(Vector<T> hiddenStates, int col) => ExtractPosition(hiddenStates, col, _embDim);
-
-    private static Vector<T> ExtractPosition(Vector<T> sequence, int pos, int dim)
-    {
-        // Elements [pos * dim, pos * dim + dim) of the sequence; positions past its end read as 0.
-        int start = Math.Min(pos * dim, sequence.Length);
-        int available = Math.Min(dim, sequence.Length - start);
-        if (available <= 0)
-            return new Vector<T>(dim);
-        return TensorToVector(Tensor<T>.FromVector(sequence.GetSubVector(start, available)), dim);
+        return Engine.Reshape(ffnOut, x.Shape.ToArray());
     }
 
     #endregion
 
     #region Training
 
-    private Tensor<T> ComputeCrossEntropyGrad(Tensor<T> logits, int targetToken)
+    private List<ILayer<T>> TrainableLayers()
     {
-        // softmax(logits) - onehot(target) over the flattened logits.
-        int length = logits.Length;
-        if (length == 0)
-            return new Tensor<T>(logits._shape);
-        var probabilities = Engine.TensorSoftmax(Engine.Reshape(logits, new[] { length }), 0);
-        var grad = targetToken >= 0 && targetToken < length
-            ? Engine.TensorSubtract(
-                probabilities,
-                Engine.Reshape(Engine.TensorOneHot<T>(new Tensor<int>(new[] { targetToken }, new[] { 1 }), length), new[] { length }))
-            : probabilities;
-        return Engine.Reshape(grad, logits._shape);
+        var layers = new List<ILayer<T>>();
+        if (_tokenEmbedding is not null) layers.Add(_tokenEmbedding);
+        if (_positionEmbedding is not null) layers.Add(_positionEmbedding);
+        for (int l = 0; l < _attentionQueryLayers.Count; l++)
+        {
+            layers.Add(_attentionQueryLayers[l]);
+            layers.Add(_attentionKeyLayers[l]);
+            layers.Add(_attentionValueLayers[l]);
+            layers.Add(_attentionOutputLayers[l]);
+            layers.Add(_ffnLayer1s[l]);
+            layers.Add(_ffnLayer2s[l]);
+        }
+
+        layers.AddRange(_outputHeads);
+        return layers;
     }
 
-    private void UpdateTransformerParameters(T lr)
+    /// <summary>One optimizer step on the mean next-token cross entropy of a [count, columns] batch of tokens.</summary>
+    private void TrainBatch(int[] batch, int count, List<ILayer<T>> layers)
     {
-        // Note: Transformer attention and FFN layers are used in Forward() during training,
-        // but their Backward() is not called in the current simplified implementation.
-        // FullyConnectedLayer.UpdateParameters() throws if Backward() was never called
-        // (because _weightsGradient is null). Until proper backward propagation through
-        // transformer layers is implemented (requires full attention backward), we skip
-        // these updates. Output heads are updated in TrainRow() after their Backward() call.
+        int columnCount = _seqLength;
+        var ids = InputIds(batch, 0, count, columnCount);
+        var targets = new Tensor<T>[columnCount];
+        for (int col = 0; col < columnCount; col++)
+        {
+            var target = new int[count];
+            for (int r = 0; r < count; r++) target[r] = batch[r * columnCount + col];
+            targets[col] = Engine.TensorOneHot<T>(new Tensor<int>(target, new[] { count }), _vocabSizes[col]);
+        }
+
+        LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+            () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers),
+            () => NextTokenCrossEntropy(ids, targets, count),
+            _optimizer,
+            modelGradientClip: _options.MaxGradNorm);
+    }
+
+    /// <summary>
+    /// Mean over rows and columns of -log p(x_c | BOS, x_0..x_{c-1}): column c's head on the state at position c.
+    /// </summary>
+    private Tensor<T> NextTokenCrossEntropy(Tensor<int> ids, Tensor<T>[] targets, int count)
+    {
+        int columnCount = _seqLength;
+        int d = _embDim;
+        var hidden = Engine.Reshape(HiddenStates(ids, count, columnCount), new[] { count, columnCount, d });
+        Tensor<T>? total = null;
+        for (int col = 0; col < columnCount; col++)
+        {
+            var state = Engine.Reshape(Engine.TensorSlice(hidden, new[] { 0, col, 0 }, new[] { count, 1, d }), new[] { count, d });
+            var logProbabilities = Engine.TensorLogSoftmax(_outputHeads[col].Forward(state), 1);
+            var logLikelihood = Engine.ReduceSum(Engine.TensorMultiply(targets[col], logProbabilities), new[] { 0, 1 }, keepDims: false);
+            total = total is null ? logLikelihood : Engine.TensorAdd(total, logLikelihood);
+        }
+
+        var sum = total ?? throw new InvalidOperationException("REaLTabFormer has no columns to train.");
+        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(-1.0 / ((double)count * columnCount)));
     }
 
     #endregion
 
     #region Sampling
 
-    private int SampleFromLogits(Tensor<T> logits, double temperature)
-    {
-        int vocabSize = logits.Length;
-        if (vocabSize == 0) return 0;
-
-        // A narrow T (Half, BFloat16) is sampled in float: its running sums lose whole tokens' weight and the
-        // 1e-10 temperature floor rounds to 0.
-        var flat = Engine.Reshape(logits, new[] { vocabSize });
-        double draw = _random.NextDouble();
-        return typeof(T) == typeof(Half) || typeof(T) == typeof(AiDotNet.Tensors.NumericOperations.BFloat16)
-            ? SampleIndex(flat.Cast<float>(), temperature, draw)
-            : SampleIndex(flat, temperature, draw);
-    }
-
     /// <summary>
-    /// Temperature-scaled, max-shifted exponentials; the token is the first whose running sum reaches
-    /// <paramref name="draw"/> * total.
+    /// One token per row of [n, vocab] logits, drawn from softmax(logits / temperature) by the Gumbel-max trick
+    /// (argmax of logits / temperature + Gumbel noise is an exact categorical draw).
     /// </summary>
-    private int SampleIndex<TValue>(Tensor<TValue> logits, double temperature, double draw)
+    private int[] SampleTokens(Tensor<T> logits)
     {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        int vocabSize = logits.Length;
-        var scaled = Engine.TensorDivideScalar(logits, ops.FromDouble(Math.Max(temperature, 1e-10)));
-        var weights = Engine.TensorExp(Engine.TensorSubtractScalar(scaled, Engine.TensorMaxValue(scaled)));
-        var cumulative = Engine.TensorCumSum(weights, 0);
-        TValue total = cumulative.GetFlatIndexValue(vocabSize - 1);
-        TValue u = ops.Multiply(ops.FromDouble(draw), total);
-        int index = Engine.TensorSearchSorted(cumulative, new Tensor<TValue>(new[] { u }, new[] { 1 }))[0];
-        return Math.Min(index, vocabSize - 1);
+        // Drawn in double: in a narrow T (Half, BFloat16) the uniform draws round to 0 or 1 and the Gumbel noise
+        // becomes infinite.
+        var scaled = Engine.TensorDivideScalar(logits.Cast<double>(), Math.Max(_options.Temperature, 1e-10));
+        var perturbed = Engine.TensorAdd(scaled, SyntheticTensorOps<double>.GumbelNoise(logits.Shape.ToArray(), _random));
+        return Engine.TensorArgMax(perturbed, 1).ToArray();
     }
 
     #endregion
@@ -685,44 +884,5 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
     #endregion
 
-    #region Helpers
-
-    /// <summary>
-    /// Sanitizes a gradient tensor by clamping NaN/Inf and clipping to max norm.
-    /// </summary>
-    private Tensor<T> SafeGradient(Tensor<T> grad, double maxNorm)
-    {
-        // Non-finite entries become 0; the result is rescaled to maxNorm when its norm exceeds it.
-        var result = Engine.TensorWhere(Engine.TensorIsFinite(grad), grad, Engine.TensorZerosLike(grad));
-
-        // A narrow T (Half, BFloat16) is squared and summed in float: its sum of squares overflows past 65504.
-        double norm = Math.Sqrt((typeof(T) == typeof(Half) || typeof(T) == typeof(AiDotNet.Tensors.NumericOperations.BFloat16)
-            ? (double)TensorReductionHelper.SumOfSquares(Engine, result.Cast<float>())
-            : NumOps.ToDouble(TensorReductionHelper.SumOfSquares(Engine, result))) + 1e-12);
-        if (norm > maxNorm)
-        {
-            result = Engine.TensorMultiplyScalar(result, NumOps.FromDouble(maxNorm / norm));
-        }
-
-        return result;
-    }
-
-    private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
-
-    /// <summary>The first min(length, t.Length) values of <paramref name="t"/>, zero-padded to <paramref name="length"/>.</summary>
-    private static Vector<T> TensorToVector(Tensor<T> t, int length)
-    {
-        int copyLen = Math.Min(length, t.Length);
-        if (copyLen == 0)
-            return new Vector<T>(length);
-        var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(t, new[] { t.Length });
-        var head = copyLen == t.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { copyLen });
-        if (copyLen < length)
-            head = engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { length - copyLen }) }, 0);
-        return head.ToVector();
-    }
-
-    #endregion
 
 }

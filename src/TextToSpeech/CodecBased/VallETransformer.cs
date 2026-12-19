@@ -149,6 +149,15 @@ internal sealed class VallETransformer<T>
     /// <summary>PyTorch's default initialization, which the reference keeps (its <c>_init_weights</c> is commented out):
     /// each <c>nn.Linear</c> uniform in ±1/√fan-in (weights and biases), <c>nn.MultiheadAttention</c>'s input
     /// projection Xavier-uniform with zero biases and a zero output-projection bias, LayerNorm at one and zero.</summary>
+    // The draws, in flat order, written into the layer's own parameter tensor (the init is in place).
+    private static void WriteDraws(Tensor<T> parameters, Func<double> draw)
+    {
+        if (!parameters.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+        var values = new double[parameters.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = draw();
+        ConversionsHelper.FromDoubles<T>(values, parameters.AsWritableSpan());
+    }
+
     public void InitializeLikePyTorch(Random random)
     {
         var ops = MathHelper.GetNumericOperations<T>();
@@ -157,10 +166,10 @@ internal sealed class VallETransformer<T>
         {
             using (new NoGradScope<T>()) layer.Forward(new Tensor<T>(new[] { 1, fanIn }));
             var w = layer.GetWeights();
-            for (int i = 0; i < w.Length; i++) w[i] = ops.FromDouble(weight());
+            WriteDraws(w, weight);
             _engine.InvalidatePersistentTensor(w);
             var b = layer.GetBiases();
-            for (int i = 0; i < b.Length; i++) b[i] = ops.FromDouble(bias());
+            WriteDraws(b, bias);
             _engine.InvalidatePersistentTensor(b);
         }
         Func<double> Uniform(double bound) => () => (2 * random.NextDouble() - 1) * bound;
@@ -243,15 +252,15 @@ internal sealed class VallEPositionalEncoding<T>
     public Tensor<T> Forward(Tensor<T> x, bool training, Random random)
     {
         int length = x.Shape[0];
-        var ops = MathHelper.GetNumericOperations<T>();
-        var table = new Tensor<T>(new[] { length, _dim });
+        var tableValues = new double[length * _dim];
         for (int t = 0; t < length; t++)
             for (int i = 0; i < _dim; i += 2)
             {
                 double angle = t * Math.Exp(i * -(Math.Log(10000.0) / _dim));
-                table[t, i] = ops.FromDouble(Math.Sin(angle));
-                if (i + 1 < _dim) table[t, i + 1] = ops.FromDouble(Math.Cos(angle));
+                tableValues[t * _dim + i] = Math.Sin(angle);
+                if (i + 1 < _dim) tableValues[t * _dim + i + 1] = Math.Cos(angle);
             }
+        var table = new Tensor<T>(ConversionsHelper.FromDoubles<T>(tableValues), new[] { length, _dim });
         Tensor<T> scaled = table;
         if (Alpha is not null)
         {
