@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -128,6 +134,17 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
         int p = data.Columns;
 
         var engine = Engine;
+        if (n > 1 && p > 0 &&
+            engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var X = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
         var featureShape = new[] { p };
@@ -233,7 +250,332 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
             throw new InvalidOperationException("ReliefF has not been fitted.");
         }
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+        int np = n * p;
+        double[] xNorm = ArrayPool<double>.Shared.Rent(np);
+        double[] yRaw = ArrayPool<double>.Shared.Rent(n);
+        double[] ySorted = ArrayPool<double>.Shared.Rent(n);
+        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
+        double[] weights = ArrayPool<double>.Shared.Rent(p);
+        int[]? classCounts = null;
+        double[]? missCoeff = null;
+        double[]? neighDist = null;
+        int[]? neighIdx = null;
+        int[]? neighCount = null;
+
+        try
+        {
+            var dataSpan = data.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int f = 0; f < p; f++)
+                {
+                    double minVal = Unsafe.Add(ref dRef, f);
+                    double maxVal = minVal;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                    double range = maxVal - minVal;
+                    if (range > tol)
+                    {
+                        double invRange = 1.0 / range;
+                        for (int i = 0; i < n; i++)
+                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                            xNorm[i * p + f] = 0.0;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int f = 0; f < p; f++)
+                {
+                    double minVal = Unsafe.Add(ref dRef, f);
+                    double maxVal = minVal;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                    double range = maxVal - minVal;
+                    if (range > tol)
+                    {
+                        double invRange = 1.0 / range;
+                        for (int i = 0; i < n; i++)
+                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                            xNorm[i * p + f] = 0.0;
+                    }
+                }
+            }
+
+            var ySpan = target.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    yRaw[i] = v;
+                    ySorted[i] = v;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    yRaw[i] = v;
+                    ySorted[i] = v;
+                }
+            }
+
+            Array.Sort(ySorted, 0, n);
+            int numClasses = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == 0 || ySorted[i] != ySorted[i - 1])
+                    ySorted[numClasses++] = ySorted[i];
+            }
+
+            classCounts = ArrayPool<int>.Shared.Rent(numClasses);
+            Array.Clear(classCounts, 0, numClasses);
+            for (int i = 0; i < n; i++)
+            {
+                int c = Array.BinarySearch(ySorted, 0, numClasses, yRaw[i]);
+                classIndex[i] = c;
+                classCounts[c]++;
+            }
+
+            missCoeff = ArrayPool<double>.Shared.Rent(numClasses * numClasses);
+            double invN = 1.0 / n;
+            for (int ic = 0; ic < numClasses; ic++)
+            {
+                double denom = 1.0 - classCounts[ic] * invN;
+                double invDenom = denom > 0.0 ? 1.0 / denom : 0.0;
+                int rowOff = ic * numClasses;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    missCoeff[rowOff + c] = c == ic ? 0.0 : (classCounts[c] * invN) * invDenom;
+                }
+            }
+
+            int m = _nIterations > 0 ? _nIterations : n;
+            int k = Math.Min(_nNeighbors, n - 1);
+            double scale = 1.0 / ((double)m * k);
+
+            var random = _randomState.HasValue
+                ? RandomHelper.CreateSeededRandom(_randomState.Value)
+                : RandomHelper.CreateSecureRandom();
+
+            neighDist = ArrayPool<double>.Shared.Rent(numClasses * k);
+            neighIdx = ArrayPool<int>.Shared.Rent(numClasses * k);
+            neighCount = ArrayPool<int>.Shared.Rent(numClasses);
+            Array.Clear(weights, 0, p);
+
+            for (int iter = 0; iter < m; iter++)
+            {
+                int idx = random.Next(n);
+                int ic = classIndex[idx];
+                int idxOff = idx * p;
+                Array.Clear(neighCount, 0, numClasses);
+
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == idx) continue;
+                    int jOff = j * p;
+                    double distSq = 0.0;
+                    for (int f = 0; f < p; f++)
+                    {
+                        double diff = xNorm[jOff + f] - xNorm[idxOff + f];
+                        distSq += diff * diff;
+                    }
+
+                    int c = classIndex[j];
+                    int cnt = neighCount[c];
+                    int baseOff = c * k;
+                    if (cnt < k)
+                    {
+                        int pos = cnt;
+                        while (pos > 0)
+                        {
+                            double prevD = neighDist[baseOff + pos - 1];
+                            int prevIdx = neighIdx[baseOff + pos - 1];
+                            if (distSq < prevD || (distSq == prevD && j < prevIdx))
+                            {
+                                neighDist[baseOff + pos] = prevD;
+                                neighIdx[baseOff + pos] = prevIdx;
+                                pos--;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        neighDist[baseOff + pos] = distSq;
+                        neighIdx[baseOff + pos] = j;
+                        neighCount[c] = cnt + 1;
+                    }
+                    else
+                    {
+                        int last = baseOff + k - 1;
+                        if (distSq < neighDist[last] || (distSq == neighDist[last] && j < neighIdx[last]))
+                        {
+                            int pos = k - 1;
+                            while (pos > 0)
+                            {
+                                double prevD = neighDist[baseOff + pos - 1];
+                                int prevIdx = neighIdx[baseOff + pos - 1];
+                                if (distSq < prevD || (distSq == prevD && j < prevIdx))
+                                {
+                                    neighDist[baseOff + pos] = prevD;
+                                    neighIdx[baseOff + pos] = prevIdx;
+                                    pos--;
+                                }
+                                else
+                                {
+                                    break;
+                                }
+                            }
+                            neighDist[baseOff + pos] = distSq;
+                            neighIdx[baseOff + pos] = j;
+                        }
+                    }
+                }
+
+                int coeffRow = ic * numClasses;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    int cnt = neighCount[c];
+                    if (cnt == 0) continue;
+                    double coeff = c == ic ? -scale : missCoeff[coeffRow + c] * scale;
+                    int baseOff = c * k;
+                    for (int ni = 0; ni < cnt; ni++)
+                    {
+                        int nbOff = neighIdx[baseOff + ni] * p;
+                        for (int f = 0; f < p; f++)
+                            weights[f] += coeff * Math.Abs(xNorm[nbOff + f] - xNorm[idxOff + f]);
+                    }
+                }
+            }
+
+            var wVec = new Vector<T>(p);
+            var wSpan = wVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref wRef, f) = weights[f];
+            }
+            else
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref wRef, f) = (float)weights[f];
+            }
+
+            _featureWeights = wVec;
+            _selectedIndices = SelectTopKIndicesSorted(weights, p, Math.Min(_nFeaturesToSelect, p));
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xNorm);
+            ArrayPool<double>.Shared.Return(yRaw);
+            ArrayPool<double>.Shared.Return(ySorted);
+            ArrayPool<int>.Shared.Return(classIndex);
+            ArrayPool<double>.Shared.Return(weights);
+            if (classCounts is not null) ArrayPool<int>.Shared.Return(classCounts);
+            if (missCoeff is not null) ArrayPool<double>.Shared.Return(missCoeff);
+            if (neighDist is not null) ArrayPool<double>.Shared.Return(neighDist);
+            if (neighIdx is not null) ArrayPool<int>.Shared.Return(neighIdx);
+            if (neighCount is not null) ArrayPool<int>.Shared.Return(neighCount);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            for (int i = 0; i < p; i++) order[i] = i;
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(order, 0, selected, 0, k);
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
