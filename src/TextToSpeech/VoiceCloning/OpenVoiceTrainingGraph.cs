@@ -132,7 +132,7 @@ internal sealed class OpenVoiceTrainingGraph<T>
         var path = AlignmentPath(posterior.Prior, prior.Mean, prior.LogScale);
         var alignedMean = Expand(prior.Mean, path); var alignedLogs = Expand(prior.LogScale, path);
         var mask = new Tensor<T>(new[] { 1, 1, data.Frames });
-        for (int i = 0; i < data.Frames; i++) mask[i] = Numeric.One;
+        mask.Fill(Numeric.One);
         var kl = OpenVoiceTrainingLoss<T>.AlignedKl(_engine, posterior.Prior, posterior.LogScale, alignedMean, alignedLogs, mask);
         var generated = Flat(posterior.Waveform); var real = RealSegment(data, draw);
         Tensor<T> targetMel;

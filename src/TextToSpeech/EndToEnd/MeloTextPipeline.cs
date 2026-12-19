@@ -346,11 +346,14 @@ internal sealed class MeloBertFeatures<T>
             Network.Training = wasTraining;
         }
         int width = Network.Configuration.Hidden, phones = phonesPerPiece.Sum();
-        var features = new Tensor<T>(new[] { 1, width, phones });
+        // Each piece's hidden row repeats over its phones, transposed to [1, width, phones].
+        var hiddenValues = hidden.ToArray();
+        int stride = hidden.Shape[2];
+        var features = new T[width * phones];
         int column = 0;
         for (int i = 0; i < phonesPerPiece.Count; i++)
             for (int r = 0; r < phonesPerPiece[i]; r++, column++)
-                for (int h = 0; h < width; h++) features[0, h, column] = hidden[0, i, h];
-        return features;
+                for (int h = 0; h < width; h++) features[h * phones + column] = hiddenValues[i * stride + h];
+        return new Tensor<T>(features, new[] { 1, width, phones });
     }
 }

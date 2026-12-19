@@ -55,13 +55,16 @@ public partial class E3TTS<T>
 
         int total = _options.TrainingWaveformSamples;
         int valid = Math.Min(sample.Audio.Length, total);
-        var clean = new Tensor<T>(new[] { total });
-        var weights = new Tensor<T>(new[] { total });
-        for (int i = 0; i < total; i++)
-        {
-            if (i < valid) { clean[i] = sample.Audio.GetFlat(i); weights[i] = Ops.One; }
-            else weights[i] = Ops.FromDouble(_options.PaddingLossWeight);
-        }
+        // The recording's first samples, zero-padded; padding is weighted by PaddingLossWeight.
+        var cleanValues = new T[total];
+        // Only the kept prefix is copied: a recording longer than the training window is not materialized whole.
+        var audio = sample.Audio.IsContiguous ? sample.Audio : sample.Audio.Contiguous();
+        audio.AsSpan().Slice(0, valid).CopyTo(cleanValues);
+        var weightValues = new T[total];
+        weightValues.AsSpan(0, valid).Fill(Ops.One);
+        weightValues.AsSpan(valid).Fill(Ops.FromDouble(_options.PaddingLossWeight));
+        var clean = new Tensor<T>(cleanValues, new[] { total });
+        var weights = new Tensor<T>(weightValues, new[] { total });
 
         double weightSum = valid + (total - valid) * _options.PaddingLossWeight;
 

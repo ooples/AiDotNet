@@ -297,9 +297,7 @@ public partial class GLM4Voice<T> : TtsModelBase<T>
 
     private static double[] Samples(Tensor<T> audio)
     {
-        var samples = new double[audio.Length];
-        for (int i = 0; i < samples.Length; i++) samples[i] = Ops.ToDouble(audio.GetFlat(i));
-        return samples;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     private Tensor<T> To16k(Tensor<T> audio) =>

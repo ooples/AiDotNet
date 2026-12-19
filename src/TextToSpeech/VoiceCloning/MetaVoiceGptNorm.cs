@@ -34,8 +34,9 @@ internal sealed partial class MetaVoiceGptNorm<T> : LayerBase<T>, IShapeContract
     {
         if (dimension <= 0 || epsilon <= 0) throw new ArgumentOutOfRangeException(nameof(dimension));
         _dimension = dimension; _rms = rms; _epsilon = epsilon;
-        _gamma = new Tensor<T>(new[] { dimension });
-        for (int i = 0; i < dimension; i++) _gamma[i] = NumOps.One;
+        var ones = new T[dimension];
+        ones.AsSpan().Fill(NumOps.One);
+        _gamma = new Tensor<T>(ones, new[] { dimension });
         RegisterTrainableParameter(_gamma, PersistentTensorRole.NormalizationParams);
     }
 
@@ -55,7 +56,8 @@ internal sealed partial class MetaVoiceGptNorm<T> : LayerBase<T>, IShapeContract
     internal void Load(double[] values)
     {
         if (values.Length != _dimension) throw new ArgumentException("Normalization scale dimension differs.", nameof(values));
-        for (int i = 0; i < values.Length; i++) _gamma[i] = NumOps.FromDouble(values[i]);
+        if (!_gamma.IsContiguous) throw new InvalidOperationException("The scale is a contiguous tensor.");
+        ConversionsHelper.FromDoubles<T>(values, _gamma.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_gamma);
     }
 

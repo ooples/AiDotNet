@@ -148,12 +148,13 @@ internal sealed class SpacyTok2Vec
         {
             var e = _embeddings[c];
             int rows = e.Table.Shape[0];
-            var index = new Tensor<int>(new[] { n * 4 });
+            var picks = new int[n * 4];
             for (int t = 0; t < n; t++)
             {
                 var keys = Hash(features[t][c], e.Seed);
-                for (int k = 0; k < 4; k++) index[t * 4 + k] = (int)(keys[k] % (uint)rows);
+                for (int k = 0; k < 4; k++) picks[t * 4 + k] = (int)(keys[k] % (uint)rows);
             }
+            var index = new Tensor<int>(picks, new[] { n * 4 });
             var gathered = Engine.Reshape(Engine.TensorIndexSelect(e.Table, index, 0), new[] { n, 4, e.Table.Shape[1] });
             columns[c] = Engine.ReduceSum(gathered, new[] { 1 }, keepDims: false);
         }

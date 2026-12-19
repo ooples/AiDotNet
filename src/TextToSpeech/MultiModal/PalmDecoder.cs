@@ -146,15 +146,17 @@ internal sealed class PalmDecoder<T>
     private Tensor<T> Rotate(Tensor<T> x, int start)
     {
         int heads = x.Shape[0], length = x.Shape[1], hd = x.Shape[2], half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, length, hd });
-        var sin = new Tensor<T>(new[] { 1, length, hd });
+        var cosValues = new double[length * hd];
+        var sinValues = new double[length * hd];
         for (int t = 0; t < length; t++)
             for (int k = 0; k < half; k++)
             {
                 double angle = (start + t) / Math.Pow(_c.RopeTheta, 2.0 * k / hd);
-                cos[0, t, k] = cos[0, t, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, t, k] = sin[0, t, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * hd + k] = cosValues[t * hd + k + half] = Math.Cos(angle);
+                sinValues[t * hd + k] = sinValues[t * hd + k + half] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, length, hd });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, length, hd });
         var shape = new[] { heads, length, hd };
         var rotated = _engine.TensorConcatenate(new[] { _engine.TensorNegate(_engine.TensorNarrow(x, 2, half, half)), _engine.TensorNarrow(x, 2, 0, half) }, 2);
         return _engine.TensorAdd(_engine.TensorMultiply(x, _engine.TensorBroadcastTo(cos, shape)),
@@ -184,10 +186,14 @@ internal sealed class PalmDecoder<T>
             k = _engine.Reshape(_engine.TensorBroadcastTo(_engine.Reshape(k, new[] { kvHeads, 1, total, hd }), new[] { kvHeads, group, total, hd }), new[] { heads, total, hd });
             v = _engine.Reshape(_engine.TensorBroadcastTo(_engine.Reshape(v, new[] { kvHeads, 1, total, hd }), new[] { kvHeads, group, total, hd }), new[] { heads, total, hd });
         }
-        var mask = new Tensor<T>(new[] { length, total });
+        var maskValues = new T[length * total];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         for (int i = 0; i < length; i++)
-            for (int j = start + i + 1; j < total; j++) mask[i, j] = blocked;
+        {
+            int visible = Math.Max(0, Math.Min(total, start + i + 1));
+            maskValues.AsSpan(i * total + visible, total - visible).Fill(blocked);
+        }
+        var mask = new Tensor<T>(maskValues, new[] { length, total });
         var context = IndexTtsOps.Attend(_engine, q, k, v, 1.0 / Math.Sqrt(hd), mask);
         return block.Output.Forward(IndexTtsOps.MergeHeads(_engine, context));
     }
