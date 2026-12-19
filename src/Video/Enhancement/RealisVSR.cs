@@ -322,6 +322,11 @@ public partial class RealisVSR<T> : VideoSuperResolutionBase<T>, ITrainingObject
     // [F, 3, h, w] or [B, F, 3, h, w] in [0, 1] to the same layout at the output size, in [0, 1].
     private Tensor<T> RunClips(Tensor<T> frames, Random random)
     {
+        // The ControlNet initialization (branch block j starts as main block j) lives in this model's shape
+        // resolution. Predict defers the base class's resolution to the real forward (#1622), so on a fresh instance
+        // that hook never ran and the branch materialized with its own random weights. Every native forward resolves
+        // here first; once resolved it returns at once.
+        ResolveLazyLayerShapes();
         bool batched = frames.Rank == 5;
         var clips = batched ? frames : Engine.Reshape(frames, new[] { 1 }.Concat(frames._shape).ToArray());
         int b = clips.Shape[0], f = clips.Shape[1], h = clips.Shape[3], w = clips.Shape[4], s = _options.ScaleFactor;
