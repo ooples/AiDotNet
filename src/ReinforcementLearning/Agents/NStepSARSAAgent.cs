@@ -232,7 +232,10 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
 
     private int GetActionIndex(Vector<T> action)
     {
-        return RLTensorOps.FirstPositiveIndex(action, NumOps.Zero);
+        // -1 when no element is positive, so StoreExperience rejects an all-zero action instead of reading it as
+        // action 0 (FirstPositiveIndex returns 0 for "none").
+        int index = RLTensorOps.FirstPositiveIndex(action, NumOps.Zero, out bool found);
+        return found ? index : -1;
     }
 
     private void EnsureStateExists(string stateKey)
