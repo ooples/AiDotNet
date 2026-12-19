@@ -28322,7 +28322,7 @@ AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.get -> int?
 AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.set -> void
 AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.get -> int?
 AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.set -> void
-AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2, int numHeads = 8) -> void
+AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2, int? numHeads = null) -> void
 AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
 *REMOVED*AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null) -> void
 *REMOVED*AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
@@ -28600,7 +28600,6 @@ override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetInputDomain(int[]
 virtual AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.ForecastVariancePath(T nextVariance, AiDotNet.Tensors.LinearAlgebra.Vector<T>! natural, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.EstimateExceedanceProbability(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights, T lossThreshold) -> T
-override AiDotNet.Finance.Risk.NeuralCVaR<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
 override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
@@ -29301,8 +29300,6 @@ AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.get -> int
 AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.set -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.get -> double
 AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.set -> void
-AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.get -> bool
-AiDotNet.Models.Options.DiffusionModelOptions<T>.SetAlphaToOne.set -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.UniPCMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, int solverOrder = 2, bool useFlowSigmas = false, double flowShift = 1) -> void
 AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -29327,11 +29324,9 @@ override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.SetTimesteps(int 
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 *REMOVED*const AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.ReferenceMaximumNoiseLevel = 350 -> int
-*REMOVED*AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
-AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.UpscaleAVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUNet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVAE = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultNumFrames = 8, int defaultFPS = 24, int? seed = null) -> void
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions() -> void
-AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>! other) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.get -> int
 AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.set -> void
 AiDotNet.VisionLanguage.Editing.EmuEdit<T>.InstructionTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
@@ -29390,3 +29385,29 @@ override AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<T>.ConsumeAuxiliaryTapeLo
 override AiDotNet.NeuralNetworks.Layers.MeshPoolLayer<T>.IsDeclaredParameterFree.get -> bool
 override AiDotNet.NeuralNetworks.SpiralNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.SpiralNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.YuE<T>.YuE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.YuEOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.YuE<T>.YuE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Generation.YuEOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.AudioFlamingo2<T>.AudioFlamingo2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.AudioFlamingo2Options? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.AudioFlamingo2<T>.AudioFlamingo2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.AudioFlamingo2Options? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.MusicFlamingo<T>.MusicFlamingo(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.MusicFlamingoOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.MusicFlamingo<T>.MusicFlamingo(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.MusicFlamingoOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Pengi<T>.Pengi(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.PengiOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Pengi<T>.Pengi(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.PengiOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Finance.Portfolio.GraphAttentionPortfolio<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+AiDotNet.Models.Options.NeuralCVaROptions<T>.Validate() -> void
+AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.set -> void
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void

@@ -22,12 +22,10 @@ public class NeuralCVaROptions<T> : RiskModelOptions<T>
     /// More layers allow more complex patterns but slow training.
     /// </para>
     /// </remarks>
-    /// <value>Three, the depth of the reference quantile regressor of Barrera et al.</value>
-    public int HiddenLayers { get; set; } = 3;
+    public int HiddenLayers { get; set; } = 2;
 
     /// <summary>
-    /// Size of hidden layers. A value of zero selects twice the input dimension,
-    /// matching the reference implementation used by the cited paper.
+    /// Size of hidden layers.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -35,6 +33,41 @@ public class NeuralCVaROptions<T> : RiskModelOptions<T>
     /// Larger values make the model stronger but more expensive.
     /// </para>
     /// </remarks>
-    /// <value>Zero (twice the input dimension).</value>
-    public int HiddenDimension { get; set; } = 0;
+    public int HiddenDimension { get; set; } = 64;
+
+    /// <summary>
+    /// Fraction of each training call's rows held out to select the best iterate (0 disables the selection).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each Train call steps on the other rows and keeps whichever of the best iterate so far and the new one has the
+    /// lower joint VaR / expected-shortfall loss on the held-out rows. The default 0.2 is this library's choice:
+    /// Barrera et al. (2026) report no validation split (they regularize with a squared-norm penalty and score on an
+    /// independent test sample).
+    /// </para>
+    /// <para><b>For Beginners:</b> Part of the data is kept aside to check the model is learning the risk of the data
+    /// as a whole rather than memorizing individual losses; the model keeps its best version by that check.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated training steps use batches too small to hold out a row (fewer than 1 / ValidationFraction rows), so no fraction acts there; NeuralCVaRObjectiveTests covers it.")]
+    public double ValidationFraction { get; set; } = 0.2;
+
+    /// <summary>
+    /// Validates the NeuralCVaR options.
+    /// </summary>
+    /// <exception cref="ArgumentException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (ConfidenceLevel <= 0 || ConfidenceLevel >= 1)
+            throw new ArgumentException("ConfidenceLevel must be between 0 and 1.", nameof(ConfidenceLevel));
+        if (TimeHorizon < 1)
+            throw new ArgumentException("TimeHorizon must be at least 1.", nameof(TimeHorizon));
+        if (NumFeatures < 1)
+            throw new ArgumentException("NumFeatures must be at least 1.", nameof(NumFeatures));
+        if (HiddenLayers < 1)
+            throw new ArgumentException("HiddenLayers must be at least 1.", nameof(HiddenLayers));
+        if (HiddenDimension < 1)
+            throw new ArgumentException("HiddenDimension must be at least 1.", nameof(HiddenDimension));
+        if (double.IsNaN(ValidationFraction) || ValidationFraction < 0 || ValidationFraction >= 1)
+            throw new ArgumentException("ValidationFraction must be in [0, 1).", nameof(ValidationFraction));
+    }
 }

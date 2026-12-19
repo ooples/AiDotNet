@@ -221,13 +221,15 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
         // For classification, check if argmax matches
         int predArgmax = 0;
         int targetArgmax = 0;
-        double predMax = NumOps.ToDouble(prediction[0]);
-        double targetMax = NumOps.ToDouble(target[0]);
+        var predValues = ConversionsHelper.ToDoubles<T>(prediction.AsSpan());
+        var targetValues = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+        double predMax = predValues[0];
+        double targetMax = targetValues[0];
 
-        for (int i = 1; i < prediction.Length; i++)
+        for (int i = 1; i < predValues.Length; i++)
         {
-            var predVal = NumOps.ToDouble(prediction[i]);
-            var targetVal = NumOps.ToDouble(target[i]);
+            var predVal = predValues[i];
+            var targetVal = targetValues[i];
 
             if (predVal > predMax)
             {

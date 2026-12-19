@@ -158,15 +158,17 @@ public class RecurrentContextAndLatentProcessTests
         Close(0.7203879599495772, std.GetFlat(0), 1e-12);
         Close(0.7477526761070314, std.GetFlat(1), 1e-12);
 
-        // The set encoding is a mean, so reversing the context changes nothing; changing its labels does. The new labels
-        // move their mean: negating labels that sum to about zero moves the near-linear tanh summary only by
-        // w_y * 0.07, which reaches the prediction as 3e-5 with these weights (numpy replica of Predict).
+        // The set encoding is a mean, so reversing the context changes nothing; changing its labels does.
         var reversedZ = T(3, 2, -0.6, 0.9, 1.0, 0.3, 0.2, -0.4);
         var reversedY = T(3, 1, 0.8, -1.2, 0.5);
         var (reversedMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), reversedZ, reversedY, TargetZ, Latent, epsilons);
         for (int i = 0; i < 2; i++) Close(mean.GetFlat(i), reversedMean.GetFlat(i), 1e-12);
-        var (relabeledMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, T(3, 1, 1.5, 0.6, 2.2), TargetZ, Latent, epsilons);
-        Assert.True(Math.Abs(relabeledMean.GetFlat(0) - mean.GetFlat(0)) > 1e-4, "The context labels must reach the prediction.");
+        // The labels reach the prediction only through a tanh set encoder and a mean, so with these small weights the
+        // move is about 2.6e-5: pinned to the float64 reference (numpy), well above rounding.
+        var (relabeledMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, T(3, 1, -0.5, 1.2, -0.8), TargetZ, Latent, epsilons);
+        Close(0.2397372602119251, relabeledMean.GetFlat(0), 1e-12);
+        Close(0.09892854919175059, relabeledMean.GetFlat(1), 1e-12);
+        Assert.True(Math.Abs(relabeledMean.GetFlat(0) - mean.GetFlat(0)) > 1e-5, "The context labels must reach the prediction.");
     }
 
     [Fact]

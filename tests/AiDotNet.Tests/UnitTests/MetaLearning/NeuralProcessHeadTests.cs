@@ -134,22 +134,24 @@ public class NeuralProcessHeadTests
     public void Context_changes_how_predictions_vary_across_targets()
     {
         // With an affine decoder of [z_t, r] the context representation only shifts every target's mean by the same
-        // amount, so the gap between two targets' means cannot depend on the context. The hidden layer couples them,
-        // but only where the context moves a ReLU unit across its kink for one target and not the other: the ReLU
-        // decoder is affine in r wherever its active units stay put. With the shared 0.3-scale encoder the context
-        // representation moves too little for any label in [-6, 6] to switch a decoder unit (numpy replica), so this
-        // test uses a unit-scale encoder, under which the changed context switches one.
+        // amount, so the gap between two targets' means cannot depend on the context. The ReLU hidden layer couples
+        // them, but only through a hidden unit that is active for one target and not the other: where every unit has
+        // the same sign at both targets (as at TargetZ with these weights) the gap is context-free here too. The first
+        // target below puts a unit on opposite sides for the two targets, so the context moves the gap. The values are
+        // the float64 reference of the same parameters (numpy).
         var head = new NeuralProcessHead<double>(2, 1, new NeuralProcessSpec(4));
-        var (_, decoder) = Parameters(head);
-        var encoder = Packed(head.EncoderLength, i => Math.Sin(0.7 * i + 1));
+        var (encoder, decoder) = Parameters(head);
+        var targets = T(2, 2, -0.8, 0.1, -0.3, -0.8);
         double Gap(Tensor<double> contextY)
         {
-            var (mean, _) = head.Predict(encoder, decoder, ContextZ, contextY, TargetZ, null, null);
+            var (mean, _) = head.Predict(encoder, decoder, ContextZ, contextY, targets, null, null);
             return mean[0, 0] - mean[1, 0];
         }
 
         double original = Gap(ContextY);
         double changed = Gap(T(3, 1, -2.5, 3.0, -1.5));
-        Assert.True(Math.Abs(original - changed) > 1e-6, $"The target gap did not move with the context: {original} vs {changed}.");
+        Close(0.03634805772303651, original, 1e-12);
+        Close(0.036584841011601255, changed, 1e-12);
+        Assert.True(Math.Abs(original - changed) > 1e-4, $"The target gap did not move with the context: {original} vs {changed}.");
     }
 }

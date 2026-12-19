@@ -98,6 +98,15 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 continue;
             }
 
+            // A module that is not a model but streams its own chunks (a ControlNet copying a
+            // foundation-scale transformer can exceed int.MaxValue parameters) keeps the long path.
+            if (component is IStreamingParameterSource<T> streaming)
+            {
+                foreach (var chunk in streaming.GetParameterChunks())
+                    yield return chunk;
+                continue;
+            }
+
             // A component that owns parameters without implementing the chunked API still belongs
             // in the stream; it travels as one chunk rather than being skipped.
             var flat = component.GetParameters();
@@ -143,8 +152,26 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 continue;
             }
 
-            // The single-chunk counterpart of the read side's flat fallback.
             long width = component.ParameterCount;
+            if (component is IStreamingParameterSource<T> streaming)
+            {
+                if (width <= 0) continue;
+                if (!e.MoveNext() || e.Current is null)
+                    throw new ArgumentException(
+                        "SetParameterChunks ran out of chunks before every registered component was "
+                        + "restored.", nameof(chunks));
+                var first = e.Current;
+                // Checkpoints written before the control component streamed per layer carry it as ONE flat chunk
+                // (the read side's flat fallback). A chunk that already spans the whole component is restored through
+                // SetParameters; anything shorter is the first of its per-layer chunks.
+                if (first.Length == width)
+                    component.SetParameters(first.ToVector());
+                else
+                    streaming.SetParameterChunks(TakeFrom(e, width, first));
+                continue;
+            }
+
+            // The single-chunk counterpart of the read side's flat fallback.
             if (width <= 0) continue;
             if (!e.MoveNext() || e.Current is null)
                 throw new ArgumentException(
@@ -177,16 +204,26 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     private static IEnumerable<Tensor<T>> TakeFrom(
         IEnumerator<Tensor<T>> source,
-        long expectedScalarCount)
+        long expectedScalarCount,
+        Tensor<T>? alreadyTaken = null)
     {
         long actualScalarCount = 0;
         while (actualScalarCount < expectedScalarCount)
         {
-            if (!source.MoveNext())
-                throw new ArgumentException(
-                    "SetParameterChunks received fewer chunks than the model's sub-models expect.",
-                    nameof(source));
-            var chunk = source.Current;
+            Tensor<T> chunk;
+            if (alreadyTaken is not null)
+            {
+                chunk = alreadyTaken;
+                alreadyTaken = null;
+            }
+            else
+            {
+                if (!source.MoveNext())
+                    throw new ArgumentException(
+                        "SetParameterChunks received fewer chunks than the model's sub-models expect.",
+                        nameof(source));
+                chunk = source.Current;
+            }
             if (chunk is null || chunk.Length == 0)
                 throw new ArgumentException(
                     "SetParameterChunks received a null or empty chunk.", nameof(source));

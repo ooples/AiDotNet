@@ -8766,6 +8766,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
                     "NumHeads = 2, DropoutRate = 0.0 })";
             }
+            else if (model.ClassName == "TabLLMGenGenerator" && model.TypeParameterCount == 1
+                     && typeName.StartsWith(
+                         "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
+            {
+                // Same as REaLTabFormer: Predict feeds the input into the transformer's FFN layers, which read
+                // EmbeddingDimension-wide states (128 at the paper defaults). The generic one-dimensional scaffold
+                // feeds 16 features, so this fixture sets the embedding width to 16 through the public
+                // architecture/options surface and keeps the production defaults intact.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 16, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TabLLMGenOptions<double> { " +
+                    "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
+                    "NumHeads = 2, DropoutRate = 0.0 })";
+            }
             else if (model.ClassName == "OCTGANGenerator" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
                          "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
@@ -23217,8 +23233,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below so the generated fixture exercises the real training contract.
             "NonStationaryTransformer" => "1, 24, 7",
 
-            // TSMixer (Chen et al. 2023) maps [batch, L, C] to [batch, H, C]; TSMixerOptions defaults L = 96,
-            // H = 24, C = 7. Pairs with the "1, 96, 7" input below.
+            // TSMixer forecasts every channel: [batch, PredictionHorizon = 24, NumFeatures = 7] (Chen et al. 2023).
             "TSMixer" => "1, 24, 7",
 
             // STGNN (Yu et al. 2018): per-node output [numNodes, forecastHorizon*

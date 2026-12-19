@@ -84,8 +84,7 @@ public partial class LlamaOmni<T>
 
     private int[] UnitsOf(Tensor<T> recording)
     {
-        var audio = new double[recording.Length];
-        for (int i = 0; i < audio.Length; i++) audio[i] = Ops.ToDouble(recording.GetFlat(i));
+        var audio = ConversionsHelper.ToDoubles<T>(recording.ToArray());
         // §2.4: consecutive identical indices are merged.
         return UnitExtractor.Units(audio, deduplicate: true);
     }

@@ -156,9 +156,7 @@ internal sealed class WhisperSpeechCore<T>
 
     private static double[] Samples(Tensor<T> audio)
     {
-        var values = new double[audio.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(audio.GetFlat(i));
-        return values;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>Mono audio at <paramref name="sampleRate"/> resampled as torchaudio's <c>Resample</c> does.</summary>
@@ -225,7 +223,7 @@ internal sealed class WhisperSpeechCore<T>
     {
         int size = _o.SpeakerEmbeddingSize;
         var values = size == DefaultSpeaker.Length ? DefaultSpeaker : new double[size];
-        return new Tensor<T>(new[] { size }, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { size });
     }
 
     // ---------------------------------------------------------------- synthesis

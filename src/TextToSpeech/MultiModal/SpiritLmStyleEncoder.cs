@@ -65,8 +65,9 @@ internal sealed class SpiritLmStyleEncoder<T>
         foreach (var v in audio) variance += (v - mean) * (v - mean);
         variance /= audio.Count;
         double scale = 1.0 / Math.Sqrt(variance + 1e-7);
-        var input = new Tensor<T>(new[] { audio.Count });
-        for (int i = 0; i < audio.Count; i++) input[i] = NumOps.FromDouble((audio[i] - mean) * scale);
+        var normalized = new double[audio.Count];
+        for (int i = 0; i < audio.Count; i++) normalized[i] = (audio[i] - mean) * scale;
+        var input = new Tensor<T>(ConversionsHelper.FromDoubles<T>(normalized), new[] { audio.Count });
         var hidden = Projector.Forward(Network.Forward(input, Network.EncoderLayers.Count)[^1]);              // [frames, 256]
         int frames = hidden.Shape[0], windows = (frames + PoolSize - 1) / PoolSize;
         var pooled = new List<Tensor<T>>();
@@ -85,10 +86,12 @@ internal sealed class SpiritLmStyleEncoder<T>
         Tensor<T> logits;
         using (new NoGradScope<T>()) logits = Logits(audio);
         var tokens = new int[logits.Shape[0]];
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        int width = logits.Shape[1];
         for (int w = 0; w < tokens.Length; w++)
         {
             int best = 0;
-            for (int c = 1; c < Styles; c++) if (NumOps.ToDouble(logits[w, c]) > NumOps.ToDouble(logits[w, best])) best = c;
+            for (int c = 1; c < Styles; c++) if (scores[w * width + c] > scores[w * width + best]) best = c;
             tokens[w] = best;
         }
         return tokens;

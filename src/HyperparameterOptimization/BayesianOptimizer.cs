@@ -74,6 +74,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     /// <summary>
     /// Searches for the best hyperparameter configuration using Bayesian optimization.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public override HyperparameterOptimizationResult<T> Optimize(
         Func<Dictionary<string, object>, T> objectiveFunction,
         HyperparameterSearchSpace searchSpace,
