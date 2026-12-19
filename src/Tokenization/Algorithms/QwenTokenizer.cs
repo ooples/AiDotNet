@@ -129,6 +129,10 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <summary>The number of ids: the vocabulary and the added tokens.</summary>
         public int VocabularySize => _tokens.Length;
 
+        /// <summary>The text of token <paramref name="id"/>: its byte-level form, or an added token as written.</summary>
+        public string Token(int id) =>
+            id >= 0 && id < _tokens.Length ? _tokens[id] : throw new ArgumentOutOfRangeException(nameof(id), id, $"Token ids run 0 … {_tokens.Length - 1}.");
+
         /// <summary>The id of an added token.</summary>
         public int AddedTokenId(string token) =>
             _added.TryGetValue(token, out int id) ? id : throw new KeyNotFoundException($"'{token}' is not an added token.");

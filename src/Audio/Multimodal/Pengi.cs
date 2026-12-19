@@ -69,6 +69,7 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
     #region Fields
 
     private readonly PengiOptions _options;
+    private readonly IConditioningModule<T>? _textConditioner;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly ITokenizer _tokenizer;
     private bool _useNativeMode;
@@ -91,11 +92,23 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
 
     #region Constructors
 
-    /// <summary>Creates a Pengi model in ONNX inference mode.</summary>
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public Pengi(NeuralNetworkArchitecture<T> architecture, string modelPath, PengiOptions? options = null)
+        : this(architecture, modelPath, options, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
+    /// <summary>Creates a Pengi model in ONNX inference mode.</summary>
+    public Pengi(NeuralNetworkArchitecture<T> architecture, string modelPath, PengiOptions? options, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new PengiOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LLMHiddenDim, "PengiOptions.LLMHiddenDim", "Pengi");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -105,12 +118,23 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
         InitializeLayers();
     }
 
+    /// <summary>Creates the model without a text conditioner, so prompts are not encoded by a learned text model;
+    /// see the overload taking <c>textConditioner</c>.</summary>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
+    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, optimizer, textConditioner: null)
+    {
+    }
+#pragma warning restore RS0027
+
     /// <summary>Creates a Pengi model in native training mode.</summary>
-    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+    public Pengi(NeuralNetworkArchitecture<T> architecture, PengiOptions? options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, IConditioningModule<T>? textConditioner)
         : base(architecture)
     {
         _options = options ?? new PengiOptions();
+        AudioPromptConditioning.Validate(textConditioner, _options.LLMHiddenDim, "PengiOptions.LLMHiddenDim", "Pengi");
+        _textConditioner = textConditioner;
         Options = _options;
         _useNativeMode = true;
         // The paper rate from this model's own options. Built bare, AdamW would use its
@@ -236,11 +260,13 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
         return AudioEngineOps.FitLength(Engine, audioEmbed, _options.LLMHiddenDim).Clone();
     }
 
-    private Tensor<T> EncodePrompt(string prompt)
-    {
-        // A stable hash: string.GetHashCode() changes per process, so the same prompt would encode differently each run (#2361).
-        return AiDotNet.Helpers.StableHash.SineEmbedding<T>(prompt, _options.LLMHiddenDim);
-    }
+    /// <summary>
+    /// The prompt's <c>[LLMHiddenDim]</c> conditioning vector from the text conditioner passed to the constructor.
+    /// Pengi encodes its text prompt with the frozen CLIP ViT-B/16 text encoder (configs/base.yml <c>text_model</c>); pass a conditioner of that kind whose pooled width is <see cref="PengiOptions.LLMHiddenDim"/>.
+    /// </summary>
+    internal Tensor<T> EncodePrompt(string prompt) =>
+        AudioPromptConditioning.Encode(Engine, _textConditioner, prompt, _options.LLMHiddenDim, "Pengi",
+            "the frozen CLIP ViT-B/16 text encoder (CLIPTextConditioner)");
 
     private Tensor<T> CombineEmbeddings(Tensor<T> a, Tensor<T> b)
     {

@@ -313,6 +313,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     }
 
     /// <summary>The blocks in the order the stack runs them (a shared block appears once per position).</summary>
+    /// <remarks>A view of <see cref="_blocks"/>, which owns the weights: registering it too counted every block again.</remarks>
+    [ParameterAlias(nameof(_blocks))]
     internal IReadOnlyList<NBEATSBlock<T>> BlockSequence => _blockSequence.Select(i => _blocks[i]).ToList();
 
     /// <summary>

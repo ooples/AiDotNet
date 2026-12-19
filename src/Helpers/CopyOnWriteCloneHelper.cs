@@ -136,8 +136,8 @@ internal static class CopyOnWriteCloneHelper
             return false;
         }
 
-        var srcLayers = CollectTrainableLayers<T>(source);
-        var dstLayers = CollectTrainableLayers<T>(dest);
+        var srcLayers = CollectTrainableState<T>(source, out var srcWeights);
+        var dstLayers = CollectTrainableState<T>(dest, out var dstWeights);
         if (srcLayers.Count == 0 && dstLayers.Count == 0)
         {
             mismatch = $"trainable layer counts differ ({srcLayers.Count} vs {dstLayers.Count})";
@@ -173,6 +173,29 @@ internal static class CopyOnWriteCloneHelper
             return false;
         }
 
+        // Lazy weights (the KL autoencoder's modules) are parameter state outside any layer. Pair them like layers:
+        // same count, distinct objects, same shapes, before anything is mutated.
+        if (srcWeights.Count != dstWeights.Count)
+        {
+            mismatch = $"lazy weight counts differ ({srcWeights.Count} vs {dstWeights.Count})";
+            return false;
+        }
+        for (int i = 0; i < srcWeights.Count; i++)
+        {
+            if (ReferenceEquals(srcWeights[i], dstWeights[i]))
+            {
+                status = CopyOnWriteShareStatus.AliasedLayerGraph;
+                mismatch = $"clone reconstruction reused source lazy weight {i}";
+                return false;
+            }
+            if (!srcWeights[i].Shape.SequenceEqual(dstWeights[i].Shape))
+            {
+                mismatch = $"lazy weight {i} shapes differ ([{string.Join(", ", srcWeights[i].Shape)}] vs "
+                           + $"[{string.Join(", ", dstWeights[i].Shape)}])";
+                return false;
+            }
+        }
+
         // Constructor replay can rebuild the right layer types while leaving a runtime-resolved
         // dimension deferred. A transposed convolution is the canonical case: its output depth and
         // kernel are constructor state, but its input depth is learned allocation-free when its
@@ -185,7 +208,12 @@ internal static class CopyOnWriteCloneHelper
 
         // Shape-only resolution may construct registered children for a composite destination.
         // Re-collect the graph and repeat the identity/type checks before using positional pairing.
-        dstLayers = CollectTrainableLayers<T>(dest);
+        dstLayers = CollectTrainableState<T>(dest, out dstWeights);
+        if (srcWeights.Count != dstWeights.Count)
+        {
+            mismatch = $"lazy weight counts differ after structural alignment ({srcWeights.Count} vs {dstWeights.Count})";
+            return false;
+        }
         if (srcLayers.Count != dstLayers.Count)
         {
             mismatch = $"trainable layer counts differ after structural alignment "
@@ -237,6 +265,13 @@ internal static class CopyOnWriteCloneHelper
                 // Legacy/non-LayerBase trainables have no declared checkpoint-state slots.
                 foreach (Tensor<T> tensor in GetAuthoritativeValues(srcLayers[i]))
                     covered = checked(covered + tensor.Length);
+            }
+
+            // An allocated lazy weight is shared below; an unallocated one carries no values (its seed is copied).
+            foreach (var weight in srcWeights)
+            {
+                if (weight.IsMaterialized)
+                    covered = checked(covered + weight.Count);
             }
 
             long registered = manifestProvider.ParameterLayout.MaterializedParameterCount;
@@ -403,6 +438,9 @@ internal static class CopyOnWriteCloneHelper
                 destinationBase.AdoptRegisteredBuffersFrom(sourceBase);
         }
 
+        for (int i = 0; i < srcWeights.Count; i++)
+            dstWeights[i].AdoptFrom(srcWeights[i]);
+
         status = CopyOnWriteShareStatus.Shared;
         return true;
     }
@@ -513,7 +551,18 @@ internal static class CopyOnWriteCloneHelper
     /// result pairs 1:1 between a model and its fresh clone.
     /// </summary>
     internal static List<ITrainableLayer<T>> CollectTrainableLayers<T>(IFullModel<T, Tensor<T>, Tensor<T>> root)
+        => CollectTrainableState<T>(root, out _);
+
+    /// <summary>
+    /// <see cref="CollectTrainableLayers{T}"/>, plus every <see cref="AiDotNet.Diffusion.VAE.LazyWeight{T}"/> the
+    /// reflective walk reaches: parameter state held by lazy-weight modules (the KL autoencoder's blocks) rather than
+    /// by layers, in the same deterministic order, so a model and its fresh clone pair 1:1.
+    /// </summary>
+    internal static List<ITrainableLayer<T>> CollectTrainableState<T>(
+        IFullModel<T, Tensor<T>, Tensor<T>> root,
+        out List<AiDotNet.Diffusion.VAE.LazyWeight<T>> lazyWeights)
     {
+        lazyWeights = new List<AiDotNet.Diffusion.VAE.LazyWeight<T>>();
         // NeuralNetworkBase owns an explicit module graph: top-level Layers plus
         // each LayerBase's registered sub-layers. Walk that graph directly, just
         // as training does. Reflection over only the concrete model type cannot
@@ -543,7 +592,7 @@ internal static class CopyOnWriteCloneHelper
         // the public entry point constrains the root to a model so callers can't pass an unrelated graph.
         try
         {
-            CollectInto(root, layers, new HashSet<object>(TensorReferenceComparer<object>.Instance), 0);
+            CollectInto(root, layers, lazyWeights, new HashSet<object>(TensorReferenceComparer<object>.Instance), 0);
         }
         catch (CollectDepthExceededException)
         {
@@ -561,6 +610,7 @@ internal static class CopyOnWriteCloneHelper
                 "be unreachable — investigate a newly-introduced self-regenerating field type in the model " +
                 "object graph (the #1669 failure class).");
             layers.Clear();
+            lazyWeights.Clear();
         }
         return layers;
     }
@@ -576,11 +626,23 @@ internal static class CopyOnWriteCloneHelper
 
     private sealed class CollectDepthExceededException : System.Exception { }
 
-    private static void CollectInto<T>(object? obj, List<ITrainableLayer<T>> layers, HashSet<object> visited, int depth)
+    private static void CollectInto<T>(
+        object? obj,
+        List<ITrainableLayer<T>> layers,
+        List<AiDotNet.Diffusion.VAE.LazyWeight<T>> lazyWeights,
+        HashSet<object> visited,
+        int depth)
     {
         if (obj is null || !visited.Add(obj)) return;
         if (depth > MaxWalkDepth) throw new CollectDepthExceededException();
         if (obj is ITrainableLayer<T> trainable) layers.Add(trainable);
+
+        // A lazy weight is a leaf: one tensor slot plus its initializer delegate, which holds no layers.
+        if (obj is AiDotNet.Diffusion.VAE.LazyWeight<T> lazyWeight)
+        {
+            lazyWeights.Add(lazyWeight);
+            return;
+        }
 
         var type = obj.GetType();
         if (IsLeafType<T>(type)) return;
@@ -634,11 +696,11 @@ internal static class CopyOnWriteCloneHelper
                 // LayerBase<T>._registeredTensors (List<Tensor<T>>) and every weight buffer behind it.
                 if (!CanHoldLayers<T>(val.GetType())) continue;
                 foreach (var item in enumerable)
-                    CollectInto(item, layers, visited, depth + 1);
+                    CollectInto(item, layers, lazyWeights, visited, depth + 1);
             }
             else
             {
-                CollectInto(val, layers, visited, depth + 1);
+                CollectInto(val, layers, lazyWeights, visited, depth + 1);
             }
         }
         }
