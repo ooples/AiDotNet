@@ -253,13 +253,13 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
     /// HunyuanDiT's noise process (Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers): scaled-linear betas 0.00085 to 0.018 over 1000 steps, v-prediction.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.00085,
-            BetaEnd = 0.018,
-            BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction,
-            TimestepSpacing = TimestepSpacing.Leading,
-            StepsOffset = 1
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.00085,
+        BetaEnd = 0.018,
+        BetaSchedule = BetaSchedule.ScaledLinear,
+        PredictionType = DiffusionPredictionType.VPrediction,
+        TimestepSpacing = TimestepSpacing.Leading,
+        StepsOffset = 1
+    };
 }

@@ -357,11 +357,11 @@ public partial class OpenSoraModel<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (Open-Sora 1.2: rectified flow with velocity prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }
