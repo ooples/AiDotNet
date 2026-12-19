@@ -445,8 +445,15 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
             }
             else
             {
-                // A closure objective's retrace of a step its probe already ran keeps the probe's sample.
-                AiDotNet.Training.CompiledStepRandom<T>.StepSample(FillSampleEpsilon);
+                // A replay of a captured step (a closure objective's retrace, CAVIA's replay of a support step after
+                // the query step resampled) gets that step's sample back rather than whatever the tensors hold now.
+                AiDotNet.Training.CompiledStepRandom<T>.StepSample(FillSampleEpsilon,
+                    () => new[] { _sampledWeightEpsilon, _sampledBiasEpsilon },
+                    () =>
+                    {
+                        if (_sampledWeightEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledWeightEpsilon);
+                        if (_sampledBiasEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledBiasEpsilon);
+                    });
             }
         }
         if (useSample && (_sampledWeightEpsilon is null || _sampledBiasEpsilon is null))

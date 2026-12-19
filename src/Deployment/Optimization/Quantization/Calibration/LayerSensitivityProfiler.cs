@@ -1,9 +1,16 @@
+using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
@@ -106,6 +113,16 @@ internal class LayerSensitivityProfiler<T>
 
         var parameterizable = InterfaceGuard.Parameterizable(model);
         var baseParams = parameterizable.GetParameters();
+        if (calibrationData is null
+            && baseParams.Length > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ProfileModelWeightOnlyDirectCpu(model, baseParams);
+        }
+
         var baseDoubles = TransformQuantizationHelper.ToDoubles(baseParams);
         int totalParams = baseDoubles.Length;
 
@@ -616,6 +633,68 @@ internal class LayerSensitivityProfiler<T>
         }
 
         return errSq / (sumSq + 1e-12);
+    }
+
+    private IReadOnlyList<LayerSensitivityScore> ProfileModelWeightOnlyDirectCpu<TInput, TOutput>(
+        IFullModel<T, TInput, TOutput> model, Vector<T> baseParams)
+    {
+        int totalParams = baseParams.Length;
+        var slices = ExtractLayerSlices(model, totalParams);
+        if (slices.Count == 0) return Array.Empty<LayerSensitivityScore>();
+
+        int probeBits = Math.Max(2, Math.Min(16, _config.EffectiveBitWidth));
+        int maxSlice = 0;
+        for (int s = 0; s < slices.Count; s++)
+        {
+            if (slices[s].Count > maxSlice) maxSlice = slices[s].Count;
+        }
+
+        var pool = ArrayPool<double>.Shared;
+        double[] sliceBuf = pool.Rent(Math.Max(1, maxSlice));
+        var scores = new List<LayerSensitivityScore>(slices.Count);
+        bool isDouble = typeof(T) == typeof(double);
+        bool symmetric = _config.UseSymmetricQuantization;
+        double minScale = _config.MinScaleFactor;
+        var srcSpan = baseParams.AsSpan();
+        try
+        {
+            ref double bufRef = ref MemoryMarshal.GetReference(sliceBuf.AsSpan());
+            for (int s = 0; s < slices.Count; s++)
+            {
+                var slice = slices[s];
+                int off = slice.Offset;
+                int cnt = slice.Count;
+                if (isDouble)
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < cnt; i++) Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref sRef, off + i);
+                }
+                else
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                    for (int i = 0; i < cnt; i++) Unsafe.Add(ref bufRef, i) = Unsafe.Add(ref sRef, off + i);
+                }
+
+                double weightRelMse = QuantizeSliceInPlace(sliceBuf, 0, cnt, probeBits, symmetric, minScale);
+                scores.Add(new LayerSensitivityScore
+                {
+                    LayerName = slice.Name,
+                    LayerIndex = slice.Index,
+                    ParameterOffset = off,
+                    ParameterCount = cnt,
+                    Sensitivity = Math.Max(0.0, weightRelMse),
+                    IsBookend = s == 0 || s == slices.Count - 1,
+                    AssignedBitWidth = probeBits,
+                    IsFixedByConfiguration = slice.IsFixed
+                });
+            }
+
+            return scores;
+        }
+        finally
+        {
+            pool.Return(sliceBuf);
+        }
     }
 
     private static double MeasureSwapInOutputDivergence<TInput, TOutput>(

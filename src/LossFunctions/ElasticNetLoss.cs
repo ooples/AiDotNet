@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -78,6 +85,11 @@ public class ElasticNetLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumOps.ToDouble(_alpha), NumOps.ToDouble(_l1Ratio));
+        }
 
         // Calculate the Mean Squared Error component
         T mseLoss = StatisticsHelper<T>.CalculateMeanSquaredError(predicted, actual);
@@ -165,6 +177,23 @@ public class ElasticNetLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeDirectCpu(predicted.AsSpan(), target.AsSpan(), NumOps.ToDouble(_alpha), NumOps.ToDouble(_l1Ratio));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Keep the tape expression identical to CalculateLoss:
         //   mean((prediction - target)^2)
         //   + alpha*l1Ratio*sum(abs(prediction))
@@ -187,5 +216,55 @@ public class ElasticNetLoss<T> : LossFunctionBase<T>
         var l1Term = Engine.TensorMultiplyScalar(predictionL1, l1Weight);
         var l2Term = Engine.TensorMultiplyScalar(predictionL2Squared, l2Weight);
         return Engine.TensorAdd(Engine.TensorAdd(mse, l1Term), l2Term);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double alpha, double l1Ratio)
+    {
+        int n = pSpan.Length;
+        double mseSum = 0.0;
+        double l1Sum = 0.0;
+        double l2Sum = 0.0;
+        double l1Weight = alpha * l1Ratio;
+        double l2Weight = 0.5 * alpha * (1.0 - l1Ratio);
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double d = p - Unsafe.Add(ref yRef, i);
+                mseSum += d * d;
+                l1Sum += Math.Abs(p);
+                l2Sum += p * p;
+            }
+
+            double res = (mseSum / n) + l1Weight * l1Sum + l2Weight * l2Sum;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double d = p - Unsafe.Add(ref yRef, i);
+                mseSum += d * d;
+                l1Sum += Math.Abs(p);
+                l2Sum += p * p;
+            }
+
+            float res = (float)((mseSum / n) + l1Weight * l1Sum + l2Weight * l2Sum);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

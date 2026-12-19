@@ -1,7 +1,14 @@
 ﻿
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -106,6 +113,22 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
             target = Engine.Reshape(target, predicted.Shape.ToArray());
         }
         // CosineSimilarity = 1 - dot(p,t) / (||p|| * ||t|| + eps)
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            return ComputeTapeLossDirectCpu(predicted.AsSpan(), target.AsSpan());
+        }
         var dotProduct = Engine.TensorMultiply(predicted, target);
         var allAxes = Enumerable.Range(0, dotProduct.Shape.Length).ToArray();
         var dot = Engine.ReduceSum(dotProduct, allAxes, keepDims: false);
@@ -124,5 +147,49 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
         var safeNorm = Engine.TensorAddScalar(normProduct, NumOps.FromDouble(NormProductEpsilon));
         var similarity = Engine.TensorDivide(dot, safeNorm);
         return Engine.ScalarMinusTensor(NumOps.One, similarity);
+    }
+
+    private static Tensor<T> ComputeTapeLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        int n = pSpan.Length;
+        double dot = 0.0;
+        double pSq = 0.0;
+        double tSq = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                dot += p * t;
+                pSq += p * p;
+                tSq += t * t;
+            }
+
+            double val = 1.0 - dot / (Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon) + NormProductEpsilon);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                dot += p * t;
+                pSq += p * p;
+                tSq += t * t;
+            }
+
+            float val = (float)(1.0 - dot / (Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon) + NormProductEpsilon));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
     }
 }

@@ -1,7 +1,14 @@
 
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -75,6 +82,23 @@ public class JaccardLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeJaccardLossDirectCpu(predicted.AsSpan(), target.AsSpan());
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Match CalculateLoss exactly: soft IoU without additive smoothing. The former +1 in both
         // numerator and denominator defined a different objective, so ComputeGradient returned the
         // derivative of smoothed IoU while finite differences measured the unsmoothed value path.
@@ -89,5 +113,59 @@ public class JaccardLoss<T> : LossFunctionBase<T>
             NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon));
         var iou = Engine.TensorDivide(interSum, safeUnion);
         return Engine.ScalarMinusTensor(NumOps.One, iou);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeJaccardLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        int n = pSpan.Length;
+        double interSum = 0.0;
+        double predSum = 0.0;
+        double targSum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                interSum += p * t;
+                predSum += p;
+                targSum += t;
+            }
+
+            double eps = NumericalStabilityHelper.SmallEpsilon;
+            double union = (predSum + targSum) - interSum;
+            double safeUnion = union < eps ? eps : union;
+            double res = 1.0 - (interSum / safeUnion);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                interSum += p * t;
+                predSum += p;
+                targSum += t;
+            }
+
+            double eps = (double)(float)NumericalStabilityHelper.SmallEpsilon;
+            double union = (predSum + targSum) - interSum;
+            double safeUnion = union < eps ? eps : union;
+            float res = (float)(1.0 - (interSum / safeUnion));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

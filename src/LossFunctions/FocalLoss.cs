@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -72,6 +79,11 @@ public class FocalLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
 
         // Clamp predicted values into [eps, 1 - eps] to prevent log(0) (NumericalStabilityHelper.ClampProbability)
         T eps = NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon);
@@ -160,5 +172,62 @@ public class FocalLoss<T> : LossFunctionBase<T>
         var allAxes = Enumerable.Range(0, weighted.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(weighted, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
+    {
+        int n = pSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double oneMinusEps = 1.0 - eps;
+        double alpha = NumOps.ToDouble(_alpha);
+        double oneMinusAlpha = 1.0 - alpha;
+        double gamma = NumOps.ToDouble(_gamma);
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                bool pos = Unsafe.Add(ref yRef, i) == 1.0;
+                double pt = pos ? p : (1.0 - p);
+                double at = pos ? alpha : oneMinusAlpha;
+                double logPt = Math.Log(pt < eps ? eps : pt);
+                sum += -at * Math.Pow(1.0 - pt, gamma) * logPt;
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                bool pos = Unsafe.Add(ref yRef, i) == 1.0f;
+                double pt = pos ? p : (1.0 - p);
+                double at = pos ? alpha : oneMinusAlpha;
+                double logPt = Math.Log(pt < eps ? eps : pt);
+                sum += -at * Math.Pow(1.0 - pt, gamma) * logPt;
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }
