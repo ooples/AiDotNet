@@ -23711,8 +23711,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             // Create the layer.
-            ILayer<T> layer = DeserializationHelper.CreateLayerFromType<T>(
-                layerType, inputShape, outputShape, additionalParams);
+            // The saved vector is applied below, so a layer that opts in skips its random draw while it is built and
+            // resolved (LayerBase.RestoreOverwritesAllInitializedValues); SetParameters rejects a vector of the wrong length.
+            ILayer<T> layer;
+            using (DeserializationHelper.ParametersRestoredAfterBuild(parametersVector is not null))
+            {
+                layer = DeserializationHelper.CreateLayerFromType<T>(
+                    layerType, inputShape, outputShape, additionalParams);
+            }
 
             // Lazy layers need their shape resolved before SetParameters can size sub-layer
             // weights. The serialized inputShape is concrete by definition when the source
@@ -23744,6 +23750,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
                 if (candidate is { Length: > 0 })
                 {
+                    using var restored = parametersVector is not null
+                        ? DeserializationHelper.InitializationOverwrittenByRestore(lb)
+                        : default;
                     try { lb.ResolveFromShape(candidate); }
                     catch (ArgumentException) { /* layer rejects this shape; leave lazy */ }
                 }
