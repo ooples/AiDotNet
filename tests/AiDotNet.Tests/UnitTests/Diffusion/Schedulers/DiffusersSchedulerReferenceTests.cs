@@ -335,7 +335,8 @@ public class DiffusersGuidanceReferenceTests
         var method = typeof(AiDotNet.Diffusion.Audio.MelSpectrogram<TNum>).GetMethod("CreateMelFilterbank",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
             ?? throw new MissingMethodException("MelSpectrogram", "CreateMelFilterbank");
-        return method.Invoke(null, new object[] { nMels, nFft, sampleRate, 0.0, sampleRate / 2.0 }) as Tensor<TNum>
+        return method.Invoke(null, new object[] { nMels, nFft, sampleRate, 0.0, sampleRate / 2.0,
+            AiDotNet.Diffusion.Audio.MelFilterNormalization.UnitSum }) as Tensor<TNum>
             ?? throw new InvalidOperationException("CreateMelFilterbank did not return a tensor.");
     }
 

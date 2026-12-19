@@ -233,12 +233,13 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         // Step 3: Autoregressive VQ token prediction with classifier-free guidance
         var visualTokenIds = new int[numGenTokens];
         double cfgScale = 5.0;
+        var conditional = ConversionsHelper.ToDoubles<T>(genAdaptorOut.ToArray());
 
         for (int t = 0; t < numGenTokens; t++)
         {
             // Conditional logit from text + previous tokens
             // Sequential: each token depends on the ones before it (see missing-ops).
-            double condLogit = NumOps.ToDouble(genAdaptorOut[t]);
+            double condLogit = conditional[t];
             if (t > 0)
             {
                 double prevContext = 0;

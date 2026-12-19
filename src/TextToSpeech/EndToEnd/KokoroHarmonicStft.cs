@@ -18,11 +18,10 @@ internal sealed class KokoroHarmonicStft<T>
 
     public Tensor<T> Forward(Tensor<T> source)
     {
-        var operations = MathHelper.GetNumericOperations<T>();
-        var signal = source.ToArray();
+        var signal = ConversionsHelper.ToDoubles<T>(source.ToArray());
         int length = signal.Length, half = _fft / 2, bins = half + 1, frames = 1 + length / _hop;
         if (length <= half) throw new ArgumentException("Harmonic source is too short for centered reflection padding.", nameof(source));
-        var result = new Tensor<T>(new[] { 1, 2 * bins, frames });
+        var result = new double[2 * bins * frames];
         var framed = new double[_fft];
         for (int frame = 0; frame < frames; frame++)
         {
@@ -31,7 +30,7 @@ internal sealed class KokoroHarmonicStft<T>
                 int index = frame * _hop + n - half;
                 if (index < 0) index = -index;
                 if (index >= length) index = 2 * length - 2 - index;
-                framed[n] = operations.ToDouble(signal[index]) * _window[n];
+                framed[n] = signal[index] * _window[n];
             }
             for (int k = 0; k < bins; k++)
             {
@@ -43,10 +42,10 @@ internal sealed class KokoroHarmonicStft<T>
                     imaginary -= (framed[n] - framed[_fft - n]) * Math.Sin(angle);
                 }
                 if (k == 0 || k == half) imaginary = 0;
-                result[0, k, frame] = operations.FromDouble(Math.Sqrt(real * real + imaginary * imaginary));
-                result[0, bins + k, frame] = operations.FromDouble(Math.Atan2(imaginary, real));
+                result[k * frames + frame] = Math.Sqrt(real * real + imaginary * imaginary);
+                result[(bins + k) * frames + frame] = Math.Atan2(imaginary, real);
             }
         }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), new[] { 1, 2 * bins, frames });
     }
 }

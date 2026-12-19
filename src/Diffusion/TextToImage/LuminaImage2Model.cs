@@ -133,7 +133,8 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
             {
                 TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 1.0, BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 6.0 (Lumina-Image-2.0 scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 6.0),
             architecture)
     {
         _conditioner = conditioner;

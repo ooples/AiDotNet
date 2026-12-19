@@ -25,15 +25,8 @@ public partial class CTABGANPlusGenerator<T>
             foreach (var layer in Layers) custom = layer.Forward(custom);
             return custom;
         }
-        var current = input;
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0) current = Engine.TensorConcatenate(new[] { current, input }, 1);
-            current = Layers[i].Forward(current);
-            _genBNLayers[i].SetTrainingMode(true);
-            current = Engine.ReLU(_genBNLayers[i].Forward(current));
-        }
-        return Layers[^1].Forward(Engine.TensorConcatenate(new[] { current, input }, 1));
+        foreach (var batchNorm in _genBNLayers) batchNorm.SetTrainingMode(true);
+        return SyntheticTensorOps<T>.ResidualGeneratorForward(Layers, _genBNLayers, input);
     }
 
     private Tensor<T> TrainingActivations(Tensor<T> raw, Tensor<T> gumbelNoise)

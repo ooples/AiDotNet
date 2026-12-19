@@ -195,7 +195,7 @@ public sealed class PNDMScheduler<T> : NoiseSchedulerBase<T>
             combined = ComputeLinearMultiStep();
         }
 
-        T alphaCumprodPrev = toTimestep >= 0 ? AlphasCumulativeProduct[toTimestep] : AlphasCumulativeProduct[0];
+        T alphaCumprodPrev = AlphaCumprodOrFinal(toTimestep);
         var (predOriginal, predEpsilon) = PredictOriginalAndEpsilon(combined, fromTimestep, sample);
         var result = ComputePrevSample(predOriginal, predEpsilon, alphaCumprodPrev);
 

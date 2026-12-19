@@ -1,3 +1,10 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+
 namespace AiDotNet.Audio.VoiceActivity;
 
 /// <summary>
@@ -18,6 +25,32 @@ internal static class VadEngineOps
         }
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = probabilities.Length;
+            var mask = new int[n];
+            ref int dst = ref MemoryMarshal.GetReference(mask.AsSpan());
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) >= threshold ? 1 : 0;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref dst, i) = (double)Unsafe.Add(ref src, i) >= threshold ? 1 : 0;
+                }
+            }
+
+            return mask;
+        }
         var probs = new Tensor<T>((T[])probabilities.Clone(), [probabilities.Length]).Cast<double>();
         var limit = new Tensor<double>([probabilities.Length]);
         limit.Fill(threshold);

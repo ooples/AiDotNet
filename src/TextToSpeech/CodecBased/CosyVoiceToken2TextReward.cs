@@ -72,14 +72,23 @@ public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0);
         foreach (var block in _network.Encoder) memory = block.Forward(memory, bias, null, null, false, random);
         memory = _network.EncoderFinalNorm.Forward(memory);
-        var shifted = new Tensor<T>(new[] { textTokens.Count });
-        shifted[0] = Ops.FromDouble(c.DecoderStartTokenId);
-        for (int i = 1; i < textTokens.Count; i++) shifted[i] = Ops.FromDouble(textTokens[i - 1]);
+        var shiftedIds = new double[textTokens.Count];
+        shiftedIds[0] = c.DecoderStartTokenId;
+        for (int i = 1; i < textTokens.Count; i++) shiftedIds[i] = textTokens[i - 1];
+        var shifted = new Tensor<T>(ConversionsHelper.FromDoubles<T>(shiftedIds), new[] { textTokens.Count });
         var logits = _network.Decode(shifted, memory, false, random);
-        var selected = new Tensor<T>(new[] { textTokens.Count, TextVocabularySize });
-        for (int i = 0; i < textTokens.Count; i++) selected[i, textTokens[i]] = Ops.One;
+        var selected = new Tensor<T>(OneHotRows(textTokens, TextVocabularySize), new[] { textTokens.Count, TextVocabularySize });
         return _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(logits, axis: 1), selected),
             new[] { 0, 1 }, false);
+    }
+
+    // One-hot rows [ids, width] of the ids.
+    private static T[] OneHotRows(IReadOnlyList<int> ids, int width)
+    {
+        var values = new T[ids.Count * width];
+        T one = Ops.One;
+        for (int i = 0; i < ids.Count; i++) values[i * width + ids[i]] = one;
+        return values;
     }
 
     /// <summary>Trains the ASR-like reward on hard speech IDs and paired text using one actual SGD step.</summary>
@@ -90,8 +99,7 @@ public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
         if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0) throw new ArgumentOutOfRangeException(nameof(learningRate));
         if (speechTokens.Count == 0 || speechTokens.Any(id => id < 0 || id >= SpeechVocabularySize))
             throw new ArgumentException("Reward training needs valid speech-code IDs.", nameof(speechTokens));
-        var hard = new Tensor<T>(new[] { speechTokens.Count, SpeechVocabularySize });
-        for (int i = 0; i < speechTokens.Count; i++) hard[i, speechTokens[i]] = Ops.One;
+        var hard = new Tensor<T>(OneHotRows(speechTokens, SpeechVocabularySize), new[] { speechTokens.Count, SpeechVocabularySize });
         var dummy = new Tensor<T>(new[] { 1 });
         return TapeTrainingStep<T>.Step(TapeTrainingStep<T>.CollectTrainableLayers(_layers.Cast<ILayer<T>>().ToList(), -1),
             hard, dummy, learningRate, input => LogReward(input, textTokens),

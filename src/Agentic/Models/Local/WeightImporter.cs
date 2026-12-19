@@ -91,11 +91,7 @@ public static class WeightImporter
         var result = new Dictionary<string, double[]>(StringComparer.Ordinal);
         foreach (var segment in segments)
         {
-            var values = new double[segment.Length];
-            for (var i = 0; i < segment.Length; i++)
-            {
-                values[i] = Convert.ToDouble(all[segment.Offset + i]);
-            }
+            var values = ConversionsHelper.ToDoubles<T>(all.AsSpan().Slice(segment.Offset, segment.Length));
 
             result[segment.Name] = values;
         }

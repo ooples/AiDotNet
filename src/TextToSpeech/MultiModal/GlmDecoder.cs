@@ -115,16 +115,18 @@ internal sealed class GlmDecoder<T>
     private Tensor<T> Rotate(Tensor<T> x, int start)
     {
         int heads = x.Shape[0], length = x.Shape[1], hd = x.Shape[2], rot = hd / 2, pairs = rot / 2;
-        var cos = new Tensor<T>(new[] { 1, length, pairs, 1 });
-        var sin = new Tensor<T>(new[] { 1, length, pairs, 1 });
+        var cosValues = new double[length * pairs];
+        var sinValues = new double[length * pairs];
         double theBase = 10000 * _c.RopeRatio;
         for (int t = 0; t < length; t++)
             for (int i = 0; i < pairs; i++)
             {
                 double angle = (start + t) / Math.Pow(theBase, 2.0 * i / rot);
-                cos[0, t, i, 0] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, t, i, 0] = NumOps.FromDouble(Math.Sin(angle));
+                cosValues[t * pairs + i] = Math.Cos(angle);
+                sinValues[t * pairs + i] = Math.Sin(angle);
             }
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, length, pairs, 1 });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, length, pairs, 1 });
         var rotated = _engine.Reshape(_engine.TensorNarrow(x, 2, 0, rot), new[] { heads, length, pairs, 2 });
         var even = _engine.TensorNarrow(rotated, 3, 0, 1);
         var odd = _engine.TensorNarrow(rotated, 3, 1, 1);
@@ -171,10 +173,14 @@ internal sealed class GlmDecoder<T>
                 k = _engine.Reshape(_engine.TensorBroadcastTo(_engine.Reshape(k, new[] { groups, 1, total, hd }), new[] { groups, per, total, hd }), new[] { heads, total, hd });
                 v = _engine.Reshape(_engine.TensorBroadcastTo(_engine.Reshape(v, new[] { groups, 1, total, hd }), new[] { groups, per, total, hd }), new[] { heads, total, hd });
             }
-            var mask = new Tensor<T>(new[] { length, total });
+            var maskValues = new T[length * total];
             var blocked = NumOps.FromDouble(double.NegativeInfinity);
             for (int r = 0; r < length; r++)
-                for (int col = start + r + 1; col < total; col++) mask[r, col] = blocked;
+            {
+                int visible = Math.Max(0, Math.Min(total, start + r + 1));
+                maskValues.AsSpan(r * total + visible, total - visible).Fill(blocked);
+            }
+            var mask = new Tensor<T>(maskValues, new[] { length, total });
             var context = IndexTtsOps.MergeHeads(_engine, IndexTtsOps.Attend(_engine, q, k, v, 1.0 / Math.Sqrt(hd), mask));
             x = _engine.TensorAdd(x, Drop(b.Dense.Forward(context), training, random));
             var inner = b.HiddenToFour.Forward(Norm(x, b.PostAttentionNorm));

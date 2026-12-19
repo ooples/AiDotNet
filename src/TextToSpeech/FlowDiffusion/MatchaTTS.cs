@@ -215,13 +215,15 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
 
     private Tensor<T> Gaussian(int[] shape, Random random, double scale)
     {
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++)
+        int count = 1;
+        foreach (int extent in shape) count *= extent;
+        var draws = new double[count];
+        for (int i = 0; i < count; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            t[i] = NumOps.FromDouble(scale * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+            draws[i] = scale * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
-        return t;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), shape);
     }
 
     /// <inheritdoc />

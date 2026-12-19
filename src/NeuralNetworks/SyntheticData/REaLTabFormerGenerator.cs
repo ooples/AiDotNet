@@ -195,10 +195,13 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             var relu = new ReLUActivation<T>() as IActivationFunction<T>;
             int d = _embDim;
 
+            // The FFN pairs read the d-wide attention output, not the architecture's input. Built with their input
+            // widths (GPT-2's nn.Linear(in, out)), so the base's sequential shape walk -- which starts from the
+            // architecture input -- cannot size them to the raw column count instead.
             for (int l = 0; l < _options.NumLayers; l++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                Layers.Add(new FullyConnectedLayer<T>(d, identity));
+                Layers.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
             _usingCustomLayers = false;
         }
@@ -223,10 +226,10 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, identity));
-            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, identity));
+            _attentionQueryLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionKeyLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionValueLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
+            _attentionOutputLayers.Add(new FullyConnectedLayer<T>(d, d, identity));
 
             // FFN layers reference the Layers list for user-overridable layers
             if (!_usingCustomLayers && Layers.Count >= (l + 1) * 2)
@@ -236,8 +239,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
             else
             {
-                _ffnLayer1s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-                _ffnLayer2s.Add(new FullyConnectedLayer<T>(d, identity));
+                _ffnLayer1s.Add(new FullyConnectedLayer<T>(d, _options.FeedForwardDimension, relu));
+                _ffnLayer2s.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, d, identity));
             }
 
             _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
@@ -254,7 +257,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         for (int col = 0; col < _seqLength; col++)
         {
-            _outputHeads.Add(new FullyConnectedLayer<T>(_vocabSizes[col], identity));
+            _outputHeads.Add(new FullyConnectedLayer<T>(_embDim, _vocabSizes[col], identity));
         }
     }
 
@@ -268,21 +271,30 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         _positionEmbedding = new EmbeddingLayer<T>(_seqLength, _embDim);
     }
 
+    private static void DisposeAuxiliaryLayer(ILayer<T>? layer)
+    {
+        if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
+    }
+
     /// <summary>Disposes and forgets every auxiliary layer (and dropout block) this generator owns.</summary>
+    /// <remarks>
+    /// The generated <c>GetExtraTrainableLayers</c> surfaces these layers' parameters; disposal stays here because the
+    /// base cascades Dispose only into <see cref="NeuralNetworkBase{T}.Layers"/>. DisposeOnceGuard makes the FFN pairs
+    /// that also sit in Layers safe to release from both places.
+    /// </remarks>
     private void ReleaseAuxiliaryLayers()
     {
-        // NeuralNetworkBase.Dispose releases only Layers, so the layers held in these fields are released here.
-        // DisposeOnceGuard makes the feed-forward layers that are also in Layers safe to pass twice.
-        DisposeLayer(_tokenEmbedding);
-        DisposeLayer(_positionEmbedding);
-        DisposeLayers(_attentionQueryLayers);
-        DisposeLayers(_attentionKeyLayers);
-        DisposeLayers(_attentionValueLayers);
-        DisposeLayers(_attentionOutputLayers);
-        DisposeLayers(_ffnLayer1s);
-        DisposeLayers(_ffnLayer2s);
-        DisposeLayers(_ffnDropouts);
-        DisposeLayers(_outputHeads);
+        DisposeAuxiliaryLayer(_tokenEmbedding);
+        DisposeAuxiliaryLayer(_positionEmbedding);
+        var groups = new IEnumerable<ILayer<T>>[]
+        {
+            _attentionQueryLayers, _attentionKeyLayers, _attentionValueLayers, _attentionOutputLayers,
+            _ffnLayer1s, _ffnLayer2s, _ffnDropouts, _outputHeads,
+        };
+        foreach (var group in groups)
+        {
+            foreach (var layer in group) DisposeAuxiliaryLayer(layer);
+        }
 
         _tokenEmbedding = null;
         _positionEmbedding = null;
@@ -294,16 +306,6 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         _ffnLayer2s.Clear();
         _ffnDropouts.Clear();
         _outputHeads.Clear();
-    }
-
-    private static void DisposeLayer(ILayer<T>? layer)
-    {
-        if (layer is IDisposable disposable) AiDotNet.Helpers.DisposeOnceGuard.TryDispose(disposable);
-    }
-
-    private static void DisposeLayers<TLayer>(List<TLayer> layers) where TLayer : ILayer<T>
-    {
-        foreach (var layer in layers) DisposeLayer(layer);
     }
 
     /// <inheritdoc />
@@ -327,8 +329,8 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         for (int l = 0; l < _options.NumLayers; l++)
         {
-            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, relu));
-            Layers.Add(new FullyConnectedLayer<T>(_embDim, identity));
+            Layers.Add(new FullyConnectedLayer<T>(_embDim, _options.FeedForwardDimension, relu));
+            Layers.Add(new FullyConnectedLayer<T>(_options.FeedForwardDimension, _embDim, identity));
         }
     }
 
@@ -644,7 +646,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     }
 
     /// <summary>
-    /// The [n, length] global input ids of rows start..start+n-1: BOS at position 0 and, at position p, the token of
+    /// The flat [n * length] global input ids (row r * length + p) of rows start..start+n-1: BOS at position 0 and, at position p, the token of
     /// column p - 1. Position c therefore carries only the columns before c.
     /// </summary>
     private Tensor<int> InputIds(int[] tokens, int start, int n, int length)
@@ -659,7 +661,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             }
         }
 
-        return new Tensor<int>(ids, new[] { n, length });
+        return new Tensor<int>(ids, new[] { n * length });
     }
 
     #endregion
@@ -669,7 +671,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     private int NumHeads => _options.NumHeads > 0 && _embDim % _options.NumHeads == 0 ? _options.NumHeads : 1;
 
     /// <summary>
-    /// The causal transformer over [n, length] input ids: learned token + position embeddings, then per block
+    /// The causal transformer over flat [n * length] input ids (row r * length + p): learned token + position embeddings, then per block
     /// x += Attn(x) and x += Dropout(FFN(x)). Returns the [n * length, d] states, row r * length + p for position p.
     /// </summary>
     private Tensor<T> HiddenStates(Tensor<int> ids, int n, int length)
@@ -679,8 +681,11 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var positionEmbedding = _positionEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
 
         // Row gathers from the embedding tables (tape-tracked: the gradient scatters back into the looked-up rows).
+        // The ids are flattened by copying the host data, not by a Reshape: under a traced training step a Reshape is
+        // a lazy node, and the lookup then read it back on the host, so the compiled-step guard refused to replay the
+        // objective after the first fused steps had run.
         var tokenRows = Engine.TensorEmbeddingLookup<T, int>(
-            tokenEmbedding.GetMaterializedEmbeddingTable(), ids.Reshape(new[] { n * length }));
+            tokenEmbedding.GetMaterializedEmbeddingTable(), new Tensor<int>(ids.ToArray(), new[] { n * length }));
         var positionRows = Engine.TensorEmbeddingLookup<T, int>(
             positionEmbedding.GetMaterializedEmbeddingTable(),
             new Tensor<int>(Enumerable.Range(0, length).ToArray(), new[] { length }));
@@ -690,17 +695,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
         // Additive causal mask: position i never attends to a later position j.
         int heads = NumHeads;
-        var future = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
-            0).Cast<T>();
-        // Selected, not multiplied: in Half the blocked value is -infinity and 0 * -infinity would be NaN.
-        var additive = Engine.TensorWhere(
-            future, Engine.TensorFullLike(future, NumOps.FromDouble(-1e9)), Engine.TensorZerosLike(future));
-        var mask = Engine.TensorBroadcastTo(
-            Engine.Reshape(additive, new[] { 1, length, length }),
-            new[] { n * heads, length, length }).Contiguous();
+        var mask = SyntheticTensorOps<T>.CausalAttentionMask(n * heads, length);
 
         for (int l = 0; l < _options.NumLayers; l++)
         {

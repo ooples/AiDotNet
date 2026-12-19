@@ -138,13 +138,14 @@ internal sealed class TortoiseDiffusionCore<T>
         bool conditioningFree = false, IReadOnlyList<int>? codes = null, Tensor<T>? precomputedAligned = null)
     {
         int d = _options.DiffusionDim, frames = noisy.Shape[2];
-        var embedding = new Tensor<T>(new[] { 1, d });
+        var embeddingValues = new double[d];
         for (int i = 0; i < d / 2; i++)
         {
             double angle = timestep * Math.Exp(-Math.Log(10000) * i / Math.Truncate(d / 2.0));
-            embedding[0, i] = TortoiseOps<T>.NumOps.FromDouble(Math.Cos(angle));
-            embedding[0, i + d / 2] = TortoiseOps<T>.NumOps.FromDouble(Math.Sin(angle));
+            embeddingValues[i] = Math.Cos(angle);
+            embeddingValues[i + d / 2] = Math.Sin(angle);
         }
+        var embedding = new Tensor<T>(ConversionsHelper.FromDoubles<T>(embeddingValues), new[] { 1, d });
         var time = _time2.Forward(_engine.Swish(_time1.Forward(embedding)));
         var aligned = conditioningFree
             ? _engine.TensorTile(_engine.Reshape(_unconditioned.Forward(TortoiseOps<T>.Ids(new[] { 0 })), new[] { 1, d, 1 }), new[] { 1, 1, frames })

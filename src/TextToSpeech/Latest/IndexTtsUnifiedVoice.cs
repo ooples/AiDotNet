@@ -82,17 +82,24 @@ internal sealed class IndexTtsGpt2<T>
     {
         int batch = x.Shape[0], length = x.Shape[1], d = Dim, heads = Heads, dk = d / heads;
         int past = cache?.Length ?? 0, total = past + length;
-        var mask = new Tensor<T>(new[] { length, total });
+        var maskValues = new T[length * total];
         var blocked = NumOps.FromDouble(double.MinValue);
         for (int i = 0; i < length; i++)
-            for (int j = past + i + 1; j < total; j++) mask[i, j] = blocked;
+        {
+            int visible = Math.Max(0, Math.Min(total, past + i + 1));
+            maskValues.AsSpan(i * total + visible, total - visible).Fill(blocked);
+        }
         if (maskedKeys is not null)
         {
             if (maskedKeys.Length != total) throw new ArgumentException($"One flag per key ({total}).", nameof(maskedKeys));
+            // A masked key adds double.MinValue on top of the causal bias, in double as the stored values are read.
+            var sums = ConversionsHelper.ToDoubles<T>(maskValues);
             for (int j = 0; j < total; j++)
                 if (maskedKeys[j])
-                    for (int i = 0; i < length; i++) mask[i, j] = NumOps.FromDouble(NumOps.ToDouble(mask[i, j]) + double.MinValue);
+                    for (int i = 0; i < length; i++) sums[i * total + j] += double.MinValue;
+            maskValues = ConversionsHelper.FromDoubles<T>(sums);
         }
+        var mask = new Tensor<T>(maskValues, new[] { length, total });
         bool masked = length > 1 || maskedKeys is not null;
 
         Tensor<T> Split(Tensor<T> t) => _engine.Reshape(_engine.TensorPermute(_engine.Reshape(t, new[] { batch, length, heads, dk }),
@@ -134,9 +141,10 @@ internal sealed class IndexTtsGpt2<T>
     public void Reorder(IndexTtsGpt2Cache<T> cache, IReadOnlyList<int> beams)
     {
         int heads = Heads;
-        var rows = new Tensor<int>(new[] { beams.Count * heads });
+        var rowIndices = new int[beams.Count * heads];
         for (int b = 0; b < beams.Count; b++)
-            for (int hd = 0; hd < heads; hd++) rows[b * heads + hd] = beams[b] * heads + hd;
+            for (int hd = 0; hd < heads; hd++) rowIndices[b * heads + hd] = beams[b] * heads + hd;
+        var rows = new Tensor<int>(rowIndices, new[] { beams.Count * heads });
         Tensor<T> Select(Tensor<T> t)
         {
             int length = t.Shape[1], dk = t.Shape[2];
@@ -363,7 +371,11 @@ internal sealed class IndexTtsUnifiedVoice<T>
         double[][] LogitsOfLast()
         {
             var logits = Logits(FinalNorm.Forward(_engine.TensorConcatenate(lastRows, 0)));
-            return Enumerable.Range(0, beams).Select(b => Enumerable.Range(0, c.MelCodes).Select(t => NumOps.ToDouble(logits[b, t])).ToArray()).ToArray();
+            var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+            int width = logits.Shape[1];
+            var rows = new double[beams][];
+            for (int b = 0; b < beams; b++) rows[b] = scores.AsSpan(b * width, c.MelCodes).ToArray();
+            return rows;
         }
         void Advance(int[] sourceBeams, int[] tokens, int generated)
         {

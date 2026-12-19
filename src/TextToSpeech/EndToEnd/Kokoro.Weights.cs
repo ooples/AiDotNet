@@ -64,8 +64,8 @@ public partial class Kokoro<T>
         var bank = state.Values.Single();
         if (bank.Rank != 3 || bank.Shape[1] != 1 || bank.Shape[2] != 256 || bank.Shape[0] <= 0)
             throw new InvalidDataException("Expected Kokoro voice-bank shape [length, 1, 256].");
-        _voiceBank = new Tensor<T>(new[] { bank.Shape[0], 256 },
-            new Vector<T>(bank.ToArray().Select(value => NumOps.FromDouble(value))));
+        _voiceBank = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bank.ToArray().Select(value => (double)value).ToArray()),
+            new[] { bank.Shape[0], 256 });
     }
 
     /// <summary>Maps the exact configured phoneme symbols to IDs, dropping unknown symbols and adding both pad IDs.</summary>

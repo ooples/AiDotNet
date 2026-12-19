@@ -758,7 +758,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> MetaLearnersFrozenByDesign =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-        { "CAMLAlgorithm", "NTMAlgorithm", "SImPaAlgorithm" };
+        { "CAMLAlgorithm", "SImPaAlgorithm" };
 
     /// <summary>Overridable surface of <c>DeepfakeDetectorTestBase</c>.</summary>
     private static readonly System.Collections.Generic.HashSet<string> DeepfakeDetectorTestBaseMembers =
@@ -971,6 +971,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static readonly System.Collections.Generic.HashSet<string> HeavyTimeoutTestClassNames =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
     {
+        // GRADUATION (#1622). Every class below now runs with a bounded CI fixture (see its constructor
+        // branch), so the tag is the only thing still keeping it out of the PR gate. These classes were
+        // measured on two consecutive green nightly runs of this lane (49225383864 on 2026-12-14 and
+        // 49476955750 on 2026-12-15, ubuntu-latest, one class per process, serialized like the PR gate's
+        // generated shards): KimiVL, KimiVLThinking, TrOCR, MiniGPTv2, MiniGPT4, LLaVANeuralNetwork,
+        // MPLUGOwl2, MPLUGOwl3, Llama32Vision, MemFlow, LegalBERTNER, DocPedia, MedSAM, MetaCLIP, InternViT,
+        // IDEFICS and InternVideo2 passed every test with the slowest single test at 9 s; MelBandRoFormer,
+        // OMGSeg and MaskDINO passed every test with the slowest (LossStrictlyDecreasesOnMemorizationTask)
+        // at 21-41 s, well inside the PR gate's budgets. MiDaS and LXMERT passed with every
+        // test at most 27 s except that same memorization probe, which reached 66-122 s only because it
+        // trains until a 120 s wall-clock budget runs out, inside its own 180 s [ScaledFact]; the gate
+        // gives it the same budget. These twenty-two classes were removed from this set and run in
+        // the default lane again, with unchanged fixtures, iteration counts and timeouts; the per-entry
+        // notes below record why each was tagged at paper scale (CascadeRCNN, graduated later, has its own).
+        // KMaXDeepLab, whose TrainingStep_ShouldDependOnTheTarget reached 113-143 s of its 120 s in those runs,
+        // graduated after its kMaX loss, Predict and clone fixes (its entry below has the re-timing). The three
+        // entries that remain (METER, MedSAM2, LISA) were not reported by those runs, so nothing measures them yet.
+        // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
         // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
         // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
         // shard: it OOM-crashes the 16 GB testhost during the warm-up forward at DenseLayer.EnsureInitialized,
@@ -978,18 +996,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // cannot save it — 16B weights are ~64 GB even at fp32 — so it runs in the nightly HeavyTimeout lane
         // at full paper scale. The model defaults stay 16B and fully user-customizable; only the default-gate test defers.
         // KimiVLThinking is the same 16B MoE backbone with a reasoning head — same OOM profile, same deferral.
-        "KimiVL", "KimiVLThinking",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TrOCR at paper scale: greedy decoding re-runs the whole decoder stack over the growing sequence at every
         // step (no KV cache), and random weights rarely emit end-of-sequence, so every Predict decodes to
         // MaxSequenceLength. Even ParameterCount_IsPositive, which predicts once to size the lazy layers, timed out
         // at 120 s in double and in float (measured), after the output projection was cut to the last position.
-        "TrOCR",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // CascadeRCNN (Cai & Vasconcelos 2018) at paper scale: 1000 proposals through three 12544x1024 stages on
         // ResNet-50/FPN, every stage on the tape. Measured alone on the 26-test class: 38.6 GB in double (killed
         // the ~16 GB shard-C runner). The bin-major RoIAlign cut it to 27.2 GB; float cut the double run to
         // 20.7 GB but broke Detect_ControlledPositiveHead; under a 12 GB GC hard limit two tests still exhaust
-        // the heap. The live set exceeds the runner, so it runs at paper scale in the nightly heavy lane.
-        "CascadeRCNN",
+        // the heap. The live set exceeded the runner, so it ran at paper scale in the nightly heavy lane.
+        // Graduated to the PR gate (#1622) with the same default-options fixture: on the heavy lane's green runs of
+        // 2026-12-14 and 2026-12-15 all 29-30 tests passed under the same 70%-of-RAM managed heap cap the PR shards
+        // set (11.2 GB), the host taking 292 s and 189 s, the slowest test (the one-image detection overfit) 62 s
+        // and 43 s against its 120 s budget.
         // MiniGPTv2 (Chen et al. 2023): LLaMA-2-backbone VLM. Already in Fp32, but the LLaMA-2 decoder weights
         // are ~28 GB even at fp32, so the live J-M run OOMs it (NamedLayerActivations). Float is insufficient
         // for a 7B-class backbone; defer to the nightly HeavyTimeout lane. Paper defaults (LLaMA-2 scale) intact.
@@ -997,7 +1018,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // footprint but the decoder weights still exceed 16 GB at fp32, so they match MiniGPTv2's OOM and are
         // deferred to the nightly HeavyTimeout lane too. (MPLUGDocOwl1.5 stays FLOAT — it verified 26/26 in
         // isolation, so its default LM config fits fp32; these do not.) Llama32Vision is 90B — never fits.
-        "MiniGPTv2", "MiniGPT4", "LLaVANeuralNetwork", "MPLUGOwl2", "MPLUGOwl3", "Llama32Vision",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // #1789 J-M foundation classes that OOM on nearly every method even at <float> (verified in the local
         // CI-matched serial run: each failed 12-24 of its ~26 methods with OutOfMemoryException, no testhost
         // crash). Their paper-scale encoders/decoders exceed 16 GB at fp32, so float cannot rescue them and a
@@ -1013,9 +1034,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // k-means-attention memorization task overran even the fp32 blame-hang). A CI-smoke constructorExpr
         // could rescue several, but that per-model work is deferred; for now they run at full scale in the
         // nightly HeavyTimeout lane. Paper defaults intact and user-customizable.
-        "MemFlow", "LegalBERTNER", "KMaXDeepLab",
+        // MemFlow, LegalBERTNER and KMaXDeepLab graduated (#1622). KMaXDeepLab: the whole class took 8.4 min on a
+        // 4-core hosted runner at PR-gate settings, its slowest test 66 s of its 120 s budget.
         // Generated A-M shard foundation-scale training timeouts (#1719): DPT-Large depth, 768-dim VLMs.
-        "MiDaS", "METER", "DocPedia", "LXMERT",
+        "METER", // MiDaS, DocPedia and LXMERT graduated (#1622).
         // Shard M MedS-Meta. These three exhausted the float -> cap -> shrink ladder, each rung
         // measured rather than assumed:
         //   float  - all three already emit as <base>TestBase<float> via the A-Z shard rule.
@@ -1031,7 +1053,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         //            so the shrink cannot currently be applied from the generator.
         // Excluded from PR shards under the same rule as the entries above; they continue to run
         // nightly, where the 45-minute job cap does not apply.
-        "MedSAM", "MedSAM2", "MetaCLIP",
+        "MedSAM2", // MedSAM and MetaCLIP graduated (#1622).
         // MelBandRoFormer: same ladder, same outcome. It is already <float> and already receives
         // MoreDataShort/LongIterations and MoreDataTolerance from its audio family branch, so
         // HeavyTrainingTimeoutClassNames would re-emit those members and fail the build with CS0102 — the
@@ -1042,17 +1064,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // fixture (ngf 4, discriminators at a sixteenth) runs its 37 invariants in 113 s on net10.0 Release,
         // the slowest (LossStrictlyDecreasesOnMemorizationTask) in 48 s against the 120 s gate. The tag hid
         // its training from the PR gate, the way it hid FastSpeech2's (#2093).
-        "MelBandRoFormer",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // InternViT: InternViT-6B vision encoder — default config is EmbeddingDim 3200, 48 transformer
         // layers, 25 heads (Chen et al. 2024, InternVL). A single fp32 CPU forward over 112px/14px = 64
         // patch tokens through 48 layers of 3200-dim O(n^2) attention inherently exceeds the 120s per-test
         // timeout — genuine foundation-scale compute, not a correctness bug (gradients flow; the ViT stack
         // is paper-faithful). Runs in the nightly heavy lane.
-        "InternViT",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // #1719 follow-up (#1694 endgame): verified-genuine foundation-scale OOM/120s-timeout on the gate
         // box — 9B-class generative VLM (same family as LXMERT/METER/SmolVLM). The gradients DO flow;
         // the footprint simply exceeds the runner, so it runs in the nightly heavy lane.
-        "IDEFICS",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // MusicFlamingo was listed here too, and should not have been. It never timed out: it failed
         // FAST (11 s and 23 s) with the loss moving the wrong way, because the model built its AdamW
         // bare and so trained at AdamW's 1e-3 default instead of the 1e-4 its own options declared —
@@ -1074,7 +1096,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // InternVideo2: foundation-scale video-understanding transformer. Training OOMs the 16 GB runner
         // (verified: System.OutOfMemoryException in TensorAllocator.RentUninitialized during the train
         // step) — the activation/gradient footprint, not a correctness bug. Same heavy lane.
-        "InternVideo2",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TortoiseTTS now uses all five native components at explicit smoke dimensions.
         // Its generated invariants run in the default PR lane; released dimensions remain unchanged.
         // FastSpeech and FastSpeech2 were listed beside TortoiseTTS and never belonged: they are not
@@ -1088,14 +1110,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // Segmentation/Foundation namespace). The training invariants exceed the 120s per-test timeout
         // on CPU (verified: MoreData_ShouldNotDegrade times out). Genuine foundation-scale compute —
         // same heavy lane as the other foundation models.
-        "MaskDINO",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // OMGSeg: OMG-Seg unified segmentation foundation model (Li 2024) — same Segmentation/Foundation
         // class as MaskDINO. Its smallest configuration is OMGSegModelSize.Base (~70M params); there is no
         // sub-Base variant to smoke-scale the backbone down to, and reducing numClasses/numQueries/spatial
         // leaves the heavy backbone (the actual bottleneck), so MoreData_ShouldNotDegrade times out at
         // 120s on CPU (verified from the Generated N-P shard). Genuine foundation-scale compute — nightly
         // heavy lane, matching its MaskDINO sibling.
-        "OMGSeg",
+        // Graduated to the PR gate (#1622); see the note at the top of this set.
     };
 
     /// <summary>
@@ -7517,7 +7539,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions { " +
-                    "NumClasses = 1, ChannelDims = new[] { 8, 16, 24, 32 }, Depths = new[] { 1, 1, 1, 1 }, DecoderDim = 8 })";
+                    "ModelSize = AiDotNet.Enums.FastSAMModelSize.S })";
             }
             else if (model.ClassName == "EfficientSAM" && model.TypeParameterCount == 1)
             {
@@ -7641,6 +7663,40 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAMOptions { " +
                     "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
+            }
+            else if (model.ClassName == "ViMUNet" && model.TypeParameterCount == 1)
+            {
+                // ViM-UNet keeps its paper configuration (Vim-Tiny: 24 bidirectional Mamba layers of width 192, the
+                // torch_em UNETR decoder); the fixture bounds only the image, 32x32 (a 2x2 patch grid), and the classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNetOptions { NumClasses = 4 })";
+            }
+            else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba" && model.TypeParameterCount == 1
+                && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+            {
+                // nnU-Net (3D full resolution), MedNeXt and U-Mamba default to the papers' volumetric networks, so the
+                // fixture keeps every option at its default and only bounds the input: a single-channel 16^3 volume
+                // (inputHeight 16 plans a 16x16x16 patch; inputDepth is the channel count) and four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 16, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
+                    $"options: new AiDotNet.ComputerVision.Segmentation.Medical.{model.ClassName}Options {{ NumClasses = 4 }})";
+            }
+            else if (model.ClassName == "TransUNet" && model.TypeParameterCount == 1)
+            {
+                // TransUNet builds the paper's R50-ViT hybrid: the ResNetV2 stem keeps its published widths and 3 + 4 + 9
+                // units, and the options shrink only the transformer (width 32, 2 layers, 4 heads, MLP 64; the paper's
+                // ViT-B is 768 wide and 12 deep). The image is 32x32 RGB (a 2x2 patch grid) with four classes.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions { " +
+                    "NumClasses = 4, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 })";
             }
             else if (model.ClassName == "SegMamba" && model.TypeParameterCount == 1)
             {
@@ -8299,16 +8355,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EncoderDim = 8, NumEncoderLayers = 1, DecoderDim = 8, NumDecoderLayers = 1, NumAttentionHeads = 2, " +
                     "NumMels = 16, VocabSize = 16, MaxTextLength = 6, Seed = 5 })";
             }
-            else if (model.ClassName == "MedSegDiffV2" && model.TypeParameterCount == 1)
+            else if ((model.ClassName == "MedSegDiffV2" || model.ClassName == "MedSegDiffV2Segmentation") && model.TypeParameterCount == 1)
             {
-                // MedSegDiffV2 (Wu et al. 2023): diffusion medical segmentation — production U-Net over large
-                // images OOMs. It sizes from Architecture.InputHeight, so a 32x32 input exercises the full
-                // diffusion U-Net + head at bounded scale. Paper defaults unchanged. (#1789)
+                // MedSegDiff-V2 (Wu et al. 2024): the repository's diffusion UNet (128 channels, six levels at 256
+                // pixels, 1000 steps, a five-sample ensemble) is far beyond a unit-test budget. A 32x32 input with a
+                // 32-channel, two-level UNet, 21 diffusion steps
+                // (the linear schedule's minimum) and one sample runs the same network and sampler.
+                string options = model.ClassName == "MedSegDiffV2"
+                    ? "AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options"
+                    : "AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
-                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options { NumClasses = 2 })";
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    $"options: new {options} {{ NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] {{ 1, 2 }}, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 }})";
             }
             else if (model.ClassName == "MoG" && model.TypeParameterCount == 1)
             {
@@ -8703,6 +8763,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, " +
                     "inputSize: 16, outputSize: 16), " +
                     "new AiDotNet.Models.Options.REaLTabFormerOptions<double> { " +
+                    "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
+                    "NumHeads = 2, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "TabLLMGenGenerator" && model.TypeParameterCount == 1
+                     && typeName.StartsWith(
+                         "AiDotNet.NeuralNetworks.SyntheticData.", System.StringComparison.Ordinal))
+            {
+                // Same as REaLTabFormer: Predict feeds the input into the transformer's FFN layers, which read
+                // EmbeddingDimension-wide states (128 at the paper defaults). The generic one-dimensional scaffold
+                // feeds 16 features, so this fixture sets the embedding width to 16 through the public
+                // architecture/options surface and keeps the production defaults intact.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 16, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TabLLMGenOptions<double> { " +
                     "EmbeddingDimension = 16, FeedForwardDimension = 32, NumLayers = 1, " +
                     "NumHeads = 2, DropoutRate = 0.0 })";
             }
@@ -14914,8 +14990,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "FastSAM")
         {
+            // FastSAM-s (yolov8s-seg, one class) predicts per grid cell: 4 box values, 1 score and 32 mask
+            // coefficients for each of the 4x4 + 2x2 + 1x1 cells of a 32x32 image.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 37, 21 };");
             sb.AppendLine("    protected override int TrainingIterations => 1;");
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
@@ -15743,6 +15821,51 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 36, 2048 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName == "ViMUNet")
+        {
+            // Keep in lockstep with the constructor above: a 32x32 RGB image and four sigmoid output channels at the
+            // image's resolution. A step runs 24 bidirectional Mamba layers and a 512-channel decoder in FP64, so the
+            // multi-iteration training invariants run at smoke counts.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
+        else if (model.ClassName == "TransUNet"
+            && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+        {
+            // Keep in lockstep with the constructor above: a 32x32 RGB image and four class-logit maps at the image's
+            // resolution. A step runs the full ResNetV2 stem (16 bottleneck units), so the multi-iteration training
+            // invariants run at smoke counts.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 32, 32 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
+        else if (model.ClassName is "NnUNet" or "MedNeXt" or "UMamba"
+            && model.FullyQualifiedName.IndexOf("Segmentation.Medical.", System.StringComparison.Ordinal) >= 0)
+        {
+            // These default to the papers' 3D networks: keep in lockstep with the constructor above, which plans a
+            // single-channel 16^3 volume with four classes. The generic vision branch's [3, H, W] image is rank 3,
+            // which the volumetric networks reject. A 3D U-Net step over a volume costs seconds in FP64, so the
+            // multi-iteration training invariants run at the same smoke counts SegMamba uses.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16, 16, 16 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 16, 16, 16 };");
+            sb.AppendLine("    protected override int TrainingIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
+            sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
+            sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 2;");
+            sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+        }
         else if (model.ClassName == "SegMamba")
         {
             // SegMamba (Xing et al. 2024) is a 3D volumetric segmentation model: it
@@ -16473,7 +16596,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // (reference nn.init.zeros_), so its untrained denoiser predicts a constant whatever the condition.
                     if (model.ClassName is "E2TTS" or "F5TTS" or "ProDiff")
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
-                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+
                         : naturalSpeechWarmup || model.ClassName == "NonAttentiveTacotron" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
@@ -19044,6 +19168,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             sb.AppendLine("    protected override int MoreDataShortIterations => 10;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 40;");
+        }
+
+        if (model.ClassName is "MedSegDiffV2" or "MedSegDiffV2Segmentation"
+            && model.FullyQualifiedName.IndexOf("Segmentation.", System.StringComparison.Ordinal) >= 0)
+        {
+            // MedSegDiff's UNet zero-initializes its output convolutions (guided-diffusion's zero_module), so an
+            // untrained model predicts zero noise whatever the image and its seeded sample ignores the input. One
+            // training step opens the path before the input-sensitivity probes.
+            sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 1;");
         }
 
         // xLSTM keeps its residual sLSTM/mLSTM block stack and exponential-gating memory
@@ -22988,7 +23121,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // architecture, so the family default of 512 below was stated for models built for 96, 12 or 168 steps
             // without anyone noticing. FinancialModelBase now refuses an architecture that disagrees, so each states
             // its own options' default sequence length here.
-            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" => 96,
+            "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
@@ -23089,6 +23222,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below so the generated fixture exercises the real training contract.
             "NonStationaryTransformer" => "1, 24, 7",
 
+            // TSMixer forecasts every channel: [batch, PredictionHorizon = 24, NumFeatures = 7] (Chen et al. 2023).
+            "TSMixer" => "1, 24, 7",
+
             // STGNN (Yu et al. 2018): per-node output [numNodes, forecastHorizon*
             // numFeatures] = [207, 12] (METR-LA defaults numNodes=207,
             // forecastHorizon=12, numFeatures=1). Pairs with input "207, 12, 1".
@@ -23144,6 +23280,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // The model's documented contract is [batch, sequence=96, features=7]. The former
             // family fallback emitted a rank-1 [512] vector and failed in the first attention.
             "NonStationaryTransformer" => "1, 96, 7",
+
+            // TSMixer reads [batch, SequenceLength = 96, NumFeatures = 7] (Chen et al. 2023): its time-mixing MLPs act on
+            // the 96-step axis and RevIN normalizes each channel over it. The rank-1 [512] family fallback put 512
+            // channels on one step, which the per-channel RevIN rejects.
+            "TSMixer" => "1, 96, 7",
 
             // Kronos (financial OHLCV decoder): paper-faithful multi-feature
             // candlestick input. KronosOptions.NumCandlestickFeatures = 5
@@ -23850,13 +23991,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("namespace AiDotNet.Tests.ModelFamilyTests.Generated;");
         sb.AppendLine();
-        // DECI has exhausted the generated-shard mitigation ladder: its fixture is FP32,
-        // capped through public options, and narrowed to 16 hidden units. It passes all
-        // invariants alone, but still holds a shard worker beyond the 60-second gate and
-        // starves otherwise-trivial sibling tests on the 4-core runner. Keep the measured
-        // fixture for the heavy/nightly lane and exclude it from the default shard.
-        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "DECIAlgorithmTests")
-            sb.AppendLine("[Xunit.Trait(\"Category\", \"HeavyTimeout\")]");
+        // DECI was tagged HeavyTimeout here after its FP32, option-capped, 16-hidden-unit fixture
+        // still held a shard worker past the 60-second gate. It runs in the default shard again
+        // (#1622): on the nightly heavy lane's green runs of 2026-12-14 and 2026-12-15 all 14 of its
+        // tests passed in about 2 s in total, the slowest in 1 s, with the fixture unchanged.
         sb.AppendLine($"public class {testClassName} : {baseClass}");
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");

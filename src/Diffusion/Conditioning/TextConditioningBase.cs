@@ -131,7 +131,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
 
     /// <inheritdoc />
     public virtual Tensor<T> Encode(Tensor<T> input) =>
-        EncodeCompiled(input, () => RunLayerStack(input));
+        EncodeCompiled(input, RunLayerStack);
 
     /// <inheritdoc />
     public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null) =>
@@ -208,6 +208,25 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     }
 
     /// <summary>
+    /// Tokenizes <paramref name="text"/> into a <c>[1, n]</c> tensor of its real tokens only: the conditioner's own
+    /// encoding options (special tokens, truncation to <see cref="MaxSequenceLength"/>) without the padding.
+    /// Encoding this tensor is what an attention mask over the padded <see cref="Tokenize"/> output would compute, and
+    /// the last position is the last real token, which last-token (decoder, CLIP end-of-text) pooling reads.
+    /// Returns null for text that produces no tokens.
+    /// </summary>
+    internal Tensor<T>? TokenizeContent(string text)
+    {
+        var options = BuildEncodingOptions();
+        options.Padding = false;
+        var ids = Tokenizer.Encode(text, options).TokenIds;
+        int count = Math.Min(ids.Count, MaxSequenceLength);
+        if (count == 0) return null;
+        var packed = new int[count];
+        ids.CopyTo(0, packed, 0, count);
+        return new Tensor<int>(new[] { 1, count }, new Vector<int>(packed)).Cast<T>();
+    }
+
+    /// <summary>
     /// Per-conditioner encoding options. Subclasses can override to alter
     /// padding / truncation / special-token policy; the default produces
     /// max-length padding to <see cref="MaxSequenceLength"/>.
@@ -251,15 +270,23 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// host so the second + Nth call at the same input shape replays a cached
     /// compiled plan.
     /// </summary>
-    protected Tensor<T> EncodeCompiled(Tensor<T> input, System.Func<Tensor<T>> eagerEncode) =>
-        EnsureCompileHost().Predict(input, _compileStructureVersion, eagerEncode);
+    /// <param name="input">The caller's input; it is never written to.</param>
+    /// <param name="eagerEncode">The eager encoder. It must read its input only from its argument: the compiled trace
+    /// runs it on a host-owned copy. Tracing a closure over the caller's tensor made every later replay at the same
+    /// shape copy its input into the first caller's tensor (issue #3011).</param>
+    /// <returns>The encoding, a tensor the caller owns (the plan's resident output is copied).</returns>
+    protected Tensor<T> EncodeCompiled(Tensor<T> input, System.Func<Tensor<T>, Tensor<T>> eagerEncode) =>
+        EnsureCompileHost().Predict(input, _compileStructureVersion, eagerEncode).Clone();
 
     /// <summary>Async overload of <see cref="EncodeCompiled"/>.</summary>
-    protected System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
+    protected async System.Threading.Tasks.ValueTask<Tensor<T>> EncodeCompiledAsync(
         Tensor<T> input,
-        System.Func<Tensor<T>> eagerEncode,
-        System.Threading.CancellationToken cancellationToken = default) =>
-        EnsureCompileHost().PredictAsync(input, _compileStructureVersion, eagerEncode, cancellationToken);
+        System.Func<Tensor<T>, Tensor<T>> eagerEncode,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var output = await EnsureCompileHost().PredictAsync(input, _compileStructureVersion, eagerEncode, cancellationToken).ConfigureAwait(false);
+        return output.Clone();
+    }
 
     /// <summary>Invalidates any cached compiled plan after layer-graph mutations.</summary>
     protected void InvalidateConditionerCompiledPlans()

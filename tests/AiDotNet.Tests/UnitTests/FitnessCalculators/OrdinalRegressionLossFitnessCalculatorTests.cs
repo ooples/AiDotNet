@@ -258,4 +258,27 @@ public class OrdinalRegressionLossFitnessCalculatorTests
         // Assert
         Assert.True(result >= 0.0);
     }
+
+    [Theory(Timeout = 60000)]
+    [InlineData("0.5", "1", true)]
+    [InlineData("0.5", "1.0000000000000000000000000001", false)]
+    [InlineData("-0.0000000000000000000000000001", "0.5", false)]
+    public async Task IsClassificationProblem_Decimal_ComparesProbabilityRangeExactly(string low, string high, bool expected)
+    {
+        // A value just outside [0, 1] rounds onto the bound as a double; the range check must compare in decimal.
+        var calculator = new OrdinalRegressionLossFitnessCalculator<decimal, Vector<decimal>, Vector<decimal>>();
+        var actual = new Vector<decimal>(new[]
+        {
+            decimal.Parse(low, System.Globalization.CultureInfo.InvariantCulture),
+            decimal.Parse(high, System.Globalization.CultureInfo.InvariantCulture)
+        });
+        var dataSet = new DataSetStats<decimal, Vector<decimal>, Vector<decimal>> { Predicted = actual, Actual = actual };
+        var method = typeof(OrdinalRegressionLossFitnessCalculator<decimal, Vector<decimal>, Vector<decimal>>).GetMethod(
+            "IsClassificationProblem", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        bool isClassification = (bool)method!.Invoke(calculator, new object[] { dataSet })!;
+
+        Assert.Equal(expected, isClassification);
+    }
 }

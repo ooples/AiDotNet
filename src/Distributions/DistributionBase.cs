@@ -95,12 +95,12 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (count <= 0)
             throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive.");
 
-        var samples = new Vector<T>(count);
+        var samples = new T[count];
         for (int i = 0; i < count; i++)
         {
             samples[i] = Sample(random);
         }
-        return samples;
+        return new Vector<T>(samples);
     }
 
     /// <inheritdoc/>

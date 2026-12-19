@@ -63,9 +63,10 @@ public partial class NaturalSpeech3<T>
             int w = o.MelWindows[i];
             var stft = new CenteredComplexStft<T>(Engine, w, w / 4, w);
             var basis = new TacotronSpectrogram(o.SampleRate, w, w / 4, w, o.MelBins[i], 0.0, o.SampleRate / 2.0).MelBasis;
-            var fb = new Tensor<T>(new[] { stft.Bins, o.MelBins[i] });
+            var filterbank = new double[stft.Bins * o.MelBins[i]];
             for (int m = 0; m < o.MelBins[i]; m++)
-                for (int k = 0; k < stft.Bins; k++) fb[k, m] = Ops.FromDouble(basis[m, k]);
+                for (int k = 0; k < stft.Bins; k++) filterbank[k * o.MelBins[i] + m] = basis[m, k];
+            var fb = new Tensor<T>(ConversionsHelper.FromDoubles<T>(filterbank), new[] { stft.Bins, o.MelBins[i] });
             _melScales.Add((stft, fb));
         }
     }

@@ -76,8 +76,7 @@ public sealed class NeuralNetworkCausalLanguageModel<T>
         var start = _maxContextTokens == int.MaxValue ? 0 : Math.Max(0, tokenIds.Count - _maxContextTokens);
         var sequenceLength = tokenIds.Count - start;
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var input = new Tensor<T>(new[] { 1, sequenceLength });
+        var idValues = new double[sequenceLength];
         for (var position = 0; position < sequenceLength; position++)
         {
             var id = tokenIds[start + position];
@@ -87,8 +86,10 @@ public sealed class NeuralNetworkCausalLanguageModel<T>
                     nameof(tokenIds), id, $"Token id is outside the vocabulary [0, {VocabularySize}).");
             }
 
-            input[new[] { 0, position }] = numOps.FromDouble(id);
+            idValues[position] = id;
         }
+
+        var input = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { 1, sequenceLength });
 
         Tensor<T> output;
         lock (_sync)
@@ -128,16 +129,17 @@ public sealed class NeuralNetworkCausalLanguageModel<T>
             int seqLen = promptTokenIds.Count - start;
             _runningTokens = new List<int>(seqLen + 16);
 
-            var numOps = MathHelper.GetNumericOperations<T>();
-            var input = new Tensor<T>(new[] { 1, seqLen });
+            var idValues = new double[seqLen];
             for (int i = 0; i < seqLen; i++)
             {
                 int id = promptTokenIds[start + i];
                 if (id < 0 || id >= VocabularySize)
                     throw new ArgumentOutOfRangeException(nameof(promptTokenIds), id, $"Token id is outside [0, {VocabularySize}).");
                 _runningTokens.Add(id);
-                input[0, i] = numOps.FromDouble(id);
+                idValues[i] = id;
             }
+
+            var input = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { 1, seqLen });
 
             if (_hasActiveKvCache && _kvNetwork != null)
             {
@@ -243,22 +245,16 @@ public sealed class NeuralNetworkCausalLanguageModel<T>
                 $"Model produced logits of width {vocab}, but vocabulary size is {VocabularySize}.");
         }
 
-        var logits = new T[vocab];
+        T[] logits;
         if (shape.Length == 3)
         {
             var lastPosition = shape[1] - 1;
-            for (var v = 0; v < vocab; v++)
-            {
-                logits[v] = output[new[] { 0, lastPosition, v }];
-            }
+            logits = output.GetSlice(0).GetSlice(lastPosition).ToArray();
         }
         else if (shape.Length == 2)
         {
             var lastPosition = shape[0] - 1;
-            for (var v = 0; v < vocab; v++)
-            {
-                logits[v] = output[new[] { lastPosition, v }];
-            }
+            logits = output.GetSlice(lastPosition).ToArray();
         }
         else
         {

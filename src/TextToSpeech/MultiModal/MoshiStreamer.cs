@@ -122,10 +122,8 @@ internal sealed class MoshiStreamer<T>
     private static double[] Row(Tensor<T> logits)
     {
         int n = logits.Shape[^1];
-        var row = new double[n];
         int offset = logits.Length - n;
-        for (int i = 0; i < n; i++) row[i] = NumOps.ToDouble(logits.GetFlat(offset + i));
-        return row;
+        return ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(offset, n));
     }
 
     /// <summary>The release's <c>sample_token</c>: argmax without sampling; otherwise softmax(logits / τ) restricted to

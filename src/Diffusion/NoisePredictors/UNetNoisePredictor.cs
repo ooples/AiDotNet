@@ -89,6 +89,19 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly List<UNetBlock> _decoderBlocks;
 
     /// <summary>
+    /// The block lists exactly as the caller passed them to the constructor (null when the caller passed none).
+    /// </summary>
+    /// <remarks>
+    /// These, not <see cref="_encoderBlocks"/>/<see cref="_middleBlocks"/>/<see cref="_decoderBlocks"/>, are what a
+    /// clone replays into the constructor. The built lists always hold blocks, so replaying them turned every
+    /// default-architecture U-Net into a "caller-supplied blocks" one on clone, which switches the decoder to the
+    /// residual-blocks-only skip policy (see <see cref="KeepsSkip"/>) that the default decoder was not built for.
+    /// </remarks>
+    private readonly List<UNetBlock>? _suppliedEncoderBlocks;
+    private readonly List<UNetBlock>? _suppliedMiddleBlocks;
+    private readonly List<UNetBlock>? _suppliedDecoderBlocks;
+
+    /// <summary>
     /// Input convolution.
     /// </summary>
     private ConvolutionalLayer<T>? _inputConv;
@@ -109,6 +122,20 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private DenseLayer<T>? _timeEmbedMlp1;
     private DenseLayer<T>? _timeEmbedMlp2;
+
+    /// <summary>
+    /// SDXL's add-embedding MLP (diffusers' <c>add_embedding</c>, a <c>TimestepEmbedding</c>): projects the pooled text
+    /// embedding and the Fourier-embedded micro-conditions to the time-embedding width, added to the time embedding.
+    /// Null unless <c>addEmbeddingInputDim</c> is positive.
+    /// </summary>
+    private DenseLayer<T>? _addEmbedMlp1;
+    private DenseLayer<T>? _addEmbedMlp2;
+
+    /// <summary>The transformer blocks per attention site at each level (diffusers' transformer_layers_per_block).</summary>
+    private readonly int[] _transformerLayersPerBlock;
+
+    /// <summary>The add-embedding's input width (diffusers' projection_class_embeddings_input_dim), 0 for none.</summary>
+    private readonly int _addEmbeddingInputDim;
 
     /// <summary>
     /// Cached input for backward pass.
@@ -225,12 +252,23 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <param name="attentionResolutions">
     /// The downsampling factors at which the U-Net attends, as LDM's <c>attention_resolutions</c>: level l of the
     /// encoder and decoder (feature maps 2^l times smaller than the input) has self- and cross-attention when 2^l is
-    /// in the list. Default [4, 2, 1]: Stable Diffusion's attention at levels 0, 1 and 2 and none at the lowest level.
+    /// in the list. Default [4, 2, 1]: Stable Diffusion's attention at levels 0, 1 and 2 and none at the lowest level; a U-Net with fewer levels keeps the factors it reaches.
     /// Each factor must be a power of two that one of the U-Net's levels reaches.
     /// </param>
     /// <param name="contextDim">Context dimension for cross-attention (default: 768 for CLIP).</param>
     /// <param name="numHeads">Number of attention heads (default: 8).</param>
     /// <param name="inputHeight">Latent spatial height (default: 64 for SD 512/8).</param>
+    /// <param name="transformerLayersPerBlock">
+    /// The transformer blocks in each attention site, per level (diffusers' <c>transformer_layers_per_block</c>; the
+    /// middle block uses the deepest level's count). Default: one per level, as Stable Diffusion 1.x and 2.x. SDXL base
+    /// is [1, 2, 10] and the SDXL refiner [4, 4, 4, 4].
+    /// </param>
+    /// <param name="addEmbeddingInputDim">
+    /// The input width of SDXL's add-embedding (diffusers' <c>projection_class_embeddings_input_dim</c> with
+    /// <c>addition_embed_type="text_time"</c>): the pooled text embedding plus the Fourier-embedded micro-conditions,
+    /// projected by Linear-SiLU-Linear to the time-embedding width and added to the time embedding. Default 0: none,
+    /// as Stable Diffusion 1.x and 2.x. SDXL base is 2816 and the SDXL refiner 2560.
+    /// </param>
     /// <param name="encoderBlocks">
     /// Optional custom encoder blocks. If provided, these blocks are used instead of creating
     /// default blocks. This allows full customization of the encoder path.
@@ -280,7 +318,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         List<UNetBlock>? middleBlocks = null,
         List<UNetBlock>? decoderBlocks = null,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        int[]? transformerLayersPerBlock = null,
+        int addEmbeddingInputDim = 0)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -289,16 +329,32 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
         _numResBlocks = numResBlocks;
-        _attentionResolutions = attentionResolutions ?? [4, 2, 1];
+        _attentionResolutions = attentionResolutions ?? DefaultAttentionResolutions(_channelMultipliers.Length);
         ValidateAttentionResolutions(_attentionResolutions, _channelMultipliers.Length);
         _contextDim = contextDim;
         _numHeads = numHeads;
         _timeEmbeddingDim = baseChannels * 4;
         _inputHeight = inputHeight;
+        _transformerLayersPerBlock = transformerLayersPerBlock is null
+            ? Enumerable.Repeat(1, _channelMultipliers.Length).ToArray()
+            : (int[])transformerLayersPerBlock.Clone();
+        if (_transformerLayersPerBlock.Length != _channelMultipliers.Length)
+            throw new ArgumentException(
+                $"Give one transformer depth per level: {_channelMultipliers.Length} levels, {_transformerLayersPerBlock.Length} depths.",
+                nameof(transformerLayersPerBlock));
+        if (_transformerLayersPerBlock.Any(depth => depth <= 0))
+            throw new ArgumentOutOfRangeException(nameof(transformerLayersPerBlock), "Every transformer depth must be positive.");
+        if (addEmbeddingInputDim < 0)
+            throw new ArgumentOutOfRangeException(nameof(addEmbeddingInputDim), "The add-embedding input width cannot be negative.");
+        _addEmbeddingInputDim = addEmbeddingInputDim;
 
         _encoderBlocks = new List<UNetBlock>();
         _middleBlocks = new List<UNetBlock>();
         _decoderBlocks = new List<UNetBlock>();
+        // Private copies: a caller that later clears its list must not change what a clone replays.
+        _suppliedEncoderBlocks = encoderBlocks is null ? null : new List<UNetBlock>(encoderBlocks);
+        _suppliedMiddleBlocks = middleBlocks is null ? null : new List<UNetBlock>(middleBlocks);
+        _suppliedDecoderBlocks = decoderBlocks is null ? null : new List<UNetBlock>(decoderBlocks);
 
         bool hasCustomBlocks =
             encoderBlocks is { Count: > 0 } &&
@@ -361,6 +417,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _inputConv = CreateInputConv();
         _timeEmbedMlp1 = CreateTimeEmbeddingProjection(first: true);
         _timeEmbedMlp2 = CreateTimeEmbeddingProjection(first: false);
+        if (_addEmbeddingInputDim > 0)
+        {
+            _addEmbedMlp1 = LazyDense(_addEmbeddingInputDim, _timeEmbeddingDim, new SiLUActivation<T>());
+            _addEmbedMlp2 = LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new IdentityActivation<T>());
+        }
         int outputNormChannels = _baseChannels * _channelMultipliers[0];
         _outputNorm = new GroupNormalizationLayer<T>(
             DiffusionResBlock<T>.ComputeNumGroups(outputNormChannels, 32), outputNormChannels, 1e-5);
@@ -380,6 +441,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             _encoderBlocks.AddRange(customEncoderBlocks);
             _middleBlocks.AddRange(customMiddleBlocks);
             _decoderBlocks.AddRange(customDecoderBlocks);
+            // Caller-built decoders were written against the skip policy they were supplied under: one skip per
+            // encoder residual block. Only the default decoder consumes the full diffusers sequence.
+            _residualBlockSkipsOnly = true;
             _layersInitialized = true;
             return;
         }
@@ -412,6 +476,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private bool AttendsAtLevel(int level) => Array.IndexOf(_attentionResolutions, 1 << level) >= 0;
 
+    /// <summary>
+    /// Stable Diffusion's attention factors [4, 2, 1], keeping those this U-Net has: all three with four or more levels,
+    /// [2, 1] with two levels and [1] with one, so a shallower U-Net built without explicit factors still attends at
+    /// every level SD's configuration would give it.
+    /// </summary>
+    private static int[] DefaultAttentionResolutions(int levels)
+    {
+        int deepest = 1 << Math.Max(0, levels - 1);
+        return new[] { 4, 2, 1 }.Where(factor => factor <= deepest).ToArray();
+    }
+
     private static void ValidateAttentionResolutions(int[] resolutions, int levels)
     {
         int deepest = 1 << Math.Max(0, levels - 1);
@@ -437,8 +512,15 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// negative time channel.
     /// </summary>
     private DenseLayer<T> CreateTimeEmbeddingProjection(bool first) =>
-        LazyDense(_timeEmbeddingDim, _timeEmbeddingDim,
+        LazyDense(first ? _baseChannels : _timeEmbeddingDim, _timeEmbeddingDim,
             first ? new SiLUActivation<T>() : new IdentityActivation<T>());
+
+    /// <summary>
+    /// The sinusoid is <c>baseChannels</c> wide and the time MLP lifts it to <c>4 * baseChannels</c>: diffusers'
+    /// <c>Timesteps(block_out_channels[0])</c> into <c>TimestepEmbedding(320, 1280)</c> for Stable Diffusion, LDM's
+    /// <c>timestep_embedding(t, model_channels)</c> into <c>time_embed</c>.
+    /// </summary>
+    internal override int TimestepSinusoidDim => _baseChannels;
 
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.
@@ -457,8 +539,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
-                    CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level]) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
@@ -488,8 +569,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial),
-            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial),
-            CrossAttentionBlock = _contextDim > 0 ? CreateCrossAttentionBlock(channels, bottleneckSpatial) : null,
+            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial, _transformerLayersPerBlock[^1]),
             AttentionChannels = channels
         });
         target.Add(new UNetBlock
@@ -499,10 +579,30 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
-    /// Creates industry-standard decoder blocks (reverse of encoder).
+    /// The width of every skip connection, in the order the encoder produces them: the input convolution's output,
+    /// each encoder residual block's output (after its attention), and each downsampler's output (diffusers'
+    /// <c>down_block_res_samples</c>, LDM's <c>hs</c>).
+    /// </summary>
+    private List<int> DefaultSkipChannels()
+    {
+        var skips = new List<int> { _baseChannels };
+        for (int level = 0; level < _channelMultipliers.Length; level++)
+        {
+            int channels = _baseChannels * _channelMultipliers[level];
+            for (int block = 0; block < _numResBlocks; block++) skips.Add(channels);
+            if (level < _channelMultipliers.Length - 1) skips.Add(channels);
+        }
+        return skips;
+    }
+
+    /// <summary>
+    /// Creates the decoder as diffusers' up blocks: per level, deepest first, <c>numResBlocks + 1</c> residual blocks,
+    /// each concatenating the next skip connection (popped from the end) to its input, with attention where the
+    /// encoder level attends, then an upsampler except at full resolution.
     /// </summary>
     private void CreateDefaultDecoderBlocks()
     {
+        var skipChannels = DefaultSkipChannels();
         var inChannels = _baseChannels * _channelMultipliers[^1];
         int numDownsamples = _channelMultipliers.Length - 1;
         int spatialSize = Math.Max(1, _inputHeight >> numDownsamples);
@@ -512,28 +612,25 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             var outChannels = _baseChannels * _channelMultipliers[level];
             var useAttention = AttendsAtLevel(level);
 
-            // Each level has _numResBlocks decoder blocks that consume skip connections
-            // from the matching encoder level (same spatial resolution)
-            for (int block = 0; block < _numResBlocks; block++)
+            for (int block = 0; block <= _numResBlocks; block++)
             {
-                var skipChannels = outChannels;
+                int skip = skipChannels[skipChannels.Count - 1];
+                skipChannels.RemoveAt(skipChannels.Count - 1);
 
                 _decoderBlocks.Add(new UNetBlock
                 {
-                    ResBlock = CreateResBlock(inChannels + skipChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
-                    CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
+                    ResBlock = CreateResBlock(inChannels + skip, outChannels, spatialSize),
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level]) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
             }
 
-            // Add upsampling except for first level
             if (level > 0)
             {
                 _decoderBlocks.Add(new UNetBlock
                 {
-                    Upsample = CreateUpsample(outChannels, spatialSize)
+                    Upsample = CreateUpsample(outChannels)
                 });
                 spatialSize = Math.Min(_inputHeight, spatialSize * 2);
             }
@@ -557,6 +654,48 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     public override Tensor<T> PredictNoise(Tensor<T> noisySample, int timestep, Tensor<T>? conditioning = null)
         => PredictNoiseCore(noisySample, timestep, conditioning, null);
 
+    /// <summary>The add-embedding's input width (SDXL's projection_class_embeddings_input_dim), 0 when it has none.</summary>
+    internal int AddEmbeddingInputDim => _addEmbeddingInputDim;
+
+    /// <summary>SDXL base's transformer blocks per attention site and level (stable-diffusion-xl-base-1.0 unet config).</summary>
+    internal static int[] SdxlTransformerLayersPerBlock => new[] { 1, 2, 10 };
+
+    /// <summary>
+    /// SDXL base's add-embedding input width: the 1280-wide pooled OpenCLIP ViT-bigG text embedding plus six 256-wide
+    /// Fourier embeddings of the size and crop conditions (projection_class_embeddings_input_dim 2816).
+    /// </summary>
+    internal const int SdxlAddEmbeddingInputDim = 2816;
+
+    /// <summary>
+    /// Predicts noise with SDXL's added conditions: <paramref name="addConditions"/> [batch, AddEmbeddingInputDim]
+    /// (the pooled text embedding followed by the Fourier-embedded micro-conditions, diffusers' <c>text_embeds</c> and
+    /// <c>time_ids</c>) goes through the U-Net's add-embedding and is added to the time embedding.
+    /// </summary>
+    internal Tensor<T> PredictNoiseWithAddConditions(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> addConditions)
+    {
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        if (addConditions is null) throw new ArgumentNullException(nameof(addConditions));
+        return PredictNoiseWithAddedTimeEmbedding(noisySample, timestep, conditioning, ProjectAddConditions(addConditions));
+    }
+
+    /// <summary>
+    /// The add-embedding of <paramref name="addConditions"/> [batch, AddEmbeddingInputDim]:
+    /// <c>linear_2(SiLU(linear_1(addConditions)))</c>, [batch, TimeEmbeddingDim].
+    /// </summary>
+    internal Tensor<T> ProjectAddConditions(Tensor<T> addConditions)
+    {
+        if (addConditions is null) throw new ArgumentNullException(nameof(addConditions));
+        EnsureLayersInitialized();
+        if (_addEmbedMlp1 is null || _addEmbedMlp2 is null)
+            throw new InvalidOperationException("This U-Net has no add-embedding (addEmbeddingInputDim is 0).");
+        if (addConditions.Rank != 2 || addConditions.Shape[1] != _addEmbeddingInputDim)
+            throw new ArgumentException(
+                $"The added conditions must be [batch, {_addEmbeddingInputDim}]; got [{string.Join(", ", addConditions.Shape)}].",
+                nameof(addConditions));
+        return _addEmbedMlp2.Forward(_addEmbedMlp1.Forward(addConditions));
+    }
+
     /// <summary>
     /// Predicts noise with an additional embedding added to the projected timestep embedding, as SDXL's
     /// <c>add_embedding</c> (and diffusers' <c>class_embedding</c>) does: <c>emb = time_mlp(t) + added</c>.
@@ -569,7 +708,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// the whole batch) or [batch, dim] with the batch size of <paramref name="noisySample"/>.
     /// </param>
     /// <returns>The predicted noise.</returns>
-    /// <remarks>Model-to-model plumbing for SDXL's add-embedding and MVDream's camera embedding.</remarks>
+    /// <remarks>Model-to-model plumbing for MVDream's camera embedding.</remarks>
     internal Tensor<T> PredictNoiseWithAddedTimeEmbedding(
         Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> addedTimeEmbedding)
     {
@@ -605,7 +744,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (middleResidual is null) throw new ArgumentNullException(nameof(middleResidual));
 
         EnsureLayersInitialized();
-        int skipCount = _encoderBlocks.Count(block => block.Downsample is null);
+        int skipCount = _encoderBlocks.Count + 1;
         if (skipResiduals.Count != skipCount)
             throw new ArgumentException(
                 $"The U-Net has {skipCount} skip connections; got {skipResiduals.Count} residuals.", nameof(skipResiduals));
@@ -635,12 +774,15 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
-    /// The width of each skip connection in encoder order, and of the middle block's output: the shapes a control
-    /// branch's residuals must have (channels; the resolution halves after each downsample).
+    /// The encoder's blocks and the middle block's width: the shapes a control branch's residuals must have. The
+    /// U-Net's skip connections are the input convolution's output (<see cref="BaseChannels"/> wide, full resolution)
+    /// followed by every encoder block's output, so a control branch gives one residual for the input convolution and
+    /// one per entry here (diffusers' ControlNet: one zero convolution per <c>down_block_res_samples</c> entry).
     /// </summary>
     /// <returns>
-    /// The encoder's blocks in order, each a skip connection (<c>Downsample</c> false, with its channels) or a
-    /// downsample (<c>Downsample</c> true, with the channels it keeps), and the middle block's channels.
+    /// The encoder's blocks in order, each a residual block (<c>Downsample</c> false, with its channels) or a
+    /// downsample (<c>Downsample</c> true, with the channels it keeps; the resolution halves), and the middle block's
+    /// channels.
     /// </returns>
     internal (IReadOnlyList<(bool Downsample, int Channels)> Encoder, int MiddleChannels) ControlResidualLayout()
     {
@@ -794,29 +936,16 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         }
         var x = AddResidual(inputConv.Forward(noisySample), inputAddition, "encoded control image");
 
-        var skips = new List<Tensor<T>>();
+        // The same skips the U-Net keeps: the input convolution's output, then every encoder block's output.
+        var skips = new List<Tensor<T>> { x };
         foreach (var block in encoder)
         {
-            if (block.Downsample != null)
-            {
-                x = block.Downsample.Forward(x);
-                continue;
-            }
-
-            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
-                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
+            x = ApplyEncoderBlock(block, x, timeEmbed, conditioning);
             skips.Add(x);
         }
 
         foreach (var block in middle)
-        {
-            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
-                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-        }
+            x = ApplyBlock(block, x, timeEmbed, conditioning);
 
         return (skips, x);
     }
@@ -1079,7 +1208,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             var inputs = conditioning is not null
                 ? new[] { sampleNoisy, timeEmbed, conditioning }
                 : new[] { sampleNoisy, timeEmbed };
-            _ = PredictCompiledMulti(inputs, () => ForwardUNet(sampleNoisy, timeEmbed, conditioning));
+            _ = PredictCompiledMulti(inputs, x => ForwardUNet(x[0], x[1], x.Count > 2 ? x[2] : null));
             return true;
         }
         catch (Exception ex) when (
@@ -1112,7 +1241,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var inputs = conditioning is not null
             ? new[] { noisySample, timeEmbed, conditioning }
             : new[] { noisySample, timeEmbed };
-        return PredictCompiledMulti(inputs, () => ForwardUNet(noisySample, timeEmbed, conditioning));
+        return PredictCompiledMulti(inputs, x => ForwardUNet(x[0], x[1], x.Count > 2 ? x[2] : null));
     }
 
     /// <inheritdoc />
@@ -1181,36 +1310,27 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     $"[{string.Join(", ", transformed.Shape)}].");
             x = transformed;
         }
-        var skips = new List<Tensor<T>>(_encoderBlocks.Count);
+        var skips = new List<Tensor<T>>(_encoderBlocks.Count + 1);
+        // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged. Residuals are
+        // indexed by position in the full skip sequence (input convolution, then every encoder block), so a U-Net that
+        // keeps fewer skips ignores the residuals for the ones it drops.
+        void AddSkip(Tensor<T> features, int position, UNetBlock? encoderBlock)
+        {
+            if (!KeepsSkip(encoderBlock)) return;
+            skips.Add(skipResiduals is null
+                ? features
+                : AddResidual(features, skipResiduals[position], $"residual for skip connection {position}"));
+        }
 
+        AddSkip(x, 0, null);
         for (int i = 0; i < _encoderBlocks.Count; i++)
         {
-            var block = _encoderBlocks[i];
-            if (block.Downsample != null)
-            {
-                x = block.Downsample.Forward(x);
-            }
-            else
-            {
-                x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-                if (block.CrossAttentionBlock != null && conditioning != null)
-                    x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-                // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged.
-                skips.Add(skipResiduals is null
-                    ? x
-                    : AddResidual(x, skipResiduals[skips.Count], $"residual for skip connection {skips.Count}"));
-            }
+            x = ApplyEncoderBlock(_encoderBlocks[i], x, timeEmbed, conditioning);
+            AddSkip(x, i + 1, _encoderBlocks[i]);
         }
 
         for (int i = 0; i < _middleBlocks.Count; i++)
-        {
-            var block = _middleBlocks[i];
-            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-            if (block.CrossAttentionBlock != null && conditioning != null)
-                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-        }
+            x = ApplyBlock(_middleBlocks[i], x, timeEmbed, conditioning);
 
         if (middleResidual is not null)
             x = AddResidual(x, middleResidual, "middle-block residual");
@@ -1230,10 +1350,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     x = ConcatenateChannels(x, skips[skipIdx]);
                     skipIdx--;
                 }
-                x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
-                if (block.CrossAttentionBlock != null && conditioning != null)
-                    x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
+                x = ApplyBlock(block, x, timeEmbed, conditioning);
             }
         }
 
@@ -1285,52 +1402,24 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         x = _inputConv.Forward(x);
         Tick("input_conv");
 
-        // Store skip connections — pre-allocate capacity to avoid List resizing
-        var skips = new List<Tensor<T>>(_encoderBlocks.Count);
+        // Skip connections: the input convolution's output, then every encoder block's output (diffusers'
+        // down_block_res_samples). Pre-allocate capacity to avoid List resizing.
+        var skips = new List<Tensor<T>>(_encoderBlocks.Count + 1);
+        if (KeepsSkip(null)) skips.Add(x);
 
         // Encoder
         for (int i = 0; i < _encoderBlocks.Count; i++)
         {
-            var block = _encoderBlocks[i];
-            if (block.Downsample != null)
-            {
-                x = block.Downsample.Forward(x);
-                Tick($"enc[{i}].downsample");
-            }
-            else
-            {
-                x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                Tick($"enc[{i}].resblock");
-                if (block.AttentionBlock != null)
-                {
-                    x = block.AttentionBlock.Forward(x);
-                    Tick($"enc[{i}].attn");
-                }
-                if (block.CrossAttentionBlock != null && conditioning != null)
-                {
-                    x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-                    Tick($"enc[{i}].xattn");
-                }
-                skips.Add(x);
-            }
+            x = ApplyEncoderBlock(_encoderBlocks[i], x, timeEmbed, conditioning);
+            Tick($"enc[{i}]");
+            if (KeepsSkip(_encoderBlocks[i])) skips.Add(x);
         }
 
         // Middle
         for (int i = 0; i < _middleBlocks.Count; i++)
         {
-            var block = _middleBlocks[i];
-            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            Tick($"mid[{i}].resblock");
-            if (block.AttentionBlock != null)
-            {
-                x = block.AttentionBlock.Forward(x);
-                Tick($"mid[{i}].attn");
-            }
-            if (block.CrossAttentionBlock != null && conditioning != null)
-            {
-                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-                Tick($"mid[{i}].xattn");
-            }
+            x = ApplyBlock(_middleBlocks[i], x, timeEmbed, conditioning);
+            Tick($"mid[{i}]");
         }
 
         // Decoder
@@ -1353,18 +1442,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     skipIdx--;
                 }
 
-                x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                Tick($"dec[{i}].resblock");
-                if (block.AttentionBlock != null)
-                {
-                    x = block.AttentionBlock.Forward(x);
-                    Tick($"dec[{i}].attn");
-                }
-                if (block.CrossAttentionBlock != null && conditioning != null)
-                {
-                    x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-                    Tick($"dec[{i}].xattn");
-                }
+                x = ApplyBlock(block, x, timeEmbed, conditioning);
+                Tick($"dec[{i}]");
             }
         }
 
@@ -1373,6 +1452,44 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         Tick("output_conv");
 
         return x;
+    }
+
+    /// <summary>
+    /// Whether the decoder consumes the skip produced after <paramref name="encoderBlock"/> (null: the input
+    /// convolution's output). The default decoder consumes every one (diffusers' <c>down_block_res_samples</c>); a
+    /// caller-supplied decoder consumes only the encoder residual blocks' outputs, the policy it was built for.
+    /// </summary>
+    private bool KeepsSkip(UNetBlock? encoderBlock) =>
+        !_residualBlockSkipsOnly || (encoderBlock is not null && encoderBlock.Downsample is null);
+
+    // True when the decoder blocks were supplied by the caller (see KeepsSkip).
+    private bool _residualBlockSkipsOnly;
+
+    /// <summary>An encoder block: its downsampler, or its residual block and attention.</summary>
+    private Tensor<T> ApplyEncoderBlock(UNetBlock block, Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning) =>
+        block.Downsample is not null ? block.Downsample.Forward(x) : ApplyBlock(block, x, timeEmbed, conditioning);
+
+    /// <summary>A block's residual block, then its attention site, then any separate cross-attention.</summary>
+    private Tensor<T> ApplyBlock(UNetBlock block, Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning)
+    {
+        x = ApplyResBlock(block.ResBlock, x, timeEmbed);
+        if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
+        if (block.CrossAttentionBlock != null && conditioning != null)
+            x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
+        return x;
+    }
+
+    /// <summary>
+    /// Applies an attention site, handing the text conditioning to a spatial transformer (through any decorators
+    /// wrapping it, so a decorated transformer still attends to the text).
+    /// </summary>
+    private Tensor<T> ApplyAttention(ILayer<T> attention, Tensor<T> x, Tensor<T>? conditioning)
+    {
+        if (attention is IAttentionBlockDecorator<T> decorator)
+            return decorator.PostProcess(ApplyAttention(decorator.Inner, x, conditioning));
+        if (attention is UNetTransformer2DLayer<T> transformer)
+            return transformer.Forward(x, conditioning);
+        return attention.Forward(x);
     }
 
     /// <summary>
@@ -1609,22 +1726,21 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             timeEmbedDim: _timeEmbeddingDim);
     }
 
-    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize)
+    /// <summary>
+    /// The attention at one site: with a text context, the spatial transformer (self-attention, cross-attention and a
+    /// GEGLU feed-forward between token projections; diffusers' <c>Transformer2DModel</c>); without one, the residual
+    /// GroupNorm self-attention of the unconditional U-Net (diffusers' <c>UNet2DModel</c> <c>Attention</c>).
+    /// </summary>
+    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize, int depth)
     {
+        if (_contextDim > 0)
+            return new UNetTransformer2DLayer<T>(channels, _contextDim, _numHeads, depth);
+
         return new DiffusionAttention<T>(
             channels: channels,
             numHeads: _numHeads,
             spatialSize: spatialSize,
             residualGroupNorm: true);
-    }
-
-    private ILayer<T> CreateCrossAttentionBlock(int channels, int spatialSize)
-    {
-        return new DiffusionCrossAttention<T>(
-            queryDim: channels,
-            contextDim: _contextDim,
-            numHeads: _numHeads,
-            spatialSize: spatialSize);
     }
 
     private ILayer<T> CreateDownsample(int channels, int spatialSize)
@@ -1643,18 +1759,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             activation: new IdentityActivation<T>());
     }
 
-    private ILayer<T> CreateUpsample(int channels, int spatialSize)
-    {
-        // spatialSize here is the current (smaller) spatial size before upsampling.
-        // Fully lazy: shape resolved by the predictor's shape-only forward.
-        return DeconvolutionalLayer<T>.WithInputDepth(
-            inputDepth: channels,
-            outputDepth: channels,
-            kernelSize: 4,
-            stride: 2,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
-    }
+    // Nearest-neighbour 2x then a 3x3 convolution (diffusers' Upsample2D, LDM's Upsample(use_conv=True)).
+    private static ILayer<T> CreateUpsample(int channels) => new UNetUpsample2DLayer<T>(channels);
 
     #endregion
 
@@ -1716,6 +1822,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         yield return _inputConv;
         yield return _timeEmbedMlp1;
         yield return _timeEmbedMlp2;
+        yield return _addEmbedMlp1;
+        yield return _addEmbedMlp2;
 
         foreach (var block in _encoderBlocks)
         {
@@ -1967,22 +2075,6 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         return (decoderGrad, skipGrad);
     }
 
-    private int FindEncoderBlockForSkip(int skipIndex)
-    {
-        // Skip connections come from non-downsample encoder blocks in order
-        int skipCount = 0;
-        for (int i = 0; i < _encoderBlocks.Count; i++)
-        {
-            if (_encoderBlocks[i].Downsample == null)
-            {
-                if (skipCount == skipIndex)
-                    return i;
-                skipCount++;
-            }
-        }
-        return -1;
-    }
-
     private Tensor<T>? AccumulateTimeEmbedGradients()
     {
         // Collect time embedding gradients from all DiffusionResBlocks
@@ -2027,6 +2119,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         CollectLayerGradients(layerGrads, ref totalCount, _inputConv);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp1);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp2);
+        CollectLayerGradients(layerGrads, ref totalCount, _addEmbedMlp1);
+        CollectLayerGradients(layerGrads, ref totalCount, _addEmbedMlp2);
 
         for (int i = 0; i < _encoderBlocks.Count; i++)
             CollectBlockGradients(layerGrads, ref totalCount, _encoderBlocks[i]);

@@ -1416,7 +1416,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         var slots = new List<AiDotNet.Models.Parameters.ParameterSlotDescriptor>();
         long offset = 0;
@@ -1591,7 +1591,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // to itself has to reach its layers before that (see CompleteOwnOptionsSeedDeferral).
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // Size the flat buffer from the SAME quantity that fills it — each
         // layer's actual GetParameters().Length — mirroring PyTorch's
@@ -1719,7 +1719,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         get
         {
             EnsureParametersReady();
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
 
             static int ActualLayerLength(ILayer<T> layer)
                 => layer is Layers.LayerBase<T> layerBase
@@ -1805,7 +1805,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         // Enumerating the chunks materialises lazy weights, so the seeds training would use go on first.
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // SCOPE CONTRACT: chunks must match exactly the parameter set that
         // ParameterCount / GetParameters / SetParameters operate on, or a caller mixing the flat
@@ -3305,7 +3305,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Architecture-based shape walk covers layers whose input shape is inferable from
         // the declared architecture. This is idempotent and cheap — runs once per instance.
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         // The architecture walk can't see shape transformations that happen INSIDE the
         // model class's forward BEFORE the input hits Layers[0] — e.g. NeRF's positional
@@ -6245,7 +6245,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 ReportLayerContractMismatches();
             }
             _layerOnlyInitialized = true;
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
             // Eager auto-detect for streaming (#1222 / #183). For models with
             // non-lazy layer construction (e.g. ResNet, VGG, classical CNNs)
             // ParameterCount is reliable here and the threshold check fires
@@ -6285,7 +6285,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // the next. ResolveFromShape is idempotent and only allocates
             // weight tensors for actually-lazy layers (eager layers
             // short-circuit on their already-resolved IsShapeResolved).
-            ResolveLazyLayerShapes();
+            ResolveLazyLayerShapesUnlessDeferred();
             // Eager auto-detect for streaming (#1222 / #183). See note on
             // the layer-only branch above — this is the parallel call for
             // architecture-driven models. Both paths converge through
@@ -6399,7 +6399,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // Drawing the weights is the last moment a pending options seed can still decide them.
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
 
         if (Layers is not null)
         {
@@ -6422,7 +6422,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         EnsureParametersReady();
         CompleteOwnOptionsSeedDeferral();
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
         if (intent != AiDotNet.Models.Parameters.ParameterSurfaceIntent.Describe)
             MaterializeParameters();
 
@@ -6630,6 +6630,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// resolve either from its own <see cref="Architecture"/>, which mirrors only one of them.
     /// </summary>
     internal void ResolveLazyLayerShapesFromOwnArchitecture() => ResolveLazyLayerShapes();
+
+    /// <summary>
+    /// The base class's entry to <see cref="ResolveLazyLayerShapes"/>: skipped while a forward that carries the real
+    /// input is about to resolve the shapes (<c>_deferLazyShapeResolutionToForward</c>, set by Predict around its
+    /// training-mode switches).
+    /// </summary>
+    /// <remarks>
+    /// The base implementation already returns in that window, but most of the overrides (about 90 models) do not, and
+    /// several resolve by running a probe forward. Predict switched to inference mode, weight-streaming detection
+    /// read the parameter layout, the layout resolved shapes, and the override ran a whole extra forward right before
+    /// the real one: 2.2 s of every kMaX-DeepLab Predict on a fresh instance in a CI trace (#1622). Checking the window
+    /// here, at the base class's call sites, applies the documented contract to every override.
+    /// </remarks>
+    private void ResolveLazyLayerShapesUnlessDeferred()
+    {
+        if (_deferLazyShapeResolutionToForward) return;
+        ResolveLazyLayerShapes();
+    }
 
     protected virtual void ResolveLazyLayerShapes()
     {
@@ -8123,7 +8141,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _deferLazyShapeResolutionToForward = true;
         try
         {
-            if (wasTraining) SetTrainingMode(false);
+            // A model that cannot be trained always reports eval mode, so wasTraining never triggers for it; a layer
+            // added after construction (AddDropoutLayer) would then keep LayerBase's training default. Such models
+            // propagate eval mode on every prediction; trainable models in eval mode are already propagated.
+            if (wasTraining || !SupportsTraining) SetTrainingMode(false);
         }
         finally
         {
@@ -9243,8 +9264,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (_externalStepOptimizer is not null)
             return _externalStepOptimizer;
-        if (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null)
-            return _baseTrainOptimizer;
+        if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred)
+            return preferred;
         if (optimizerOverride is not null)
             return optimizerOverride;
 
@@ -9685,8 +9706,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 "Use EnableMixedPrecision / AiModelBuilder.ConfigureMixedPrecision which validate T.");
         }
 
-        // On a GPU engine the step's matrix products autocast (MixedPrecisionAutocast), as the fused compiled step's do:
-        // the weights stay FP32 and the scope closes when the masters are "restored".
+        // On an engine with matmul autocast (a GPU engine; the CPU engine for BF16) the step's matrix products autocast
+        // (MixedPrecisionAutocast), as the fused compiled step's do: the weights stay FP32 and the scope closes when the
+        // masters are "restored". Elsewhere the working weights are rounded to the configured precision for the step.
         if (MixedPrecisionAutocast.TryEnter(mpCtx) is { } autocast)
         {
             snapshots = new AutocastWorkingWeights(autocast);
@@ -9816,7 +9838,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (_distributedCoordinator is not { } distCoord) return;
 
         var configuredOptimizer = _externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
@@ -10487,6 +10509,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 {
                     RestoreSingleParameterMaster(sources[i]);
                 }
+                // CPU BF16 autocast keeps no master snapshots to copy back; its scope is what must end here, or the
+                // finally below (which sees mpRestored) would leave later CPU products in BF16 outside the step.
+                (mpSnapshots as AutocastWorkingWeights)?.Dispose();
                 mpRestored = true;
 
                 streamingOptimizer.EndStep();
@@ -11478,13 +11503,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>The training forward through every layer but the last: the input of a fused readout.</summary>
-    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input)
+    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) => ForwardForTrainingPrefix(input, Layers.Count - 1);
+
+    /// <summary>
+    /// The training forward through the first <paramref name="prefixCount"/> layers, gradient-checkpointed when
+    /// checkpointing is configured, as <see cref="ForwardForTraining"/> runs the whole stack: for a model that
+    /// transforms the activation between that prefix and the rest of its layers.
+    /// </summary>
+    private protected Tensor<T> ForwardForTrainingPrefix(Tensor<T> input, int prefixCount)
     {
         // As ForwardForTraining: a failed earlier step's checkpoint auxiliary term must not reach this forward's objective.
         _checkpointAuxiliaryLoss = null;
         EnsureLayerRandomSeedsWired();
         RefreshAutomaticGradientCheckpointing(input);
-        int prefixCount = Layers.Count - 1;
         int segmentSize = GetEffectiveCheckpointSegmentSize(prefixCount);
         if (segmentSize > 0 && prefixCount > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
@@ -13860,7 +13891,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // allocate a foundation model's native weights. Models without an estimate safely defer;
         // the second attempt after resolution observes their exact ParameterCount.
         TryAutoEnableWeightStreaming(isTrainingOverride: isTraining);
-        ResolveLazyLayerShapes();
+        ResolveLazyLayerShapesUnlessDeferred();
         // Pass the INCOMING mode explicitly: this runs before IsTrainingMode is updated below,
         // so relying on the field would finalize the streaming store dtype from the prior mode.
         TryAutoEnableWeightStreaming(isTrainingOverride: isTraining);
@@ -13883,9 +13914,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             _inferenceGate.Clear();
         }
 
-        if (SupportsTraining)
         {
-            IsTrainingMode = isTraining;
+            // A model that cannot be trained still runs inference, and inference must run in eval
+            // mode: otherwise its BatchNorm layers normalize with batch statistics and overwrite
+            // their running statistics on every Predict, and Dropout drops units. Such a model is
+            // therefore always propagated eval mode, whatever mode the caller asks for.
+            bool effectiveTraining = SupportsTraining && isTraining;
+            IsTrainingMode = effectiveTraining;
             // Propagate to stateful layers (Dropout, BatchNormalization,
             // GaussianNoise, etc.). LayerBase.IsTrainingMode defaults to
             // true at construction, so without this propagation a network
@@ -13894,7 +13929,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // model.eval() contract, which walks the module tree.
             for (int i = 0; i < _layers.Count; i++)
             {
-                _layers[i].SetTrainingMode(isTraining);
+                _layers[i].SetTrainingMode(effectiveTraining);
             }
 
             // Additional registered branches are part of the model's execution mode too.
@@ -13905,7 +13940,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 if (layer is null) continue;
                 modeRoots ??= new HashSet<ILayer<T>>(_layers, Helpers.TensorReferenceComparer<ILayer<T>>.Instance);
-                if (modeRoots.Add(layer)) layer.SetTrainingMode(isTraining);
+                if (modeRoots.Add(layer)) layer.SetTrainingMode(effectiveTraining);
             }
         }
 
@@ -17821,7 +17856,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
         => NoteSteppingNetwork(_externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer());
@@ -18169,7 +18204,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // ignored on all of them; the PyTorch parity MLP asked for AdamW and trained FeedForwardNeuralNetwork's
         // AMSGrad-Adam default instead (a step-1 check cannot tell them apart).
         var configuredOptimizer = _externalStepOptimizer
-            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+            ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
@@ -18566,8 +18601,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     $"This indicates the context was attached through a non-public path; use " +
                     $"EnableMixedPrecision / AiModelBuilder.ConfigureMixedPrecision which validate T.");
             }
-            // On a GPU engine the step's matrix products autocast instead (MixedPrecisionAutocast), as the fused compiled
-            // step's do: the weights stay FP32, and restoring the masters closes the scope before the optimizer update.
+            // On an engine with matmul autocast (a GPU engine; the CPU engine for BF16) the step's matrix products
+            // autocast instead (MixedPrecisionAutocast), as the fused compiled step's do: the weights stay FP32, and
+            // restoring the masters closes the scope before the optimizer update.
             if (mpCtx is not null && typeof(T) == typeof(float) && MixedPrecisionAutocast.TryEnter(mpCtx) is { } mpAutocast)
             {
                 mpFp32Snapshots = new AutocastWorkingWeights(mpAutocast);
@@ -21882,6 +21918,28 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Installs <paramref name="optimizer"/> as this network's train optimizer in place of a constructor default, for
+    /// an owner that builds the network and documents its optimizer (a GAN's generator and discriminator). Unlike
+    /// <see cref="AdoptConfiguredOptimizer"/> it overrides an optimizer the network adopted for itself; unlike
+    /// <see cref="SetBaseTrainOptimizer"/> it keeps the optimizer defaulted (an out-of-memory retry may still rebuild it)
+    /// and never replaces one a caller configured explicitly.
+    /// </summary>
+    internal void ReplaceDefaultedOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is null) throw new ArgumentNullException(nameof(optimizer));
+        if (_baseTrainOptimizerExplicitlyConfigured)
+            return;
+        if (!IsSameInstance(_baseTrainOptimizer, optimizer))
+        {
+            Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+            RestartFusedSessions(disabled: FusedTrainingDisabledByConfiguration);
+        }
+        _baseTrainOptimizer = optimizer;
+        _ownerInstalledOptimizer = optimizer;
+        _baseTrainOptimizerLearningRate = null;
+    }
+
+    /// <summary>
     /// The optimizer the next tape training step will use when the model's Train override passes its own
     /// (<see cref="TrainingOptimizer"/>): the same precedence as the training step itself, so a caller that adjusts
     /// the step's optimizer (for example its learning rate) adjusts the one that actually steps. An external step
@@ -21889,13 +21947,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ActiveStepOptimizer =>
         _externalStepOptimizer
-        ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+        ?? (BaseTrainOptimizerTakesPrecedence
             ? _baseTrainOptimizer
             : TrainingOptimizer ?? _baseTrainOptimizer);
 
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
-        if (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null) return _baseTrainOptimizer;
+        if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
         if (TrainingOptimizer is { } own) return own;
         if (_baseTrainOptimizer is not null) return _baseTrainOptimizer;
 
@@ -22630,6 +22688,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// optimizer (AdamW / attached LR scheduler / AMSGrad) with the default 8-bit Adam.
     /// </summary>
     private bool _baseTrainOptimizerExplicitlyConfigured;
+
+    /// <summary>
+    /// The optimizer an owner installed through <see cref="ReplaceDefaultedOptimizer"/> (a GAN's generator and
+    /// discriminator). While it is still the base train optimizer it takes precedence over the network's own
+    /// <see cref="TrainingOptimizer"/>, as an explicitly configured one does; a rebuilt default (an out-of-memory retry
+    /// or a learning-rate change) is a different instance and does not.
+    /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _ownerInstalledOptimizer;
+
+    /// <summary>
+    /// Whether the base train optimizer wins over the step's own optimizer: configured explicitly, or installed by the
+    /// network's owner and not replaced since.
+    /// </summary>
+    private bool BaseTrainOptimizerTakesPrecedence =>
+        _baseTrainOptimizer is not null
+        && (_baseTrainOptimizerExplicitlyConfigured || IsSameInstance(_baseTrainOptimizer, _ownerInstalledOptimizer));
 
     /// <summary>
     /// Contiguous parameter buffer for zero-copy flat parameter access.
@@ -24641,6 +24715,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             creditCopy._creditRule = _creditRule;
             creditCopy._creditRuleRandom = _creditRuleRandom;
+        }
+
+        // The traced chain validation is a one-time diagnostic of the layer graph's dataflow, and it costs an extra
+        // forward (see PredictAndValidateChain). A copy has its source's graph, so once the source has been validated
+        // its copies need not repeat it: kMaX-DeepLab paid 1.8 s per first Predict on every clone in a CI trace (#1622).
+        if (copy is NeuralNetworkBase<T> validatedCopy && _chainValidatedFromTrace)
+        {
+            validatedCopy._chainValidatedFromTrace = true;
         }
 
         return copy;

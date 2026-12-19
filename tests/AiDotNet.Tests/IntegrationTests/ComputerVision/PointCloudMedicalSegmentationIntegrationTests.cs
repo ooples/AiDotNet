@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.PointCloud;
+﻿using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -201,9 +201,10 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedNeXt_Predict_ReturnsOutput()
     {
+        // The default is the paper's 3D network, which segments volumes.
         var model = new MedNeXt<double>(Arch(), options: new MedNeXtOptions { ModelSize = MedNeXtModelSize.Small });
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        var output = model.Predict(Rand(1, 3, 16, 16, 16));
+        Assert.Equal(new[] { 1, 14, 16, 16, 16 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
@@ -229,9 +230,19 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task NnUNet_Predict_ReturnsOutput()
     {
+        // The default is the 3D full-resolution network, which segments volumes.
+        var model = new NnUNet<double>(Arch());
+        var output = model.Predict(Rand(1, 3, 32, 32, 32));
+        Assert.Equal(new[] { 1, 14, 32, 32, 32 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NnUNet2D_Predict_ReturnsOutput()
+    {
         var model = new NnUNet<double>(Arch(), options: new NnUNetOptions { ModelSize = NnUNetModelSize.UNet2D });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
@@ -249,7 +260,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Construction_Succeeds()
     {
-        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny });
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -257,7 +268,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Predict_ReturnsOutput()
     {
-        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny });
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.Equal(new[] { 1, 14, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
@@ -266,7 +277,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task SwinUNETR_Dispose_DoesNotThrow()
     {
-        var model = new SwinUNETR<double>(Arch());
+        var model = new SwinUNETR<double>(Arch(), options: new SwinUNETROptions { ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -277,7 +288,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TransUNet_Construction_Succeeds()
     {
-        var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { ModelSize = TransUNetModelSize.Base });
+        var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -285,16 +296,17 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TransUNet_Predict_ReturnsOutput()
     {
-        var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { ModelSize = TransUNetModelSize.Base });
+        var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { ModelSize = TransUNetModelSize.Base, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 9, 1, 1 }, output.Shape.ToArray());
+        // Nine class logits at the input's resolution (the decoder restores it).
+        Assert.Equal(new[] { 1, 9, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
     [Fact(Timeout = 120000)]
     public async Task TransUNet_Dispose_DoesNotThrow()
     {
-        var model = new TransUNet<double>(Arch());
+        var model = new TransUNet<double>(Arch(), options: new TransUNetOptions { HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -313,9 +325,10 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task UMamba_Predict_ReturnsOutput()
     {
+        // The default is U-Mamba_Bot's 3D network, which segments volumes.
         var model = new UMamba<double>(Arch());
-        var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 14, 1, 1 }, output.Shape.ToArray());
+        var output = model.Predict(Rand(1, 3, 32, 32, 32));
+        Assert.Equal(new[] { 1, 14, 32, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
@@ -429,7 +442,7 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2_Construction_Succeeds()
     {
-        var model = new MedSegDiffV2<double>(Arch());
+        var model = new MedSegDiffV2<double>(Arch(), options: new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -437,16 +450,17 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2_Predict_ReturnsOutput()
     {
-        var model = new MedSegDiffV2<double>(Arch());
+        var model = new MedSegDiffV2<double>(Arch(), options: new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 1, 1, 1 }, output.Shape.ToArray());
+        // The fused foreground probability of the one-class mask at the image size.
+        Assert.Equal(new[] { 1, 1, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
     [Fact(Timeout = 120000)]
     public async Task MedSegDiffV2_Dispose_DoesNotThrow()
     {
-        var model = new MedSegDiffV2<double>(Arch());
+        var model = new MedSegDiffV2<double>(Arch(), options: new MedSegDiffV2Options { NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
