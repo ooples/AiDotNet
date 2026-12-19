@@ -57,9 +57,13 @@ internal static class LanguageModelDdpBenchmark
                 var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                     {
-                        InitialLearningRate = fixture.LearningRate, InitialMomentum = 0,
-                        UseAdaptiveLearningRate = false, UseEarlyStopping = false, EnableGradientClipping = false,
-                        MaxIterations = 1, BatchSize = fixture.LocalBatch,
+                        InitialLearningRate = fixture.LearningRate,
+                        InitialMomentum = 0,
+                        UseAdaptiveLearningRate = false,
+                        UseEarlyStopping = false,
+                        EnableGradientClipping = false,
+                        MaxIterations = 1,
+                        BatchSize = fixture.LocalBatch,
                     });
                 var architecture = new NeuralNetworkArchitecture<float>(inputType: InputType.OneDimensional,
                     taskType: NeuralNetworkTaskType.MultiClassClassification, inputSize: fixture.Sequence,
@@ -77,7 +81,7 @@ internal static class LanguageModelDdpBenchmark
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = 1369, MaxSteps = fixture.Steps })
+                    { Seed = 1369, MaxSteps = fixture.Steps })
                     .ConfigureGpuAcceleration(cuda is null
                         ? new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu }
                         : new GpuAccelerationConfig { DeviceType = GpuDeviceType.CUDA, UsageLevel = GpuUsageLevel.AlwaysGpu, EnableGpuPersistence = true })
@@ -122,9 +126,18 @@ internal static class LanguageModelDdpBenchmark
                 var prefix = Path.Combine(directory, $"aidotnet-{rank}");
                 File.WriteAllBytes(prefix + "-weights.f32", MemoryMarshal.AsBytes(model.GetParameters().ToArray().AsSpan()).ToArray());
                 File.WriteAllBytes(prefix + "-logits.f32", MemoryMarshal.AsBytes(logits.AsSpan()).ToArray());
-                File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
-                    TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency, Rank = rank, ProcessId = Environment.ProcessId,
-                    CudaUuid = cuda?.Uuid, TrainingKernelLaunches = trainingLaunches, DeviceOutput = deviceOutput }));
+                File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new
+                {
+                    Rows = rows,
+                    TrainStartTicks = start,
+                    TrainEndTicks = end,
+                    TicksPerSecond = Stopwatch.Frequency,
+                    Rank = rank,
+                    ProcessId = Environment.ProcessId,
+                    CudaUuid = cuda?.Uuid,
+                    TrainingKernelLaunches = trainingLaunches,
+                    DeviceOutput = deviceOutput
+                }));
             })));
         }
         finally
