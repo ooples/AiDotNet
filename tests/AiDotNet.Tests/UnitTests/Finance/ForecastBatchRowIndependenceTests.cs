@@ -148,4 +148,23 @@ public class ForecastBatchRowIndependenceTests
             ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
             DiffusionSteps = 5, Seed = 1,
         }).Predict);
+
+    // #3004 item 5: TimeGrad and DiffusionTS returned both rows, but every row drew from one shared generator, so a
+    // row's sampled paths depended on the other rows of the batch.
+    [Fact]
+    public void TimeGrad_BatchedForecast_EqualsEachSeriesAlone() => AssertBatchEqualsRowsAlone(new TimeGrad<double>(Arch(),
+        new TimeGradOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumRnnLayers = 1,
+            NumDiffusionSteps = 5, NumSamples = 4, DenoisingNetworkDim = 8, ResidualLayers = 2, ResidualChannels = 4,
+            TimeEmbeddingDim = 8, Seed = 1,
+        }).Predict);
+
+    [Fact]
+    public void DiffusionTS_BatchedForecast_EqualsEachSeriesAlone() => AssertBatchEqualsRowsAlone(
+        new AiDotNet.Finance.Probabilistic.DiffusionTS<double>(Arch(), new DiffusionTSOptions<double>
+        {
+            SequenceLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumHeads = 2, NumEncoderLayers = 1,
+            NumDecoderLayers = 1, NumDiffusionSteps = 5, NumSamples = 4, Seed = 1,
+        }).Predict);
 }

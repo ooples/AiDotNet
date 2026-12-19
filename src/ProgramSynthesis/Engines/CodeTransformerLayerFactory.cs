@@ -20,28 +20,6 @@ internal static class CodeTransformerLayerFactory
         AddDropoutIfEnabled(layers, architecture);
     }
 
-    internal static void AddGraphConvolutionIfEnabled<T>(IList<ILayer<T>> layers, CodeSynthesisArchitecture<T> architecture)
-    {
-        if (!architecture.UseDataFlow)
-        {
-            return;
-        }
-
-        // GraphConvolutionalLayer.Forward requires an adjacency matrix (Kipf &
-        // Welling 2017 — a graph convolution is undefined without a graph). The
-        // code-synthesis encoder runs on a plain token stream that may carry no
-        // explicit data-flow edges, so it opts into the self-loop identity
-        // fallback (implicitIdentityWhenUnset: true). A caller with a real
-        // data-flow graph (GraphCodeBERT, Guo et al. 2020) can still override it
-        // via SetAdjacencyMatrix. The flag is set at construction, so it survives
-        // Clone (which re-runs the layer constructors).
-        layers.Add(new GraphConvolutionalLayer<T>(
-            architecture.ModelDimension,
-            architecture.ModelDimension,
-            (IActivationFunction<T>)new IdentityActivation<T>(),
-            implicitIdentityWhenUnset: true));
-    }
-
     internal static void AddEncoderBlocks<T>(IList<ILayer<T>> layers, CodeSynthesisArchitecture<T> architecture)
     {
         // BERT-class encoder (Devlin et al. 2018; CodeBERT, Feng et al. 2020): each
@@ -76,28 +54,33 @@ internal static class CodeTransformerLayerFactory
 
     internal static void AddDecoderBlocks<T>(IList<ILayer<T>> layers, CodeSynthesisArchitecture<T> architecture)
     {
+        // T5 decoder (Raffel et al. 2020; CodeT5, Wang et al. 2021): each layer is a pre-LN residual block,
+        //   a = x + SelfAttention(LN(x))          causal: position i sees decoder positions <= i
+        //   b = a + CrossAttention(LN(a), memory) queries from the decoder, keys/values from the encoder output
+        //   z = b + FFN(LN(b))
+        // then a final LayerNorm before the LM head. The blocks get the encoder output as their second input
+        // from CodeModelBase's encoder-decoder walk. The previous stack (MHA -> LN -> MHA -> LN -> FFN -> LN)
+        // had no residual connections and its "cross" attention was a second self-attention, so two convex
+        // mixes in a row erased which token sat where: every position gave the same logits (#3009).
         for (int i = 0; i < architecture.NumDecoderLayers; i++)
         {
-            layers.Add(new MultiHeadAttentionLayer<T>(architecture.NumHeads, (architecture.ModelDimension) / (architecture.NumHeads), 
-                activationFunction: new IdentityActivation<T>()));
+            var block = new TransformerDecoderBlock<T>(
+                hiddenSize: architecture.ModelDimension,
+                numHeads: architecture.NumHeads,
+                ffnDim: architecture.FeedForwardDimension,
+                dropoutRate: architecture.DropoutRate,
+                ffnActivation: new GELUActivation<T>());
+            if (block.SelfAttentionLayer is MultiHeadAttentionLayer<T> selfAttention)
+            {
+                selfAttention.UseCausalMask = true;
+            }
 
-            layers.Add(new LayerNormalizationLayer<T>());
+            layers.Add(block);
+        }
 
-            layers.Add(new MultiHeadAttentionLayer<T>(architecture.NumHeads, (architecture.ModelDimension) / (architecture.NumHeads), 
-                activationFunction: new IdentityActivation<T>()));
-
-            layers.Add(new LayerNormalizationLayer<T>());
-
-            layers.Add(new DenseLayer<T>(
-                outputSize: architecture.FeedForwardDimension,
-                activationFunction: new GELUActivation<T>()));
-
-            layers.Add(new DenseLayer<T>(
-                outputSize: architecture.ModelDimension,
-                activationFunction: new IdentityActivation<T>()));
-
-            layers.Add(new LayerNormalizationLayer<T>());
-            AddDropoutIfEnabled(layers, architecture);
+        if (architecture.NumDecoderLayers > 0)
+        {
+            layers.Add(new LayerNormalizationLayer<T>(architecture.ModelDimension));
         }
     }
 

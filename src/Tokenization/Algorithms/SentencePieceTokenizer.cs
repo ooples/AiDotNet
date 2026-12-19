@@ -17,6 +17,10 @@ namespace AiDotNet.Tokenization.Algorithms
     {
         private readonly Dictionary<string, double> _pieceScores;
         private readonly bool _treatWhitespaceAsSpecialToken;
+
+        // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
+        internal IReadOnlyDictionary<string, double> PieceScores => _pieceScores;
+        internal bool TreatWhitespaceAsSpecialToken => _treatWhitespaceAsSpecialToken;
         private const string WhitespaceSymbol = "▁";
 
         /// <summary>

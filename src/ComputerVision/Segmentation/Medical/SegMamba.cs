@@ -401,6 +401,11 @@ public partial class SegMamba<T> : Common.MedicalSegmentationBase<T>
     /// sequence and scan it with a Mamba SSM in three orientations — forward, reverse, and
     /// inter-slice — summing the three results. Every op is tape-aware so gradients reach all
     /// three SSM scans.
+    /// <para>
+    /// The three scans are Mamba MIXERS: <see cref="MambaBlock{T}"/> returns <c>h + Block(h)</c>, so its input is
+    /// subtracted from each scan's output. Otherwise ToM returned <c>F + R + I + 3·n</c> and the TSMamba block
+    /// computed <c>x + 3·norm(x) + scans</c> instead of SegMamba's single-residual <c>x + ToM(norm(x))</c>.
+    /// </para>
     /// </summary>
     private Tensor<T> ApplyTriOrientatedMamba(TomModule m, Tensor<T> x)
     {
@@ -409,12 +414,12 @@ public partial class SegMamba<T> : Common.MedicalSegmentationBase<T>
 
         // Forward scan: [B, C, D, H, W] -> [B, L, C] in (D,H,W) row-major order.
         var seqF = Engine.TensorPermute(Engine.Reshape(x, [b, c, len]), [0, 2, 1]); // [B, L, C]
-        var outF = m.Forward.Forward(seqF);
+        var outF = Engine.TensorSubtract(m.Forward.Forward(seqF), seqF);
 
         // Reverse scan: gather the sequence backwards, scan, gather back to forward order.
         var revIdx = BuildReverseIndices(len);
         var seqR = Engine.TensorGather(seqF, revIdx, axis: 1);
-        var outR = Engine.TensorGather(m.Reverse.Forward(seqR), revIdx, axis: 1);
+        var outR = Engine.TensorGather(Engine.TensorSubtract(m.Reverse.Forward(seqR), seqR), revIdx, axis: 1);
 
         var frSeq = Engine.TensorAdd(outF, outR);                                  // [B, L, C]
         var fr = Engine.Reshape(Engine.TensorPermute(frSeq, [0, 2, 1]), [b, c, dD, dH, dW]);
@@ -423,7 +428,7 @@ public partial class SegMamba<T> : Common.MedicalSegmentationBase<T>
         // ([B,C,D,H,W] -> [B,C,W,H,D]), flatten, scan, then map back to [B,C,D,H,W].
         var xp = Engine.TensorPermute(x, [0, 1, 4, 3, 2]);                          // [B, C, W, H, D]
         var seqI = Engine.TensorPermute(Engine.Reshape(xp, [b, c, len]), [0, 2, 1]);
-        var outI = m.InterSlice.Forward(seqI);
+        var outI = Engine.TensorSubtract(m.InterSlice.Forward(seqI), seqI);
         var iVol = Engine.Reshape(Engine.TensorPermute(outI, [0, 2, 1]), [b, c, dW, dH, dD]);
         iVol = Engine.TensorPermute(iVol, [0, 1, 4, 3, 2]);                         // back to [B, C, D, H, W]
 

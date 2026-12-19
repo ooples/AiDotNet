@@ -223,9 +223,10 @@ public partial class CosyVoice3<T> : CosyVoiceBase<T>
             ? Voice?.Reference ?? throw new InvalidOperationException("Prompt speech tokens require the prompt mel.")
             : null;
         int frames = (promptMel?.Shape[0] ?? 0) + DiTFlow.MelFrames(tokens.Count);
-        var noise = new Tensor<T>(new[] { 1, _options.MelChannels, frames });
-        for (int i = 0; i < noise.Length; i++)
-            noise.SetFlat(i, Ops.FromDouble(Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble())));
+        var draws = new double[_options.MelChannels * frames];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { 1, _options.MelChannels, frames });
         var speaker = Voice?.SpeakerEmbedding ?? new Tensor<T>(new[] { _options.SpeakerEmbeddingDim });
         return DiTFlow.Inference(tokens, promptTokens, promptMel, speaker, noise);
     }

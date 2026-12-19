@@ -319,7 +319,15 @@ public class AssetGraphBuilder<T>
     /// nodes, where an exact planar-maximum-weight search is intractable.
     /// </para>
     /// </remarks>
-    public IReadOnlyList<GraphEdge> FilterTmfg(Tensor<T> dependencies)
+    public IReadOnlyList<GraphEdge> FilterTmfg(Tensor<T> dependencies) => FilterTmfg(dependencies, null);
+
+    /// <summary>
+    /// <see cref="FilterTmfg(Tensor{T})"/> with ties between equally strong candidates broken by each asset's own
+    /// series (<paramref name="tieBreakSeries"/>, <c>[steps, assets]</c>, compared lexicographically), which moves with
+    /// the asset, so tied dependencies give the same graph up to the assets' permutation. Assets with identical series
+    /// are indistinguishable, so any order between them is symmetric. Without a series, ties go to the lower index.
+    /// </summary>
+    internal IReadOnlyList<GraphEdge> FilterTmfg(Tensor<T> dependencies, Tensor<T>? tieBreakSeries)
     {
         if (dependencies == null) throw new ArgumentNullException(nameof(dependencies));
         if (dependencies.Shape.Length != 2 || dependencies.Shape[0] != dependencies.Shape[1])
@@ -343,15 +351,11 @@ public class AssetGraphBuilder<T>
             strength[i] = s;
         }
 
-        var order = new int[n];
-        for (int i = 0; i < n; i++) order[i] = i;
-        // Sort a copy: Array.Sort reorders its key array too, and `strength` is the caller's
-        // computed result. The previous `strength.Clone() as double[] ?? strength` documented the
-        // opposite intent -- the cast cannot fail for a double[], so the fallback was dead code that
-        // read as permission to sort the original in place.
-        var sortKeys = (double[])strength.Clone();
-        Array.Sort(sortKeys, order);
-        Array.Reverse(order);
+        int[] rank = TieBreakRanks(tieBreakSeries, n);
+
+        // Strongest first; equal strengths by the permutation-independent tie-break rank (a stable order, unlike
+        // Array.Sort, which also left equal keys in an index-dependent order).
+        var order = Enumerable.Range(0, n).OrderByDescending(i => strength[i]).ThenBy(i => rank[i]).ToArray();
 
         int seedCount = Math.Min(4, n);
         var inGraph = new List<int>();
@@ -392,7 +396,11 @@ public class AssetGraphBuilder<T>
                 {
                     var (fa, fb, fc) = faces[f];
                     double gain = W(node, fa) + W(node, fb) + W(node, fc);
-                    if (gain > bestGain)
+                    bool tieWins = gain == bestGain && bestNode >= 0
+                        && (rank[node] != rank[bestNode]
+                            ? rank[node] < rank[bestNode]
+                            : CompareFaces(faces[f], faces[bestFace], rank) < 0);
+                    if (gain > bestGain || tieWins)
                     {
                         bestGain = gain;
                         bestNode = node;
@@ -430,6 +438,55 @@ public class AssetGraphBuilder<T>
         }
 
         return edges;
+    }
+
+    /// <summary>
+    /// Each asset's position when the assets are ordered by their own series (lexicographically, oldest step first;
+    /// identical series keep index order, which is symmetric for them). Without a series, the index itself.
+    /// </summary>
+    private int[] TieBreakRanks(Tensor<T>? series, int n)
+    {
+        var rank = new int[n];
+        if (series is null || series.Shape.Length != 2 || series.Shape[1] != n)
+        {
+            for (int i = 0; i < n; i++) rank[i] = i;
+            return rank;
+        }
+
+        // Each asset's series as one row ([assets, steps]), read once.
+        var rows = AiDotNetEngine.Current.TensorTranspose(series.Cast<double>()).Contiguous().ToArray();
+        int steps = series.Shape[0];
+        int CompareAssets(int a, int b)
+        {
+            for (int t = 0; t < steps; t++)
+            {
+                int c = rows[(a * steps) + t].CompareTo(rows[(b * steps) + t]);
+                if (c != 0) return c;
+            }
+
+            return a.CompareTo(b);
+        }
+
+        var sorted = Enumerable.Range(0, n).ToList();
+        sorted.Sort(CompareAssets);
+        for (int position = 0; position < n; position++) rank[sorted[position]] = position;
+        return rank;
+    }
+
+    /// <summary>Orders two faces by their nodes' tie-break ranks, each face's ranks sorted ascending.</summary>
+    private static int CompareFaces((int A, int B, int C) x, (int A, int B, int C) y, int[] rank)
+    {
+        var rx = new[] { rank[x.A], rank[x.B], rank[x.C] };
+        var ry = new[] { rank[y.A], rank[y.B], rank[y.C] };
+        Array.Sort(rx);
+        Array.Sort(ry);
+        for (int i = 0; i < 3; i++)
+        {
+            int c = rx[i].CompareTo(ry[i]);
+            if (c != 0) return c;
+        }
+
+        return 0;
     }
 
     private static GraphEdge MakeEdge(int u, int v, double weight) =>

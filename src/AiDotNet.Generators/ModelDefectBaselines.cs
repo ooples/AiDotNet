@@ -57,7 +57,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultMusicGenLayers",
             "CreateDefaultMusicStructureAnalyzerLayers",
             "CreateDefaultMusicTaggingTransformerLayers",
-            "CreateDefaultNonStationaryTransformerLayers(int, int, int, int, int, int, int, int, int, double)",
             "CreateDefaultOccupancyTemporalLayers",
             "CreateDefaultOpenCLIPLayers",
             "CreateDefaultPengiLayers",

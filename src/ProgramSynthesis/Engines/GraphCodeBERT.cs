@@ -162,7 +162,6 @@ public partial class GraphCodeBERT<T> : CodeModelBase<T>
         }
 
         CodeTransformerLayerFactory.AddEmbeddingAndPosition(Layers, CodeArchitecture);
-        CodeTransformerLayerFactory.AddGraphConvolutionIfEnabled(Layers, CodeArchitecture);
         CodeTransformerLayerFactory.AddEncoderBlocks(Layers, CodeArchitecture);
         CodeTransformerLayerFactory.AddOutputProjection(Layers, CodeArchitecture);
     }

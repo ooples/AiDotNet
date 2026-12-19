@@ -19,8 +19,8 @@ namespace AiDotNet.Tests.Audio.Features;
 /// <para>
 /// The configuration is small enough to reason about exactly. At 8 kHz with fMin 200 Hz, 12 bins per
 /// octave and 2 octaves, Q = 1 / (2^(1/12) - 1), about 16.8, so the longest window, at bin 0, is
-/// ceil(Q * 8000 / 200) = 673 samples. A one-second signal therefore gives frame 0 a complete window in
-/// every bin.
+/// ceil(Q * 8000 / 200) = 673 samples. Frames are centred on t * hop (librosa.cqt, center=True), so the
+/// middle frame of a one-second signal sees a complete window in every bin.
 /// </para>
 /// </remarks>
 public class ConstantQTransformTests
@@ -31,6 +31,7 @@ public class ConstantQTransformTests
     private const int Octaves = 2;
     private const int Hop = 128;
     private const int Samples = 8000;
+    private const int Middle = Samples / 2 / Hop;
 
     private static ConstantQTransform<double> Create()
         => new(sampleRate: SampleRate, fMin: FMin, binsPerOctave: BinsPerOctave, numOctaves: Octaves, hopLength: Hop);
@@ -54,9 +55,8 @@ public class ConstantQTransformTests
 
         var spectrum = cqt.Transform(Tone(440.0, 1.0));
 
-        // Frames advance by the hop until the shortest window -- the highest bin's -- no longer fits.
-        int shortestWindow = (int)Math.Ceiling(cqt.QFactor * SampleRate / cqt.Frequencies[cqt.NumBins - 1]);
-        int expectedFrames = Math.Max(1, (Samples - shortestWindow) / Hop + 1);
+        // Frames are centred on t * hop with zeros outside the signal, as librosa.cqt frames them: 1 + n / hop.
+        int expectedFrames = 1 + Samples / Hop;
         Assert.Equal(BinsPerOctave * Octaves, cqt.NumBins);
         Assert.Equal(new[] { expectedFrames, cqt.NumBins }, spectrum.Shape.ToArray());
     }
@@ -90,7 +90,7 @@ public class ConstantQTransformTests
         int loudest = 0;
         for (int k = 1; k < cqt.NumBins; k++)
         {
-            if (spectrum[0, k] > spectrum[0, loudest]) loudest = k;
+            if (spectrum[Middle, k] > spectrum[Middle, loudest]) loudest = k;
         }
 
         Assert.Equal(bin, loudest);
@@ -111,7 +111,7 @@ public class ConstantQTransformTests
         // Each kernel is a Hann-windowed complex exponential normalised by its length, so a sine of
         // amplitude A at the bin's own frequency gives |sum| = A * mean(window) / 2 = A / 4, up to the
         // negligible image of the negative frequency. A normalisation error would miss by a factor.
-        Assert.InRange(spectrum[0, bin], 0.95 * amplitude / 4.0, 1.05 * amplitude / 4.0);
+        Assert.InRange(spectrum[Middle, bin], 0.95 * amplitude / 4.0, 1.05 * amplitude / 4.0);
     }
 
     [Fact(Timeout = 60000)]
@@ -160,5 +160,83 @@ public class ConstantQTransformTests
         {
             Assert.Equal(first[i], second[i]);
         }
+    }
+
+    /// <summary>
+    /// Issue #2984: every bin of a frame must describe the same instant. A unit click at sample n peaks, in every
+    /// bin, at the frame centred nearest n. The previous kernels started at t * hop, so each bin was centred N_k / 2
+    /// samples later and low bins lagged high ones (argmax over frames 43, 53, 58, 60, 61 for the bins below).
+    /// </summary>
+    /// <remarks>
+    /// Expected frames from librosa 1.0.1 (F:/refvenv):
+    /// <code>
+    /// y = np.zeros(8000); y[pos] = 1.0
+    /// C = np.abs(librosa.cqt(y, sr=8000, hop_length=64, fmin=55.0, n_bins=60, bins_per_octave=12))
+    /// C.shape                                              # (60, 126)
+    /// [int(np.argmax(C[k])) for k in (0, 12, 24, 36, 48, 59)]
+    /// # pos 3990 -> [62, 62, 62, 62, 62, 62];  pos 2500 -> [39, 39, 39, 39, 39, 39]
+    /// </code>
+    /// </remarks>
+    [Theory(Timeout = 60000)]
+    [InlineData(3990, 62)]
+    [InlineData(2500, 39)]
+    public async Task Click_PeaksAtTheSameFrameInEveryBin_AsLibrosaCqt(int position, int expectedFrame)
+    {
+        await Task.Yield();
+        var cqt = new ConstantQTransform<double>(sampleRate: 8000, fMin: 55.0, binsPerOctave: 12, numOctaves: 5, hopLength: 64);
+        var click = new Tensor<double>(new[] { 8000 });
+        click[position] = 1.0;
+
+        var spectrum = cqt.Transform(click);
+
+        Assert.Equal(new[] { 126, 60 }, spectrum.Shape.ToArray());
+        foreach (int bin in new[] { 0, 12, 24, 36, 48, 59 })
+        {
+            int loudest = 0;
+            for (int t = 1; t < spectrum.Shape[0]; t++)
+            {
+                if (spectrum[t, bin] > spectrum[loudest, bin]) loudest = t;
+            }
+
+            Assert.Equal(expectedFrame, loudest);
+        }
+    }
+
+    /// <summary>
+    /// Issue #2984: the time axis is the last axis. A [channels, samples] waveform used to be read as one sample long
+    /// (output [1, bins] from sample 0); each channel must give exactly its own rank-1 transform.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task ChannelsBySamples_TransformsEachChannelAlongTheLastAxis()
+    {
+        await Task.Yield();
+        var cqt = Create();
+        var a = Tone(440.0, 0.6);
+        var b = Tone(311.0, 0.3);
+        var stacked = new Tensor<double>(new[] { 2, Samples });
+        for (int i = 0; i < Samples; i++)
+        {
+            stacked[0, i] = a[i];
+            stacked[1, i] = b[i];
+        }
+
+        var both = cqt.Transform(stacked);
+        var first = cqt.Transform(a);
+        var second = cqt.Transform(b);
+
+        Assert.Equal(new[] { 2, 1 + Samples / Hop, cqt.NumBins }, both.Shape.ToArray());
+        for (int t = 0; t < first.Shape[0]; t++)
+        {
+            for (int k = 0; k < cqt.NumBins; k++)
+            {
+                Assert.Equal(first[t, k], both[0, t, k], 12);
+                Assert.Equal(second[t, k], both[1, t, k], 12);
+            }
+        }
+
+        var complex = cqt.TransformComplex(stacked);
+        Assert.Equal(new[] { 2, 1 + Samples / Hop, cqt.NumBins, 2 }, complex.Shape.ToArray());
+        double re = complex[1, Middle, 5, 0], im = complex[1, Middle, 5, 1];
+        Assert.Equal(second[Middle, 5], Math.Sqrt(re * re + im * im), 12);
     }
 }

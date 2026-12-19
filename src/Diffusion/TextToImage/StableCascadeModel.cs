@@ -10,6 +10,7 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.Diffusion.TextToImage;
 
@@ -27,9 +28,10 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <b>For Beginners:</b> Stable Cascade generates images in three stages, like a relay race:
 ///
 /// How Stable Cascade works:
-/// 1. Stage C (Prior): Generates a tiny 24x24 latent from your text prompt
-/// 2. Stage B (Decoder): Expands the 24x24 latent to a 256x256 latent
-/// 3. Stage A (VQGAN): Decodes the 256x256 latent to a full 1024x1024 image
+/// 1. Stage C (Prior): Generates a tiny 24x24 latent from your text prompt (the requested size / 42.67)
+/// 2. Stage B (Decoder): Generates the Stage A latent (the requested size / the VAE's downsample factor, 128x128
+///    for 1024x1024 with the default 8x VAE), conditioned on the Stage C latent resized to that grid
+/// 3. Stage A (VAE): Decodes the Stage B latent to the full 1024x1024 image
 ///
 /// Key characteristics:
 /// - Three-stage cascade: Stage C (prior) → Stage B (decoder) → Stage A (VQGAN)
@@ -55,7 +57,8 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// Technical specifications:
 /// - Architecture: Three-stage cascaded latent diffusion
 /// - Stage C: Würstchen prior, 1B parameters, 24-channel 24×24 latent
-/// - Stage B: Würstchen decoder, ~700M parameters, 4-channel 256×256 latent
+/// - Stage B: Würstchen decoder, ~700M parameters, 4-channel latent at image size / VAE downsample factor
+///   (128×128 at 1024×1024 with the default 8x VAE; the paper's 4x VQGAN gives 256×256)
 /// - Stage A: VQGAN (EfficientNet-based), frozen during training
 /// - Text encoder: CLIP ViT-G/14 (1280-dim, 77 max tokens)
 /// - Compression ratio: 42:1 spatial (1024→24)
@@ -115,7 +118,18 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
 
     private const int CASCADE_LATENT_CHANNELS = 24;
     private const int CASCADE_STAGE_B_LATENT_CHANNELS = 4;
+
+    /// <summary>
+    /// Denoising steps of the Stage B decoder (diffusers' <c>StableCascadeDecoderPipeline</c> default).
+    /// </summary>
+    private const int CASCADE_STAGE_B_STEPS = 10;
     private const int CASCADE_VAE_SCALE_FACTOR = 42;
+
+    /// <summary>
+    /// Pixels per Stage C latent cell: diffusers' <c>StableCascadePriorPipeline</c> <c>resolution_multiple</c>
+    /// (42.67), whose Stage C grid is <c>ceil(height / 42.67)</c> by <c>ceil(width / 42.67)</c> (24x24 at 1024).
+    /// </summary>
+    private const double CASCADE_RESOLUTION_MULTIPLE = 42.67;
 
     /// <summary>
     /// Cross-attention dimension matching CLIP ViT-G/14 output (1280).
@@ -135,6 +149,12 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     private UNetNoisePredictor<T> _decoderUnet;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
+
+    /// <summary>
+    /// The pixel size the running <see cref="GenerateFromText"/> call asked for, read by
+    /// <see cref="DecodeFromLatent"/> to size the Stage B grid; null outside such a call.
+    /// </summary>
+    private (int Height, int Width)? _requestedImageSize;
 
     #endregion
 
@@ -182,6 +202,8 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// </param>
     /// <param name="decoderUnet">
     /// Custom Stage B decoder U-Net. If null, creates the standard ~700M parameter decoder.
+    /// It takes 28 input channels (the 4-channel Stage B latent with the 24-channel Stage C latent concatenated)
+    /// and predicts 4.
     /// </param>
     /// <param name="vae">
     /// Custom Stage A VQGAN/VAE. If null, creates the standard Stable Cascade VQGAN.
@@ -233,8 +255,19 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae,
         int? seed)
     {
+        // Stage A: VAE decoder (frozen during training). Built first: its downsample factor sets the Stage B grid.
+        // Decodes the 4-channel Stage B latent (1024 / 8 = 128x128 by default) to the 1024x1024 image.
+        _vae = vae ?? new StandardVAE<T>(
+            inputChannels: 3,
+            latentChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
+            baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            latentScaleFactor: 0.3611,
+            seed: seed);
+
         // Stage C: Prior U-Net (~1B parameters)
-        // Generates 24-channel 24×24 latent from text conditioning
+        // Generates the 24-channel Stage C latent from text conditioning, 24x24 at 1024x1024.
         _priorUnet = priorUnet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: CASCADE_LATENT_CHANNELS,
@@ -245,13 +278,16 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             attentionResolutions: [4, 2, 1],
             contextDim: CASCADE_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            inputHeight: StageCGridSize(DefaultHeight));
 
         // Stage B: Decoder U-Net (~700M parameters)
-        // Expands prior latent to 4-channel 256×256 latent
+        // Denoises the 4-channel Stage B latent on the Stage B grid (DefaultHeight / VAE downsample factor),
+        // conditioned on the Stage C latent resized to that grid and concatenated to its input channels
+        // (4 + 24 in, 4 out).
         _decoderUnet = decoderUnet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
-            inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
+            inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS + CASCADE_LATENT_CHANNELS,
             outputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
@@ -259,18 +295,8 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             attentionResolutions: [4, 2, 1],
             contextDim: CASCADE_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
-
-        // Stage A: VQGAN decoder (frozen during training)
-        // Decodes 4-channel 256×256 latent to 1024×1024 image
-        _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3,
-            latentChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 0.3611,
-            seed: seed);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            inputHeight: DefaultHeight / _vae.DownsampleFactor);
     }
 
     #endregion
@@ -288,15 +314,65 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
         int? seed = null)
     {
         var effectiveGuidanceScale = guidanceScale ?? CASCADE_DEFAULT_GUIDANCE_SCALE;
+        ValidateImageSize(height, width);
 
-        return base.GenerateFromText(
-            prompt,
-            negativePrompt,
-            width,
-            height,
-            numInferenceSteps,
-            effectiveGuidanceScale,
-            seed);
+        // The base samples the Stage C latent on a grid of (size / VAE.DownsampleFactor); asking it for the Stage C
+        // grid times that factor makes it the paper's ceil(size / 42.67) grid. Stage B then decodes to the
+        // requested size.
+        int factor = VAE.DownsampleFactor;
+        var previous = _requestedImageSize;
+        _requestedImageSize = (height, width);
+        try
+        {
+            return base.GenerateFromText(
+                prompt,
+                negativePrompt,
+                StageCGridSize(width) * factor,
+                StageCGridSize(height) * factor,
+                numInferenceSteps,
+                effectiveGuidanceScale,
+                seed);
+        }
+        finally
+        {
+            _requestedImageSize = previous;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A pixel shape [batch, channels, height, width] samples the Stage C latent on the
+    /// <c>ceil(size / 42.67)</c> grid and decodes it through Stage B and the VAE to [batch, 3, height, width]; a
+    /// Stage C latent shape returns the Stage C latent.
+    /// </remarks>
+    public override Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null)
+    {
+        if (shape is null) throw new ArgumentNullException(nameof(shape));
+        if (shape.Length < 4 || shape[1] == CASCADE_LATENT_CHANNELS)
+            return base.Generate(shape, numInferenceSteps, seed);
+
+        ValidateImageSize(shape[2], shape[3]);
+        var prior = base.Generate(StageCShape(shape), numInferenceSteps, seed);
+        return AiDotNet.Helpers.NanToNumHelper.Apply(Engine, DecodeCascade(prior, shape[2], shape[3]), 0.0, 0.0, 0.0);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The asynchronous form of <see cref="Generate(int[], int, int?)"/>, with the same shapes.</remarks>
+    public override async System.Threading.Tasks.ValueTask<Tensor<T>> GenerateAsync(
+        int[] shape,
+        int numInferenceSteps = 50,
+        int? seed = null,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (shape is null) throw new ArgumentNullException(nameof(shape));
+        if (shape.Length < 4 || shape[1] == CASCADE_LATENT_CHANNELS)
+            return await base.GenerateAsync(shape, numInferenceSteps, seed, cancellationToken).ConfigureAwait(false);
+
+        ValidateImageSize(shape[2], shape[3]);
+        var prior = await base.GenerateAsync(StageCShape(shape), numInferenceSteps, seed, cancellationToken)
+            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return AiDotNet.Helpers.NanToNumHelper.Apply(Engine, DecodeCascade(prior, shape[2], shape[3]), 0.0, 0.0, 0.0);
     }
 
     /// <inheritdoc />
@@ -319,6 +395,106 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             numInferenceSteps,
             effectiveGuidanceScale,
             seed);
+    }
+
+    /// <summary>
+    /// Decodes a latent to pixels through the cascade: a Stage C latent (24 channels) first runs through the
+    /// Stage B decoder, whose 4-channel latent the Stage A VAE decodes; a Stage B latent (4 channels) goes to
+    /// the VAE directly.
+    /// </summary>
+    /// <param name="latent">A Stage C latent [batch, 24, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <returns>The decoded image.</returns>
+    /// <remarks>
+    /// The image size is the one the running <see cref="GenerateFromText"/> call asked for; otherwise it is the
+    /// Stage C grid times 42.67 (1024x1024 for a 24x24 Stage C latent), rounded down to a multiple of the VAE's
+    /// downsample factor. Stage B samples a [batch, 4, height / f, width / f] latent (f the VAE's downsample
+    /// factor) from noise with the model's scheduler (<c>CASCADE_STAGE_B_STEPS</c> steps, as diffusers'
+    /// <c>StableCascadeDecoderPipeline</c>), the decoder U-Net reading the Stage C latent resized to that grid
+    /// (bilinear, corners aligned, as the official Stage B) concatenated to its input. The Stage B noise is seeded
+    /// from the Stage C latent itself, so a seeded generation stays reproducible on every generation path.
+    /// </remarks>
+    public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
+    {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        if (latent.Rank != 4 || latent.Shape[1] != CASCADE_LATENT_CHANNELS)
+            return base.DecodeFromLatent(latent);
+
+        var (height, width) = _requestedImageSize ?? (
+            ImageSizeForStageCGrid(latent.Shape[2]), ImageSizeForStageCGrid(latent.Shape[3]));
+        return DecodeCascade(latent, height, width);
+    }
+
+    /// <summary>
+    /// Runs Stage B for a Stage C latent and decodes its latent with the VAE to a [batch, 3, height, width] image.
+    /// </summary>
+    private Tensor<T> DecodeCascade(Tensor<T> prior, int height, int width)
+    {
+        int factor = VAE.DownsampleFactor;
+        int gridHeight = height / factor;
+        int gridWidth = width / factor;
+        if (gridHeight < 1 || gridWidth < 1)
+            throw new ArgumentException(
+                $"An image of {height}x{width} is smaller than one cell of the VAE's {factor}x downsampling.");
+
+        var conditioning = StageBConditioning(prior, gridHeight, gridWidth);
+        int[] stageBShape = { prior.Shape[0], CASCADE_STAGE_B_LATENT_CHANNELS, gridHeight, gridWidth };
+        var stageB = GenerateConditioned(stageBShape, CASCADE_STAGE_B_STEPS, StageBSeed(prior), standardNoise: null,
+            (sample, timestep) => _decoderUnet.PredictNoise(
+                Engine.TensorConcatenate(new[] { sample, conditioning }, axis: 1), timestep, null));
+        return base.DecodeFromLatent(stageB);
+    }
+
+    /// <summary>
+    /// The Stage C latent resized to the Stage B grid, as the official Stable Cascade Stage B
+    /// (Stability-AI/StableCascade <c>modules/stage_b.py</c>:
+    /// <c>nn.functional.interpolate(effnet, size=x.shape[-2:], mode='bilinear', align_corners=True)</c>).
+    /// </summary>
+    internal Tensor<T> StageBConditioning(Tensor<T> prior, int gridHeight, int gridWidth)
+    {
+        if (prior.Shape[2] == gridHeight && prior.Shape[3] == gridWidth)
+            return prior;
+        return Engine.Interpolate(prior, new[] { gridHeight, gridWidth }, InterpolateMode.Bilinear, alignCorners: true);
+    }
+
+    /// <summary>The Stage C grid for an image size: <c>ceil(size / 42.67)</c>, as diffusers' prior pipeline.</summary>
+    private static int StageCGridSize(int imageSize)
+        => (int)Math.Ceiling(imageSize / CASCADE_RESOLUTION_MULTIPLE);
+
+    /// <summary>
+    /// The image size a Stage C grid stands for when no size was requested: the grid times 42.67, rounded down to
+    /// a multiple of the VAE's downsample factor (1024 for 24).
+    /// </summary>
+    private int ImageSizeForStageCGrid(int grid)
+    {
+        int factor = VAE.DownsampleFactor;
+        int size = (int)Math.Floor(grid * CASCADE_RESOLUTION_MULTIPLE);
+        return Math.Max(factor, size / factor * factor);
+    }
+
+    /// <summary>The Stage C latent shape for a pixel shape [batch, channels, height, width].</summary>
+    private static int[] StageCShape(int[] shape)
+        => new[] { shape[0], CASCADE_LATENT_CHANNELS, StageCGridSize(shape[2]), StageCGridSize(shape[3]) };
+
+    private void ValidateImageSize(int height, int width)
+    {
+        int factor = VAE.DownsampleFactor;
+        if (height < factor || width < factor)
+            throw new ArgumentOutOfRangeException(nameof(height),
+                $"The image must be at least {factor}x{factor} (the VAE's downsample factor); got {height}x{width}.");
+    }
+
+    /// <summary>
+    /// A deterministic seed for the Stage B noise, read off the Stage C latent (its sum and sum of squares).
+    /// </summary>
+    private int StageBSeed(Tensor<T> prior)
+    {
+        double sum = NumOps.ToDouble(Engine.TensorSum(prior));
+        double sumOfSquares = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(prior)));
+        unchecked
+        {
+            long bits = BitConverter.DoubleToInt64Bits(sum) * 31 + BitConverter.DoubleToInt64Bits(sumOfSquares);
+            return (int)(bits ^ (bits >> 32)) & int.MaxValue;
+        }
     }
 
     #endregion

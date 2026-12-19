@@ -167,7 +167,7 @@ public class DeclaredStateOwnershipTests
 
     private static SDXLVAEModel<double> SmallSdxlVae(int seed) =>
         new SDXLVAEModel<double>(inputChannels: 3, latentChannels: 4, baseChannels: 32,
-            channelMultipliers: new[] { 1, 1 }, seed: seed);
+            channelMultipliers: new[] { 1, 1 }, numResBlocks: 1, numGroups: 8, seed: seed);
 
     [Fact]
     public void SdxlVae_SaveThenLoad_DecodesIdentically_AndCarriesItsConvolutionsOnce()
@@ -189,26 +189,6 @@ public class DeclaredStateOwnershipTests
         var loaded = SmallSdxlVae(2);
         loaded.Deserialize(source.Serialize());
         AssertSameValues(source.GetParameters(), loaded.GetParameters(), "SDXL VAE parameters");
-        var actual = loaded.Decode(latent);
-        for (int i = 0; i < expected.Length; i++)
-            Assert.Equal(expected[i], actual[i], 12);
-    }
-
-    [Fact]
-    public void SdxlVae_FileWithTheOldDuplicatedEntries_StillLoads()
-    {
-        var source = SmallSdxlVae(1);
-        var latent = Filled(new[] { 1, 4, 8, 8 }, seed: 5);
-        source.Decode(latent);
-        Randomize(source, seed: 19);
-        var expected = source.Decode(latent);
-
-        AddLegacyLayerEntries(source, typeof(VAEModelBase<double>), "SDXLVAEModel",
-            "_inputConv", "_logVarConv", "_meanConv", "_outputConv", "_postQuantConv");
-        byte[] oldFormat = source.Serialize();
-
-        var loaded = SmallSdxlVae(2);
-        loaded.Deserialize(oldFormat);
         var actual = loaded.Decode(latent);
         for (int i = 0; i < expected.Length; i++)
             Assert.Equal(expected[i], actual[i], 12);

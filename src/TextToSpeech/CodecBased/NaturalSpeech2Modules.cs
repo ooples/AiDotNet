@@ -82,16 +82,15 @@ internal static class Ns2Ops
     /// </summary>
     public static Tensor<T> Sinusoids<T>(int first, int length, int dim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var table = new Tensor<T>(new[] { length, dim });
+        var table = new double[length * dim];
         for (int p = 0; p < length; p++)
             for (int i = 0; 2 * i < dim; i++)
             {
                 double angle = (first + p) * Math.Exp(2.0 * i * (-Math.Log(10000.0) / dim));
-                table[p, 2 * i] = ops.FromDouble(Math.Sin(angle));
-                if (2 * i + 1 < dim) table[p, 2 * i + 1] = ops.FromDouble(Math.Cos(angle));
+                table[p * dim + 2 * i] = Math.Sin(angle);
+                if (2 * i + 1 < dim) table[p * dim + 2 * i + 1] = Math.Cos(angle);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { length, dim });
     }
 
     /// <summary>
@@ -100,17 +99,16 @@ internal static class Ns2Ops
     /// </summary>
     public static Tensor<T> StepEmbedding<T>(double t, int dim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = dim / 2;
         double scale = Math.Log(10000.0) / (half - 1);
-        var embedding = new Tensor<T>(new[] { 1, dim });
+        var embedding = new double[dim];
         for (int k = 0; k < half; k++)
         {
             double angle = t * Math.Exp(-k * scale);
-            embedding[0, k] = ops.FromDouble(Math.Sin(angle));
-            embedding[0, half + k] = ops.FromDouble(Math.Cos(angle));
+            embedding[k] = Math.Sin(angle);
+            embedding[half + k] = Math.Cos(angle);
         }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(embedding), new[] { 1, dim });
     }
 
     /// <summary>A stop-gradient copy (<c>torch.detach</c>), on the engine: a compiled plan refreshes its value on every

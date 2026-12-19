@@ -45,6 +45,10 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class UniPCScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <inheritdoc />
+    /// <remarks>diffusers spaces this scheduler's linspace / leading grids over N + 1 points and drops the last.</remarks>
+    private protected override bool SpacesOverExtraStep => true;
+
     /// <summary>
     /// History of data predictions (x_0 form) for multi-step methods.
     /// </summary>

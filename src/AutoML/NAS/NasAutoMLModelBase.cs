@@ -199,6 +199,12 @@ namespace AiDotNet.AutoML.NAS
 
                 alpha.SetRow(fromNode, OneHotLogitRow(alpha.Columns, opIdx, high, low));
             }
+
+            // The cell keeps only the edges the architecture names (per node it names): an unnamed edge is not
+            // part of the searched cell, so it must not run as the default operation.
+            model.KeepOnlyEdges(architecture.Operations
+                .Where(op => opIndex.ContainsKey(op.Item3))
+                .Select(op => (op.Item1 - 1, op.Item2)));
         }
 
         /// <summary>

@@ -100,10 +100,9 @@ internal sealed class GptSoVitsT2S<T>
     {
         int d = Configuration.Hidden;
         if (start + count > PositionRows) throw new ArgumentException($"At most {PositionRows} positions.");
-        var t = new Tensor<T>(new[] { count, d });
-        for (int i = 0; i < count; i++)
-            for (int j = 0; j < d; j++) t[i, j] = NumOps.FromDouble(_positions[(start + i) * d + j]);
-        return t;
+        var rows = new double[count * d];
+        for (int i = 0; i < rows.Length; i++) rows[i] = _positions[start * d + i];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(rows), new[] { count, d });
     }
 
     private Tensor<T> Drop(Tensor<T> x, double p, bool training, Random? random) =>
@@ -207,11 +206,15 @@ internal sealed class GptSoVitsT2S<T>
         var xy = prompt is { Count: > 0 } ? _engine.TensorConcatenate(new[] { textRows, AudioRows(prompt) }, 0) : textRows;
         int src = tx + prefix;
         // The text attends to the text only; each prompt token to the text and the tokens up to itself.
-        var bias = new Tensor<T>(new[] { 1, src, src });
+        var biasValues = new T[src * src];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
         for (int i = 0; i < src; i++)
-            for (int j = 0; j < src; j++)
-                if ((i < tx && j >= tx) || (i >= tx && j >= tx && j > i)) bias[0, i, j] = blocked;
+        {
+            // Text rows block every audio column; audio row i blocks the audio columns after itself.
+            int visible = i < tx ? tx : i + 1;
+            biasValues.AsSpan(i * src + visible, src - visible).Fill(blocked);
+        }
+        var bias = new Tensor<T>(biasValues, new[] { 1, src, src });
         var keys = new Tensor<T>?[c.Layers];
         var values = new Tensor<T>?[c.Layers];
         var x = _engine.Reshape(xy, new[] { 1, src, d });
@@ -223,7 +226,7 @@ internal sealed class GptSoVitsT2S<T>
             for (int i = 0; i < c.Layers; i++) x = RunBlock(Blocks[i], x, stepBias, ref keys[i], ref values[i], false, null);
             stepBias = null;
             var last = _engine.Reshape(_engine.TensorNarrow(x, 1, x.Shape[1] - 1, 1), new[] { 1, d });
-            var logits = Logits(last).ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+            var logits = ConversionsHelper.ToDoubles<T>(Logits(last).ToArray());
             if (step < 11) Array.Resize(ref logits, logits.Length - 1);
             var probabilities = Probabilities(logits, y, sampling, out int penalizedArgmax);
             var draw = noise?.Invoke(step, probabilities.Length) ?? Enumerable.Range(0, probabilities.Length).Select(_ => -Math.Log(1 - random.NextDouble())).ToArray();
@@ -324,9 +327,12 @@ internal sealed class GptSoVitsT2S<T>
         {
             var e = batch[i];
             var phonemes = e.Phonemes.Concat(Enumerable.Repeat(0, tx - e.Phonemes.Length)).ToArray();
-            var bert = new Tensor<T>(new[] { tx, c.BertDim });
+            var bertValues = new T[tx * c.BertDim];
+            var source = e.Bert.ToArray();
+            int stride = e.Bert.Shape[1];
             for (int r = 0; r < e.Phonemes.Length; r++)
-                for (int j = 0; j < c.BertDim; j++) bert[r, j] = e.Bert[r, j];
+                source.AsSpan(r * stride, c.BertDim).CopyTo(bertValues.AsSpan(r * c.BertDim, c.BertDim));
+            var bert = new Tensor<T>(bertValues, new[] { tx, c.BertDim });
             xRows.Add(TextRows(phonemes, bert, training, random));
             var s = semantic[i];
             var input = new int[ty];
@@ -338,21 +344,27 @@ internal sealed class GptSoVitsT2S<T>
         var x = _engine.TensorConcatenate(xRows.Select(r => _engine.Reshape(r, new[] { 1, tx, d })).ToArray(), 0);
         var y = _engine.TensorConcatenate(yRows.Select(r => _engine.Reshape(r, new[] { 1, ty, d })).ToArray(), 0);
         var xy = _engine.TensorConcatenate(new[] { x, y }, 1);
-        var bias = new Tensor<T>(new[] { b, src, src });
+        var biasValues = new T[b * src * src];
         var blocked = NumOps.FromDouble(double.NegativeInfinity);
+        var columnPadded = new bool[src];
         for (int i = 0; i < b; i++)
         {
             int textLength = batch[i].Phonemes.Length, semanticLength = semantic[i].Length;
+            for (int k = 0; k < src; k++)
+                columnPadded[k] = k < tx
+                    ? (maskTextPaddingOnTheRight ? k >= textLength : k < tx - textLength)
+                    : k - tx >= semanticLength;
             for (int q = 0; q < src; q++)
+            {
+                var row = biasValues.AsSpan((i * src + q) * src, src);
                 for (int k = 0; k < src; k++)
                 {
-                    bool padded = k < tx
-                        ? (maskTextPaddingOnTheRight ? k >= textLength : k < tx - textLength)
-                        : k - tx >= semanticLength;
                     bool causal = (q < tx && k >= tx) || (q >= tx && k >= tx && k > q);
-                    if (padded || causal) bias[i, q, k] = blocked;
+                    if (columnPadded[k] || causal) row[k] = blocked;
                 }
+            }
         }
+        var bias = new Tensor<T>(biasValues, new[] { b, src, src });
         var h = xy;
         for (int i = 0; i < c.Layers; i++)
         {

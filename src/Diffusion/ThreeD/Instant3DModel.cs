@@ -166,7 +166,9 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2],
             contextDim: CROSS_ATTENTION_DIM,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

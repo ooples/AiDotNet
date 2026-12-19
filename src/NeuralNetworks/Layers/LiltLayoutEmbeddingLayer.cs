@@ -85,6 +85,11 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         _heightEmbeddings = new EmbeddingLayer<T>(maxPosition2D, table);
         _widthEmbeddings = new EmbeddingLayer<T>(maxPosition2D, table);
         _boxLinear = new DenseLayer<T>(layoutDim, (IActivationFunction<T>)new IdentityActivation<T>());
+        // The six concatenated tables are 6 * (hidden / 6) wide, which is hidden itself only when hidden is
+        // a multiple of 6. Fix the projection's input width to the real concatenation now rather than
+        // leaving it to lazy resolution: a restored layer otherwise resolved it to hiddenDim and rejected
+        // the saved [6 * (hidden / 6), layoutDim] weights (#2985). Shape-only: no weights, no RNG draws.
+        _boxLinear.ResolveShapesOnly(new[] { 1, ConcatenatedTableWidth(hiddenDim) });
         _boxPositionEmbeddings = new EmbeddingLayer<T>(maxSequenceLength, layoutDim);
         _norm = new LayerNormalizationLayer<T>();
 
@@ -174,6 +179,9 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         var spatial = _boxLinear.Forward(Engine.TensorConcatenate(parts, parts[0].Shape.Length - 1));
         return _norm.Forward(Engine.TensorAdd(spatial, _boxPositionEmbeddings.Forward(positions)));
     }
+
+    /// <summary>Width of the six concatenated coordinate tables (x0, y0, x1, y1, height, width), each hidden / 6.</summary>
+    private static int ConcatenatedTableWidth(int hiddenDim) => 6 * (hiddenDim / 6);
 
     /// <inheritdoc/>
     internal override Dictionary<string, string> GetMetadata()
