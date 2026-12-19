@@ -292,6 +292,35 @@ public class InjectedSublayerBlockRoundTripTests
            || string.Equals(key, "attention", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// A grouped-query attention payload saved before the output-bias option existed still carries its activation and
+    /// every other constructor key. The generated factory must not pick the constructor that needs the missing key on the
+    /// strength of the activation alone; the legacy path rebuilds it with the bias that layer always had.
+    /// </summary>
+    [Fact]
+    public void GroupedQueryAttention_MetadataWithoutOutputBiasKey_RebuildsWithBias()
+    {
+        var attention = Attention();
+        attention.SetTrainingMode(false);
+        _ = attention.Forward(Input());
+        var metadata = attention.GetMetadata()
+            .Where(pair => !string.Equals(pair.Key, "useOutputBias", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(pair => pair.Key, pair => (object)pair.Value);
+        Assert.Contains(metadata.Keys, key => key.StartsWith("__aidotnet_scalar_activation_", StringComparison.Ordinal));
+
+        var restored = Assert.IsType<GroupedQueryAttentionLayer<double>>(DeserializationHelper.CreateLayerFromType<double>(
+            typeof(GroupedQueryAttentionLayer<double>).Name, attention.GetInputShape(), attention.GetOutputShape(), metadata));
+        restored.SetTrainingMode(false);
+        _ = restored.Forward(Input());
+        Assert.True(restored.UsesOutputBias);
+        Assert.Equal(attention.ParameterCount, restored.ParameterCount);
+        var weights = attention.GetParameters();
+        for (int i = 0; i < weights.Length; i++) weights[i] += 0.01 * (i % 5);
+        attention.SetParameters(weights);
+        restored.SetParameters(weights);
+        Assert.True(MaxAbsDifference(attention.Forward(Input()), restored.Forward(Input())) < 1e-12);
+    }
+
+    /// <summary>
     /// The attention output bias is a real parameter when on (a nonzero bias shifts every output) and absent when off.
     /// </summary>
     [Fact]

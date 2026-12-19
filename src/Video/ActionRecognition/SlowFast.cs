@@ -476,9 +476,16 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
     /// </summary>
     internal Tensor<T> ToFrameStackedLayout(Tensor<T> input)
     {
+        int channelsPerFrame = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+
+        // The declared input layout's batch axis is optional: an unbatched clip [T, C, H, W] is one clip of T frames.
+        // Read as [B, T * C, H, W] it handed the frame-stacked stems C channels where they expect T * C. A
+        // frame-stacked [B, T * C, H, W] input only matches this shape when T is 1, where both readings agree.
+        if (input.Rank == 4 && input.Shape[1] == channelsPerFrame)
+            return Engine.Reshape(input, [1, input.Shape[0] * channelsPerFrame, input.Shape[2], input.Shape[3]]);
+
         if (input.Rank != 5) return input;
 
-        int channelsPerFrame = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
         int batch = input.Shape[0], h = input.Shape[3], w = input.Shape[4];
         if (input.Shape[2] == channelsPerFrame)
         {
