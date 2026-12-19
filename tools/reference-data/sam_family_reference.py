@@ -211,7 +211,9 @@ def randomize(sam, g):
     import torch
     with torch.no_grad():
         for name, p in list(sam.named_parameters()) + list(sam.named_buffers()):
-            if not p.is_floating_point():
+            # The pixel mean and std are the model's constants, not weights: kept at their float64 values, as SAM's own
+            # fixture (sam_reference.py) keeps them and as the C# network holds them.
+            if not p.is_floating_point() or name in ("pixel_mean", "pixel_std"):
                 continue
             if "rel_pos" in name or name.endswith("pos_embed") or "attention_biases" in name:
                 p.copy_(0.1 * torch.randn(p.shape, generator=g))
@@ -222,6 +224,10 @@ def randomize(sam, g):
             elif ".bn." in name and name.endswith("weight"):
                 p.copy_(1.0 + 0.2 * torch.randn(p.shape, generator=g))
             p.copy_(p.float().double())
+    # TinyViT's Attention caches attention_biases[:, idxs] as `ab` when it enters eval mode, which build() did before the
+    # biases above were drawn; re-entering eval mode gathers the randomized biases (as sgd() does after its step).
+    sam.train()
+    sam.eval()
 
 
 def float64_patches():
