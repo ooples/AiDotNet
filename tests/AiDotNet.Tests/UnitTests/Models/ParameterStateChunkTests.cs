@@ -2,6 +2,7 @@ using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.Models.Parameters;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.Policies;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Models;
@@ -69,5 +70,42 @@ public sealed class ParameterStateChunkTests
                 Assert.Equal(flat[offset++], tensor[i]);
         }
         Assert.Equal(flat.Length, offset);
+    }
+
+    [Fact]
+    public void TensorSources_RestoreStridedViewsInLogicalOrder()
+    {
+        // A transposed view has no writable span; restore must write it through logical indices, matching the
+        // order GetParameters reads it in, so the IParameterSource round trip holds for views.
+        static Tensor<double> NewView(out Tensor<double> owner)
+        {
+            owner = new Tensor<double>(new[] { 2, 3 });
+            var view = owner.Transpose(new[] { 1, 0 });
+            Assert.False(view.IsContiguous);
+            return view;
+        }
+
+        var restored = new Vector<double>(new double[] { 1, 2, 3, 4, 5, 6 });
+        // Logical [3, 2] view order 1..6 lands in the [2, 3] owner transposed.
+        var expectedOwner = new double[] { 1, 3, 5, 2, 4, 6 };
+
+        var listView = NewView(out var listOwner);
+        var list = new TensorListParameterSource<double>(() => new[] { listView });
+        list.SetParameters(restored);
+        Assert.Equal(expectedOwner, listOwner.ToArray());
+        Assert.Equal(restored.ToArray(), list.GetParameters().ToArray());
+
+        var collectionView = NewView(out var collectionOwner);
+        var collection = new TensorCollectionParameterSource<double>(() => new[] { collectionView });
+        collection.SetParameters(restored);
+        Assert.Equal(expectedOwner, collectionOwner.ToArray());
+        Assert.Equal(restored.ToArray(), collection.GetParameters().ToArray());
+
+        var keyedView = NewView(out var keyedOwner);
+        var keyed = new KeyedTensorCollectionParameterSource<double, string>(
+            () => new[] { new KeyValuePair<string, Tensor<double>>("w", keyedView) });
+        keyed.SetParameters(restored);
+        Assert.Equal(expectedOwner, keyedOwner.ToArray());
+        Assert.Equal(restored.ToArray(), keyed.GetParameters().ToArray());
     }
 }

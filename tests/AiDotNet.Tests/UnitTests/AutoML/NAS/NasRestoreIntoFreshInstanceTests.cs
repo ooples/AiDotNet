@@ -27,6 +27,10 @@ namespace AiDotNet.Tests.UnitTests.AutoML.NAS
             yield return Case("OnceForAll", () => new OnceForAll<double>(new MobileNetSearchSpace<double>()));
             yield return Case("PCDARTS", () => new PCDARTS<double>(new MobileNetSearchSpace<double>()));
             yield return Case("ProxylessNAS", () => new ProxylessNAS<double>(new MobileNetSearchSpace<double>()));
+            // The elastic searches return the trained winning sub-network (ElasticSubnetModel), not a supernet.
+            yield return Case("AttentiveNAS", () => new AttentiveNAS<double>(new ResNetSearchSpace<double>()) { SupernetEpochs = 2 });
+            yield return Case("BigNAS", () => new BigNAS<double>(new ResNetSearchSpace<double>()) { SupernetEpochs = 2 });
+            yield return Case("OnceForAll", () => new OnceForAll<double>(new ResNetSearchSpace<double>()) { SupernetEpochs = 2 });
         }
 
         private static object[] Case(string name, Func<NasAutoMLModelBase<double>> create) => new object[] { name, create };

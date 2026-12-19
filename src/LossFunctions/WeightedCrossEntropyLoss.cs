@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -66,6 +73,13 @@ public partial class WeightedCrossEntropyLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            Vector<T> w = _weights;
+            ReadOnlySpan<T> wSpan = w != null && w.Length == predicted.Length ? w.AsSpan() : ReadOnlySpan<T>.Empty;
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), wSpan, NumericalStabilityHelper.SmallEpsilon, clampBothEnds: false);
+        }
+
         // y*log(p) + (1-y)*log(1-p), with SafeLog's floor on both logs
         var p = predicted.AsTensor();
         var y = actual.AsTensor();
@@ -105,6 +119,37 @@ public partial class WeightedCrossEntropyLoss<T> : LossFunctionBase<T>
         }
 
         // Full weighted BCE: -mean(weights * (target * log(p) + (1-target) * log(1-p)))
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            Vector<T>? w = _weights;
+            if (w is not null && w.Length > 1 && w.Length == predicted.Length)
+            {
+                if (predicted._shape.Length == 1)
+                {
+                    T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), w.AsSpan(), 1e-7, clampBothEnds: true);
+                    var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+                    MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+                    return scalar;
+                }
+            }
+            else
+            {
+                T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), ReadOnlySpan<T>.Empty, 1e-7, clampBothEnds: true);
+                var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+                MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+                return scalar;
+            }
+        }
+
         var eps = NumOps.FromDouble(1e-7);
         var oneMinusEps = NumOps.FromDouble(1.0 - 1e-7);
         var clamped = Engine.TensorClamp(predicted, eps, oneMinusEps);
@@ -127,5 +172,135 @@ public partial class WeightedCrossEntropyLoss<T> : LossFunctionBase<T>
         var allAxes = Enumerable.Range(0, bce.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(bce, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, ReadOnlySpan<T> wSpan, double eps, bool clampBothEnds)
+    {
+        int n = pSpan.Length;
+        bool hasWeights = wSpan.Length == n;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            double oneMinusEps = 1.0 - eps;
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            if (hasWeights)
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, i);
+                    double y = Unsafe.Add(ref yRef, i);
+                    double pSafe;
+                    double ompSafe;
+                    if (clampBothEnds)
+                    {
+                        pSafe = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
+                        ompSafe = 1.0 - pSafe;
+                    }
+                    else
+                    {
+                        pSafe = p < eps ? eps : p;
+                        double omp = 1.0 - p;
+                        ompSafe = omp < eps ? eps : omp;
+                    }
+
+                    sum += Unsafe.Add(ref wRef, i) * (y * Math.Log(pSafe) + (1.0 - y) * Math.Log(ompSafe));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, i);
+                    double y = Unsafe.Add(ref yRef, i);
+                    double pSafe;
+                    double ompSafe;
+                    if (clampBothEnds)
+                    {
+                        pSafe = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
+                        ompSafe = 1.0 - pSafe;
+                    }
+                    else
+                    {
+                        pSafe = p < eps ? eps : p;
+                        double omp = 1.0 - p;
+                        ompSafe = omp < eps ? eps : omp;
+                    }
+
+                    sum += y * Math.Log(pSafe) + (1.0 - y) * Math.Log(ompSafe);
+                }
+            }
+
+            double res = -(sum / n);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            float epsF = (float)eps;
+            float oneMinusEpsF = (float)(1.0 - eps);
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            if (hasWeights)
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    float p = Unsafe.Add(ref pRef, i);
+                    double y = Unsafe.Add(ref yRef, i);
+                    double pSafe;
+                    double ompSafe;
+                    if (clampBothEnds)
+                    {
+                        float pc = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
+                        pSafe = pc;
+                        ompSafe = 1.0f - pc;
+                    }
+                    else
+                    {
+                        pSafe = p < epsF ? epsF : p;
+                        float omp = 1.0f - p;
+                        ompSafe = omp < epsF ? epsF : omp;
+                    }
+
+                    sum += Unsafe.Add(ref wRef, i) * (y * Math.Log(pSafe) + (1.0 - y) * Math.Log(ompSafe));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float p = Unsafe.Add(ref pRef, i);
+                    double y = Unsafe.Add(ref yRef, i);
+                    double pSafe;
+                    double ompSafe;
+                    if (clampBothEnds)
+                    {
+                        float pc = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
+                        pSafe = pc;
+                        ompSafe = 1.0f - pc;
+                    }
+                    else
+                    {
+                        pSafe = p < epsF ? epsF : p;
+                        float omp = 1.0f - p;
+                        ompSafe = omp < epsF ? epsF : omp;
+                    }
+
+                    sum += y * Math.Log(pSafe) + (1.0 - y) * Math.Log(ompSafe);
+                }
+            }
+
+            float res = (float)(-(sum / n));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

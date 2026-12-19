@@ -65,18 +65,18 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
             () =>
             {
                 if (_weights is null) return new Vector<T>(0);
-                var parameters = new Vector<T>(_weights.Length + 1);
-                for (int i = 0; i < _weights.Length; i++) parameters[i] = _weights[i];
+                var parameters = new T[_weights.Length + 1];
+                _weights.AsSpan().CopyTo(parameters);
                 parameters[_weights.Length] = _bias;
-                return parameters;
+                return new Vector<T>(parameters);
             },
             value =>
             {
                 if (value.Length == 0) return;
                 NumFeatures = value.Length - 1;
-                _weights = new Vector<T>(NumFeatures);
-                for (int i = 0; i < NumFeatures; i++) _weights[i] = value[i];
-                _bias = value[NumFeatures];
+                var values = value.AsSpan();
+                _weights = new Vector<T>(values.Slice(0, NumFeatures).ToArray());
+                _bias = values[NumFeatures];
                 IsInitialized = true;
             }));
     }
@@ -171,11 +171,9 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         // Ensure weights are initialized
         if (_weights is null)
         {
-            _weights = new Vector<T>(NumFeatures);
-            for (int i = 0; i < NumFeatures; i++)
-            {
-                _weights[i] = NumOps.Zero;
-            }
+            var zeros = new T[NumFeatures];
+            zeros.AsSpan().Fill(NumOps.Zero);
+            _weights = new Vector<T>(zeros);
         }
 
         // Compute prediction
@@ -192,10 +190,11 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         // normalized-LMS stability bound and leaves ordinary updates untouched whenever the
         // caller's scheduled rate is already below it.
         double lr = NumOps.ToDouble(GetLearningRate());
+        var xs = ConversionsHelper.ToDoubles<T>(x.AsSpan().Slice(0, NumFeatures));
         double localCurvature = _fitIntercept ? 1.0 : 0.0;
         for (int i = 0; i < NumFeatures; i++)
         {
-            double xi = NumOps.ToDouble(x[i]);
+            double xi = xs[i];
             localCurvature += xi * xi;
         }
         localCurvature += _l2Penalty;
@@ -204,10 +203,12 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
             lr = Math.Min(lr, 1.0 / localCurvature);
 
         // Update weights
+        var weightSpan = _weights.AsWritableSpan().Slice(0, NumFeatures);
+        var ws = ConversionsHelper.ToDoubles<T>(weightSpan);
         for (int i = 0; i < NumFeatures; i++)
         {
-            double xi = NumOps.ToDouble(x[i]);
-            double wi = NumOps.ToDouble(_weights[i]);
+            double xi = xs[i];
+            double wi = ws[i];
 
             // Gradient of loss
             double gradient = gradientMultiplier * xi;
@@ -225,8 +226,9 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
                 wi = SoftThreshold(wi, threshold);
             }
 
-            _weights[i] = NumOps.FromDouble(wi);
+            ws[i] = wi;
         }
+        ConversionsHelper.FromDoubles<T>(ws, weightSpan);
 
         // Update bias
         if (_fitIntercept)
@@ -257,17 +259,18 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
 
         double bestLoss = double.PositiveInfinity;
         int noImprovementEpochs = 0;
+        var targets = ConversionsHelper.ToDoubles<T>(y.AsSpan());
 
         for (int epoch = 0; epoch < maxIter; epoch++)
         {
             PartialFit(x, y);
 
             // Mean squared training loss over the full dataset.
-            var predictions = Predict(x);
+            var predictions = ConversionsHelper.ToDoubles<T>(Predict(x).AsSpan());
             double sumSquared = 0.0;
             for (int i = 0; i < y.Length; i++)
             {
-                double residual = NumOps.ToDouble(predictions[i]) - NumOps.ToDouble(y[i]);
+                double residual = predictions[i] - targets[i];
                 sumSquared += residual * residual;
             }
             double loss = sumSquared / y.Length;
@@ -360,9 +363,13 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
     private double ComputePrediction(Vector<T> x)
     {
         double linearPred = NumOps.ToDouble(_bias);
+        if (NumFeatures == 0) return linearPred;
+        var weights = ConversionsHelper.ToDoubles<T>(
+            (_weights ?? throw new InvalidOperationException("_weights has not been initialized.")).AsSpan().Slice(0, NumFeatures));
+        var xs = ConversionsHelper.ToDoubles<T>(x.AsSpan().Slice(0, NumFeatures));
         for (int i = 0; i < NumFeatures; i++)
         {
-            linearPred += NumOps.ToDouble((_weights ?? throw new InvalidOperationException("_weights has not been initialized."))[i]) * NumOps.ToDouble(x[i]);
+            linearPred += weights[i] * xs[i];
         }
         return linearPred;
     }
@@ -407,12 +414,15 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         var result = new Dictionary<string, T>();
         if (_weights is null) return result;
 
-        for (int i = 0; i < _weights.Length; i++)
+        var magnitudes = ConversionsHelper.ToDoubles<T>(_weights.AsSpan());
+        for (int i = 0; i < magnitudes.Length; i++) magnitudes[i] = Math.Abs(magnitudes[i]);
+        var importances = ConversionsHelper.FromDoubles<T>(magnitudes);
+        for (int i = 0; i < importances.Length; i++)
         {
             string name = FeatureNames is not null && i < FeatureNames.Length
                 ? FeatureNames[i]
                 : $"Feature_{i}";
-            result[name] = NumOps.FromDouble(Math.Abs(NumOps.ToDouble(_weights[i])));
+            result[name] = importances[i];
         }
 
         return result;
@@ -441,13 +451,14 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         }
 
         // Compute predictions
-        var predictions = Predict(x);
+        var predictions = ConversionsHelper.ToDoubles<T>(Predict(x).AsSpan());
+        var targets = ConversionsHelper.ToDoubles<T>(y.AsSpan());
 
         // Compute mean of y
         double meanY = 0;
         for (int i = 0; i < y.Length; i++)
         {
-            meanY += NumOps.ToDouble(y[i]);
+            meanY += targets[i];
         }
         meanY /= y.Length;
 
@@ -455,8 +466,8 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         double ssRes = 0, ssTot = 0;
         for (int i = 0; i < y.Length; i++)
         {
-            double yi = NumOps.ToDouble(y[i]);
-            double pi = NumOps.ToDouble(predictions[i]);
+            double yi = targets[i];
+            double pi = predictions[i];
             ssRes += (yi - pi) * (yi - pi);
             ssTot += (yi - meanY) * (yi - meanY);
         }

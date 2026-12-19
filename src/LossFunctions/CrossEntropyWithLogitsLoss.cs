@@ -1,6 +1,13 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -70,6 +77,11 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
+
         // LogSoftmax using log-sum-exp trick for numerical stability:
         // log_softmax_i = logit_i - log(sum(exp(logit_j)))
         // First find max for numerical stability
@@ -137,6 +149,24 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         {
             int classes = predicted.Shape[classAxis];
             int rows = predicted.Length / Math.Max(1, classes);
+            if (target.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"Class-index targets must contain one label per logits row: expected {rows}, got {target.Length}.",
+                    nameof(target));
+            }
+
+            if (CanUseDirectCpu()
+                && rows > 0 && classes > 0
+                && predicted is not SparseTensor<T>
+                && target is not SparseTensor<T>
+                && predicted.IsContiguous
+                && target.IsContiguous
+                && !predicted.HasPendingGpuData
+                && !target.HasPendingGpuData)
+            {
+                return ComputeClassIndexLossDirectCpu(predicted.AsSpan(), target.AsSpan(), rows, classes);
+            }
             var flatTarget = Engine.Reshape(target, [rows]);
             var picked = Engine.TensorGatherClassValues(
                 Engine.Reshape(ComputeLogSoftmax(predicted, classAxis), [rows, classes]), flatTarget);
@@ -521,5 +551,127 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         for (int dst = 0; dst < rank; dst++)
             perm[dst] = dst == classAxis ? rank - 1 : src++;
         return Engine.TensorPermute(oneHotLast, perm).Contiguous();
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T CalculateLossDirectCpu(ReadOnlySpan<T> lSpan, ReadOnlySpan<T> aSpan)
+    {
+        int n = lSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        if (typeof(T) == typeof(double))
+        {
+            ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lSpan));
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+            double maxLogit = lRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref lRef, i);
+                if (v > maxLogit) maxLogit = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++) sumExp += Math.Exp(Unsafe.Add(ref lRef, i) - maxLogit);
+            double logSumExp = Math.Log(sumExp > eps ? sumExp : eps) + maxLogit;
+
+            double dot = 0.0;
+            for (int i = 0; i < n; i++) dot += Unsafe.Add(ref aRef, i) * (Unsafe.Add(ref lRef, i) - logSumExp);
+            double loss = -dot;
+            return Unsafe.As<double, T>(ref loss);
+        }
+        else
+        {
+            ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lSpan));
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+            float maxLogit = lRef;
+            for (int i = 1; i < n; i++)
+            {
+                float v = Unsafe.Add(ref lRef, i);
+                if (v > maxLogit) maxLogit = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++) sumExp += Math.Exp(Unsafe.Add(ref lRef, i) - maxLogit);
+            double logSumExp = Math.Log(sumExp > eps ? sumExp : eps) + maxLogit;
+
+            double dot = 0.0;
+            for (int i = 0; i < n; i++) dot += Unsafe.Add(ref aRef, i) * (Unsafe.Add(ref lRef, i) - logSumExp);
+            float loss = (float)(-dot);
+            return Unsafe.As<float, T>(ref loss);
+        }
+    }
+
+    private static Tensor<T> ComputeClassIndexLossDirectCpu(ReadOnlySpan<T> lSpan, ReadOnlySpan<T> tSpan, int rows, int classes)
+    {
+        double upper = classes - 0.5;
+        double pickedTotal = 0.0;
+        int validRows = 0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                double tv = Unsafe.Add(ref tRef, r);
+                if (!(tv > -0.5 && tv < upper)) continue;
+                int cls = (int)Math.Round(tv);
+                if ((uint)cls >= (uint)classes) continue;
+
+                int rowOff = r * classes;
+                double maxLogit = Unsafe.Add(ref lRef, rowOff);
+                for (int c = 1; c < classes; c++)
+                {
+                    double v = Unsafe.Add(ref lRef, rowOff + c);
+                    if (v > maxLogit) maxLogit = v;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < classes; c++) sumExp += Math.Exp(Unsafe.Add(ref lRef, rowOff + c) - maxLogit);
+                pickedTotal += (Unsafe.Add(ref lRef, rowOff + cls) - maxLogit) - Math.Log(sumExp);
+                validRows++;
+            }
+
+            double val = -(pickedTotal / Math.Max(1, validRows));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
+        else
+        {
+            ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                double tv = Unsafe.Add(ref tRef, r);
+                if (!(tv > -0.5 && tv < upper)) continue;
+                int cls = (int)Math.Round(tv);
+                if ((uint)cls >= (uint)classes) continue;
+
+                int rowOff = r * classes;
+                float maxLogit = Unsafe.Add(ref lRef, rowOff);
+                for (int c = 1; c < classes; c++)
+                {
+                    float v = Unsafe.Add(ref lRef, rowOff + c);
+                    if (v > maxLogit) maxLogit = v;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < classes; c++) sumExp += Math.Exp(Unsafe.Add(ref lRef, rowOff + c) - maxLogit);
+                pickedTotal += (Unsafe.Add(ref lRef, rowOff + cls) - maxLogit) - Math.Log(sumExp);
+                validRows++;
+            }
+
+            float val = (float)(-(pickedTotal / Math.Max(1, validRows)));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
     }
 }

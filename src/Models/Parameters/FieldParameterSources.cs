@@ -79,9 +79,7 @@ public sealed class TensorFieldParameterSource<T> : IParameterSource<T>, IParame
     {
         var t = _get();
         if (t is null) return new Vector<T>(0);
-        var result = new Vector<T>(t.Length);
-        for (int i = 0; i < t.Length; i++) result[i] = t[i];
-        return result;
+        return new Vector<T>(t.ToArray());
     }
 
     /// <inheritdoc />
@@ -276,11 +274,7 @@ public sealed class MatrixFieldParameterSource<T> : IParameterSource<T>, IParame
         var m = _get();
         if (m is null) return new Vector<T>(0);
         var result = new Vector<T>(m.Rows * m.Columns);
-        int idx = 0;
-        for (int r = 0; r < m.Rows; r++)
-        {
-            for (int c = 0; c < m.Columns; c++) result[idx++] = m[r, c];
-        }
+        m.AsSpan().Slice(0, m.Rows * m.Columns).CopyTo(result.AsWritableSpan());
         return result;
     }
 
@@ -297,11 +291,7 @@ public sealed class MatrixFieldParameterSource<T> : IParameterSource<T>, IParame
             throw new ArgumentException(
                 $"Expected exactly {expected} values for the matrix field, got {parameters.Length}.",
                 nameof(parameters));
-        int idx = 0;
-        for (int r = 0; r < m.Rows; r++)
-        {
-            for (int c = 0; c < m.Columns; c++) m[r, c] = parameters[idx++];
-        }
+        parameters.AsSpan().CopyTo(m.AsWritableSpan());
     }
 }
 
@@ -348,7 +338,7 @@ public sealed class VectorFieldWriteThroughSource<T> : IParameterSource<T>, IPar
         var v = _get();
         if (v is null) return new Vector<T>(0);
         var result = new Vector<T>(v.Length);
-        for (int i = 0; i < v.Length; i++) result[i] = v[i];
+        v.AsSpan().CopyTo(result.AsWritableSpan());
         return result;
     }
 
@@ -510,9 +500,11 @@ public sealed class ComponentCollectionParameterSource<T> : IParameterSource<T>,
 
         var result = new Vector<T>(total);
         int at = 0;
+        var destination = result.AsWritableSpan();
         for (int i = 0; i < parts.Count; i++)
         {
-            for (int j = 0; j < parts[i].Length; j++) result[at++] = parts[i][j];
+            parts[i].AsSpan().CopyTo(destination.Slice(at));
+            at += parts[i].Length;
         }
         return result;
     }
@@ -543,8 +535,8 @@ public sealed class ComponentCollectionParameterSource<T> : IParameterSource<T>,
         for (int i = 0; i < members.Count; i++)
         {
             int n = memberCounts[i];
-            var slice = new Vector<T>(n);
-            for (int j = 0; j < n; j++) slice[j] = parameters[at++];
+            var slice = new Vector<T>(parameters.AsSpan().Slice(at, n).ToArray());
+            at += n;
             members[i].SetParameters(slice);
         }
     }

@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -106,6 +113,13 @@ public class SphericalSoftmaxActivation<T> : ActivationFunctionBase<T>
         if (input.Length == 0)
             return new Vector<T>(0);
 
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(input.Length);
+            WriteSphericalSoftmaxDirectCpu(input.AsSpan(), result.AsWritableSpan(), rows: 1, cols: input.Length);
+            return result;
+        }
+
         return ActivateDirect(input);
     }
 
@@ -158,6 +172,22 @@ public class SphericalSoftmaxActivation<T> : ActivationFunctionBase<T>
         if (input.Shape.Length == 0)
             throw new ArgumentException("SphericalSoftmax requires at least one tensor dimension.", nameof(input));
 
+        if (CanUseDirectCpu()
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            int cols = input._shape[input._shape.Length - 1];
+            if (cols > 0)
+            {
+                int rows = input.Length / cols;
+                var output = TensorAllocator.Rent<T>(input._shape);
+                WriteSphericalSoftmaxDirectCpu(input.AsSpan(), output.AsWritableSpan(), rows, cols);
+                return output;
+            }
+        }
+
         int lastAxis = input.Shape.Length - 1;
         var squared = Engine.TensorMultiply(input, input);
         var sumSquared = Engine.ReduceSum(squared, new[] { lastAxis }, keepDims: true);
@@ -168,6 +198,93 @@ public class SphericalSoftmaxActivation<T> : ActivationFunctionBase<T>
         // shapes is not something every engine shape policy accepts.
         var normalized = Engine.TensorDivide(input, Engine.TensorBroadcastTo(norm, input.Shape.ToArray()));
         return Engine.Softmax(normalized, axis: lastAxis);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return GetType() == typeof(SphericalSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void WriteSphericalSoftmaxDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan, int rows, int cols)
+    {
+        const double eps = 1e-12;
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double sumSq = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    sumSq += v * v;
+                }
+
+                double invNorm = 1.0 / Math.Sqrt(sumSq + eps);
+                double maxVal = Unsafe.Add(ref inRef, off) * invNorm;
+                for (int c = 1; c < cols; c++)
+                {
+                    double s = Unsafe.Add(ref inRef, off + c) * invNorm;
+                    if (s > maxVal) maxVal = s;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double e = Math.Exp(Unsafe.Add(ref inRef, off + c) * invNorm - maxVal);
+                    Unsafe.Add(ref outRef, off + c) = e;
+                    sumExp += e;
+                }
+
+                double invSum = 1.0 / sumExp;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) *= invSum;
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double sumSq = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    sumSq += v * v;
+                }
+
+                double invNorm = 1.0 / Math.Sqrt(sumSq + eps);
+                double maxVal = Unsafe.Add(ref inRef, off) * invNorm;
+                for (int c = 1; c < cols; c++)
+                {
+                    double s = Unsafe.Add(ref inRef, off + c) * invNorm;
+                    if (s > maxVal) maxVal = s;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double e = Math.Exp(Unsafe.Add(ref inRef, off + c) * invNorm - maxVal);
+                    Unsafe.Add(ref outRef, off + c) = (float)e;
+                    sumExp += e;
+                }
+
+                double invSum = 1.0 / sumExp;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) = (float)(Unsafe.Add(ref outRef, off + c) * invSum);
+                }
+            }
+        }
     }
 
     /// <summary>

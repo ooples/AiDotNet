@@ -33,7 +33,6 @@ namespace AiDotNet.Pruning;
 /// </remarks>
 public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 {
-    private readonly INumericOperations<T> _numOps;
 
     /// <summary>
     /// Gets the name of this pruning strategy.
@@ -65,7 +64,6 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     /// </summary>
     public MagnitudePruningStrategy()
     {
-        _numOps = MathHelper.GetNumericOperations<T>();
     }
 
     #region Importance Scoring
@@ -84,14 +82,8 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     public Vector<T> ComputeImportanceScores(Vector<T> weights, Vector<T>? gradients = null)
     {
-        var scores = new T[weights.Length];
-
-        for (int i = 0; i < weights.Length; i++)
-        {
-            scores[i] = _numOps.Abs(weights[i]);
-        }
-
-        return new Vector<T>(scores);
+        // |w|, element-wise.
+        return (Vector<T>)AiDotNetEngine.Current.Abs(weights);
     }
 
     /// <summary>
@@ -109,16 +101,10 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     public Matrix<T> ComputeImportanceScores(Matrix<T> weights, Matrix<T>? gradients = null)
     {
         // Importance = absolute value of weight
+        var flat = new Vector<T>(weights.AsSpan().Slice(0, weights.Rows * weights.Columns).ToArray());
+        var magnitudes = (Vector<T>)AiDotNetEngine.Current.Abs(flat);
         var scores = new Matrix<T>(weights.Rows, weights.Columns);
-
-        for (int i = 0; i < weights.Rows; i++)
-        {
-            for (int j = 0; j < weights.Columns; j++)
-            {
-                // |w_ij|
-                scores[i, j] = _numOps.Abs(weights[i, j]);
-            }
-        }
+        magnitudes.AsSpan().CopyTo(scores.AsWritableSpan());
 
         return scores;
     }
@@ -137,15 +123,9 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     public Tensor<T> ComputeImportanceScores(Tensor<T> weights, Tensor<T>? gradients = null)
     {
-        var flatWeights = weights.ToVector();
-        var scores = new T[flatWeights.Length];
+        var scores = (Vector<T>)AiDotNetEngine.Current.Abs(weights.ToVector());
 
-        for (int i = 0; i < flatWeights.Length; i++)
-        {
-            scores[i] = _numOps.Abs(flatWeights[i]);
-        }
-
-        return Tensor<T>.FromVector(new Vector<T>(scores), (int[])weights._shape);
+        return Tensor<T>.FromVector(scores, (int[])weights._shape);
     }
 
     #endregion
@@ -218,18 +198,19 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
         int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Flatten scores and find threshold
-        var flatScores = new List<(int row, int col, T score)>();
+        var values = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan().Slice(0, totalElements));
+        var flatScores = new List<(int row, int col, double score)>(totalElements);
 
         for (int i = 0; i < importanceScores.Rows; i++)
         {
             for (int j = 0; j < importanceScores.Columns; j++)
             {
-                flatScores.Add((i, j, importanceScores[i, j]));
+                flatScores.Add((i, j, values[i * importanceScores.Columns + j]));
             }
         }
 
         // Sort by importance (ascending, so smallest are first)
-        flatScores.Sort((a, b) => _numOps.ToDouble(a.score).CompareTo(_numOps.ToDouble(b.score)));
+        flatScores.Sort((a, b) => a.score.CompareTo(b.score));
 
         // Create mask: prune the smallest numToPrune elements
         var keepIndices = new bool[importanceScores.Rows, importanceScores.Columns];
@@ -262,19 +243,19 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
         if (targetSparsity < 0 || targetSparsity > 1)
             throw new ArgumentException("targetSparsity must be between 0 and 1");
 
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         int numToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Create indexed list of scores
-        var indexedScores = new List<(int idx, T score)>();
+        var indexedScores = new List<(int idx, double score)>(totalElements);
         for (int i = 0; i < flatScores.Length; i++)
         {
             indexedScores.Add((i, flatScores[i]));
         }
 
         // Sort by importance (ascending, so smallest are first)
-        indexedScores.Sort((a, b) => _numOps.ToDouble(a.score).CompareTo(_numOps.ToDouble(b.score)));
+        indexedScores.Sort((a, b) => a.score.CompareTo(b.score));
 
         // Create mask: prune the smallest numToPrune elements
         var keepIndices = new bool[totalElements];
@@ -308,7 +289,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     /// <returns>N:M structured mask.</returns>
     public IPruningMask<T> CreateNtoMMask(Tensor<T> importanceScores, int n, int m)
     {
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         var keepIndices = new bool[totalElements];
 
@@ -322,14 +303,14 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
             int groupSize = groupEnd - groupStart;
 
             // Collect scores for this group
-            var groupScores = new List<(int idx, T score)>();
+            var groupScores = new List<(int idx, double score)>();
             for (int i = groupStart; i < groupEnd; i++)
             {
                 groupScores.Add((i, flatScores[i]));
             }
 
             // Sort by importance (ascending)
-            groupScores.Sort((a, b) => _numOps.ToDouble(a.score).CompareTo(_numOps.ToDouble(b.score)));
+            groupScores.Sort((a, b) => a.score.CompareTo(b.score));
 
             // Prune the n smallest in this group
             int numToPrune = Math.Min(n, groupSize);
@@ -389,10 +370,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
     /// <returns>Sparse representation.</returns>
     public SparseCompressionResult<T> ToSparseFormat(Tensor<T> weights, SparseFormat format)
     {
-        var flatWeightsVec = weights.ToVector();
-        var flatWeights = new T[flatWeightsVec.Length];
-        for (int i = 0; i < flatWeightsVec.Length; i++)
-            flatWeights[i] = flatWeightsVec[i];
+        var flatWeights = weights.ToArray();
         var dims = (int[])weights._shape;
 
         return format switch
@@ -412,6 +390,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
     private SparseCompressionResult<T> ConvertToCOO(T[] flatWeights, int[] dims)
     {
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var values = new List<T>();
         var rowIndices = new List<int>();
         var colIndices = new List<int>();
@@ -422,7 +401,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
         for (int i = 0; i < flatWeights.Length; i++)
         {
-            if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+            if (nonZero[i])
             {
                 values.Add(flatWeights[i]);
                 rowIndices.Add(i / cols);
@@ -442,6 +421,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
     private SparseCompressionResult<T> ConvertToCSR(T[] flatWeights, int[] dims)
     {
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var values = new List<T>();
         var colIndices = new List<int>();
         var rowPointers = new List<int>();
@@ -456,7 +436,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
             for (int j = 0; j < cols; j++)
             {
                 int idx = i * cols + j;
-                if (!_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                if (nonZero[idx])
                 {
                     values.Add(flatWeights[idx]);
                     colIndices.Add(j);
@@ -477,6 +457,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
     private SparseCompressionResult<T> ConvertToCSC(T[] flatWeights, int[] dims)
     {
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var values = new List<T>();
         var rowIndices = new List<int>();
         var colPointers = new List<int>();
@@ -491,7 +472,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
             for (int i = 0; i < rows; i++)
             {
                 int idx = i * cols + j;
-                if (!_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                if (nonZero[idx])
                 {
                     values.Add(flatWeights[idx]);
                     rowIndices.Add(i);
@@ -517,6 +498,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
     private SparseCompressionResult<T> ConvertToNtoM(T[] flatWeights, int[] dims, int n, int m)
     {
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var values = new List<T>();
         var mask = new List<byte>();
 
@@ -528,7 +510,7 @@ public class MagnitudePruningStrategy<T> : IPruningStrategy<T>
 
             for (int j = 0; j < groupSize; j++)
             {
-                if (!_numOps.Equals(flatWeights[i + j], _numOps.Zero))
+                if (nonZero[i + j])
                 {
                     values.Add(flatWeights[i + j]);
                     groupMask |= (byte)(1 << j);

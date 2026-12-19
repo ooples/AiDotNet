@@ -491,6 +491,7 @@ public class SegmentationMask<T>
 
         int yStart = Math.Max(0, (int)Math.Floor(minY));
         int yEnd = Math.Min(Height - 1, (int)Math.Ceiling(maxY));
+        T one = NumOps.FromDouble(1);
 
         // Scanline for each y
         for (int y = yStart; y <= yEnd; y++)
@@ -520,7 +521,7 @@ public class SegmentationMask<T>
 
                 for (int x = xStart; x <= xEnd; x++)
                 {
-                    result[y, x] = NumOps.FromDouble(1);
+                    result[y, x] = one;
                 }
             }
         }

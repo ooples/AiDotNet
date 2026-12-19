@@ -185,8 +185,10 @@ internal sealed class AbmeSynthesisNet<T> : LazyWeightModule<T>
     private static Tensor<T> Filter(Tensor<T>[] candidates, Tensor<T> filter)
     {
         int n = candidates[0].Shape[0], c = candidates[0].Shape[1], h = candidates[0].Shape[2], w = candidates[0].Shape[3];
-        var identity = new Tensor<T>(new[] { Taps, 1, 3, 3 });
-        for (int k = 0; k < Taps; k++) identity[k * Taps + k] = NumOps.One;
+        var identityValues = new T[Taps * 9];
+        T one = NumOps.One;
+        for (int k = 0; k < Taps; k++) identityValues[k * Taps + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { Taps, 1, 3, 3 });
         // [N, C, 4, H, W]: one tap block per candidate, in the order DynFilter concatenates them.
         var stacked = Engine.TensorStack(candidates, 2);
         var columns = Engine.Conv2D(Engine.Reshape(stacked, new[] { n * c * 4, 1, h, w }), identity, new[] { 1, 1 }, new[] { 1, 1 }, new[] { 1, 1 });

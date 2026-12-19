@@ -78,7 +78,6 @@ internal sealed class SpectralNormUNetDiscriminator<T>
     /// </summary>
     private Tensor<T> NormalizedKernel(IEngine engine, IReadOnlyList<ILayer<T>> layers, int i, bool training)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var kernel = ((ConvolutionalLayer<T>)layers[_normalized[i]]).KernelsForFolding;
         int rows = kernel.Shape[0], cols = kernel.Length / rows;
         var w = kernel.Data.Span;
@@ -86,25 +85,24 @@ internal sealed class SpectralNormUNetDiscriminator<T>
         var v = _v[i];
         if (training)
         {
+            var weights = ConversionsHelper.ToDoubles<T>(w.Slice(0, rows * cols));
             for (int c = 0; c < cols; c++)
             {
                 double s = 0;
-                for (int r = 0; r < rows; r++) s += ops.ToDouble(w[r * cols + c]) * u[r];
+                for (int r = 0; r < rows; r++) s += weights[r * cols + c] * u[r];
                 v[c] = s;
             }
             Normalize(v);
             for (int r = 0; r < rows; r++)
             {
                 double s = 0;
-                for (int c = 0; c < cols; c++) s += ops.ToDouble(w[r * cols + c]) * v[c];
+                for (int c = 0; c < cols; c++) s += weights[r * cols + c] * v[c];
                 u[r] = s;
             }
             Normalize(u);
         }
-        var uTensor = new Tensor<T>(new[] { rows });
-        var vTensor = new Tensor<T>(new[] { 1, cols });
-        for (int r = 0; r < rows; r++) uTensor[r] = ops.FromDouble(u[r]);
-        for (int c = 0; c < cols; c++) vTensor[c] = ops.FromDouble(v[c]);
+        var uTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(u.AsSpan(0, rows).ToArray()), new[] { rows });
+        var vTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(v.AsSpan(0, cols).ToArray()), new[] { 1, cols });
         var matrix = engine.Reshape(kernel, new[] { rows, cols });
         var wv = engine.ReduceSum(engine.TensorMultiply(matrix, vTensor), new[] { 1 }, false);
         var sigma = engine.ReduceSum(engine.TensorMultiply(wv, uTensor), new[] { 0 }, false);
@@ -179,12 +177,15 @@ internal sealed class Vgg19PerceptualBlock<T>
 
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
             channels[c] = engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), ops.FromDouble(1.0 / Std[c])),
-                ops.FromDouble(-Mean[c] / Std[c]));
+                engine.TensorMultiplyScalar(engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         int tap = 0;
@@ -205,7 +206,7 @@ internal sealed class Vgg19PerceptualBlock<T>
     /// <summary>Σ wₖ · mean |φₖ(output) - φₖ(target)| for images [N, 3, H, W] in [0, 1].</summary>
     internal Tensor<T> Loss(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> output, Tensor<T> target)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
+        var tapWeights = ConversionsHelper.FromDoubles<T>(Taps.Select(tap => tap.Weight).ToArray());
         List<Tensor<T>> targets;
         using (new NoGradScope<T>()) targets = Features(engine, layers, target);
         var outputs = Features(engine, layers, output);
@@ -214,7 +215,7 @@ internal sealed class Vgg19PerceptualBlock<T>
         {
             var diff = engine.TensorAbs(engine.TensorSubtract(outputs[k], targets[k]));
             var term = engine.TensorMultiplyScalar(
-                engine.ReduceMean(diff, Enumerable.Range(0, diff.Rank).ToArray(), false), ops.FromDouble(Taps[k].Weight));
+                engine.ReduceMean(diff, Enumerable.Range(0, diff.Rank).ToArray(), false), tapWeights[k]);
             total = total is null ? term : engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("The perceptual block produced no features.");

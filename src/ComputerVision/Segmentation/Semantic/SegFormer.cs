@@ -166,7 +166,7 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
         // CreateDefaultOptimizer(), which is what makes this base usable at all: the old
         // `optimizer ?? new AdamWOptimizer<...>(this)` could never be written in a base-constructor
         // argument, because `this` is not available there.
-        : base(architecture, optimizer, lossFunction, (options ??= new SegFormerOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction, Validated(options ??= new SegFormerOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -205,7 +205,7 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
         SegFormerOptions? options = null)
         // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
         // geometry and opens the InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new SegFormerOptions()).NumClasses)
+        : base(architecture, onnxModelPath, Validated(options ??= new SegFormerOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -215,6 +215,14 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
         (_embedDims, _depths, _numHeads, _decoderDim) = GetModelConfig(_options.ModelSize);
 
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static SegFormerOptions Validated(SegFormerOptions options)
+    {
+        options.Validate();
+        return options;
     }
 
     #endregion

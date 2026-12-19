@@ -1,8 +1,16 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -39,6 +47,9 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static readonly double[] DefaultAwqScaleOptions = new double[] { 0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0 };
+
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly Dictionary<string, int> _zeroPoints = new();
@@ -143,6 +154,15 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     {
         var sourceValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
         int n = parameters.Length;
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return QuantizeWithAWQDirectCpu(parameters, config);
+        }
+
         int groupSize = config.Granularity == QuantizationGranularity.PerGroup ? config.GroupSize : n;
         int numGroups = (n + groupSize - 1) / groupSize;
         int bitWidth = config.EffectiveBitWidth;
@@ -452,6 +472,239 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 error *= (importance + 0.1); // Weight by activation
 
                 totalError += error * error;
+            }
+
+            if (totalError < bestError)
+            {
+                bestError = totalError;
+                bestScale = s;
+            }
+        }
+
+        return bestScale;
+    }
+
+    private readonly struct DescendingImportanceComparer : IComparer<int>
+    {
+        private readonly double[] _scores;
+
+        public DescendingImportanceComparer(double[] scores)
+        {
+            _scores = scores;
+        }
+
+        public int Compare(int x, int y)
+        {
+            int cmp = _scores[y].CompareTo(_scores[x]);
+            return cmp != 0 ? cmp : x.CompareTo(y);
+        }
+    }
+
+    private Vector<T> QuantizeWithAWQDirectCpu(Vector<T> parameters, QuantizationConfiguration config)
+    {
+        int n = parameters.Length;
+        int groupSize = config.Granularity == QuantizationGranularity.PerGroup ? config.GroupSize : n;
+        int numGroups = (n + groupSize - 1) / groupSize;
+        int bitWidth = config.EffectiveBitWidth;
+        bool symmetric = config.UseSymmetricQuantization;
+        double qMin = symmetric ? -(1 << (bitWidth - 1)) : 0;
+        double qMax = symmetric ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
+        double divisor = symmetric ? ((1 << (bitWidth - 1)) - 1) : ((1 << bitWidth) - 1);
+        double minScale = config.MinScaleFactor;
+        double[] scaleOptions = config.AWQScaleSearchOptions.Length > 0 ? config.AWQScaleSearchOptions : DefaultAwqScaleOptions;
+        bool isDouble = typeof(T) == typeof(double);
+
+        double[]? cachedAct = _activationScales.TryGetValue("global", out var existingAct) ? existingAct : null;
+        int cachedActLen = cachedAct is not null ? cachedAct.Length : 0;
+
+        var dPool = ArrayPool<double>.Shared;
+        var iPool = ArrayPool<int>.Shared;
+        var bPool = ArrayPool<bool>.Shared;
+        double[] weights = dPool.Rent(n);
+        double[] scores = dPool.Rent(n);
+        int[] indices = iPool.Rent(n);
+        bool[] protectedMask = bPool.Rent(n);
+        double[] scaledBuf = dPool.Rent(Math.Min(groupSize, n));
+        var result = new T[n];
+        try
+        {
+            Array.Clear(protectedMask, 0, n);
+            var srcSpan = parameters.AsSpan();
+            ref double wRef = ref MemoryMarshal.GetReference(weights.AsSpan());
+            ref double scRef = ref MemoryMarshal.GetReference(scores.AsSpan());
+            ref int idxRef = ref MemoryMarshal.GetReference(indices.AsSpan());
+
+            if (isDouble)
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double w = Unsafe.Add(ref sRef, i);
+                    Unsafe.Add(ref wRef, i) = w;
+                    double act = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                    Unsafe.Add(ref scRef, i) = Math.Abs(w) * act;
+                    Unsafe.Add(ref idxRef, i) = i;
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double w = Unsafe.Add(ref sRef, i);
+                    Unsafe.Add(ref wRef, i) = w;
+                    double act = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                    Unsafe.Add(ref scRef, i) = Math.Abs(w) * act;
+                    Unsafe.Add(ref idxRef, i) = i;
+                }
+            }
+
+            Array.Sort(indices, 0, n, new DescendingImportanceComparer(scores));
+            int numProtected = Math.Min(n, (int)Math.Ceiling(n * config.AWQProtectionPercentage / 100.0));
+            for (int i = 0; i < numProtected; i++)
+            {
+                protectedMask[Unsafe.Add(ref idxRef, i)] = true;
+            }
+
+            ref double sbRef = ref MemoryMarshal.GetReference(scaledBuf.AsSpan());
+            ref bool pmRef = ref MemoryMarshal.GetReference(protectedMask.AsSpan());
+            for (int g = 0; g < numGroups; g++)
+            {
+                int groupStart = g * groupSize;
+                int groupEnd = Math.Min(groupStart + groupSize, n);
+                int gLen = groupEnd - groupStart;
+
+                double optimalScale = FindOptimalScaleDirectCpu(
+                    weights, cachedAct, cachedActLen, protectedMask, scaledBuf,
+                    groupStart, gLen, symmetric, qMin, qMax, divisor, minScale, scaleOptions);
+
+                double groupMin = double.PositiveInfinity;
+                double groupMax = double.NegativeInfinity;
+                for (int j = 0; j < gLen; j++)
+                {
+                    int i = groupStart + j;
+                    double importance = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                    double sw = Unsafe.Add(ref wRef, i) * (1.0 + importance * optimalScale);
+                    Unsafe.Add(ref sbRef, j) = sw;
+                    if (sw < groupMin) groupMin = sw;
+                    if (sw > groupMax) groupMax = sw;
+                }
+
+                double scale;
+                int zeroPoint;
+                if (symmetric)
+                {
+                    scale = Math.Max(Math.Max(Math.Abs(groupMin), Math.Abs(groupMax)) / divisor, minScale);
+                    zeroPoint = 0;
+                }
+                else
+                {
+                    scale = Math.Max((groupMax - groupMin) / divisor, minScale);
+                    zeroPoint = (int)Math.Round(-groupMin / scale);
+                }
+
+                _scaleFactors[$"group_{g}"] = scale;
+                _zeroPoints[$"group_{g}"] = zeroPoint;
+
+                if (isDouble)
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                    for (int j = 0; j < gLen; j++)
+                    {
+                        int i = groupStart + j;
+                        double importance = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                        double q = Math.Round(Unsafe.Add(ref sbRef, j) / scale) + zeroPoint;
+                        if (q < qMin) q = qMin;
+                        else if (q > qMax) q = qMax;
+                        Unsafe.Add(ref dRef, i) = ((q - zeroPoint) * scale) / (1.0 + importance * optimalScale);
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsSpan()));
+                    for (int j = 0; j < gLen; j++)
+                    {
+                        int i = groupStart + j;
+                        double importance = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                        double q = Math.Round(Unsafe.Add(ref sbRef, j) / scale) + zeroPoint;
+                        if (q < qMin) q = qMin;
+                        else if (q > qMax) q = qMax;
+                        Unsafe.Add(ref dRef, i) = (float)(((q - zeroPoint) * scale) / (1.0 + importance * optimalScale));
+                    }
+                }
+            }
+
+            if (_scaleFactors.Count > 0)
+            {
+                double sum = 0.0;
+                foreach (var val in _scaleFactors.Values) sum += val;
+                _scaleFactors["global"] = sum / _scaleFactors.Count;
+                _zeroPoints["global"] = 0;
+            }
+
+            return new Vector<T>(result);
+        }
+        finally
+        {
+            dPool.Return(weights);
+            dPool.Return(scores);
+            iPool.Return(indices);
+            bPool.Return(protectedMask);
+            dPool.Return(scaledBuf);
+        }
+    }
+
+    private static double FindOptimalScaleDirectCpu(
+        double[] weights, double[]? cachedAct, int cachedActLen, bool[] protectedMask, double[] scaledBuf,
+        int start, int gLen, bool symmetric, double qMin, double qMax, double divisor, double minScale, double[] scaleOptions)
+    {
+        double bestScale = 0.0;
+        double bestError = double.MaxValue;
+        ref double wRef = ref MemoryMarshal.GetReference(weights.AsSpan());
+        ref double sbRef = ref MemoryMarshal.GetReference(scaledBuf.AsSpan());
+        ref bool pmRef = ref MemoryMarshal.GetReference(protectedMask.AsSpan());
+
+        for (int si = 0; si < scaleOptions.Length; si++)
+        {
+            double s = scaleOptions[si];
+            double groupMin = double.PositiveInfinity;
+            double groupMax = double.NegativeInfinity;
+            for (int j = 0; j < gLen; j++)
+            {
+                int i = start + j;
+                double importance = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                double sw = Unsafe.Add(ref wRef, i) * (1.0 + importance * s);
+                Unsafe.Add(ref sbRef, j) = sw;
+                if (sw < groupMin) groupMin = sw;
+                if (sw > groupMax) groupMax = sw;
+            }
+
+            double scale;
+            int zeroPoint;
+            if (symmetric)
+            {
+                scale = Math.Max(Math.Max(Math.Abs(groupMin), Math.Abs(groupMax)) / divisor, minScale);
+                zeroPoint = 0;
+            }
+            else
+            {
+                scale = Math.Max((groupMax - groupMin) / divisor, minScale);
+                zeroPoint = (int)Math.Round(-groupMin / scale);
+            }
+
+            double totalError = 0.0;
+            for (int j = 0; j < gLen; j++)
+            {
+                int i = start + j;
+                double importance = i < cachedActLen && cachedAct is not null ? cachedAct[i] : 1.0;
+                double q = Math.Round(Unsafe.Add(ref sbRef, j) / scale) + zeroPoint;
+                if (q < qMin) q = qMin;
+                else if (q > qMax) q = qMax;
+                double deq = ((q - zeroPoint) * scale) / (1.0 + importance * s);
+                double err = Math.Abs(Unsafe.Add(ref wRef, i) - deq);
+                if (Unsafe.Add(ref pmRef, i)) err *= 10.0;
+                err *= (importance + 0.1);
+                totalError += err * err;
             }
 
             if (totalError < bestError)
