@@ -93,12 +93,33 @@ internal sealed class ChannelGroup<T>
         return total;
     }
 
+    /// <summary>The L2 norm of each channel's weights: how a pruning at completion scores the channels when no gradients
+    /// are left to gather Taylor importance from.</summary>
+    private double[] MagnitudeImportance()
+    {
+        var total = new double[Channels];
+        foreach (var weight in _weights())
+        {
+            var scores = ChannelSlicing.MagnitudeScores(weight, Channels * _unit);
+            for (int c = 0; c < scores.Length; c++) total[c / _unit] += scores[c];
+        }
+        return total;
+    }
+
     /// <summary>Prunes to the channels kept at <paramref name="ratio"/>, choosing the most important of those still in
     /// use. Returns whether channels were removed physically.</summary>
-    public bool Prune(IPruningStrategy<T> strategy, bool taylor, double ratio)
+    /// <param name="strategy">The strategy scoring the weights.</param>
+    /// <param name="taylor">Whether channels are scored by the Taylor importance gathered from training gradients.</param>
+    /// <param name="ratio">The pruning ratio.</param>
+    /// <param name="completing">Whether this pruning happens when training has ended: Taylor importance then falls back
+    /// to the weights' magnitude when none was gathered since the last pruning (no more gradients will come), instead
+    /// of failing part-way through the remaining prunings.</param>
+    public bool Prune(IPruningStrategy<T> strategy, bool taylor, double ratio, bool completing = false)
     {
         if (Channels == 0) return false;
-        var importance = Importance(strategy, taylor);
+        var importance = taylor && completing && (_importance is null || ImportanceSamples == 0)
+            ? MagnitudeImportance()
+            : Importance(strategy, taylor);
         int alive = Kept.Count(k => k);
         int keep = Math.Min(Math.Max(1, _keepCount(ratio)), alive);
         var order = Enumerable.Range(0, Channels).Where(c => Kept[c])

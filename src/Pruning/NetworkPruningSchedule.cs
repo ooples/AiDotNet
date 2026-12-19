@@ -105,7 +105,9 @@ internal sealed class NetworkPruningSchedule<T>
         if (network is null) throw new ArgumentNullException(nameof(network));
         try
         {
-            while (!Finished) Prune(network);
+            // No gradients come after training: a Taylor pruning with no importance gathered since the previous one
+            // (every catch-up pruning after the first) scores the channels by their weights' magnitude.
+            while (!Finished) Prune(network, completing: true);
             Remask();
             bool slimmed = false;
             foreach (var group in _layerGroups ?? new List<ChannelGroup<T>>()) slimmed |= group.SlimZeroed();
@@ -143,12 +145,13 @@ internal sealed class NetworkPruningSchedule<T>
         return snapshot;
     }
 
-    private void Prune(NeuralNetworkBase<T> network)
+    private void Prune(NeuralNetworkBase<T> network, bool completing = false)
     {
         int pruning = Prunings;
         double ratio = _options.TargetRatio * (pruning + 1) / _options.PruningIterations;
         bool slimmed = false;
-        foreach (var group in Groups(network)) slimmed |= group.Prune(_strategy, _options.UseTaylorImportance, ratio);
+        foreach (var group in Groups(network))
+            slimmed |= group.Prune(_strategy, _options.UseTaylorImportance, ratio, completing);
         Prunings++;
         _networkGroups = null;
         if (slimmed) network.InvalidateAfterPruning();

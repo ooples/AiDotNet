@@ -175,13 +175,19 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         _taylor = options.UseTaylorImportance;
     }
 
+    /// <summary>Whether the structures this strategy scores in a matrix are its rows (filters) rather than its columns
+    /// (neurons and channels).</summary>
+    internal bool ScoresRows => _pruningType == StructurePruningType.Filter;
+
     /// <summary>Each group's first-order Taylor importance, Σ|w·g| over the slice of <paramref name="axis"/> it is,
     /// given to every weight of the group.</summary>
     private static Tensor<T> TaylorScores(Tensor<T> weights, Tensor<T> gradients, int axis)
     {
-        if (gradients.Length != weights.Length)
-            throw new ArgumentException("Weights and gradients must have the same shape.", nameof(gradients));
         var shape = weights.Shape.ToArray();
+        if (!gradients.Shape.ToArray().SequenceEqual(shape))
+            throw new ArgumentException(
+                $"Weights and gradients must have the same shape; got [{string.Join(", ", shape)}] and "
+                + $"[{string.Join(", ", gradients.Shape.ToArray())}].", nameof(gradients));
         int outer = 1, inner = 1, count = shape[axis];
         for (int i = 0; i < axis; i++) outer *= shape[i];
         for (int i = axis + 1; i < shape.Length; i++) inner *= shape[i];
@@ -419,10 +425,25 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// Computes importance scores for vector weights.
     /// </summary>
     /// <param name="weights">Weight vector</param>
-    /// <param name="gradients">Gradients (not used for structured pruning)</param>
+    /// <param name="gradients">The weights' gradients: required with Taylor importance (each weight scores |w·g|),
+    /// unused otherwise.</param>
     /// <returns>Vector of importance scores</returns>
     public Vector<T> ComputeImportanceScores(Vector<T> weights, Vector<T>? gradients = null)
     {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (_taylor)
+        {
+            if (gradients is null) throw new ArgumentException("Taylor importance needs the weights' gradients.", nameof(gradients));
+            if (gradients.Length != weights.Length)
+                throw new ArgumentException(
+                    $"Weights and gradients must have the same length; got {weights.Length} and {gradients.Length}.", nameof(gradients));
+            var w = ChannelSlicing.Values(weights.AsTensor());
+            var g = ChannelSlicing.Values(gradients.AsTensor());
+            var taylor = new double[w.Length];
+            for (int i = 0; i < w.Length; i++) taylor[i] = Math.Abs(w[i] * g[i]);
+            return new Vector<T>(ChannelSlicing.FromValues<T>(taylor, new[] { taylor.Length }).ToArray());
+        }
+
         // For vectors, importance is just the absolute value
         var scores = new T[weights.Length];
         for (int i = 0; i < weights.Length; i++)

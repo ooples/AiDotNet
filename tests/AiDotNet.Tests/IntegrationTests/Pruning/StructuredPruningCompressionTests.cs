@@ -3,14 +3,17 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Data.Loaders;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
 using AiDotNet.ModelCompression;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -545,5 +548,209 @@ public class StructuredPruningCompressionTests
 
         Assert.True(!double.IsNaN(pruned + recovered) && !double.IsInfinity(pruned + recovered), $"Losses {pruned} -> {recovered}.");
         Assert.True(recovered < pruned, $"Recovery distillation did not lower the embedding loss: {pruned} -> {recovered}.");
+    });
+
+    private static PruningCompressionStrategy<float> NeuronPruning(bool taylor, int stepsBetween = 1)
+    {
+        var options = new StructuredPruningOptions
+        {
+            TargetRatio = 0.5, ImportanceSteps = 1, StepsBetweenPrunings = stepsBetween, PruningIterations = 2, UseTaylorImportance = taylor,
+        };
+        return new PruningCompressionStrategy<float>(
+            new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, options), options);
+    }
+
+    private static void AssertHalfPruned(NeuralNetwork<float> network)
+    {
+        Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
+        Assert.Equal(8 * 4 + 4, Parameters(network.Layers[1]));
+        Assert.Equal(network.Layers.Sum(Parameters), network.GetParameters().Length);
+        Assert.Null(network.PruningSchedule);
+    }
+
+    [Fact(Timeout = 120000)]
+    public Task Taylor_prunings_training_did_not_reach_complete_without_gradients() => WithCpuEngine(() =>
+    {
+        // No gradients reach the schedule, so both Taylor prunings happen at completion: the second one has no
+        // importance gathered since the first, and scores by magnitude instead of failing half-way.
+        var network = Chain(1);
+        var schedule = NeuronPruning(taylor: true).CreateSchedule();
+        schedule.Attach(network);
+        schedule.Complete(network);
+        Assert.Equal(2, schedule.Prunings);
+        AssertHalfPruned(network);
+        AssertFinite(network.Predict(Tensor(3, 1.0, Rows, InputDim)));
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Taylor_pruning_after_one_in_training_completes_the_rest() => WithCpuEngine(async () =>
+    {
+        // The first Taylor pruning happens at step 1; the second is far beyond training, so it happens at completion.
+        var network = Chain(1);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = 2 }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureModelCompressionStrategy(NeuronPruning(taylor: true, stepsBetween: 100000))
+            .ConfigureDataLoader(Streaming(x, y, 4))
+            .BuildAsync();
+        AssertHalfPruned(network);
+    });
+
+    private sealed class ThrowingTrainEnd : ITrainingCallback<float>
+    {
+        public void OnTrainBegin(TrainingProgress<float> progress) { }
+        public bool OnEpochEnd(TrainingProgress<float> progress) => true;
+        public void OnTrainEnd(TrainingProgress<float> progress) => throw new InvalidOperationException("train end failed");
+    }
+
+    [Fact(Timeout = 120000)]
+    public Task A_throwing_train_end_callback_leaves_no_schedule_on_the_network() => WithCpuEngine(async () =>
+    {
+        var network = Chain(1);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = 2 }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureModelCompressionStrategy(NeuronPruning(taylor: false))
+            .ConfigureTrainingCallback(new ThrowingTrainEnd());
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => builder.BuildAsync(x, y));
+        Assert.Contains("train end failed", error.ToString());
+        Assert.Null(network.PruningSchedule);
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Data_parallel_build_prunes_the_replicated_network() => WithCpuEngine(async () =>
+    {
+        var network = Chain(1);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = Epochs }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureModelCompressionStrategy(NeuronPruning(taylor: false))
+            .ConfigureDistributedTraining(new InMemoryCommunicationBackend<float>(rank: 0, worldSize: 1), DistributedStrategy.DDP)
+            .BuildAsync(x, y);
+        var ddp = Assert.IsAssignableFrom<IShardedModel<float, Tensor<float>, Tensor<float>>>(result.Model);
+        var built = Assert.IsAssignableFrom<NeuralNetwork<float>>(ddp.WrappedModel);
+        AssertHalfPruned(built);
+        AssertFinite(result.Predict(x));
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Streaming_resume_with_pruning_is_refused() => WithCpuEngine(async () =>
+    {
+        var directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet-pruning-resume-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var x = Tensor(3, 1.0, Rows, InputDim);
+            var y = Tensor(4, 1.0, Rows, Classes);
+            async Task Train(bool prune)
+            {
+                var network = Chain(1);
+                var checkpoints = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
+                checkpoints.ConfigureAutoCheckpointing(saveFrequency: 1, keepLast: 2, saveOnImprovement: false);
+                var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                    .ConfigureModel(network)
+                    .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                        new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = 2 }))
+                    .ConfigureCompilation(CompilationOptions.Eager)
+                    .ConfigureCheckpointManager(checkpoints);
+                if (prune) builder = builder.ConfigureModelCompressionStrategy(NeuronPruning(taylor: false));
+                _ = await builder.ConfigureDataLoader(Streaming(x, y, 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    Seed = 7, MaxSteps = 2, ResumeFromLatestCheckpoint = true,
+                }).BuildAsync();
+                if (prune) Assert.Null(network.PruningSchedule);
+            }
+
+            await Train(prune: false);
+            // A checkpoint records no pruning progress: resuming would restart the schedule over trained weights.
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Train(prune: true));
+            Assert.Contains("pruning", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, recursive: true);
+        }
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Weight_vector_scoring_follows_the_strategy_and_keeps_exact_values() => WithCpuEngine(() =>
+    {
+        // Taylor scoring of a vector is |w·g| and needs matching gradients; tensors must match in shape, not only size.
+        var taylorOptions = new StructuredPruningOptions { UseTaylorImportance = true };
+        var taylor = new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron, taylorOptions);
+        var scores = taylor.ComputeImportanceScores(new Vector<float>(new[] { 2f, -3f, 4f }), new Vector<float>(new[] { 0.5f, 2f, -0.25f }));
+        Assert.Equal(new[] { 1f, 6f, 1f }, scores.ToArray());
+        Assert.Throws<ArgumentException>(() => taylor.ComputeImportanceScores(new Vector<float>(new[] { 1f, 2f })));
+        Assert.Throws<ArgumentException>(() => taylor.ComputeImportanceScores(new Vector<float>(new[] { 1f, 2f }), new Vector<float>(new[] { 1f })));
+        Assert.Throws<ArgumentException>(() => taylor.ComputeImportanceScores(Tensor(1, 1.0, 2, 3), Tensor(2, 1.0, 3, 2)));
+
+        // Standalone compression has no gradients: a Taylor strategy falls back to magnitude there.
+        var compressed = new PruningCompressionStrategy<float>(taylor, new StructuredPruningOptions { UseTaylorImportance = true, TargetRatio = 0.5 })
+            .Compress(new Vector<float>(new[] { 0.1f, -5f, 0.2f, 3f }));
+        Assert.Equal(new[] { -5f, 3f }, compressed.compressedWeights.ToArray());
+
+        // Values are copied, not round-tripped through double.
+        const decimal precise = 0.12345678901234567890123456789m;
+        var exact = new PruningCompressionStrategy<decimal>(new MagnitudePruningStrategy<decimal>(), new StructuredPruningOptions { TargetRatio = 0.5 });
+        var (packed, metadata) = exact.Compress(new Vector<decimal>(new[] { precise, 0.0000001m }));
+        Assert.Equal(precise, packed[0]);
+        Assert.Equal(new[] { precise, 0m }, exact.Decompress(packed, metadata).ToArray());
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Filter_scoring_ranks_channels_by_their_own_weights() => WithCpuEngine(() =>
+    {
+        // Two filters along axis 0 with weights 1 and 10: filter scoring ranks the rows, so filter 1 scores higher.
+        var weight = new Tensor<float>(new[] { 2, 3 }, new Vector<float>(new[] { 1f, 1f, 1f, 10f, 10f, 10f }));
+        var filter = new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Filter);
+        var scores = ChannelSlicing.Scores(filter, new ChannelWeight<float>(weight, 0), null, 2);
+        Assert.True(scores[1] > scores[0] * 5, $"Filter scores {scores[0]}, {scores[1]}.");
+        var neuron = new StructuredPruningStrategy<float>(StructuredPruningStrategy<float>.StructurePruningType.Neuron);
+        var neuronScores = ChannelSlicing.Scores(neuron, new ChannelWeight<float>(weight, 0), null, 2);
+        Assert.True(neuronScores[1] > neuronScores[0] * 5, $"Neuron scores {neuronScores[0]}, {neuronScores[1]}.");
+        return Task.CompletedTask;
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Architecture_clone_of_pruned_rotary_attention_has_the_pruned_widths() => WithCpuEngine(() =>
+    {
+        var layer = new MultiHeadAttentionLayer<float>(headCount: 2, headDimension: 4);
+        layer.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 10000.0, maxSequenceLength: 16);
+        layer.SetTrainingMode(false);
+        var x = Tensor(10, 1.0, 1, 5, 8);
+        _ = layer.Forward(x);
+        ((IChannelPrunableLayer<float>)layer).SlimChannels(new[] { 2, 3 });
+
+        var clone = Assert.IsType<MultiHeadAttentionLayer<float>>(layer.Clone(CloneOptions.Architecture));
+        Assert.Equal(layer.ParameterCount, clone.ParameterCount);
+        Assert.Equal(new[] { 8, 4 }, ((IChannelPrunableLayer<float>)clone).ChannelWeights[0].Weight.Shape.ToArray());
+        clone.SetTrainingMode(false);
+        var output = clone.Forward(x);
+        Assert.Equal(new[] { 1, 5, 8 }, output.Shape.ToArray());
+        AssertFinite(output);
+
+        var encoder = new TransformerEncoderBlock<float>(hiddenSize: 8, numHeads: 2, ffnDim: 16);
+        _ = encoder.Forward(x);
+        var hosted = Assert.IsType<MultiHeadAttentionLayer<float>>(encoder.AttentionLayer);
+        hosted.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 10000.0, maxSequenceLength: 16);
+        ((IChannelPrunableLayer<float>)hosted).SlimChannels(new[] { 2, 3 });
+        var encoderClone = Assert.IsType<TransformerEncoderBlock<float>>(encoder.Clone(CloneOptions.Architecture));
+        Assert.Equal(encoder.ParameterCount, encoderClone.ParameterCount);
+        encoderClone.SetTrainingMode(false);
+        AssertFinite(encoderClone.Forward(x));
+        return Task.CompletedTask;
     });
 }

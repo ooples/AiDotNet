@@ -127,13 +127,32 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
 
     /// <summary>
     /// Gives <paramref name="clone"/> (rebuilt from this layer's constructor arguments) this layer's positional encoding
-    /// and, for rotary positions, the rotation pairs structured pruning kept, so the clone rotates the same way.
+    /// and, when structured pruning narrowed this layer's attention width, the same narrowed projections (with the
+    /// clone's own fresh weights, which a parameter install then overwrites) and, for rotary positions, the rotation
+    /// pairs pruning kept, so the clone has this layer's shapes and rotates the same way.
     /// </summary>
     internal void CopyPositionalEncodingTo(MultiHeadAttentionLayer<T> clone)
     {
         if (clone is null) throw new ArgumentNullException(nameof(clone));
-        if (PositionalEncoding == PositionalEncodingType.None && clone.PositionalEncoding == PositionalEncodingType.None) return;
-        clone.ConfigurePositionalEncoding(PositionalEncoding, _ropeTheta, _positionalMaxSequenceLength);
-        if (_ropeLayer?.KeptPairs is { } kept) clone.RestoreRotaryKeptPairs(kept);
+        if (PositionalEncoding != PositionalEncodingType.None || clone.PositionalEncoding != PositionalEncodingType.None)
+            clone.ConfigurePositionalEncoding(PositionalEncoding, _ropeTheta, _positionalMaxSequenceLength);
+        var kept = _ropeLayer?.KeptPairs;
+        int width = InnerHeadDimension;
+        bool narrowed = PrunableProjections && width < _headDimension && clone._headCount == _headCount;
+        // A clone not yet run allocates its projections at full width on first use: allocate them now to narrow them.
+        if (narrowed) clone.EnsureWeightsAllocated();
+        if (narrowed && clone.PrunableProjections && width < clone.InnerHeadDimension)
+        {
+            // An architecture-only clone installs no tensors, so it must be narrowed itself: the rotary encoding
+            // checks the queries' head width against the pairs it rotates.
+            int[] keep = kept is not null && clone._ropeLayer is not null
+                ? kept.SelectMany(pair => new[] { 2 * pair, 2 * pair + 1 }).ToArray()
+                : Enumerable.Range(0, width).ToArray();
+            ((IChannelPrunableLayer<T>)clone).SlimChannels(keep);
+        }
+        else if (kept is not null)
+        {
+            clone.RestoreRotaryKeptPairs(kept);
+        }
     }
 }

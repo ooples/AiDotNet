@@ -19,7 +19,9 @@ namespace AiDotNet.ModelCompression;
 /// </para>
 /// <para>
 /// As an <see cref="IModelCompressionStrategy{T}"/> on a plain weight vector, it keeps the weights the pruning strategy
-/// scores highest (<c>1 − TargetRatio</c> of them) and stores them sparsely.
+/// scores highest (<c>1 − TargetRatio</c> of them) and stores them sparsely, exactly as they were. A weight vector comes
+/// without gradients, so a strategy that needs them (<see cref="IPruningStrategy{T}.RequiresGradients"/>, such as Taylor
+/// importance) is replaced there by the weights' magnitude, |w|; the strategy still scores the channels during training.
 /// </para>
 /// <para><b>For Beginners:</b> pruning removes the parts of a network that matter least. This strategy removes whole
 /// channels during training, so the network can adapt to their loss, and hands back a network that is really
@@ -71,18 +73,21 @@ public class PruningCompressionStrategy<T> : ModelCompressionBase<T>
         if (weights is null) throw new ArgumentNullException(nameof(weights));
         if (weights.Length == 0) throw new ArgumentException("Weights cannot be empty.", nameof(weights));
 
-        var values = ChannelSlicing.Values(weights.AsTensor());
-        var scores = ChannelSlicing.Values(PruningStrategy.ComputeImportanceScores(weights, null).AsTensor());
-        int prune = PruningCounts.ToPrune(values.Length, Options.TargetRatio);
-        var order = Enumerable.Range(0, values.Length)
+        // Doubles only rank the weights; the kept weights are copied as they are.
+        var scores = PruningStrategy.RequiresGradients
+            ? ChannelSlicing.Values(weights.AsTensor())
+            : ChannelSlicing.Values(PruningStrategy.ComputeImportanceScores(weights, null).AsTensor());
+        int prune = PruningCounts.ToPrune(weights.Length, Options.TargetRatio);
+        var order = Enumerable.Range(0, weights.Length)
             .OrderBy(i => Math.Abs(scores[i])).ThenBy(i => i).ToArray();
         var keep = order.Skip(prune).OrderBy(i => i).ToArray();
-        var kept = new double[keep.Length];
-        for (int i = 0; i < keep.Length; i++) kept[i] = values[keep[i]];
+        var original = weights.ToArray();
+        var kept = new T[keep.Length];
+        for (int i = 0; i < keep.Length; i++) kept[i] = original[keep[i]];
         double threshold = prune < order.Length ? Math.Abs(scores[order[prune]]) : double.PositiveInfinity;
-        var metadata = new SparsePruningMetadata<T>(keep, values.Length, threshold,
-            values.Length == 0 ? 0.0 : 1.0 - (double)keep.Length / values.Length);
-        return (new Vector<T>(ChannelSlicing.FromValues<T>(kept, new[] { kept.Length }).ToArray()), metadata);
+        var metadata = new SparsePruningMetadata<T>(keep, weights.Length, threshold,
+            1.0 - (double)keep.Length / weights.Length);
+        return (new Vector<T>(kept), metadata);
     }
 
     /// <inheritdoc/>
@@ -91,12 +96,14 @@ public class PruningCompressionStrategy<T> : ModelCompressionBase<T>
         if (compressedWeights is null) throw new ArgumentNullException(nameof(compressedWeights));
         if (metadata is not SparsePruningMetadata<T> sparse)
             throw new ArgumentException($"Expected {nameof(SparsePruningMetadata<T>)} metadata.", nameof(metadata));
-        var kept = ChannelSlicing.Values(compressedWeights.AsTensor());
-        if (kept.Length != sparse.NonZeroIndices.Length)
+        if (compressedWeights.Length != sparse.NonZeroIndices.Length)
             throw new ArgumentException("The compressed weights do not match their metadata.", nameof(compressedWeights));
-        var dense = new double[sparse.OriginalLength];
+        var kept = compressedWeights.ToArray();
+        var dense = new T[sparse.OriginalLength];
+        var zero = NumOps.Zero;
+        for (int i = 0; i < dense.Length; i++) dense[i] = zero;
         for (int i = 0; i < kept.Length; i++) dense[sparse.NonZeroIndices[i]] = kept[i];
-        return new Vector<T>(ChannelSlicing.FromValues<T>(dense, new[] { dense.Length }).ToArray());
+        return new Vector<T>(dense);
     }
 
     /// <inheritdoc/>

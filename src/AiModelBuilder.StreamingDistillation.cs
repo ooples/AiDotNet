@@ -219,16 +219,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 });
         }
 
+        if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
+            throw new NotSupportedException(
+                "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
+
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
-        var auxiliaryObjective = CompositeDistillationObjective<T>.Combine(
-            multiTokenObjective,
-            AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null),
-            AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
-        // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
-        // run's (each batch's sampling noise is seeded from the seed and the batch index).
-        var rollout = kd.EnableOnPolicyRollouts
-            ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
-            : null;
+        IDistillationAuxiliaryObjective<T>? auxiliaryObjective;
+        OnPolicyRollout<T>? rollout;
+        try
+        {
+            auxiliaryObjective = CompositeDistillationObjective<T>.Combine(
+                multiTokenObjective,
+                AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null),
+                AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
+            // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
+            // run's (each batch's sampling noise is seeded from the seed and the batch index).
+            rollout = kd.EnableOnPolicyRollouts
+                ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
+                : null;
+        }
+        catch
+        {
+            // The multi-token heads are already on the student and the completion callback is not registered yet; a
+            // failed setup must not leave them (and their taps) attached to the caller's model.
+            multiTokenObjective?.Finish(discard: true);
+            throw;
+        }
         if (nnStudent is not null)
         {
             endDistillationSession = () =>
@@ -242,9 +258,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var typedGradOptimizer = _optimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
         bool allowSparsePreExtraction = kd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
-        if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
-            throw new NotSupportedException(
-                "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
 
         // Runs the teacher over one call's inputs, kd.BatchSize rows at a time, and hands each sub-batch's stacked input,
         // its teacher target and the adapter bound to that sub-batch (labels and any pre-extracted top-K ids) to consume.

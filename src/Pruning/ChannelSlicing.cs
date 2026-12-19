@@ -60,8 +60,10 @@ internal static class ChannelSlicing
 
     /// <summary>
     /// The importance of each of <paramref name="channels"/> channels by <paramref name="strategy"/>: the weight is laid
-    /// out as a [fan-in, slices] matrix, the strategy scores every weight (with its gradient when given), and a slice's
-    /// score is the mean over its column; slice <c>i</c> adds to channel <c>i % channels</c>.
+    /// out as a matrix with one slice per column ([fan-in, slices]), or one slice per row ([slices, fan-in]) for a
+    /// strategy that scores rows as its structures (<see cref="StructuredPruningStrategy{T}"/> pruning filters), the
+    /// strategy scores every weight (with its gradient when given), and a slice's score is the mean over its fan-in;
+    /// slice <c>i</c> adds to channel <c>i % channels</c>.
     /// </summary>
     public static double[] Scores<T>(IPruningStrategy<T> strategy, ChannelWeight<T> weight, Tensor<T>? gradient, int channels)
     {
@@ -70,18 +72,50 @@ internal static class ChannelSlicing
         int fan = outer * inner;
         var result = new double[channels];
         if (fan == 0 || count == 0 || count % channels != 0) return result;
-        var w = Columns(Values(weight.Weight), outer, count, inner);
-        Matrix<T>? g = null;
-        if (gradient is not null)
+        if (gradient is not null && !gradient.Shape.ToArray().SequenceEqual(shape))
+            throw new ArgumentException("A gradient does not match its weight's shape.", nameof(gradient));
+        bool rows = strategy is StructuredPruningStrategy<T> { ScoresRows: true };
+        double[] Layout(Tensor<T> t)
         {
-            if (gradient.Length != weight.Weight.Length)
-                throw new ArgumentException("A gradient does not match its weight's size.", nameof(gradient));
-            g = FromValues<T>(Columns(Values(gradient), outer, count, inner), new[] { fan, count }).ToMatrix();
+            var columns = Columns(Values(t), outer, count, inner);
+            return rows ? Transpose(columns, fan, count) : columns;
         }
-        var scores = Values(Tensor<T>.FromMatrix(strategy.ComputeImportanceScores(FromValues<T>(w, new[] { fan, count }).ToMatrix(), g)));
+        int[] matrixShape = rows ? new[] { count, fan } : new[] { fan, count };
+        var g = gradient is null ? null : FromValues<T>(Layout(gradient), matrixShape).ToMatrix();
+        var scores = Values(Tensor<T>.FromMatrix(strategy.ComputeImportanceScores(FromValues<T>(Layout(weight.Weight), matrixShape).ToMatrix(), g)));
         for (int f = 0; f < fan; f++)
-            for (int c = 0; c < count; c++) result[c % channels] += Math.Abs(scores[f * count + c]) / fan;
+            for (int c = 0; c < count; c++)
+                result[c % channels] += Math.Abs(scores[rows ? c * fan + f : f * count + c]) / fan;
         return result;
+    }
+
+    /// <summary>The L2 norm of each slice of the weight's channel axis; slice <c>i</c> adds to channel
+    /// <c>i % channels</c>.</summary>
+    public static double[] MagnitudeScores<T>(ChannelWeight<T> weight, int channels)
+    {
+        var (outer, count, inner) = Split(weight.Weight.Shape.ToArray(), weight.Axis);
+        var result = new double[channels];
+        if (outer * inner == 0 || count == 0 || count % channels != 0) return result;
+        var values = Values(weight.Weight);
+        var squares = new double[count];
+        for (int o = 0; o < outer; o++)
+            for (int c = 0; c < count; c++)
+                for (int i = 0; i < inner; i++)
+                {
+                    double v = values[(o * count + c) * inner + i];
+                    squares[c] += v * v;
+                }
+        for (int c = 0; c < count; c++) result[c % channels] += Math.Sqrt(squares[c]);
+        return result;
+    }
+
+    /// <summary>A row-major [rows, cols] matrix's values transposed to [cols, rows].</summary>
+    private static double[] Transpose(double[] values, int rows, int cols)
+    {
+        var transposed = new double[values.Length];
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++) transposed[c * rows + r] = values[r * cols + c];
+        return transposed;
     }
 
     /// <summary>A tensor's values laid out as a [fan-in, slices] matrix, row-major.</summary>
