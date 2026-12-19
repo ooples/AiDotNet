@@ -92,6 +92,8 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     // OnFirstForward resolves it from input.Shape[0]. Eager ctor sets
     // it at construction.
     private int _sequenceLength;
+    // The value _sequenceLength holds until the first forward resolves it.
+    private const int UnresolvedSequenceLength = -1;
     // The sequence length of the most recent Forward input. The CRF is length-agnostic
     // (params depend only on numClasses), so Backward / gradient reshaping must use the
     // ACTUAL length of the input that produced the cached activations, not the
@@ -122,7 +124,7 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     /// Initializes a new instance of the <see cref="ConditionalRandomFieldLayer{T}"/> class with a scalar activation function.
     /// </summary>
     /// <param name="numClasses">The number of possible label classes.</param>
-    /// <param name="sequenceLength">The length of the input sequences.</param>
+    /// <param name="sequenceLength">The length of the input sequences, or -1 to resolve it from the first input.</param>
     /// <param name="scalarActivation">The scalar activation function to apply to inputs. Defaults to identity if not specified.</param>
     /// <param name="engine">The computation engine for vectorized operations. Defaults to CPU if not specified.</param>
     /// <remarks>
@@ -149,8 +151,12 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     public ConditionalRandomFieldLayer(int numClasses, int sequenceLength, IActivationFunction<T>? scalarActivation = null)
         : base([sequenceLength, numClasses], [sequenceLength, numClasses], scalarActivation ?? new IdentityActivation<T>())
     {
-        if (sequenceLength <= 0)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "sequenceLength must be greater than 0.");
+        // -1 is the lazy sentinel the numClasses-only constructor stores (resolve the length from the first
+        // input). The generated restore factory always calls this constructor with the saved length, so a
+        // layer built lazily and saved before its first forward must come back lazy, not throw (#2985).
+        if (sequenceLength <= 0 && sequenceLength != UnresolvedSequenceLength)
+            throw new ArgumentOutOfRangeException(nameof(sequenceLength),
+                "sequenceLength must be greater than 0, or -1 to resolve it from the first input.");
 
         _numClasses = numClasses;
         _sequenceLength = sequenceLength;
@@ -196,7 +202,7 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     /// Initializes a new instance of the <see cref="ConditionalRandomFieldLayer{T}"/> class with a vector activation function.
     /// </summary>
     /// <param name="numClasses">The number of possible label classes.</param>
-    /// <param name="sequenceLength">The length of the input sequences.</param>
+    /// <param name="sequenceLength">The length of the input sequences, or -1 to resolve it from the first input.</param>
     /// <param name="vectorActivation">The vector activation function to apply to inputs. Defaults to identity if not specified.</param>
     /// <param name="engine">The computation engine for vectorized operations. Defaults to CPU if not specified.</param>
     /// <remarks>
@@ -220,8 +226,12 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     public ConditionalRandomFieldLayer(int numClasses, int sequenceLength, IVectorActivationFunction<T>? vectorActivation = null)
         : base([sequenceLength, numClasses], [sequenceLength, numClasses], vectorActivation ?? new IdentityActivation<T>())
     {
-        if (sequenceLength <= 0)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "sequenceLength must be greater than 0.");
+        // -1 is the lazy sentinel the numClasses-only constructor stores (resolve the length from the first
+        // input). The generated restore factory always calls this constructor with the saved length, so a
+        // layer built lazily and saved before its first forward must come back lazy, not throw (#2985).
+        if (sequenceLength <= 0 && sequenceLength != UnresolvedSequenceLength)
+            throw new ArgumentOutOfRangeException(nameof(sequenceLength),
+                "sequenceLength must be greater than 0, or -1 to resolve it from the first input.");
 
         _numClasses = numClasses;
         _sequenceLength = sequenceLength;

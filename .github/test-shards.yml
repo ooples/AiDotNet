@@ -1628,6 +1628,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RestrictedBackwardSourcesParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VariationalAutoencoderPosteriorTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanFusedTrainingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.StyleGANSynthesisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Blip2OnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BlipOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CompiledModelHostTests.|
@@ -1863,6 +1864,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.SelfSupervisedLearning.SelfSupervisedTrainingContractTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.Causal3DVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AudioVAEReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.Diffusion.VaeIssue3011Tests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.AutoencoderKLReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.TemporalInterpolationVAEReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Diffusion.DiffusionContractTests.|
@@ -1878,6 +1880,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.VaeTapeTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionAttentionSingleWeightSetTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionBlockInitializationTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ImageGenerationReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.UNetRound4ContractTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.S4LayerReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.APNet2NetworkGradientTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ArenaLazyWeightPinningTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ChainedForwardForTrainingTapeTests.|

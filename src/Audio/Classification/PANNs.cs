@@ -67,7 +67,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     #region Fields
 
     private readonly PANNsOptions _options;
-    private MelSpectrogram<T>? _melSpectrogram;
+    private SlaneyLogMelFrontEnd<T>? _logMelFrontEnd;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -86,7 +86,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = options ?? new PANNsOptions(); Options = _options; _useNativeMode = false;
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels, _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
+        _logMelFrontEnd = new SlaneyLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize, _options.HopLength, _options.NumMels, _options.FMin, _options.FMax);
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
@@ -117,7 +117,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 }));
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels, _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
+        _logMelFrontEnd = new SlaneyLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize, _options.HopLength, _options.NumMels, _options.FMin, _options.FMax);
         InitializeLayers();
     }
 
@@ -147,7 +147,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         ThrowIfDisposed(); double dur = audio.Length / (double)_options.SampleRate;
         var wins = SplitIntoWindows(audio); var all = new List<AudioEvent<T>>();
-        for (int w = 0; w < wins.Count; w++) { double st = w * TimeResolution; var mel = _melSpectrogram?.Forward(wins[w]) ?? throw new InvalidOperationException("MelSpectrogram not initialized."); var sc = ClassifyWindow(mel); foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, sc, ClassLabels.Count, threshold)) all.Add(new AudioEvent<T> { EventType = ClassLabels[i], Confidence = sc[i], StartTime = st, EndTime = Math.Min(st + _options.WindowSize, dur), PeakTime = st + _options.WindowSize / 2 }); }
+        for (int w = 0; w < wins.Count; w++) { double st = w * TimeResolution; var mel = LogMel(wins[w]); var sc = ClassifyWindow(mel); foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, sc, ClassLabels.Count, threshold)) all.Add(new AudioEvent<T> { EventType = ClassLabels[i], Confidence = sc[i], StartTime = st, EndTime = Math.Min(st + _options.WindowSize, dur), PeakTime = st + _options.WindowSize / 2 }); }
         var merged = MergeEvents(all);
         return new AudioEventResult<T> { Events = merged, TotalDuration = dur, DetectedEventTypes = merged.Select(e => e.EventType).Distinct().ToList(), EventStats = ComputeEventStatistics(merged) };
     }
@@ -163,7 +163,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     public Tensor<T> GetEventProbabilities(Tensor<T> audio)
     {
         ThrowIfDisposed(); var wins = SplitIntoWindows(audio); var rows = new List<Tensor<T>>(wins.Count);
-        for (int w = 0; w < wins.Count; w++) { var mel = _melSpectrogram?.Forward(wins[w]) ?? throw new InvalidOperationException(); rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(mel), ClassLabels.Count)); }
+        for (int w = 0; w < wins.Count; w++) { var mel = LogMel(wins[w]); rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(mel), ClassLabels.Count)); }
         return AudioEventDetectionOps.StackScoreRows(Engine, rows, ClassLabels.Count);
     }
 
@@ -234,7 +234,28 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _melSpectrogram?.Forward(rawAudio) ?? throw new InvalidOperationException("MelSpectrogram not initialized.");
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => LogMel(rawAudio);
+
+    /// <summary>
+    /// PANNs' log-mel input (torchlibrosa: centred reflect-padded STFT, periodic Hann, power, librosa's Slaney mel
+    /// filterbank, <c>10 log10(max(x, 1e-10))</c>): <c>[samples]</c> to <c>[frames, mels]</c>, or
+    /// <c>[..., samples]</c> to <c>[..., frames, mels]</c>.
+    /// </summary>
+    private Tensor<T> LogMel(Tensor<T> audio)
+    {
+        var frontEnd = _logMelFrontEnd ?? throw new InvalidOperationException("The log-mel front end is not initialized.");
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        var shape = audio.Shape;
+        if (shape.Length == 0 || audio.Length == 0) throw new ArgumentException("Audio must contain samples.", nameof(audio));
+        int samples = shape[shape.Length - 1];
+        int rows = audio.Length / samples;
+        var mel = frontEnd.LogMel(Engine, Engine.Reshape(audio, new[] { rows, samples }));
+        var outShape = new int[Math.Max(2, shape.Length + 1)];
+        for (int d = 0; d < shape.Length - 1; d++) outShape[d] = shape[d];
+        outShape[outShape.Length - 2] = mel.Shape[1];
+        outShape[outShape.Length - 1] = mel.Shape[2];
+        return Engine.Reshape(mel, outShape);
+    }
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => AudioEventDetectionOps.SigmoidDetached(Engine, o);
 
@@ -310,7 +331,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         private readonly PANNs<T> _det; private readonly T _thr; private readonly List<T> _buf; private readonly List<AudioEvent<T>> _new; private readonly Dictionary<string, T> _state; private readonly int _ws; private double _pt; private volatile bool _disp; private readonly object _lk = new();
         public event EventHandler<AudioEvent<T>>? EventDetected;
         public PANNsStreamingSession(PANNs<T> det, int sr, T thr) { _det = det; _thr = thr; _buf = []; _new = []; _state = new Dictionary<string, T>(); _ws = (int)(det._options.WindowSize * sr); foreach (var l in det.ClassLabels) _state[l] = det.NumOps.Zero; }
-        public void FeedAudio(Tensor<T> chunk) { if (_disp) throw new ObjectDisposedException(nameof(PANNsStreamingSession)); List<AudioEvent<T>>? raise = null; lock (_lk) { if (_disp) throw new ObjectDisposedException(nameof(PANNsStreamingSession)); _buf.AddRange(chunk.ToArray()); while (_buf.Count >= _ws) { var w = new Tensor<T>(_buf.GetRange(0, _ws).ToArray(), [_ws]); var mel = _det._melSpectrogram?.Forward(w) ?? throw new InvalidOperationException(); var scores = _det.ClassifyWindow(mel); int nc = Math.Min(scores.Length, _det.ClassLabels.Count); for (int i = 0; i < nc; i++) _state[_det.ClassLabels[i]] = scores[i]; foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(_det.Engine, scores, nc, _thr)) { var e = new AudioEvent<T> { EventType = _det.ClassLabels[i], Confidence = scores[i], StartTime = _pt, EndTime = _pt + _det._options.WindowSize, PeakTime = _pt + _det._options.WindowSize / 2 }; _new.Add(e); raise ??= []; raise.Add(e); } int hs = (int)(_ws * (1 - _det._options.WindowOverlap)); if (hs <= 0) hs = 1; _buf.RemoveRange(0, hs); _pt += hs / (double)_det._options.SampleRate; } } if (raise is not null) foreach (var e in raise) EventDetected?.Invoke(this, e); }
+        public void FeedAudio(Tensor<T> chunk) { if (_disp) throw new ObjectDisposedException(nameof(PANNsStreamingSession)); List<AudioEvent<T>>? raise = null; lock (_lk) { if (_disp) throw new ObjectDisposedException(nameof(PANNsStreamingSession)); _buf.AddRange(chunk.ToArray()); while (_buf.Count >= _ws) { var w = new Tensor<T>(_buf.GetRange(0, _ws).ToArray(), [_ws]); var mel = _det.LogMel(w); var scores = _det.ClassifyWindow(mel); int nc = Math.Min(scores.Length, _det.ClassLabels.Count); for (int i = 0; i < nc; i++) _state[_det.ClassLabels[i]] = scores[i]; foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(_det.Engine, scores, nc, _thr)) { var e = new AudioEvent<T> { EventType = _det.ClassLabels[i], Confidence = scores[i], StartTime = _pt, EndTime = _pt + _det._options.WindowSize, PeakTime = _pt + _det._options.WindowSize / 2 }; _new.Add(e); raise ??= []; raise.Add(e); } int hs = (int)(_ws * (1 - _det._options.WindowOverlap)); if (hs <= 0) hs = 1; _buf.RemoveRange(0, hs); _pt += hs / (double)_det._options.SampleRate; } } if (raise is not null) foreach (var e in raise) EventDetected?.Invoke(this, e); }
         public IReadOnlyList<AudioEvent<T>> GetNewEvents() { lock (_lk) { var e = _new.ToList(); _new.Clear(); return e; } }
         public IReadOnlyDictionary<string, T> GetCurrentState() { lock (_lk) { return new Dictionary<string, T>(_state); } }
         public void Dispose() { if (_disp) return; lock (_lk) { if (_disp) return; _disp = true; _buf.Clear(); _new.Clear(); _state.Clear(); } }
