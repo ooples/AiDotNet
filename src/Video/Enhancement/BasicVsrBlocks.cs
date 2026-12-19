@@ -30,17 +30,17 @@ internal static class BasicVsrBlocks
         var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], h = image.Shape[2], w = image.Shape[3];
         if (mode == GridSampleMode.Nearest) return NearestFlowWarp(engine, image, flow, padding);
-        var baseX = new Tensor<T>(new[] { n, 1, h, w });
-        var baseY = new Tensor<T>(new[] { n, 1, h, w });
-        var bx = baseX.Data.Span;
-        var by = baseY.Data.Span;
+        var bx = new double[n * h * w];
+        var by = new double[n * h * w];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    bx[(b * h + y) * w + x] = ops.FromDouble(x);
-                    by[(b * h + y) * w + x] = ops.FromDouble(y);
+                    bx[(b * h + y) * w + x] = x;
+                    by[(b * h + y) * w + x] = y;
                 }
+        var baseX = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bx), new[] { n, 1, h, w });
+        var baseY = new Tensor<T>(ConversionsHelper.FromDoubles<T>(by), new[] { n, 1, h, w });
 
         // align_corners=True: pixel p sits at 2p / (extent - 1) - 1.
         Tensor<T> Normalize(Tensor<T> pixels, int extent) => extent > 1
@@ -71,26 +71,27 @@ internal static class BasicVsrBlocks
     {
         if (padding == GridSamplePadding.Reflection)
             throw new NotSupportedException("Nearest flow warping supports zero and border padding.");
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], c = image.Shape[1], h = image.Shape[2], w = image.Shape[3];
         int pixels = n * h * w;
-        var index = new Tensor<int>(new[] { pixels });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());
+        var sources = new int[pixels];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    int sx = (int)Math.Round(x + ops.ToDouble(flow[((b * 2) * h + y) * w + x]), MidpointRounding.ToEven);
-                    int sy = (int)Math.Round(y + ops.ToDouble(flow[((b * 2 + 1) * h + y) * w + x]), MidpointRounding.ToEven);
+                    int sx = (int)Math.Round(x + flowValues[((b * 2) * h + y) * w + x], MidpointRounding.ToEven);
+                    int sy = (int)Math.Round(y + flowValues[((b * 2 + 1) * h + y) * w + x], MidpointRounding.ToEven);
                     bool inside = sx >= 0 && sx < w && sy >= 0 && sy < h;
                     if (!inside && padding == GridSamplePadding.Zeros)
                     {
-                        index[(b * h + y) * w + x] = pixels;
+                        sources[(b * h + y) * w + x] = pixels;
                         continue;
                     }
                     sx = Math.Min(Math.Max(sx, 0), w - 1);
                     sy = Math.Min(Math.Max(sy, 0), h - 1);
-                    index[(b * h + y) * w + x] = (b * h + sy) * w + sx;
+                    sources[(b * h + y) * w + x] = (b * h + sy) * w + sx;
                 }
+        var index = new Tensor<int>(sources, new[] { pixels });
 
         var rows = engine.Reshape(engine.TensorPermute(image, new[] { 0, 2, 3, 1 }), new[] { pixels, c });
         rows = engine.TensorConcatenate(new[] { rows, new Tensor<T>(new[] { 1, c }) }, 0);
@@ -189,11 +190,15 @@ internal sealed class SpyNetFlowBlock<T>
 
     private static Tensor<T> Normalize(IEngine engine, INumericOperations<T> ops, Tensor<T> image)
     {
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
             channels[c] = engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, c, 1), ops.FromDouble(1.0 / Std[c])),
-                ops.FromDouble(-Mean[c] / Std[c]));
+                engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         return engine.TensorConcatenate(channels, 1);
     }
 }

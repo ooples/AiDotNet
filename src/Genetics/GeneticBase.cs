@@ -665,15 +665,16 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
                 break;
             }
 
-            // Check for fitness threshold
-            if (FitnessCalculator.IsHigherScoreBetter)
+            // Check for fitness threshold (the double.MaxValue default sets none: compared as a target it is always
+            // reached when lower is better, which stopped every minimizing run after one generation)
+            if (GeneticParams.HasFitnessThreshold() && FitnessCalculator.IsHigherScoreBetter)
             {
                 if (Convert.ToDouble(BestIndividual.GetFitness()) >= GeneticParams.FitnessThreshold)
                 {
                     break;
                 }
             }
-            else
+            else if (GeneticParams.HasFitnessThreshold())
             {
                 if (Convert.ToDouble(BestIndividual.GetFitness()) <= GeneticParams.FitnessThreshold)
                 {

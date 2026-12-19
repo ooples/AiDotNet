@@ -296,18 +296,17 @@ internal static class EmaOps
     /// <summary>MotionFormer.get_cor: [B, H, W, 2] holding each position's (x, y) on linspace(−1, 1).</summary>
     internal static Tensor<T> CoordinateGrid<T>(int batch, int h, int w)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var grid = new Tensor<T>(new[] { batch, h, w, 2 });
+        var grid = new double[batch * h * w * 2];
         double Step(int i, int n) => n > 1 ? -1.0 + 2.0 * i / (n - 1) : -1.0;
         for (int b = 0; b < batch; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
                     int o = ((b * h + y) * w + x) * 2;
-                    grid[o] = ops.FromDouble(Step(x, w));
-                    grid[o + 1] = ops.FromDouble(Step(y, h));
+                    grid[o] = Step(x, w);
+                    grid[o + 1] = Step(y, h);
                 }
-        return grid;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { batch, h, w, 2 });
     }
 
     // conv_gauss on [M, 1, H, W]: reflect padding by 2, the 5x5 binomial kernel / 256 (times scale).
@@ -315,9 +314,10 @@ internal static class EmaOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         var taps = new[] { 1.0, 4, 6, 4, 1 };
-        var kernel = new Tensor<T>(new[] { 1, 1, 5, 5 });
+        var kernelValues = new double[25];
         for (int i = 0; i < 5; i++)
-            for (int j = 0; j < 5; j++) kernel[i * 5 + j] = ops.FromDouble(scale * taps[i] * taps[j] / 256.0);
+            for (int j = 0; j < 5; j++) kernelValues[i * 5 + j] = scale * taps[i] * taps[j] / 256.0;
+        var kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(kernelValues), new[] { 1, 1, 5, 5 });
         return engine.Conv2D(engine.PadNd(x, new[] { 2, 2, 2, 2 }, PadMode.Reflect, ops.Zero), kernel, new[] { 1, 1 }, new[] { 0, 0 }, new[] { 1, 1 });
     }
 

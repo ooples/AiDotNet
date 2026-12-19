@@ -46,7 +46,6 @@ public sealed class DoubleScalarParameterSource<T> : IParameterSource<T>, IParam
 public sealed class DoubleArrayParameterSource<T> : IParameterSource<T>, IParameterLayoutSource
 {
     private readonly Func<double[]?> _get;
-    private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     public DoubleArrayParameterSource(Func<double[]?> get)
     {
@@ -76,9 +75,7 @@ public sealed class DoubleArrayParameterSource<T> : IParameterSource<T>, IParame
     {
         var value = _get();
         if (value is null) return new Vector<T>(0);
-        var result = new Vector<T>(value.Length);
-        for (int i = 0; i < value.Length; i++) result[i] = _numOps.FromDouble(value[i]);
-        return result;
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(value));
     }
 
     /// <inheritdoc />
@@ -92,7 +89,7 @@ public sealed class DoubleArrayParameterSource<T> : IParameterSource<T>, IParame
         if (parameters.Length != value.Length)
             throw new ArgumentException(
                 $"Expected {value.Length} parameters, got {parameters.Length}.", nameof(parameters));
-        for (int i = 0; i < value.Length; i++) value[i] = _numOps.ToDouble(parameters[i]);
+        ConversionsHelper.ToDoubles<T>(parameters.AsSpan(), value);
     }
 }
 
@@ -100,7 +97,6 @@ public sealed class DoubleArrayParameterSource<T> : IParameterSource<T>, IParame
 public sealed class DoubleJaggedParameterSource<T> : IParameterSource<T>, IParameterLayoutSource
 {
     private readonly Func<double[][]?> _get;
-    private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     public DoubleJaggedParameterSource(Func<double[][]?> get)
     {
@@ -171,7 +167,8 @@ public sealed class DoubleJaggedParameterSource<T> : IParameterSource<T>, IParam
             if (row is null)
                 throw new ParameterLayoutNotReadyException(
                     "read", new ParameterLayoutSnapshot(GetParameterLayout()));
-            for (int j = 0; j < row.Length; j++) result[at++] = _numOps.FromDouble(row[j]);
+            ConversionsHelper.FromDoubles<T>(row, result.AsWritableSpan().Slice(at, row.Length));
+            at += row.Length;
         }
         return result;
     }
@@ -189,13 +186,15 @@ public sealed class DoubleJaggedParameterSource<T> : IParameterSource<T>, IParam
                 $"Expected {ParameterCount} parameters, got {parameters.Length}.", nameof(parameters));
 
         int at = 0;
+        var source = parameters.AsSpan();
         for (int i = 0; i < value.Length; i++)
         {
             var row = value[i];
             if (row is null)
                 throw new ParameterLayoutNotReadyException(
                     "restore", new ParameterLayoutSnapshot(GetParameterLayout()));
-            for (int j = 0; j < row.Length; j++) row[j] = _numOps.ToDouble(parameters[at++]);
+            ConversionsHelper.ToDoubles<T>(source.Slice(at, row.Length), row);
+            at += row.Length;
         }
     }
 }

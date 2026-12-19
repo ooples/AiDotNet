@@ -147,7 +147,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         // defaults `optimizer` LAZILY via CreateDefaultOptimizer() - which is why null is passed
         // straight through instead of `optimizer ?? new AdamWOptimizer<...>(this)`, an expression
         // that cannot appear in a constructor initializer.
-        : base(architecture, optimizer, lossFunction, options.NumClasses,
+        : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses), options.NumClasses,
                Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();

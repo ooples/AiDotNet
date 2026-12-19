@@ -42,13 +42,15 @@ public class NeuralVaROptions<T> : RiskModelOptions<T>
     /// <para>
     /// Each Train call steps on the other rows and exposes whichever of the best iterate so far and the new one has the
     /// lower loss on the held-out rows (the joint VaR / expected-shortfall loss when the network has a shortfall head).
-    /// The default 0.2 is this library's choice: Barrera et al. (2026) report no validation split.
+    /// The default 0 trains on every row with no selection, as Barrera et al. (2026) do (they report no validation
+    /// split). With little data and features that explain little of the loss, a fraction such as 0.2 keeps the
+    /// network from fitting individual tail rows.
     /// </para>
     /// <para><b>For Beginners:</b> Part of the data is kept aside to check the model is learning the risk of the data
     /// as a whole rather than memorizing individual losses; the model keeps its best version by that check.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated training steps use batches too small to hold out a row (fewer than 1 / ValidationFraction rows), so no fraction acts there; NeuralVaRExpectedShortfallTests covers it.")]
-    public double ValidationFraction { get; set; } = 0.2;
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated training steps use batches too small to hold out a row (fewer than 1 / ValidationFraction rows) and the default 0 holds none out, so no fraction acts there; NeuralVaRExpectedShortfallTests covers it.")]
+    public double ValidationFraction { get; set; } = 0.0;
 
     /// <summary>
     /// Validates the NeuralVaR options.

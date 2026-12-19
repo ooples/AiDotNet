@@ -1,7 +1,13 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Training;
@@ -287,13 +293,25 @@ public class EfficientQATOptimizer<T>
             return weights;
         }
 
-        var result = new double[n];
-        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
         int effectiveBitWidth = blockState.BitWidth;
         double oneMinusAlpha = 1.0 - alpha;
 
         double qMin = _config.UseSymmetricQuantization ? -(1 << (effectiveBitWidth - 1)) : 0;
         double qMax = _config.UseSymmetricQuantization ? (1 << (effectiveBitWidth - 1)) - 1 : (1 << effectiveBitWidth) - 1;
+
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var direct = new T[weights.Length];
+            ApplyBlockWiseQuantizationDirectCpu(weights.AsSpan(), direct, blockState.BlockScales, blockState.BlockZeroPoints, blockSize, numBlocks, qMin, qMax, alpha);
+            return new Vector<T>(direct);
+        }
+
+        var result = new double[n];
+        var source = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
 
         // Process each block independently
         for (int b = 0; b < numBlocks; b++)
@@ -353,6 +371,17 @@ public class EfficientQATOptimizer<T>
         int blockSize = blockState.BlockSize;
         int numBlocks = blockState.BlockScales.Length;
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var direct = new T[weights.Length];
+            ComputeGradDirectCpu(gradOutput.AsSpan(), direct, blockState.BlockScales, blockSize, numBlocks, n);
+            return new Vector<T>(direct);
+        }
+
         for (int b = 0; b < numBlocks; b++)
         {
             int start = b * blockSize;
@@ -399,6 +428,16 @@ public class EfficientQATOptimizer<T>
             (1 << (effectiveBitWidth - 1)) - 1 :
             (1 << effectiveBitWidth) - 1;
 
+        if (n > 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            UpdateBlockScalesDirectCpu(weights.AsSpan(), blockState.BlockScales, blockSize, numBlocks, qMax, _config.MinScaleFactor, learningRate);
+            return;
+        }
+
         for (int b = 0; b < numBlocks; b++)
         {
             int start = b * blockSize;
@@ -418,6 +457,114 @@ public class EfficientQATOptimizer<T>
             // Update with momentum
             blockState.BlockScales[b] = blockState.BlockScales[b] * (1 - learningRate) +
                                          optimalScale * learningRate;
+        }
+    }
+
+    private static void ApplyBlockWiseQuantizationDirectCpu(
+        ReadOnlySpan<T> srcSpan, T[] dstArr, double[] scales, int[] zeroPoints, int blockSize, int numBlocks, double qMin, double qMax, double alpha)
+    {
+        int n = srcSpan.Length;
+        // Soft-to-hard annealing: below full hardness the output blends the weight with its dequantized value.
+        bool blend = alpha < 1.0;
+        double oneMinusAlpha = 1.0 - alpha;
+        bool isDouble = typeof(T) == typeof(double);
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            double scale = scales[b];
+            int zp = zeroPoints[b];
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    double val = Unsafe.Add(ref src, i);
+                    double q = Math.Round(val / scale) + zp;
+                    if (q < qMin) q = qMin;
+                    else if (q > qMax) q = qMax;
+                    double dq = (q - zp) * scale;
+                    Unsafe.Add(ref dst, i) = blend ? oneMinusAlpha * val + alpha * dq : dq;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++)
+                {
+                    double val = Unsafe.Add(ref src, i);
+                    double q = Math.Round(val / scale) + zp;
+                    if (q < qMin) q = qMin;
+                    else if (q > qMax) q = qMax;
+                    double dq = (q - zp) * scale;
+                    Unsafe.Add(ref dst, i) = (float)(blend ? oneMinusAlpha * val + alpha * dq : dq);
+                }
+            }
+        }
+    }
+
+    private static void ComputeGradDirectCpu(
+        ReadOnlySpan<T> gradSpan, T[] dstArr, double[] scales, int blockSize, int numBlocks, int n)
+    {
+        int gLen = gradSpan.Length;
+        int limitN = Math.Min(n, gLen);
+        bool isDouble = typeof(T) == typeof(double);
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            if (start >= limitN) break;
+            int end = Math.Min(start + blockSize, limitN);
+            double scale = scales[b];
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * scale;
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
+                for (int i = start; i < end; i++) Unsafe.Add(ref dst, i) = (float)(Unsafe.Add(ref src, i) * scale);
+            }
+        }
+    }
+
+    private static void UpdateBlockScalesDirectCpu(
+        ReadOnlySpan<T> srcSpan, double[] scales, int blockSize, int numBlocks, double qMax, double minScale, double learningRate)
+    {
+        int n = srcSpan.Length;
+        bool isDouble = typeof(T) == typeof(double);
+        double keep = 1.0 - learningRate;
+        for (int b = 0; b < numBlocks; b++)
+        {
+            int start = b * blockSize;
+            int end = Math.Min(start + blockSize, n);
+            double maxAbs = 0.0;
+            if (isDouble)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = start; i < end; i++)
+                {
+                    double a = Math.Abs(Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                for (int i = start; i < end; i++)
+                {
+                    double a = Math.Abs((double)Unsafe.Add(ref src, i));
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+
+            double optimalScale = maxAbs / qMax;
+            if (optimalScale < minScale) optimalScale = minScale;
+            scales[b] = scales[b] * keep + optimalScale * learningRate;
         }
     }
 

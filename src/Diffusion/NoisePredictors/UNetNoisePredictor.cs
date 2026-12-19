@@ -141,6 +141,39 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly int _addEmbeddingInputDim;
 
     /// <summary>
+    /// diffusers' <c>encoder_hid_proj</c> (<c>encoder_hid_dim_type="text_proj"</c>): projects the text context from
+    /// its encoder's width to the cross-attention width before every attention site. Null unless encoderHidDim is set.
+    /// </summary>
+    private DenseLayer<T>? _encoderHidProjection;
+
+    /// <summary>The text context's width before <see cref="_encoderHidProjection"/>, 0 when the U-Net has none.</summary>
+    private readonly int _encoderHidDim;
+
+    /// <summary>The context width of each transformer stacked at an attention site; null for one of width contextDim.</summary>
+    private readonly int[]? _attentionContextDims;
+
+    /// <summary>
+    /// The context of each stacked transformer, by slot, for the duration of a <see cref="PredictNoiseWithContexts"/>
+    /// call; null otherwise.
+    /// </summary>
+    private IReadOnlyList<Tensor<T>?>? _slotContexts;
+
+    /// <summary>
+    /// diffusers' <c>class_embedding</c> with <c>class_embed_type="simple_projection"</c>: a linear map of the class
+    /// labels (AudioLDM's CLAP text embedding) to the time-embedding width. Null unless classEmbeddingInputDim is set.
+    /// </summary>
+    private DenseLayer<T>? _classEmbedding;
+
+    /// <summary>The class labels' width, 0 when the U-Net has no class embedding.</summary>
+    private readonly int _classEmbeddingInputDim;
+
+    /// <summary>
+    /// Whether the class embedding is concatenated to the time embedding (diffusers' <c>class_embeddings_concat</c>),
+    /// doubling the width the residual blocks read, rather than added to it.
+    /// </summary>
+    private readonly bool _concatenateClassEmbedding;
+
+    /// <summary>
     /// Cached input for backward pass.
     /// </summary>
     [Scratch]
@@ -234,10 +267,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     public override bool SupportsCFG => true;
 
     /// <inheritdoc />
-    public override bool SupportsCrossAttention => _contextDim > 0;
+    public override bool SupportsCrossAttention => _contextDim > 0 || (_attentionContextDims?.Any(width => width > 0) ?? false);
 
     /// <inheritdoc />
-    public override int ContextDimension => _contextDim;
+    /// <remarks>
+    /// The width of the context the U-Net reads: the text encoder's width when a text projection precedes the
+    /// attention sites, the concatenated widths of stacked transformers' contexts, otherwise the cross-attention width.
+    /// </remarks>
+    public override int ContextDimension =>
+        _encoderHidDim > 0 ? _encoderHidDim
+        : _attentionContextDims is not null ? (_attentionContextDims.Any(width => width > 0) ? _attentionContextDims.Sum() : _classEmbeddingInputDim)
+        : _contextDim;
 
     /// <summary>
     /// Initializes a new instance of the UNetNoisePredictor class with full customization support.
@@ -271,6 +311,30 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <c>addition_embed_type="text_time"</c>): the pooled text embedding plus the Fourier-embedded micro-conditions,
     /// projected by Linear-SiLU-Linear to the time-embedding width and added to the time embedding. Default 0: none,
     /// as Stable Diffusion 1.x and 2.x. SDXL base is 2816 and the SDXL refiner 2560.
+    /// </param>
+    /// <param name="encoderHidDim">
+    /// The text encoder's width when it differs from the cross-attention width (diffusers' <c>encoder_hid_dim</c> with
+    /// <c>encoder_hid_dim_type="text_proj"</c>): a linear projection to <paramref name="contextDim"/> precedes the
+    /// attention sites, and the U-Net reads contexts of this width. Default 0: none. Kolors is 4096 (ChatGLM3) into a
+    /// 2048-wide cross-attention.
+    /// </param>
+    /// <param name="attentionContextDims">
+    /// The transformers stacked at each attention site, by context width (diffusers' list-valued
+    /// <c>cross_attention_dim</c>), each with its own residual; 0 is a transformer whose cross-attention attends to the
+    /// site's own tokens (diffusers' <c>None</c>). The U-Net then reads the contexts concatenated along the feature axis
+    /// in this order. Default null: one transformer of width <paramref name="contextDim"/>. AudioLDM is [0] and
+    /// AudioLDM 2 [0, 768, 1024].
+    /// </param>
+    /// <param name="classEmbeddingInputDim">
+    /// The width of the class labels a linear class embedding projects to the time-embedding width (diffusers'
+    /// <c>class_embed_type="simple_projection"</c>, <c>projection_class_embeddings_input_dim</c>). The U-Net takes the
+    /// class labels from its conditioning (the token mean of a [batch, tokens, width] context). Default 0: none.
+    /// AudioLDM is 512 (its CLAP text embedding).
+    /// </param>
+    /// <param name="concatenateClassEmbedding">
+    /// Whether the class embedding is concatenated to the time embedding (diffusers' <c>class_embeddings_concat</c>),
+    /// so the residual blocks read twice the time-embedding width, instead of added to it. Default false; AudioLDM is
+    /// true.
     /// </param>
     /// <param name="encoderBlocks">
     /// Optional custom encoder blocks. If provided, these blocks are used instead of creating
@@ -323,7 +387,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         ILossFunction<T>? lossFunction = null,
         int? seed = null,
         int[]? transformerLayersPerBlock = null,
-        int addEmbeddingInputDim = 0)
+        int addEmbeddingInputDim = 0,
+        int encoderHidDim = 0,
+        int[]? attentionContextDims = null,
+        int classEmbeddingInputDim = 0,
+        bool concatenateClassEmbedding = false)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -350,6 +418,25 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (addEmbeddingInputDim < 0)
             throw new ArgumentOutOfRangeException(nameof(addEmbeddingInputDim), "The add-embedding input width cannot be negative.");
         _addEmbeddingInputDim = addEmbeddingInputDim;
+        if (encoderHidDim < 0)
+            throw new ArgumentOutOfRangeException(nameof(encoderHidDim), "The text encoder width cannot be negative.");
+        if (encoderHidDim > 0 && contextDim <= 0)
+            throw new ArgumentException("A text projection needs a cross-attention width (contextDim).", nameof(encoderHidDim));
+        _encoderHidDim = encoderHidDim;
+        if (attentionContextDims is not null)
+        {
+            if (attentionContextDims.Length == 0 || attentionContextDims.Any(width => width < 0))
+                throw new ArgumentException("Give one non-negative context width per stacked transformer.", nameof(attentionContextDims));
+            if (encoderHidDim > 0)
+                throw new ArgumentException("A text projection feeds one cross-attention width; give contextDim instead.", nameof(attentionContextDims));
+            _attentionContextDims = (int[])attentionContextDims.Clone();
+        }
+        if (classEmbeddingInputDim < 0)
+            throw new ArgumentOutOfRangeException(nameof(classEmbeddingInputDim), "The class label width cannot be negative.");
+        if (concatenateClassEmbedding && classEmbeddingInputDim == 0)
+            throw new ArgumentException("Concatenating the class embedding needs a class embedding.", nameof(concatenateClassEmbedding));
+        _classEmbeddingInputDim = classEmbeddingInputDim;
+        _concatenateClassEmbedding = concatenateClassEmbedding;
 
         _encoderStack = new List<UNetBlock>();
         _middleStack = new List<UNetBlock>();
@@ -425,6 +512,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             _addEmbedMlp1 = LazyDense(_addEmbeddingInputDim, _timeEmbeddingDim, new SiLUActivation<T>());
             _addEmbedMlp2 = LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new IdentityActivation<T>());
         }
+        if (_encoderHidDim > 0)
+            _encoderHidProjection = LazyDense(_encoderHidDim, _contextDim, new IdentityActivation<T>());
+        if (_classEmbeddingInputDim > 0)
+            _classEmbedding = LazyDense(_classEmbeddingInputDim, _timeEmbeddingDim, new IdentityActivation<T>());
         int outputNormChannels = _baseChannels * _channelMultipliers[0];
         _outputNorm = new GroupNormalizationLayer<T>(
             DiffusionResBlock<T>.ComputeNumGroups(outputNormChannels, 32), outputNormChannels, 1e-5);
@@ -660,14 +751,48 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>The add-embedding's input width (SDXL's projection_class_embeddings_input_dim), 0 when it has none.</summary>
     internal int AddEmbeddingInputDim => _addEmbeddingInputDim;
 
+    /// <summary>The number of transformers stacked at each attention site with their own context, 0 for the default one.</summary>
+    internal int AttentionContextSlotCount => _attentionContextDims?.Length ?? 0;
+
     /// <summary>SDXL base's transformer blocks per attention site and level (stable-diffusion-xl-base-1.0 unet config).</summary>
     internal static int[] SdxlTransformerLayersPerBlock => new[] { 1, 2, 10 };
 
     /// <summary>
-    /// SDXL base's add-embedding input width: the 1280-wide pooled OpenCLIP ViT-bigG text embedding plus six 256-wide
-    /// Fourier embeddings of the size and crop conditions (projection_class_embeddings_input_dim 2816).
+    /// SDXL's add-embedding input width for a U-Net of <paramref name="baseChannels"/>: the 1280-wide pooled text plus
+    /// six Fourier embeddings of one fifth of the time-embedding width (2816 at SDXL's 320).
     /// </summary>
-    internal const int SdxlAddEmbeddingInputDim = 2816;
+    internal static int SdxlAddEmbeddingInputDimFor(int baseChannels) =>
+        1280 + (SdxlAddConditions<T>.ConditionCount * SdxlAddConditions<T>.FourierWidth(4 * baseChannels));
+
+    /// <summary>
+    /// Predicts noise with one context per transformer stacked at each attention site (AudioLDM 2's
+    /// <c>encoder_hidden_states</c> and <c>encoder_hidden_states_1</c>), when the contexts have different lengths and
+    /// cannot travel concatenated along the feature axis.
+    /// </summary>
+    /// <param name="noisySample">The noisy latent.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="contexts">
+    /// One entry per stacked transformer, in <c>attentionContextDims</c> order: [batch, tokens, width] (or null to
+    /// skip that cross-attention); entries for width-0 slots are ignored.
+    /// </param>
+    internal Tensor<T> PredictNoiseWithContexts(Tensor<T> noisySample, int timestep, IReadOnlyList<Tensor<T>?> contexts)
+    {
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        if (contexts is null) throw new ArgumentNullException(nameof(contexts));
+        if (_attentionContextDims is null || contexts.Count != _attentionContextDims.Length)
+            throw new ArgumentException(
+                $"Give one context per stacked transformer ({_attentionContextDims?.Length ?? 1}); got {contexts.Count}.",
+                nameof(contexts));
+        _slotContexts = contexts;
+        try
+        {
+            return PredictNoiseCore(noisySample, timestep, null, null);
+        }
+        finally
+        {
+            _slotContexts = null;
+        }
+    }
 
     /// <summary>
     /// Predicts noise with SDXL's added conditions: <paramref name="addConditions"/> [batch, AddEmbeddingInputDim]
@@ -821,6 +946,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         try
         {
             var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
+            conditioning = ConditionTimeEmbedding(noisySample, conditioning, null, ref timeEmbed);
             var (output, skips) = ForwardUNetWithSkips(
                 noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform);
             SaveForwardState(skips, timeEmbed);
@@ -843,7 +969,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// layers), so there is no topology to copy.
     /// </exception>
     internal (ConvolutionalLayer<T> InputConv, DenseLayer<T> TimeMlp1, DenseLayer<T> TimeMlp2,
-        List<UNetBlock> Encoder, List<UNetBlock> Middle) CreateEncoderCopy()
+        List<UNetBlock> Encoder, List<UNetBlock> Middle, DenseLayer<T>? AddMlp1, DenseLayer<T>? AddMlp2) CreateEncoderCopy()
     {
         EnsureLayersInitialized();
 
@@ -858,7 +984,16 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             throw new InvalidOperationException(
                 "A ControlNet copies the U-Net's encoder, so it needs a U-Net whose encoder and middle blocks have the " +
                 "standard layout of its sizes; this one was built from custom blocks or architecture layers.");
-        return (CreateInputConv(), CreateTimeEmbeddingProjection(first: true), CreateTimeEmbeddingProjection(first: false), encoder, middle);
+        // An SDXL-style U-Net's ControlNet carries its own copy of the added-condition embedding (diffusers'
+        // ControlNetModel.add_embedding), so the copy's time embedding sees the same micro-conditions.
+        DenseLayer<T>? addMlp1 = null, addMlp2 = null;
+        if (_addEmbeddingInputDim > 0)
+        {
+            addMlp1 = LazyDense(_addEmbeddingInputDim, _timeEmbeddingDim, new SiLUActivation<T>());
+            addMlp2 = LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new IdentityActivation<T>());
+        }
+        return (CreateInputConv(), CreateTimeEmbeddingProjection(first: true), CreateTimeEmbeddingProjection(first: false),
+            encoder, middle, addMlp1, addMlp2);
     }
 
     /// <summary>
@@ -869,7 +1004,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <exception cref="InvalidOperationException">The copy does not have this U-Net's encoder layout.</exception>
     internal List<(ILayer<T> Source, ILayer<T> Copy)> PairEncoderCopyLayers(
         ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
-        IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle)
+        IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle,
+        DenseLayer<T>? addMlp1 = null, DenseLayer<T>? addMlp2 = null)
     {
         if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
         if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
@@ -887,6 +1023,13 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             (_timeEmbedMlp1, timeMlp1),
             (_timeEmbedMlp2, timeMlp2),
         };
+        if ((addMlp1 is null) != (_addEmbedMlp1 is null) || (addMlp2 is null) != (_addEmbedMlp2 is null))
+            throw new InvalidOperationException("The encoder copy's added-condition embedding does not match this U-Net's.");
+        if (addMlp1 is not null && addMlp2 is not null && _addEmbedMlp1 is not null && _addEmbedMlp2 is not null)
+        {
+            pairs.Add((_addEmbedMlp1, addMlp1));
+            pairs.Add((_addEmbedMlp2, addMlp2));
+        }
         AddBlockPairs(pairs, _encoderStack, encoder);
         AddBlockPairs(pairs, _middleStack, middle);
         return pairs;
@@ -917,7 +1060,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
         IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle,
         Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> inputAddition,
-        Tensor<T>? addedTimeEmbedding = null)
+        Tensor<T>? addedTimeEmbedding = null, DenseLayer<T>? addMlp1 = null, DenseLayer<T>? addMlp2 = null)
     {
         if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
         if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
@@ -930,6 +1073,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // The copy's layers are put in eval mode by the ControlNet that owns them; the U-Net's own time embedding is
         // not used here.
         var timeEmbed = timeMlp2.Forward(timeMlp1.Forward(GetTimestepEmbedding(timestep)));
+        if (addMlp1 is not null && addMlp2 is not null)
+            timeEmbed = AddToTimeEmbedding(timeEmbed, addMlp2.Forward(addMlp1.Forward(
+                SdxlAddConditions<T>.Default(noisySample, conditioning, _addEmbeddingInputDim, _timeEmbeddingDim))));
         if (addedTimeEmbedding is not null)
         {
             // ControlNet-Union adds its control-type embedding to the copy's time embedding (emb = emb + control_emb).
@@ -1038,8 +1184,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // Compute timestep embedding (already cached per-timestep in the base class).
         var timeEmbed = GetTimestepEmbedding(timestep);
         timeEmbed = ProjectTimeEmbedding(timeEmbed);
-        if (addedTimeEmbedding is not null)
-            timeEmbed = AddToTimeEmbedding(timeEmbed, addedTimeEmbedding);
+        conditioning = ConditionTimeEmbedding(noisySample, conditioning, addedTimeEmbedding, ref timeEmbed);
 
         Tensor<T> output;
         // #1650/#638 speedup: when enabled and the active engine is a capture-capable CUDA
@@ -1050,7 +1195,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var captureEngine = DiffusionCudaGraphEnabled
             ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine
             : null;
-        if (captureEngine is not null && captureEngine.SupportsInferenceGraphCapture)
+        if (_slotContexts is not null)
+        {
+            // Per-slot contexts are not inputs of the captured or compiled plans: run the forward eagerly.
+            output = ForwardUNet(noisySample, timeEmbed, conditioning);
+        }
+        else if (captureEngine is not null && captureEngine.SupportsInferenceGraphCapture)
         {
             _residentGraph ??= new AiDotNet.Tensors.Engines.Gpu.ResidentInferenceGraph(captureEngine);
             var capInputs = conditioning is not null
@@ -1261,6 +1411,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         // Project time embedding
         var timeEmbed = ProjectTimeEmbedding(timeEmbedding);
+        conditioning = ConditionTimeEmbedding(noisySample, conditioning, null, ref timeEmbed);
 
         // Forward pass — saves skip connections for backward
         var (output, skips) = ForwardUNetWithSkips(noisySample, timeEmbed, conditioning);
@@ -1273,6 +1424,66 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>SiLU(GroupNorm(h)): the normalization and activation ahead of the output convolution.</summary>
     private Tensor<T> ApplyOutputNorm(Tensor<T> x) =>
         _outputNorm is null ? x : Engine.Swish(_outputNorm.Forward(x));
+
+    /// <summary>
+    /// Applies the U-Net's extra embeddings to the projected time embedding and readies the context for the attention
+    /// sites: the SDXL add-embedding (of <paramref name="addedTimeEmbedding"/> when the caller computed it, otherwise of
+    /// <see cref="SdxlAddConditions{T}.Default"/>), the class embedding of the context's token mean, and the text
+    /// projection of the context.
+    /// </summary>
+    /// <returns>The context the attention sites read.</returns>
+    private Tensor<T>? ConditionTimeEmbedding(
+        Tensor<T> noisySample, Tensor<T>? conditioning, Tensor<T>? addedTimeEmbedding, ref Tensor<T> timeEmbed)
+    {
+        if (addedTimeEmbedding is null && _addEmbedMlp1 is not null && _addEmbedMlp2 is not null)
+            addedTimeEmbedding = _addEmbedMlp2.Forward(_addEmbedMlp1.Forward(
+                SdxlAddConditions<T>.Default(noisySample, conditioning, _addEmbeddingInputDim, _timeEmbeddingDim)));
+        if (addedTimeEmbedding is not null)
+            timeEmbed = AddToTimeEmbedding(timeEmbed, addedTimeEmbedding);
+
+        if (_classEmbedding is not null)
+        {
+            int batch = noisySample.Shape.Length >= 4 ? noisySample.Shape[0] : 1;
+            var classEmbed = _classEmbedding.Forward(ClassLabels(conditioning, batch));
+            if (_concatenateClassEmbedding)
+            {
+                var rows = Engine.TensorBroadcastTo(timeEmbed.Reshape(new[] { timeEmbed.Length / _timeEmbeddingDim, _timeEmbeddingDim }),
+                    new[] { classEmbed.Shape[0], _timeEmbeddingDim });
+                timeEmbed = Engine.TensorConcatenate(new[] { rows, classEmbed }, 1);
+            }
+            else
+            {
+                timeEmbed = AddToTimeEmbedding(timeEmbed, classEmbed);
+            }
+        }
+
+        if (_encoderHidProjection is not null && conditioning is not null)
+            conditioning = _encoderHidProjection.Forward(conditioning);
+
+        // Transformers that only attend to their own tokens read no context; the conditioning was the class labels.
+        if (_attentionContextDims is not null && _attentionContextDims.All(width => width == 0))
+            return null;
+        return conditioning;
+    }
+
+    /// <summary>
+    /// The class labels [batch, classEmbeddingInputDim]: the token mean of a [batch, tokens, width] context, the
+    /// context itself when it is [batch, width], or zeros without one.
+    /// </summary>
+    private Tensor<T> ClassLabels(Tensor<T>? conditioning, int batch)
+    {
+        if (conditioning is null) return new Tensor<T>(new[] { batch, _classEmbeddingInputDim });
+        var shape = conditioning.Shape;
+        if (shape[shape.Length - 1] != _classEmbeddingInputDim)
+            throw new ArgumentException(
+                $"The class labels must be {_classEmbeddingInputDim} wide; got [{string.Join(", ", shape)}].", nameof(conditioning));
+        var labels = shape.Length >= 3
+            ? Engine.ReduceMean(conditioning.Reshape(new[] { shape[0], conditioning.Length / (shape[0] * _classEmbeddingInputDim), _classEmbeddingInputDim }), new[] { 1 }, false)
+            : conditioning.Reshape(new[] { conditioning.Length / _classEmbeddingInputDim, _classEmbeddingInputDim });
+        return labels.Shape[0] == batch || labels.Shape[0] != 1
+            ? labels
+            : Engine.TensorBroadcastTo(labels, new[] { batch, _classEmbeddingInputDim });
+    }
 
     /// <summary>
     /// Projects the sinusoidal timestep embedding through the MLP.
@@ -1491,7 +1702,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (attention is IAttentionBlockDecorator<T> decorator)
             return decorator.PostProcess(ApplyAttention(decorator.Inner, x, conditioning));
         if (attention is UNetTransformer2DLayer<T> transformer)
-            return transformer.Forward(x, conditioning);
+            return _slotContexts is null ? transformer.Forward(x, conditioning) : transformer.Forward(x, _slotContexts);
         return attention.Forward(x);
     }
 
@@ -1726,7 +1937,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             inChannels: inChannels,
             outChannels: outChannels,
             spatialSize: spatialSize,
-            timeEmbedDim: _timeEmbeddingDim);
+            timeEmbedDim: _concatenateClassEmbedding ? 2 * _timeEmbeddingDim : _timeEmbeddingDim);
     }
 
     /// <summary>
@@ -1736,6 +1947,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private ILayer<T> CreateAttentionBlock(int channels, int spatialSize, int depth)
     {
+        if (_attentionContextDims is not null)
+            return new UNetTransformer2DLayer<T>(channels, _attentionContextDims, _numHeads, depth);
         if (_contextDim > 0)
             return new UNetTransformer2DLayer<T>(channels, _contextDim, _numHeads, depth);
 
@@ -1827,6 +2040,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         yield return _timeEmbedMlp2;
         yield return _addEmbedMlp1;
         yield return _addEmbedMlp2;
+        yield return _encoderHidProjection;
+        yield return _classEmbedding;
 
         foreach (var block in _encoderStack)
         {
@@ -2124,6 +2339,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp2);
         CollectLayerGradients(layerGrads, ref totalCount, _addEmbedMlp1);
         CollectLayerGradients(layerGrads, ref totalCount, _addEmbedMlp2);
+        CollectLayerGradients(layerGrads, ref totalCount, _encoderHidProjection);
+        CollectLayerGradients(layerGrads, ref totalCount, _classEmbedding);
 
         for (int i = 0; i < _encoderStack.Count; i++)
             CollectBlockGradients(layerGrads, ref totalCount, _encoderStack[i]);

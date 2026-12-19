@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Regularization;
 
@@ -72,6 +79,13 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> gradient, Vector<T> coefficients)
     {
+        if (CanUseDirectCpu() && gradient.Length == coefficients.Length)
+        {
+            var result = new Vector<T>(gradient.Length);
+            AddElasticGradDirectCpu(gradient.AsSpan(), coefficients.AsSpan(), result.AsWritableSpan(), Options.Strength, Options.L1Ratio);
+            return result;
+        }
+
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
@@ -92,6 +106,13 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
 
         if (gradient is Vector<T> gradientVector && coefficients is Vector<T> coefficientVector)
         {
+            if (CanUseDirectCpu() && gradientVector.Length == coefficientVector.Length)
+            {
+                var direct = new Vector<T>(gradientVector.Length);
+                AddElasticGradDirectCpu(gradientVector.AsSpan(), coefficientVector.AsSpan(), direct.AsWritableSpan(), Options.Strength, Options.L1Ratio);
+                return (TOutput)(object)direct;
+            }
+
             var result = gradientVector.Add(coefficientVector.Transform(c =>
             {
                 var l1Part = NumOps.Multiply(regularizationStrength, NumOps.Multiply(l1Ratio, NumOps.SignOrZero(c)));
@@ -103,6 +124,20 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         }
         else if (gradient is Tensor<T> gradientTensor && coefficients is Tensor<T> coefficientTensor)
         {
+            if (CanUseDirectCpu()
+                && gradientTensor is not SparseTensor<T>
+                && coefficientTensor is not SparseTensor<T>
+                && gradientTensor.IsContiguous
+                && coefficientTensor.IsContiguous
+                && !gradientTensor.HasPendingGpuData
+                && !coefficientTensor.HasPendingGpuData
+                && gradientTensor.Length == coefficientTensor.Length)
+            {
+                var pooled = TensorAllocator.Rent<T>(gradientTensor._shape);
+                AddElasticGradDirectCpu(gradientTensor.AsSpan(), coefficientTensor.AsSpan(), pooled.AsWritableSpan(), Options.Strength, Options.L1Ratio);
+                return (TOutput)(object)pooled;
+            }
+
             // Convert tensors to vectors for calculation
             var gradientFlattenedVector = gradientTensor.ToVector();
             var coefficientFlattenedVector = coefficientTensor.ToVector();
@@ -144,6 +179,13 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// </remarks>
     public override Matrix<T> Regularize(Matrix<T> data)
     {
+        if (CanUseDirectCpu())
+        {
+            var result = new Matrix<T>(data.Rows, data.Columns);
+            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), ElasticL1Threshold(), ElasticL2Shrink());
+            return result;
+        }
+
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
@@ -167,6 +209,13 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> data)
     {
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(data.Length);
+            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), ElasticL1Threshold(), ElasticL2Shrink());
+            return result;
+        }
+
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
@@ -180,5 +229,94 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
 
         var l1Result = RegularizationMath.SoftThreshold(data, NumOps.Multiply(regularizationStrength, l1Ratio));
         return AiDotNetEngine.Current.Multiply(l1Result, l2ShrinkageFactor);
+    }
+
+    // The threshold and shrink factor are formed in T exactly as the fallback forms them, so float rounding of
+    // the strength (for example a strength just below 1 rounding to 1f) gives the same zero boundary on both paths.
+    private T ElasticL1Threshold()
+        => NumOps.Multiply(NumOps.FromDouble(Options.Strength), NumOps.FromDouble(Options.L1Ratio));
+
+    private T ElasticL2Shrink()
+        => ShrinkTowardZero(NumOps.Multiply(NumOps.FromDouble(Options.Strength), NumOps.FromDouble(1 - Options.L1Ratio)));
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void AddElasticGradDirectCpu(
+        ReadOnlySpan<T> gradSpan, ReadOnlySpan<T> coefSpan, Span<T> dstSpan, double strength, double l1Ratio)
+    {
+        int len = gradSpan.Length;
+        if (len == 0) return;
+
+        double l1Coeff = strength * l1Ratio;
+        double l2Coeff = strength * (1.0 - l1Ratio);
+        if (typeof(T) == typeof(double))
+        {
+            ref double g = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
+            ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                double cv = Unsafe.Add(ref c, i);
+                double l1 = cv > 0.0 ? l1Coeff : (cv < 0.0 ? -l1Coeff : 0.0);
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + l1 + l2Coeff * cv;
+            }
+        }
+        else
+        {
+            float l1F = (float)l1Coeff;
+            float l2F = (float)l2Coeff;
+            ref float g = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
+            ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                float cv = Unsafe.Add(ref c, i);
+                float l1 = cv > 0.0f ? l1F : (cv < 0.0f ? -l1F : 0.0f);
+                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + l1 + l2F * cv;
+            }
+        }
+    }
+
+    private static void ElasticShrinkDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, T threshold, T shrink)
+    {
+        int len = srcSpan.Length;
+        if (len == 0) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            double l1Thresh = Unsafe.As<T, double>(ref threshold);
+            double l2Shrink = Unsafe.As<T, double>(ref shrink);
+            for (int i = 0; i < len; i++)
+            {
+                double v = Unsafe.Add(ref s, i);
+                double abs = Math.Abs(v);
+                double mag = abs > l1Thresh ? abs - l1Thresh : 0.0;
+                double l1Res = v > 0.0 ? mag : (v < 0.0 ? -mag : 0.0);
+                Unsafe.Add(ref d, i) = l1Res * l2Shrink;
+            }
+        }
+        else
+        {
+            float threshF = Unsafe.As<T, float>(ref threshold);
+            float shrinkF = Unsafe.As<T, float>(ref shrink);
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < len; i++)
+            {
+                float v = Unsafe.Add(ref s, i);
+                float abs = Math.Abs(v);
+                float mag = abs > threshF ? abs - threshF : 0.0f;
+                float l1Res = v > 0.0f ? mag : (v < 0.0f ? -mag : 0.0f);
+                Unsafe.Add(ref d, i) = l1Res * shrinkF;
+            }
+        }
     }
 }

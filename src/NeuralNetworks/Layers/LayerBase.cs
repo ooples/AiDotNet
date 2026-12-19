@@ -469,6 +469,35 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
+    /// Rewrites the channel extent of this layer's declared shapes after structured pruning removed channels: the first
+    /// per-sample axis when <paramref name="channelsFirst"/> (the second of a rank-4 batched shape), otherwise the last.
+    /// An axis that does not hold <paramref name="oldCount"/> is left as it is.
+    /// </summary>
+    internal void ResizeChannelShapes(int oldCount, int newCount, bool channelsFirst, bool input, bool output)
+    {
+        int[] Resize(int[] shape)
+        {
+            if (shape is null || shape.Length == 0) return shape ?? Array.Empty<int>();
+            var resized = (int[])shape.Clone();
+            int axis = channelsFirst ? (resized.Length >= 4 ? 1 : 0) : resized.Length - 1;
+            if (resized[axis] == oldCount) resized[axis] = newCount;
+            return resized;
+        }
+
+        if (input)
+        {
+            InputShape = Resize(InputShape);
+            InputShapes = InputShapes is null ? [InputShape] : InputShapes.Select(Resize).ToArray();
+            _cachedInputPorts = null;
+        }
+        if (output)
+        {
+            OutputShape = Resize(OutputShape);
+            _cachedOutputPorts = null;
+        }
+    }
+
+    /// <summary>
     /// What this layer accepts in its input tensor: continuous values, or integer indices in
     /// a bounded range. Defaults to continuous, which is right for almost every layer.
     /// </summary>

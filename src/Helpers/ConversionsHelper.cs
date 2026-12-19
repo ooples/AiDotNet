@@ -229,6 +229,32 @@ public static class ConversionsHelper
     }
 
     /// <summary>
+    /// The offset (0 .. <paramref name="count"/> - 1) of the largest of the <paramref name="count"/> elements
+    /// <c>source[start + k * stride]</c>; the first such offset on a tie, and 0 when <paramref name="count"/> is at
+    /// most 1. Compared with the type's own <c>GreaterThan</c> (exact for float and double), so decimal keeps
+    /// values that round to the same double apart.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Scans one strided run once with the numeric type's own ordering.")]
+    internal static int ArgMaxStrided<T>(ReadOnlySpan<T> source, int start, int count, int stride)
+    {
+        int best = 0;
+        if (count <= 1) return best;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T bestValue = source[start];
+        for (int k = 1; k < count; k++)
+        {
+            T value = source[start + k * stride];
+            if (numOps.GreaterThan(value, bestValue))
+            {
+                best = k;
+                bestValue = value;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
     /// Whether every element of <paramref name="source"/> lies in [<paramref name="min"/>, <paramref name="max"/>],
     /// compared in <typeparamref name="T"/> itself (no double rounding).
     /// </summary>

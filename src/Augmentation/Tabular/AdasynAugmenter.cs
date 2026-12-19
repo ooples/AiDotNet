@@ -174,7 +174,7 @@ public class AdasynAugmenter<T> : TabularAugmenterBase<T>
         // Generate synthetic samples
         var sources = new List<int>(numToGenerate);
         var targets = new List<int>(numToGenerate);
-        var gaps = new Vector<T>(numToGenerate);
+        var gapValues = new double[numToGenerate];
         int syntheticIndex = 0;
 
         var distances = ComputeDistanceMatrix(minorityData);
@@ -194,13 +194,14 @@ public class AdasynAugmenter<T> : TabularAugmenterBase<T>
 
                 sources.Add(i);
                 targets.Add(neighborIdx);
-                gaps[syntheticIndex] = NumOps.FromDouble(gap);
+                gapValues[syntheticIndex] = gap;
 
                 syntheticIndex++;
             }
         }
 
         // Rows that were not generated stay zero
+        var gaps = new Vector<T>(ConversionsHelper.FromDoubles<T>(gapValues));
         var drawnGaps = syntheticIndex > 0 ? gaps.GetSubVector(0, syntheticIndex) : new Vector<T>(0);
         return TabularEngineOps<T>.InterpolateRows(
             minorityData, sources.ToArray(), targets.ToArray(), drawnGaps, numToGenerate);

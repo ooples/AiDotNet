@@ -6616,6 +6616,8 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         // the same-target control's +1 as the measurement can get, which turns the least informative case
         // into the most informative one.
         bool usedMirroredScalarTarget = false;
+        double mirrorCenter = double.NaN;
+        double mirrorResidual = double.NaN;
         int effectiveOutputLength = EffectiveOutputLength();
         if (effectiveOutputLength == 1)
         {
@@ -6682,6 +6684,8 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 mirrored[0] = NumOps.FromDouble(mirroredValue);
                 targetB = mirrored;
                 usedMirroredScalarTarget = true;
+                mirrorCenter = mirrorBasis;
+                mirrorResidual = original - mirrorBasis;
             }
             catch (Exception ex)
             {
@@ -6979,6 +6983,52 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
         }
 
+        // A mirrored pair straddles the PREDICTION, which is where a smooth loss's residual changes sign. A
+        // quantile-style loss changes its gradient where the target crosses a QUANTILE instead, and that
+        // quantile need not be the reported prediction: the pinball loss's gradient is piecewise constant in
+        // the target, flat on either side of the quantile, and a model can report a different head (an
+        // expected-shortfall model predicts the tail mean and trains a separate VaR quantile head). Two
+        // targets on the same side of that quantile then give the same update however far apart they are,
+        // which is the loss's definition rather than a target-blind backward. So the pair is widened until it
+        // straddles any such kink within reach of the outputs: targets centre +/- M for growing M, compared
+        // against a same-target control at each width. A target-blind backward stays identical at every
+        // width and is still reported; for a smooth loss the first width only rescales the residual, so the
+        // updates stay anti-parallel.
+        if (usedMirroredScalarTarget && !LossComparesActivatedOutput(network)
+            && IsFinite(mirrorCenter) && IsFinite(mirrorResidual))
+        {
+            double reach = 1.0 + Math.Abs(mirrorCenter) + Math.Abs(mirrorResidual);
+            foreach (double scale in new[] { 4.0, 16.0, 64.0 })
+            {
+                double width = scale * reach;
+                var high = new Tensor<T>(targetA.Shape.ToArray());
+                var low = new Tensor<T>(targetA.Shape.ToArray());
+                high[0] = NumOps.FromDouble(mirrorCenter + width);
+                low[0] = NumOps.FromDouble(mirrorCenter - width);
+
+                var highDelta = MeanUpdateDirection(parameterProbe, network, input, high);
+                var highDelta2 = MeanUpdateDirection(parameterProbe, network, input, high);
+                var lowDelta = MeanUpdateDirection(parameterProbe, network, input, low);
+                parameterProbe.Restore();
+
+                double straddleSelf = VectorCosine(highDelta, highDelta2);
+                double straddleCross = VectorCosine(highDelta, lowDelta);
+                if (double.IsNaN(straddleSelf) || double.IsNaN(straddleCross)
+                    || straddleSelf < TargetDependenceSelfSimilarityFloor)
+                {
+                    continue;
+                }
+
+                double straddleSelfDeficit = 1.0 - straddleSelf;
+                double straddleCrossDeficit = 1.0 - straddleCross;
+                if (straddleCrossDeficit > Math.Max(
+                        straddleSelfDeficit * TargetDependenceDeficitRatio, IdenticalDirectionEpsilon))
+                {
+                    return; // targets straddling the loss's kink steer the update
+                }
+            }
+        }
+
         // Adam's first update is approximately sign(gradient), and even several steps can retain the
         // same sign pattern for two genuinely different gradients. An identical optimizer delta is then
         // not evidence of an identical backward. The base training path publishes the exact gradient it
@@ -7041,7 +7091,9 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
               + "near -1. Getting +1 means the update did not change at all when the error changed sign, "
               + $"which no symmetry of the loss explains. (Loss separation {targetLossSeparation:E3}; a "
               + "symmetric loss such as squared error legitimately scores both targets the same, which is "
-              + "why that number is not the evidence here — the sign flip is.)"
+              + "why that number is not the evidence here — the sign flip is. Pairs straddling the prediction by "
+              + "4x, 16x and 64x the output scale, which cross any quantile kink in that range, did not change "
+              + "the update either.)"
             : $"EVEN THOUGH the loss separates the two targets by {targetLossSeparation:E3}. The loss can "
               + "see the difference and the update cannot.";
 

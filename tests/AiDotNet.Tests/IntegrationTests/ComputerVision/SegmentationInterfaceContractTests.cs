@@ -234,6 +234,66 @@ public class SegmentationInterfaceContractTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
+    public async Task SamFamily_FromAnOnnxFile_PromptsTheSessionsFeatureMap()
+    {
+        // A tiny exported image convolution [N, 1, 8, 10] -> [N, 3, 4, 5], resized to the input: SetImage runs the session, and the prompts
+        // reach its feature map instead of asking for a native network the ONNX model does not have.
+        string onnx = OnnxFixture("segmentation_onnx_image.onnx");
+        var arch = Arch(8, 10, 1);
+        var models = new AiDotNet.ComputerVision.Segmentation.Common.PromptableSegmentationBase<float>[]
+        {
+            new EdgeSAM<float>(arch, onnx, new EdgeSAMOptions { NumClasses = 1 }),
+            new EfficientSAM<float>(arch, onnx, new EfficientSAMOptions { NumClasses = 1 }),
+            new MobileSAM<float>(arch, onnx, new MobileSAMOptions { NumClasses = 1 }),
+            new SlimSAM<float>(arch, onnx, new SlimSAMOptions { NumClasses = 1 }),
+        };
+        var image = Rand(1, 8, 10);
+        foreach (var model in models)
+        {
+            using (model)
+            {
+                IPromptableSegmentation<float> promptable = model;
+                Assert.True(promptable.SupportsPointPrompts && promptable.SupportsBoxPrompts);
+                promptable.SetImage(image);
+                var fromPoints = promptable.SegmentFromPoints(new Tensor<float>(new[] { 2f, 1f }, new[] { 1, 2 }), new Tensor<float>(new[] { 1f }, new[] { 1 }));
+                Assert.Equal(new[] { 3, 8, 10 }, fromPoints.Masks.Shape.ToArray());
+                var fromBox = promptable.SegmentFromBox(new Tensor<float>(new[] { 0f, 0f, 3f, 2f }, new[] { 4 }));
+                Assert.Equal(new[] { 3, 8, 10 }, fromBox.Masks.Shape.ToArray());
+                Assert.NotEmpty(promptable.SegmentEverything());
+                if (promptable.SupportsMaskPrompts)
+                    Assert.Equal(new[] { 3, 8, 10 }, promptable.SegmentFromMask(Rand(8, 10)).Masks.Shape.ToArray());
+                else
+                    Assert.Throws<NotSupportedException>(() => promptable.SegmentFromMask(Rand(8, 10)));
+            }
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task EdgeSAM_SetImage_InTrainingMode_EncodesInEvaluationModeAndKeepsTheMode()
+    {
+        // RepViT's batch norms: SetImage must neither normalize with the image's own statistics nor move the running
+        // statistics, so the embedding is the evaluation-mode one whatever mode the model is in.
+        using var model = new EdgeSAM<float>(Arch(), options: new EdgeSAMOptions { NumClasses = 1 });
+        var image = Rand(3, 32, 32);
+        var box = new Tensor<float>(new[] { 4f, 4f, 20f, 20f }, new[] { 4 });
+        model.SetTrainingMode(true);
+        model.SetImage(image);
+        Assert.True(model.IsTrainingMode);
+        var inTraining = model.SegmentFromBox(box).LowResLogits.ToArray();
+        model.SetTrainingMode(false);
+        model.SetImage(image);
+        Assert.Equal(model.SegmentFromBox(box).LowResLogits.ToArray(), inTraining);
+    }
+
+    private static string OnnxFixture(string name)
+    {
+        string relative = System.IO.Path.Combine("ComputerVision", "ReferenceData", name);
+        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+        return System.IO.Path.Combine(dir?.FullName ?? throw new System.IO.FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task SegGPT_PromptableInterface_SetImageAndSegmentFromPoints()
     {
         var model = new SegGPT<float>(Arch(), options: new SegGPTOptions { NumClasses = 5, ModelSize = SegGPTModelSize.ViTLarge });
@@ -420,7 +480,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MedSAM_MedicalInterface_SegmentSlice()
     {
-        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 5, ModelSize = MedSAMModelSize.ViTBase });
+        var model = new MedSAM<float>(Arch(), options: new MedSAMOptions { NumClasses = 1, ModelSize = MedSAMModelSize.ViTBase });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);

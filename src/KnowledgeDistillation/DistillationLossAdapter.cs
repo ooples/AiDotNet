@@ -78,10 +78,12 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         AuxiliaryObjective is null && _strategy is ITensorDistillationStrategy<T> { SupportsCompiledTrainingPlan: true };
 
     /// <summary>
-    /// The multi-token prediction objective added to every training-step loss (<see cref="ComputeTapeLoss"/>), or null.
-    /// It recomputes the student's hidden states from the step input, so a step that carries it runs on the eager tape.
+    /// The auxiliary objective (multi-token prediction, feature distillation, or both) added to every training-step loss
+    /// (<see cref="ComputeTapeLoss"/>), or null. It reads the student's intermediate states from the step's forward, so a
+    /// step that carries it runs on the eager tape. Its <see cref="IDistillationAuxiliaryObjective{T}.MainLossWeight"/>
+    /// weights the strategy's own loss.
     /// </summary>
-    internal MultiTokenPredictionObjective<T>? AuxiliaryObjective { get; set; }
+    internal IDistillationAuxiliaryObjective<T>? AuxiliaryObjective { get; set; }
 
     /// <inheritdoc />
     internal override bool ReadsTargetOnHost => !SupportsCompiledTrainingPlan;
@@ -396,7 +398,13 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         var loss = ComputeDistillationTapeLoss(predicted, target);
-        if (AuxiliaryObjective?.ComputeTapeLoss(predicted) is not { } auxiliary)
+        if (AuxiliaryObjective is not { } objective)
+            return loss;
+
+        double mainWeight = objective.MainLossWeight;
+        if (mainWeight != 1.0)
+            loss = Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(mainWeight));
+        if (objective.ComputeTapeLoss(predicted) is not { } auxiliary)
             return loss;
 
         return Engine.TensorAdd(loss, Engine.Reshape(auxiliary, loss.Shape.ToArray()));

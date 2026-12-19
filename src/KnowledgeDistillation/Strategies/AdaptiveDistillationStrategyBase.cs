@@ -1,4 +1,10 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.KnowledgeDistillation.Strategies;
 
@@ -77,10 +83,10 @@ public abstract class AdaptiveDistillationStrategyBase<T>
         double performance = ComputePerformance(studentOutput, trueLabel);
 
         // Exponential moving average: new = α * current + (1-α) * old
-        if (_studentPerformance.ContainsKey(sampleIndex))
+        if (_studentPerformance.TryGetValue(sampleIndex, out double existingPerf))
         {
             _studentPerformance[sampleIndex] =
-                AdaptationRate * performance + (1 - AdaptationRate) * _studentPerformance[sampleIndex];
+                AdaptationRate * performance + (1 - AdaptationRate) * existingPerf;
         }
         else
         {
@@ -280,6 +286,11 @@ public abstract class AdaptiveDistillationStrategyBase<T>
     /// </remarks>
     protected virtual double ComputePerformance(Vector<T> studentOutput, Vector<T>? trueLabel)
     {
+        if (studentOutput.Length > 0 && CanUseDirectCpu())
+        {
+            return MaxSoftmaxDirectCpu(studentOutput.AsSpan());
+        }
+
         var probs = DistillationHelper<T>.Softmax(studentOutput, 1.0);
         return GetMaxConfidence(probs);
     }
@@ -295,6 +306,11 @@ public abstract class AdaptiveDistillationStrategyBase<T>
             return 0.0;
         }
 
+        if (CanUseDirectCpu())
+        {
+            return MaxNonNegativeDirectCpu(probabilities.AsSpan());
+        }
+
         double max = Convert.ToDouble(Engine.TensorMaxValue(Tensor<T>.FromVector(probabilities)));
         return max > 0.0 ? max : 0.0;
     }
@@ -307,6 +323,11 @@ public abstract class AdaptiveDistillationStrategyBase<T>
     /// </remarks>
     protected double ComputeEntropy(Vector<T> probabilities)
     {
+        if (probabilities.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeEntropyDirectCpu(probabilities.AsSpan());
+        }
+
         // -sum(p * log p) over entries with p > 1e-10 (avoids log(0))
         Tensor<T> probs = Tensor<T>.FromVector(probabilities);
         Tensor<T> terms = Engine.TensorWhere(
@@ -343,5 +364,100 @@ public abstract class AdaptiveDistillationStrategyBase<T>
     protected double ClampTemperature(double temperature)
     {
         return Math.Max(MinTemperature, Math.Min(MaxTemperature, temperature));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static double MaxNonNegativeDirectCpu(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        double max = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v > max) max = v;
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v > max) max = v;
+            }
+        }
+
+        return max;
+    }
+
+    private static double MaxSoftmaxDirectCpu(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            double max = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (v > max) max = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++) sumExp += Math.Exp(Unsafe.Add(ref sRef, i) - max);
+            double res = 1.0 / sumExp;
+            return res > 0.0 ? res : 0.0;
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            float max = sRef;
+            for (int i = 1; i < n; i++)
+            {
+                float v = Unsafe.Add(ref sRef, i);
+                if (v > max) max = v;
+            }
+
+            double sumExp = 0.0;
+            for (int i = 0; i < n; i++) sumExp += Math.Exp(Unsafe.Add(ref sRef, i) - max);
+            double res = 1.0 / sumExp;
+            return res > 0.0 ? res : 0.0;
+        }
+    }
+
+    private static double ComputeEntropyDirectCpu(ReadOnlySpan<T> span)
+    {
+        int n = span.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref sRef, i);
+                if (p > 1e-10) sum += p * Math.Log(p);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref sRef, i);
+                if (p > 1e-10) sum += p * Math.Log(p);
+            }
+        }
+
+        return -sum / Math.Log(n);
     }
 }

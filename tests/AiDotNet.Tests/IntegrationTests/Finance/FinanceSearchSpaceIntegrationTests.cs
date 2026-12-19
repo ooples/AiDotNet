@@ -2367,11 +2367,12 @@ public class FinanceSearchSpaceIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Reward_ExactValue_PercentageReturn()
     {
-        // Verify reward = (currentValue - previousValue) / previousValue
+        // Verify reward = (currentValue - previousValue) / previousValue, with the FinRL StockTradingEnv timing the
+        // environment follows (#3021): an action executes at day t's price and the portfolio is marked at day t + 1,
+        // so a step's reward is the price move of the exposure that step's own action created.
         // Buy 1 unit at price=100 with no tx cost, cash=10000
-        // Step 1 (buy at 100): portfolio = 9900 cash + 1*100 = 10000
-        // Step 2 (hold, price=110): portfolio = 9900 + 1*110 = 10010
-        // Reward = (10010 - 10000) / 10000 = 0.001
+        // Step 1 (buy at 100, marked at 110): portfolio = 9900 cash + 1*110 = 10010, reward 0.001
+        // Step 2 (hold, marked at 110): portfolio = 10010, reward 0
         var data = new Tensor<double>(new[] { 20, 1 });
         data[0, 0] = 100; data[1, 0] = 100; data[2, 0] = 100;
         data[3, 0] = 100; data[4, 0] = 110; // price jump at step 4
@@ -2384,19 +2385,16 @@ public class FinanceSearchSpaceIntegrationTests
 
         env.Reset(); // _currentStep = 3
 
-        // Step at _currentStep=3, price=100. Buy 1 unit.
-        // After buy: cash = 10000 - 100 = 9900, position = 1
-        // UpdatePortfolioValue at price 100: value = 9900 + 1*100 = 10000
-        var buyResult = env.Step(new Vector<double>(new double[] { 1 }));
+        // Step at _currentStep=3, price=100. Buy 1 unit: cash = 10000 - 100 = 9900, position = 1.
+        // Marked at step 4, price=110: value = 9900 + 1*110 = 10010; reward = (10010 - 10000) / 10000 = 0.001
+        var (_, buyReward, _, buyInfo) = env.Step(new Vector<double>(new double[] { 1 }));
+        Assert.Equal(0.001, buyReward, 10);
+        Assert.Equal(10010.0, (double)buyInfo["portfolioValue"], 6);
 
-        // Now _currentStep=4, price=110. Hold.
-        // previousValue = 10000 (from last step)
-        // After hold: cash still 9900, position still 1
-        // UpdatePortfolioValue at price 110: value = 9900 + 1*110 = 10010
-        // reward = (10010 - 10000) / 10000 = 0.001
+        // Step at _currentStep=4, hold. Marked at step 5, price=110: value stays 10010, reward 0.
         var (_, reward, _, info) = env.Step(new Vector<double>(new double[] { 0 }));
 
-        Assert.Equal(0.001, reward, 10);
+        Assert.Equal(0.0, reward, 10);
         Assert.Equal(10010.0, (double)info["portfolioValue"], 6);
     }
 

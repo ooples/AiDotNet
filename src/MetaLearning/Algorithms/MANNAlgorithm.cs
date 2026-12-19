@@ -673,12 +673,30 @@ public partial class MANNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         return 1;
     }
 
-    /// <summary>One episode's loss and gradients, without changing the memory, for tests.</summary>
+    /// <summary>
+    /// One episode's loss and gradients from the memory as the next <see cref="MetaTrain"/> would start it (cleared
+    /// first when configured, as <see cref="EpisodeLossForTesting"/> does), without changing the memory, for tests.
+    /// </summary>
     internal (T Loss, Vector<T> Body, Vector<T> OutputWeights, Vector<T> OutputBias, Vector<T> GateLogit)
         EpisodeGradientForTesting(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        var g = EpisodeGradient(task, commit: false);
-        return (g.Loss, g.Body, g.OutputWeights, g.OutputBias, g.GateLogit);
+        // It used to start from the uncleared memory while EpisodeLossForTesting (and MetaTrain) clear it first, so
+        // with the default per-episode wipe the two helpers scored different episodes.
+        var saved = _memory.Snapshot();
+        try
+        {
+            if (_mannOptions.ClearMemoryBetweenTasks)
+            {
+                _memory.ClearRecent(_mannOptions.MemoryRetentionRatio);
+            }
+
+            var g = EpisodeGradient(task, commit: false);
+            return (g.Loss, g.Body, g.OutputWeights, g.OutputBias, g.GateLogit);
+        }
+        finally
+        {
+            _memory.Commit(saved);
+        }
     }
 
     /// <summary>

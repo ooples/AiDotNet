@@ -345,17 +345,24 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
     private Tensor<T> Noised(Tensor<T> x0, Tensor<T> noise, IReadOnlyList<int> timesteps)
     {
         int n = x0.Shape[0], per = x0.Length / n;
-        var keep = new Tensor<T>(x0.Shape.ToArray());
-        var add = new Tensor<T>(x0.Shape.ToArray());
+        // Per sample: √ᾱ and √(1 − ᾱ), in T, broadcast over the sample.
+        var coefficients = new double[2 * n];
         for (int b = 0; b < n; b++)
         {
             double abar = _alphasCumprod[timesteps[b]];
-            for (int i = 0; i < per; i++)
-            {
-                keep[b * per + i] = NumOps.FromDouble(Math.Sqrt(abar));
-                add[b * per + i] = NumOps.FromDouble(Math.Sqrt(1.0 - abar));
-            }
+            coefficients[2 * b] = Math.Sqrt(abar);
+            coefficients[2 * b + 1] = Math.Sqrt(1.0 - abar);
         }
+        var coefficientValues = ConversionsHelper.FromDoubles<T>(coefficients);
+        var keepValues = new T[x0.Length];
+        var addValues = new T[x0.Length];
+        for (int b = 0; b < n; b++)
+        {
+            keepValues.AsSpan(b * per, per).Fill(coefficientValues[2 * b]);
+            addValues.AsSpan(b * per, per).Fill(coefficientValues[2 * b + 1]);
+        }
+        var keep = new Tensor<T>(keepValues, x0.Shape.ToArray());
+        var add = new Tensor<T>(addValues, x0.Shape.ToArray());
         return Engine.TensorAdd(Engine.TensorMultiply(x0, keep), Engine.TensorMultiply(noise, add));
     }
 
@@ -631,13 +638,15 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
     private T DiffusionObjective(Batch batch, Random random)
     {
         int n = batch.HighLatents.Shape[0];
-        double sum = 0;
+        var losses = new T[ObjectiveTimesteps];
         for (int q = 0; q < ObjectiveTimesteps; q++)
         {
             int step = (int)((q + 0.5) * _options.NumTrainTimesteps / ObjectiveTimesteps);
             var timesteps = Enumerable.Repeat(step, n).ToArray();
-            sum += NumOps.ToDouble(DiffusionLoss(batch, timesteps, Gaussian(batch.HighLatents.Shape.ToArray(), random))[0]);
+            losses[q] = DiffusionLoss(batch, timesteps, Gaussian(batch.HighLatents.Shape.ToArray(), random)).ToArray()[0];
         }
+        double sum = 0;
+        foreach (double loss in ConversionsHelper.ToDoubles<T>(losses)) sum += loss;
         return NumOps.FromDouble(sum / ObjectiveTimesteps);
     }
 
@@ -786,7 +795,7 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
             var grads = tape.ComputeGradients(value, new[] { last });
             if (!grads.TryGetValue(last, out var g)) return 0.0;
             double sum = 0;
-            for (int i = 0; i < g.Length; i++) sum += NumOps.ToDouble(g[i]) * NumOps.ToDouble(g[i]);
+            foreach (double v in ConversionsHelper.ToDoubles<T>(g.ToArray())) sum += v * v;
             return Math.Sqrt(sum);
         }
         double nll = Norm(r => ReconstructionLoss(r, batch.Source.High));

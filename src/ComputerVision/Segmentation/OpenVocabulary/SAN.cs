@@ -120,7 +120,7 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>
         SANOptions? options = null)
         // `optimizer` is passed straight through - INCLUDING null. The base resolves the default
         // AdamW lazily via CreateDefaultOptimizer(), which a base-constructor argument cannot do.
-        : base(architecture, optimizer, lossFunction, textEncoder, options ??= new SANOptions())
+        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new SANOptions()))
     {
         _options = options; Options = _options;
         // SAN defaults to 640x640, not the base's 512x512, so the geometry fallback stays here.
@@ -154,7 +154,7 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>
         SANOptions? options)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession - the same twenty lines this used to repeat.
-        : base(architecture, onnxModelPath, textEncoder, options ??= new SANOptions(), maxCategories: 256, maxPromptLength: 77)
+        : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new SANOptions()), maxCategories: 256, maxPromptLength: 77)
     {
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
@@ -164,6 +164,14 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>
         _depths = [2, 2, 4, 2];
         _decoderDim = 256;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static SANOptions Validated(SANOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 

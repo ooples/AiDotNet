@@ -404,7 +404,7 @@ public partial class RealisVSR<T> : VideoSuperResolutionBase<T>, ITrainingObject
     {
         var latents = batch.Latents;
         var shape = latents.Shape.ToArray();
-        var column = new Tensor<T>(new[] { sigmas.Count, 1, 1, 1, 1 }, new Vector<T>(sigmas.Select(s => NumOps.FromDouble(s)).ToArray()));
+        var column = new Tensor<T>(new[] { sigmas.Count, 1, 1, 1, 1 }, new Vector<T>(ConversionsHelper.FromDoubles<T>(sigmas.ToArray())));
         var sigma = Engine.TensorBroadcastTo(column, shape);
         var noisy = Engine.TensorAdd(Engine.TensorMultiply(latents, Engine.TensorAddScalar(Engine.TensorNegate(sigma), NumOps.One)),
             Engine.TensorMultiply(noise, sigma));
