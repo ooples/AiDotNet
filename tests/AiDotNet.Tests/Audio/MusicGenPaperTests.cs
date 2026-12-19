@@ -53,7 +53,76 @@ public class MusicGenPaperTests
         Assert.True(allocated < 64L * 1024 * 1024, $"the constructor allocated {allocated / (1024 * 1024)} MB");
         Assert.Equal(32000, model.SampleRate);
     }
+
+    /// <summary>
+    /// Issue #3075: counting the paper-size model must not build it either. The default (medium, 1.5 B parameter) model
+    /// would commit about 12 GB of doubles; the count is answered from the options, and only the frozen codec's count
+    /// needs a (throwaway, single-precision) build.
+    /// </summary>
+    [Fact]
+    public void GetParameterCount_WithPaperSizeDefaults_DoesNotAllocateTheWeights()
+    {
+        long liveBefore = GC.GetTotalMemory(forceFullCollection: true);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = new MusicGenModel<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: 256, outputSize: 2048), new MusicGenOptions());
+        long count = model.GetParameterCount();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long retained = GC.GetTotalMemory(forceFullCollection: true) - liveBefore;
+
+        Assert.False(model.IsBuiltForTests);
+        Assert.True(count > 1_000_000_000L, $"the medium model counted {count:N0} parameters");
+        Assert.True(allocated < 512L * 1024 * 1024, $"constructing and counting allocated {allocated / (1024 * 1024)} MB");
+        Assert.True(retained < 64L * 1024 * 1024, $"constructing and counting retained {retained / (1024 * 1024)} MB");
+        GC.KeepAlive(model);
+    }
+
+    /// <summary>
+    /// Once built, the weights exist once: building allocates about one copy of the parameters (the layers' own tensors),
+    /// not a staging array per matrix or a second flat buffer beside them.
+    /// </summary>
+    [Fact]
+    public void Build_HoldsOneCopyOfTheWeights()
+    {
+        var model = Create(o =>
+        {
+            o.ModelDim = 256; o.NumHeads = 4; o.NumLayers = 4;
+            o.TextModelDim = 128; o.TextLayers = 2; o.TextHeads = 4; o.TextKeyValueDim = 32; o.TextFeedForwardDim = 512;
+        });
+        long count = model.GetParameterCount();
+        long liveBefore = GC.GetTotalMemory(forceFullCollection: true);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        model.ConditionForTests(model.TextToTokens("lofi piano"));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long retained = GC.GetTotalMemory(forceFullCollection: true) - liveBefore;
+
+        Assert.True(model.IsBuiltForTests);
+        Assert.Equal(count, model.GetParameterCount());
+        long weightBytes = count * sizeof(double);
+        Assert.True(retained < weightBytes * 3 / 2, $"{retained / 1024} KB retained for {weightBytes / 1024} KB of weights");
+        Assert.True(allocated < weightBytes * 5 / 2, $"{allocated / 1024} KB allocated for {weightBytes / 1024} KB of weights");
+        GC.KeepAlive(model);
+    }
 #endif
+
+    /// <summary>The count answered before the build is the count of the built model, for every layer layout.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void CountBeforeTheBuild_EqualsTheBuiltCount(bool melody, bool stereo)
+    {
+        var model = Create(o =>
+        {
+            o.MelodyConditioning = melody;
+            o.Stereo = stereo;
+        });
+        long counted = model.GetParameterCount();
+        Assert.False(model.IsBuiltForTests);
+        Assert.Equal(counted, model.GetParameters().Length);
+        Assert.True(model.IsBuiltForTests);
+        Assert.Equal(counted, model.GetParameterCount());
+    }
 
     /// <summary>A build that fails leaves no layers behind, so retrying fails the same way instead of on a duplicate set.</summary>
     [Fact]
@@ -75,7 +144,11 @@ public class MusicGenPaperTests
         var counted = Create();
         Assert.False(counted.IsBuiltForTests);
         long count = counted.GetParameterCount();
+        Assert.False(counted.IsBuiltForTests);                   // counting builds nothing (#3075)
+        var built = counted.GetParameters();
         Assert.True(counted.IsBuiltForTests);
+        Assert.Equal(count, built.Length);
+        Assert.Equal(count, counted.GetParameterCount());
 
         var conditioned = Create();
         conditioned.ConditionForTests(conditioned.TextToTokens("lofi piano"));

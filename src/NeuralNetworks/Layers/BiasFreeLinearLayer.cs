@@ -72,6 +72,15 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     /// <summary>The weight matrix <c>[input, output]</c>.</summary>
     internal Tensor<T> Weights => _weights;
 
+    /// <summary>Overwrites the row-major <c>[input, output]</c> weights in place, one draw of <paramref name="sample"/> each.</summary>
+    [AiDotNet.Attributes.ScalarKernel("One draw of an arbitrary sampler per weight, at initialization.")]
+    internal void Reinitialize(Func<double> sample)
+    {
+        var weights = _weights.AsWritableSpan();
+        for (int i = 0; i < weights.Length; i++) weights[i] = NumOps.FromDouble(sample());
+        Engine.InvalidatePersistentTensor(_weights);
+    }
+
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
