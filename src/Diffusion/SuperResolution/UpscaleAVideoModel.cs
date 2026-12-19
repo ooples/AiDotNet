@@ -334,7 +334,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public UpscaleAVideoModel(
         NeuralNetworkArchitecture<T>? architecture = null,
-        UpscaleAVideoOptions<T>? options = null,
+        DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         VideoUNetPredictor<T>? videoUNet = null,
         TemporalVAE<T>? temporalVAE = null,
@@ -363,8 +363,10 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
 
     #region Layer Initialization
 
-    private static UpscaleAVideoOptions<T> CreateSeededOptions(UpscaleAVideoOptions<T>? options, int? seed)
+    private static UpscaleAVideoOptions<T> CreateSeededOptions(DiffusionModelOptions<T>? options, int? seed)
     {
+        // An UpscaleAVideoOptions carries the release's noise-level limit; plain DiffusionModelOptions keep the
+        // constructor's established parameter type and take the default limit.
         var configured = options is null ? new UpscaleAVideoOptions<T>() : new UpscaleAVideoOptions<T>(options);
         // The base owns training timestep/noise sampling. Seed it before its
         // constructor creates that stream, as well as seeding the child weights.

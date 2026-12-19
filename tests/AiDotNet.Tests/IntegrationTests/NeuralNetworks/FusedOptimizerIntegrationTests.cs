@@ -190,16 +190,71 @@ public class FusedOptimizerIntegrationTests
                 Assert.False(float.IsNaN(loss) || float.IsInfinity(loss), $"FP16 step {step} produced a non-finite loss");
             }
 
-            // The plan multiplies in FP16 only through the GPU engine's matmul autocast; on any other engine the fused
-            // plan would run FP32 products while reporting mixed precision, so the eager mixed-precision step runs.
+            // The plan multiplies in FP16 only through the GPU engine's matmul autocast; the CPU engine's multiplies in
+            // BF16 only (Bf16MixedPrecision_NonAdamFusedOptimizer_TrainsOnTheFusedStep), so there the fused plan would run
+            // FP32 products while reporting FP16, and the eager mixed-precision step runs instead.
             if (AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
                 Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() > 0,
                     "FP16 RMSprop never took the fused compiled step on the GPU engine (a silent eager fallback).");
             else
                 Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() == 0,
-                    "FP16 RMSprop took the fused compiled step on an engine without matmul autocast (FP32 products).");
+                    "FP16 RMSprop took the fused compiled step on an engine without FP16 matmul autocast (FP32 products).");
             Assert.True(losses[losses.Count - 1] < losses[0],
                 $"FP16 RMSprop training did not descend: first {losses[0]}, last {losses[losses.Count - 1]}");
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(originalOptions);
+            CompiledTapeTrainingStep<float>.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// BF16 mixed precision with a fused optimizer that is neither Adam nor SGD (RMSprop) trains on the fused compiled
+    /// step on every engine: the GPU engine's matmul autocast and the CPU engine's both multiply in BF16, RMSprop's own
+    /// update applies the FP32 master gradients, every loss is finite and the loss descends.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Bf16MixedPrecision_NonAdamFusedOptimizer_TrainsOnTheFusedStep()
+    {
+        await Task.CompletedTask;
+
+        var network = BuildMlp();
+        var input = CreateRandomTensor(new[] { 16, 4 }, seed: 42);
+        var target = CreateRandomTensor(new[] { 16, 2 }, seed: 43);
+        network.Predict(CreateRandomTensor(new[] { 1, 4 }, seed: 99));
+        network.EnableMixedPrecision(AiDotNet.MixedPrecision.MixedPrecisionConfig.ForBF16());
+
+        var optimizer = new RootMeanSquarePropagationOptimizer<float, Tensor<float>, Tensor<float>>(network,
+            new RootMeanSquarePropagationOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.01,
+                Decay = 0.9,
+                Epsilon = 1e-8,
+                UseAdaptiveLearningRate = false
+            });
+
+        var originalOptions = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            CompiledTapeTrainingStep<float>.Invalidate();
+            CompiledTapeTrainingStep<float>.ResetFusedStepCount();
+
+            var losses = new List<float>();
+            for (int step = 0; step < 15; step++)
+            {
+                network.TrainPublic(input, target, optimizer);
+                float loss = network.LastLossPublic;
+                losses.Add(loss);
+                Assert.False(float.IsNaN(loss) || float.IsInfinity(loss), $"BF16 step {step} produced a non-finite loss");
+            }
+
+            Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() == 15,
+                $"BF16 RMSprop took the fused compiled step {CompiledTapeTrainingStep<float>.GetFusedStepCount()} of 15 times " +
+                $"(miss: {network.FusedSession.LastMissReason}).");
+            Assert.True(losses[losses.Count - 1] < losses[0],
+                $"BF16 RMSprop training did not descend: first {losses[0]}, last {losses[losses.Count - 1]}");
         }
         finally
         {

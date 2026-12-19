@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
@@ -83,11 +84,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </summary>
     private ILayer<T>? _outputProjection;
 
-    /// <summary>
-    /// Positional encoding for patches.
-    /// </summary>
-    [Buffer]
-    private Tensor<T>? _positionalEncoding;
 
     /// <summary>
     /// Instance normalization mean (for RevIN).
@@ -429,6 +425,20 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
+            // The default stack is PatchTST's channel-independent backbone (Nie et al. 2023): its patch embedding reads
+            // patchSize-wide patch tokens and its flatten head is sized for numPatches * modelDimension values. The
+            // channel-mixing path feeds the raw [batch, sequenceLength, numFeatures] window instead, which the default
+            // embedding and head would silently re-size to on the first forward (keeping their rows and drawing the
+            // new ones at random). Channel mixing therefore needs layers built for it.
+            if (!_channelIndependent)
+            {
+                throw new ArgumentException(
+                    "PatchTST's default layers implement the channel-independent model (ChannelIndependent = true): " +
+                    "they patch each channel's series. With ChannelIndependent = false the layers receive the raw " +
+                    $"[batch, {SequenceLength}, {NumFeatures}] window, which they are not sized for; supply layers " +
+                    "built for that input through the architecture, or keep ChannelIndependent = true.");
+            }
+
             // Use default layer configuration
             Layers.AddRange(LayerHelper<T>.CreateDefaultPatchTSTLayers(
                 Architecture, SequenceLength, PredictionHorizon, NumFeatures,
@@ -437,9 +447,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             // Store references to specific layers for direct access
             ExtractLayerReferences();
 
-            // Initialize positional encoding
+            // The learnable position encoding W_pos is the layer after the patch embedding.
             int numPatches = CalculateNumPatches();
-            _positionalEncoding = CreatePositionalEncoding(numPatches, _modelDimension);
 
             // PatchTST knows every native layer shape at construction time. Resolve the
             // otherwise-lazy Dense/Transformer chain now so the first user forecast runs
@@ -461,7 +470,20 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
                 layerBase.ResolveFromShape(currentShape);
             }
 
-            currentShape = layer.GetOutputShape();
+            // The position encoding keeps the token grid, and the flatten head joins it into one row; both declare
+            // dynamic shapes, so the walk carries the concrete per-sample shape across them.
+            // A dense layer maps the last axis only and reports its output as that axis alone, which would drop the
+            // patch axis and size the flatten head for one patch (it then widened on the first forecast, drawing the
+            // new weight rows at random). Every other default layer keeps the token grid.
+            currentShape = layer switch
+            {
+                DenseLayer<T> => currentShape.Take(currentShape.Length - 1)
+                    .Concat(new[] { layer.GetOutputShape()[^1] }).ToArray(),
+                LearnedPositionalEmbeddingLayer<T> or TransformerEncoderLayer<T> or LayerNormalizationLayer<T>
+                    => currentShape,
+                FlattenLayer<T> => new[] { currentShape.Aggregate(1, (a, b) => a * b) },
+                _ => layer.GetOutputShape(),
+            };
         }
     }
 
@@ -500,6 +522,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         int idx = 0;
         if (Layers.Count > idx)
             _patchEmbedding = Layers[idx++];
+        if (Layers.Count > idx && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
+            idx++;
 
         // Skip encoder layers - they're in the Layers collection
         for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
@@ -509,6 +533,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
         if (Layers.Count > idx)
             _finalNorm = Layers[idx++];
+        if (Layers.Count > idx && Layers[idx] is FlattenLayer<T>)
+            idx++;
 
         if (Layers.Count > idx)
             _outputProjection = Layers[idx];
@@ -1107,11 +1133,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ProcessSingleChannel(Tensor<T> channelSeq)
     {
-        // Create patches
+        // Create patches as one batch row [1, numPatches, patchSize], so the flatten head maps the whole
+        // [numPatches, modelDimension] encoding (not each patch on its own) to the horizon.
         var patches = CreatePatches(channelSeq);
-
-        // Pass through layers
-        var output = patches;
+        var output = Engine.Reshape(patches, new[] { 1, patches.Shape[0], patches.Shape[1] });
         foreach (var layer in Layers)
         {
             output = layer.Forward(output);
@@ -1218,52 +1243,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
 
         return new Tensor<T>(new[] { numPatches, _patchSize }, new Vector<T>(patchData));
-    }
-
-    /// <summary>
-    /// Creates sinusoidal positional encodings for the patches.
-    /// </summary>
-    /// <param name="numPatches">Number of patches in the sequence.</param>
-    /// <param name="modelDim">Dimension of the model embeddings.</param>
-    /// <returns>Positional encoding tensor of shape [num_patches, model_dim].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Transformers don't inherently understand the order of their inputs.
-    /// Positional encoding solves this by adding unique patterns to each position that tell
-    /// the model "this is the 1st patch," "this is the 2nd patch," etc.
-    /// </para>
-    /// <para>
-    /// PatchTST uses sinusoidal positional encoding (from the original "Attention Is All You Need"
-    /// paper). Each position gets a unique pattern of sine and cosine waves at different frequencies:
-    /// <list type="bullet">
-    /// <item>Even dimensions use sin(position / 10000^(2i/d))</item>
-    /// <item>Odd dimensions use cos(position / 10000^(2i/d))</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// These patterns allow the model to:
-    /// <list type="bullet">
-    /// <item>Distinguish between patches at different positions</item>
-    /// <item>Learn relative positions (patch 5 vs patch 3 has the same pattern as patch 7 vs patch 5)</item>
-    /// <item>Generalize to longer sequences than seen during training</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CreatePositionalEncoding(int numPatches, int modelDim)
-    {
-        var pe = new T[numPatches * modelDim];
-
-        for (int pos = 0; pos < numPatches; pos++)
-        {
-            for (int i = 0; i < modelDim; i++)
-            {
-                double angle = pos / Math.Pow(10000, (double)(i - i % 2) / modelDim);  // even/odd dimensions share a frequency
-                double value = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
-                pe[pos * modelDim + i] = NumOps.FromDouble(value);
-            }
-        }
-
-        return new Tensor<T>(new[] { numPatches, modelDim }, new Vector<T>(pe));
     }
 
     /// <summary>

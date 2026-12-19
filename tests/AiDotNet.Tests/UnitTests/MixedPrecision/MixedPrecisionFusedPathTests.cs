@@ -92,8 +92,9 @@ public class MixedPrecisionFusedPathTests
         Assert.True(fp32Fused > 0, "the FP32 reference must take the fused compiled path");
         Assert.Equal(fp32Fused, mpFused);
 
-        // Same trajectory. A power-of-two loss scale is exact in FP32 and matmuls on the CPU stay FP32, so the only
-        // difference is rounding at overflow-free steps; on a GPU the FP16/BF16 matmul rounding adds ~1e-3 relative.
+        // Same trajectory. A power-of-two loss scale is exact in FP32, so the difference is the low-precision rounding:
+        // of the products' operands (BF16 on the CPU, FP16/BF16 on a GPU) or, for FP16 on the CPU, of the working
+        // weights, ~1e-3 relative.
         const double relativeTolerance = 2e-2;
         for (int s = 0; s < Steps; s++)
         {

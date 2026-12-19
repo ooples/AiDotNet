@@ -43,29 +43,37 @@ public class XVectorPaperTests
         var network = model.Network ?? throw new InvalidOperationException("native model");
         var low = Voice(8000, 120);
         var high = Voice(8000, 230);
-        var lowFeatures = network.Features(low);
         // Table 1's TDNN consumes 14 frames of context; the pooled statistics are twice the 24-unit layer.
         Assert.Equal(48, network.Segment6.GetInputShape()[^1]);
-        var batch = new Tensor<double>(new[] { 2, lowFeatures.Shape[0], lowFeatures.Shape[1] });
-        var highFeatures = network.Features(high);
-        for (int t = 0; t < lowFeatures.Shape[0]; t++)
-            for (int b = 0; b < lowFeatures.Shape[1]; b++) { batch[0, t, b] = lowFeatures[t, b]; batch[1, t, b] = highFeatures[t, b]; }
+        // A minibatch of several utterances per speaker, as the paper trains. With one utterance per speaker the
+        // segment-level batch normalization sees two values per unit and maps each to +-1 by the sign of their
+        // difference alone: the training objective then carries no gradient to the layers below it.
+        double[] pitches = { 120, 128, 136, 144, 220, 232, 244, 256 };
+        var features = pitches.Select(p => network.Features(Voice(8000, p))).ToArray();
+        int frames = features[0].Shape[0], bins = features[0].Shape[1];
+        var batch = new Tensor<double>(new[] { pitches.Length, frames, bins });
+        var targetValues = new double[pitches.Length * 2];
+        for (int u = 0; u < pitches.Length; u++)
+        {
+            for (int t = 0; t < frames; t++)
+                for (int b = 0; b < bins; b++) batch[u, t, b] = features[u][t, b];
+            targetValues[u * 2 + (u < pitches.Length / 2 ? 0 : 1)] = 1.0;
+        }
         double Loss()
         {
             var logits = network.SpeakerLogits(network.Embed(batch, training: false));
             double total = 0;
-            for (int r = 0; r < 2; r++)
+            for (int r = 0; r < pitches.Length; r++)
             {
+                int speaker = r < pitches.Length / 2 ? 0 : 1;
                 double max = Math.Max(logits[r, 0], logits[r, 1]), sum = Math.Exp(logits[r, 0] - max) + Math.Exp(logits[r, 1] - max);
-                total -= logits[r, r] - max - Math.Log(sum);
+                total -= logits[r, speaker] - max - Math.Log(sum);
             }
-            return total / 2;
+            return total / pitches.Length;
         }
         double before = Loss();
-        // A minibatch of both speakers, as the paper trains: the segment-level batch normalization needs more than one
-        // utterance per step.
-        var targets = new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new[] { 1.0, 0.0, 0.0, 1.0 }));
-        for (int step = 0; step < 30; step++) model.Train(batch, targets);
+        var targets = new Tensor<double>(new[] { pitches.Length, 2 }, new Vector<double>(targetValues));
+        for (int step = 0; step < 50; step++) model.Train(batch, targets);
         Assert.True(Loss() < 0.5 * before, $"speaker cross-entropy {before} -> {Loss()}");
         var a = model.Extract(low).Vector;
         var c = model.Extract(high).Vector;
