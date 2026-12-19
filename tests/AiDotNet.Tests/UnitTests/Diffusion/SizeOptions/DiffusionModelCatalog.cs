@@ -124,9 +124,9 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = 163181611L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.Audio.AudioLDM2Model"] = 1391963761L,
+        ["AiDotNet.Diffusion.Audio.AudioLDM2Model"] = 244575473L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.Audio.AudioLDMModel"] = 608630513L,
+        ["AiDotNet.Diffusion.Audio.AudioLDMModel"] = 770397681L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.Audio.JEN1Model"] = 616036481L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
@@ -373,7 +373,7 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.CogView4Model"] = 874313107L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.DallE2Model"] = 1203698754L,
+        ["AiDotNet.Diffusion.TextToImage.DallE2Model"] = 1429201794L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.DallE3Model"] = 943174827L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -395,9 +395,9 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.Imagen3Model"] = 874313107L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.ImagenModel"] = 2414231301L,
+        ["AiDotNet.Diffusion.TextToImage.ImagenModel"] = 3491894533L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.KandinskyModel"] = 2396073579L,
+        ["AiDotNet.Diffusion.TextToImage.KandinskyModel"] = 2382646635L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.KolorsModel"] = 763595627L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -428,7 +428,7 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 2651117547L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2611637955L,
+        ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2611707075L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).

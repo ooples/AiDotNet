@@ -245,9 +245,12 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
             inputChannels: AUDIOLDM_LATENT_CHANNELS,
             outputChannels: AUDIOLDM_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? unetBaseChannels,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
+            // AudioLDM U-Net (diffusers cvssp/audioldm-l-full unet/config.json, base 256; -s/-m use 128/192):
+            // channel multipliers [1, 2, 3, 5], DownBlock2D at full resolution and CrossAttn blocks at the three
+            // lower levels, i.e. downsampling factors [8, 4, 2].
+            channelMultipliers: new[] { 1, 2, 3, 5 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: new[] { 4, 2, 1 },
+            attentionResolutions: new[] { 8, 4, 2 },
             contextDim: contextDim,
             architecture: Architecture,
             seed: seed,
