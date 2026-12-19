@@ -25,8 +25,6 @@ public class AiModelBuilderModelMetadataTests : IDisposable
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", _originalEnvVar);
     }
 
-#if !NET471
-    // AIMF payload encryption needs .NET Core 3.0+ (AesGcm); the net471 build throws PlatformNotSupported.
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
     {
@@ -54,6 +52,13 @@ public class AiModelBuilderModelMetadataTests : IDisposable
         string path = Path.Combine(Path.GetTempPath(), $"aimf-metadata-{Guid.NewGuid():N}.aimf");
         try
         {
+#if NET471
+            // Documented contract (ModelPayloadEncryption): AIMF payload encryption needs AES-GCM, so the
+            // net462/net471/netstandard2.0 builds refuse to save an encrypted model.
+            var refused = Assert.Throws<PlatformNotSupportedException>(() => builder.SaveModel(result, path));
+            Assert.Contains("requires .NET Core 3.0 or later", refused.Message);
+            Assert.False(File.Exists(path));
+#else
             builder.SaveModel(result, path);
 
             var info = ModelLoader.Inspect(path);
@@ -73,14 +78,13 @@ public class AiModelBuilderModelMetadataTests : IDisposable
             var predictions = loaded.Predict(testX).ToArray();
             Assert.Equal(5, predictions.Length);
             Assert.All(predictions, p => Assert.False(double.IsNaN(p) || double.IsInfinity(p)));
+#endif
         }
         finally
         {
             if (File.Exists(path)) File.Delete(path);
         }
     }
-
-#endif
 
     [Fact(Timeout = 30000)]
     public async System.Threading.Tasks.Task ConfigureExport_RejectsAnInvalidSpdxLicense()
