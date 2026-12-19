@@ -30,7 +30,8 @@ namespace AiDotNet.Diffusion.SuperResolution;
 /// <item><description>256 base channels with [1, 2, 2, 4] multipliers, attention at the three inner levels, and a 1000-row
 /// noise-level class embedding (stabilityai/stable-diffusion-x4-upscaler unet config)</description></item>
 /// <item><description>OpenCLIP ViT-H/14 text encoder (1024-dim cross-attention)</description></item>
-/// <item><description>Standard VAE (4-channel latent space, 0.18215 scale factor)</description></item>
+/// <item><description>Three-level VAE (block_out_channels [128, 256, 512], 4x downsampling, 4-channel latent,
+/// 0.08333 scale factor), as the checkpoint's vae config</description></item>
 /// <item><description>DDIM scheduler for faster inference</description></item>
 /// </list>
 /// </para>
@@ -69,8 +70,8 @@ namespace AiDotNet.Diffusion.SuperResolution;
 /// - Base channels: 256, multipliers [1, 2, 2, 4] (block_out_channels [256, 512, 512, 1024])
 /// - Cross-attention dimension: 1024 (OpenCLIP ViT-H/14)
 /// - 2 residual blocks per level
-/// - Attention at 2x, 4x and 8x downsampling (no attention at full resolution); the outer three levels'
-///   transformers attend to the text in both attentions (only_cross_attention [true, true, true, false])
+/// - Attention at 2x, 4x and 8x downsampling (no attention at full resolution); the transformers at 2x and 4x
+///   attend to the text in both attentions (only_cross_attention [true, true, true, false])
 /// - Noise-level class embedding: 1000 rows (num_class_embeds), noise level 20 by default as in the pipeline
 /// - Noise schedule: Linear beta [0.0001, 0.02], 1000 timesteps
 /// - Default inference steps: 75
@@ -307,9 +308,9 @@ public partial class SDUpscalerModel<T> : LatentDiffusionModelBase<T>
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: [1, 2, 4, 4],
+            channelMultipliers: [1, 2, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 0.18215,
+            latentScaleFactor: 0.08333,
             seed: seed);
     }
 
