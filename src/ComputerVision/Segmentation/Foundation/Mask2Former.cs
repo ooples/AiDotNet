@@ -42,15 +42,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Segmentation", CVPR 2022.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Architecture:</b> the native model builds the paper's network (the official facebookresearch/Mask2Former
+/// defaults): the backbone (Swin-T/S/B/L as <c>D2SwinTransformer</c> with per-stage output LayerNorms, or a bottleneck
+/// R50/R101), the <c>MSDeformAttnPixelDecoder</c> (6 deformable encoder layers over res3..res5, d=256, FFN 1024, 8 heads,
+/// 4 points; FPN to the 1/4 mask features) and the <c>MultiScaleMaskedTransformerDecoder</c> (9 layers, 100 queries,
+/// hidden 256, FFN 2048, masked cross-attention cycling 1/32, 1/16, 1/8), with a linear <c>K + 1</c> class head and a
+/// 3-layer mask MLP. Its output is Mask2Former's <c>semantic_inference</c> at the input resolution, and it trains with
+/// the paper's set-prediction loss (Hungarian matching, class CE with no-object weight 0.1, mask BCE and Dice, deep
+/// supervision on every decoder layer) unless a loss function is supplied. Layers supplied through
+/// <c>Architecture.Layers</c>, or an ONNX model, run in its place.
 /// </para>
 /// </remarks>
 /// <example>
@@ -81,29 +81,21 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
 {
     private readonly Mask2FormerOptions _options;
 
-    #region Fields
-
     // Only Mask2Former's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly int _numQueries;
-    private readonly Mask2FormerModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-
-    #endregion
-
-    #region Properties
+    private readonly bool _usesSetPredictionLoss;
+    private Common.Mask2FormerNetwork<T>? _network;
+    private bool _lazyShapesResolved;
 
     /// <summary>
     /// Gets whether using native mode (trainable) or ONNX mode (inference only).
     /// </summary>
     internal bool UseNativeMode => _useNativeMode;
-    internal Mask2FormerModelSize ModelSize => _modelSize;
+    internal Mask2FormerModelSize ModelSize => _options.ModelSize;
 
-    #endregion
+    /// <summary>The native network (backbone, pixel decoder, transformer decoder), or null for custom layers or ONNX.</summary>
+    internal Common.Mask2FormerNetwork<T>? Network => _network;
 
     /// <summary>
     /// Mask2Former's stuff/thing split: the first third of the class list is "stuff" (amorphous
@@ -112,21 +104,14 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     private static int StuffClassCount(int numClasses) => Math.Max(1, numClasses / 3);
 
-    #region Constructors
-
     /// <summary>
     /// Initializes Mask2Former in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW with weight decay 0.05,
     /// as specified in the Mask2Former paper for all experiments).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss; the paper uses a
-    /// combination of CE + binary cross-entropy + dice loss with Hungarian matching).</param>
-    /// <param name="numClasses">Number of output classes (default: 150 for ADE20K semantic,
-    /// use 133 for COCO panoptic, 80 for COCO instance).</param>
-    /// <param name="numQueries">Number of object queries (default: 100, as in the paper).</param>
-    /// <param name="modelSize">Backbone size (default: SwinTiny, 47M params).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
+    /// <param name="lossFunction">Loss function. When omitted the model trains with the paper's set-prediction loss
+    /// (Hungarian matching; class cross-entropy plus mask binary cross-entropy and Dice).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -157,11 +142,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
         options.Validate();
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
-
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
+        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -171,22 +152,10 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     /// <returns>AdamW configured from this model's options.</returns>
     /// <remarks>
     /// <para>
-    /// Without this override the base handed back a bare <c>AdamWOptimizer</c> on framework
-    /// defaults -- a 1e-3 learning rate and no gradient clipping -- while this class's own
-    /// constructor documentation promised "AdamW with weight decay 0.05". The documentation was
-    /// describing Cheng et al. 2022 (section 4); nothing applied it.
-    /// </para>
-    /// <para>
-    /// Measured on the model-family harness before this override, the model diverged in a SINGLE
-    /// step: loss 1.872619 -> 208.665359 over 40,974,916 parameters, with zero non-finite values.
-    /// That signature -- a large finite jump rather than a NaN -- is an overshoot, not a broken
-    /// gradient, which is what pointed at the step size rather than at the backward pass.
-    /// </para>
-    /// <para>
-    /// The clipping matters as much as the rate here. Mask2Former's loss uses HUNGARIAN MATCHING, a
-    /// discrete assignment, so a small parameter change can flip which prediction is matched to
-    /// which target and produce an abrupt gradient; clipping bounds what one such flip can do.
-    /// OneFormer, which shares this architecture and passes, wires exactly these three values.
+    /// AdamW with the paper's 1e-4 learning rate and 0.05 weight decay (Cheng et al. 2022, section 4), with gradient
+    /// clipping. Mask2Former's loss uses HUNGARIAN MATCHING, a discrete assignment, so a small parameter change can flip
+    /// which prediction is matched to which target and produce an abrupt gradient; clipping bounds what one such flip
+    /// can do.
     /// </para>
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
@@ -215,9 +184,6 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture configuration.</param>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="numClasses">Number of classes (default: 150).</param>
-    /// <param name="numQueries">Number of object queries (default: 100).</param>
-    /// <param name="modelSize">Model size for metadata (default: SwinTiny).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -246,25 +212,41 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
         options.Validate();
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
-
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
-
         InitializeLayers();
     }
 
-    #endregion
+    /// <summary>
+    /// The network configuration of a model size: the official configs' backbone (Swin-T/S with window 7, Swin-B/L with
+    /// the 384-pretrained window 12, drop path <see cref="SegmentationModelOptions.DropRate"/>; R50/R101) and the shared
+    /// pixel-decoder / transformer-decoder defaults.
+    /// </summary>
+    internal static Common.Mask2FormerNetworkConfiguration PaperConfiguration(Mask2FormerModelSize size, int classes, int queries,
+        int height, int width, int channels = 3, double dropPath = 0.3)
+    {
+        var backbone = size switch
+        {
+            Mask2FormerModelSize.R50 => Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels),
+            Mask2FormerModelSize.R101 => Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 23, 3 }, channels),
+            Mask2FormerModelSize.SwinSmall => Common.MultiScaleBackboneConfiguration.Swin(96, new[] { 2, 2, 18, 2 }, new[] { 3, 6, 12, 24 }, 7, height, width, dropPath, channels),
+            Mask2FormerModelSize.SwinBase => Common.MultiScaleBackboneConfiguration.Swin(128, new[] { 2, 2, 18, 2 }, new[] { 4, 8, 16, 32 }, 12, height, width, dropPath, channels),
+            Mask2FormerModelSize.SwinLarge => Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
+            _ => Common.MultiScaleBackboneConfiguration.Swin(96, new[] { 2, 2, 6, 2 }, new[] { 3, 6, 12, 24 }, 7, height, width, dropPath, channels),
+        };
+        return new Common.Mask2FormerNetworkConfiguration { Backbone = backbone, Classes = classes, Queries = queries };
+    }
 
-    #region Public Methods
+    private Common.Mask2FormerNetworkConfiguration Configuration()
+    {
+        var configuration = _options.ArchitectureOverride
+            ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate);
+        return configuration with { Classes = _numClasses };
+    }
 
     /// <summary>
-    /// Runs a forward pass to produce segmentation masks and class predictions.
+    /// Runs a forward pass to produce per-class segmentation scores.
     /// </summary>
     /// <param name="input">Input image tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Per-pixel class logits tensor. For panoptic/instance segmentation, post-process
-    /// the output to extract individual mask predictions from the query outputs.</returns>
+    /// <returns>Mask2Former's semantic-inference scores <c>[B, K, H, W]</c> (or <c>[K, H, W]</c>).</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The image passes through the backbone encoder to extract multi-scale
@@ -276,41 +258,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         if (!_useNativeMode) return PredictOnnx(input);
-
-        // Mask2Former's CNN backbone (ResNet/Swin per Cheng et al. 2022 §3) expects
-        // rank-4 [B, C, H, W] (NCHW). When a caller hands us a single-sample rank-3
-        // [C, H, W] tensor, promote to [1, C, H, W] for the forward pass and squeeze
-        // the unit batch axis off scalar-per-batch outputs so the per-sample
-        // inference contract is preserved. Mirror the MobileNetV3 / EfficientNet
-        // override pattern from 581419563.
-        bool promoted = input.Rank == 3;
-        var processed = promoted ? PromoteToBatchedTensor(input) : input;
-        var output = Forward(processed);
-        if (promoted && output.Rank > 1 && output.Shape[0] == 1)
-        {
-            var squeezed = new int[output.Rank - 1];
-            for (int i = 0; i < squeezed.Length; i++) squeezed[i] = output.Shape[i + 1];
-            output = output.Reshape(squeezed);
-        }
-        return output;
-    }
-
-    #endregion
-
-    #region Private Methods
-
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(Mask2FormerModelSize modelSize)
-    {
-        return modelSize switch
-        {
-            Mask2FormerModelSize.R50 => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256),
-            Mask2FormerModelSize.R101 => ([256, 512, 1024, 2048], [3, 4, 23, 3], 256),
-            Mask2FormerModelSize.SwinTiny => ([96, 192, 384, 768], [2, 2, 6, 2], 256),
-            Mask2FormerModelSize.SwinSmall => ([96, 192, 384, 768], [2, 2, 18, 2], 256),
-            Mask2FormerModelSize.SwinBase => ([128, 256, 512, 1024], [2, 2, 18, 2], 256),
-            Mask2FormerModelSize.SwinLarge => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
-            _ => ([96, 192, 384, 768], [2, 2, 6, 2], 256)
-        };
+        return Forward(input);
     }
 
     /// <inheritdoc />
@@ -318,11 +266,49 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        Tensor<T> output;
+        if (_network is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _network.Forward(input);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// Trains with Mask2Former's set-prediction loss when no loss function was given to the constructor.
+    /// </summary>
+    /// <remarks>
+    /// The target is the semantic segmentation <c>[B, K, H, W]</c> (or a <c>[B, H, W]</c> class-index map); every class
+    /// present in an image is one ground-truth segment, sampled to the 1/4 mask-feature grid. Queries are matched by the
+    /// Hungarian algorithm on <c>2 (-p_class) + 5 BCE + 5 Dice</c>; matched queries learn the class and mask, unmatched
+    /// queries learn no-object (weight 0.1), and the initial queries' and every decoder layer's prediction are supervised.
+    /// </remarks>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
     }
 
     /// <inheritdoc />
@@ -340,58 +326,58 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
         return result;
     }
 
-    // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase.
-
-    #endregion
-
-    #region Abstract Implementation
-
     /// <summary>
-    /// Initializes the backbone encoder, pixel decoder, and transformer decoder layers.
+    /// Builds the backbone, the MSDeformAttn pixel decoder and the masked-attention transformer decoder.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates three main components:
-    /// 1. <b>Backbone encoder</b> (Swin/ResNet): Extracts multi-scale features at 4 resolutions
-    /// 2. <b>Pixel decoder</b>: Refines features with Multi-Scale Deformable Attention
-    /// 3. <b>Transformer decoder</b>: 100 learned queries predict masks via masked cross-attention
-    /// </para>
-    /// </remarks>
     protected override void InitializeLayers()
     {
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            Layers.AddRange(Architecture.Layers);
+            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
             _encoderLayerEnd = Architecture.Layers.Count / 2;
+            return;
         }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateMask2FormerEncoderLayers(
-                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count;
-            Layers.AddRange(encoderLayers);
 
-            int[] pK = [7, 3, 3, 3]; int[] pS = [4, 2, 2, 2]; int[] pP = [3, 1, 1, 1];
-            int fH = _height, fW = _width;
-            for (int s = 0; s < 4; s++) { fH = (fH + 2 * pP[s] - pK[s]) / pS[s] + 1; fW = (fW + 2 * pP[s] - pK[s]) / pS[s] + 1; }
-
-            Layers.AddRange(LayerHelper<T>.CreateMask2FormerDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, fH, fW));
-        }
+        var layers = new List<LayerBase<T>>();
+        _network = new Common.Mask2FormerNetwork<T>(Engine, layers, Configuration(),
+            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("mask2former-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
+
+    /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_lazyShapesResolved) return;
+        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using (InferenceMode.Enter())
+        {
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+        }
+        _lazyShapesResolved = true;
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
+
     /// <summary>
     /// Collects model metadata.
     /// </summary>
     /// <returns>Model metadata with configuration and serialized data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Summary of the model for saving, comparing, or dashboard display.
-    /// </para>
-    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -400,26 +386,15 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
             {
                 { "ModelName", "Mask2Former" }, { "Description", "Mask2Former Universal Segmentation" },
                 { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-                { "NumClasses", _numClasses }, { "NumQueries", _numQueries },
-                { "ModelSize", _modelSize.ToString() }, { "DecoderDim", _decoderDim },
-                { "DropRate", _dropRate }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+                { "NumClasses", _numClasses }, { "NumQueries", _options.NumQueries },
+                { "ModelSize", _options.ModelSize.ToString() }, { "DecoderDim", _network?.Configuration.Dim ?? 256 },
+                { "DropRate", _options.DropRate }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
 
-    // Dispose of the ONNX session and the _disposed latch are handled by SegmentationModelBase.
-
-    #endregion
-
-    #region IPanopticSegmentation Implementation
-
-    // NumClasses / InputHeight / InputWidth / IsOnnxMode / Segment / NumStuffClasses /
-    // NumThingClasses all arrive from PanopticSegmentationBase.
-
     /// <inheritdoc />
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
         => SegmentPanopticFromSemanticPrediction(image);
-
-    #endregion
 }
