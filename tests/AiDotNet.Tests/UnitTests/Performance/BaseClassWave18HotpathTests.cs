@@ -909,5 +909,100 @@ public class BaseClassWave18HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void MatrixHelper_DirectCpu_EdgeCases_MatchFallbackSemantics()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // In-place band multiply: the output must be computed from the original input.
+            var band = new Matrix<double>(2, 3);
+            band[0, 0] = 0; band[0, 1] = 1; band[0, 2] = 1;
+            band[1, 0] = 1; band[1, 1] = 1; band[1, 2] = 0;
+            var x = new Vector<double>(new[] { 1.0, 2.0 });
+            MatrixHelper<double>.BandDiagonalMultiply(1, 1, band, x, x);
+            Assert.Equal(3.0, x[0]);
+            Assert.Equal(3.0, x[1]);
+
+            // Determinant whose partial pivot products overflow / whose pivot reciprocal overflows.
+            var big = new Matrix<double>(3, 3);
+            big[0, 0] = 1e200; big[1, 1] = 1e200; big[2, 2] = 1e-200;
+            double detBig = MatrixHelper<double>.CalculateDeterminantRecursive(big);
+            Assert.True(Math.Abs(detBig / 1e200 - 1.0) < 1e-12, $"det = {detBig}");
+
+            var tiny = new Matrix<double>(2, 2);
+            tiny[0, 0] = 1e-310; tiny[1, 1] = 1e308;
+            double detTiny = MatrixHelper<double>.CalculateDeterminantRecursive(tiny);
+            Assert.True(Math.Abs(detTiny / 0.01 - 1.0) < 1e-6, $"det = {detTiny}");
+
+            // Householder right-side update: doubling the dot product first overflows.
+            var hm = new Matrix<double>(3, 3);
+            hm[0, 1] = 1e308; hm[0, 2] = 4e307;
+            double h = Math.Sqrt(0.5);
+            var hv = new Vector<double>(new[] { h, h });
+            var hmRef = new Matrix<double>(3, 3);
+            hmRef[0, 1] = 1e308; hmRef[0, 2] = 4e307;
+            using (new GradientTape<double>())
+            {
+                MatrixHelper<double>.ApplyHouseholderTransformation(hmRef, hv, 0);
+            }
+
+            MatrixHelper<double>.ApplyHouseholderTransformation(hm, hv, 0);
+            for (int j = 0; j < 3; j++)
+            {
+                Assert.True(double.IsFinite(hm[0, j]), $"hm[0,{j}] = {hm[0, j]}");
+                Assert.True(Math.Abs(hm[0, j] - hmRef[0, j]) <= 1e-12 * Math.Abs(hmRef[0, j]), $"hm[0,{j}] = {hm[0, j]} vs {hmRef[0, j]}");
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void OverflowSafeReductions_DoubleMean_DoesNotOverflowIntermediateSum()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var t = new Tensor<double>(new[] { double.MaxValue, double.MaxValue }, new[] { 2 });
+            Assert.Equal(double.MaxValue, OverflowSafeReductions.Mean(t));
+            var withInf = new Tensor<double>(new[] { double.MaxValue, double.PositiveInfinity }, new[] { 2 });
+            Assert.Equal(double.PositiveInfinity, OverflowSafeReductions.Mean(withInf));
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void FeatureScoringTensorOps_DirectCpu_TinyTargetAndOversizedDistanceMatrix()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var feature = new Tensor<double>(new[] { -1.0, 1.0 }, new[] { 2, 1 });
+            var target = new Tensor<double>(new[] { -1e-310, 1e-310 }, new[] { 2 });
+            double r = FeatureScoringTensorOps.Correlation(feature, target).GetFlat(0);
+            Assert.True(Math.Abs(r - 1.0) < 1e-12, $"r = {r}");
+
+            // 65536^2 wraps to 0 in int: the size must be rejected before any scratch is rented or written.
+            const int s = 65536;
+            var bigX = new Tensor<double>(new double[s], new[] { s, 1 });
+            var bigY = new Tensor<double>(new double[s], new[] { s });
+            Assert.Throws<ArgumentException>(() => FeatureScoringTensorOps.SquaredDistanceCovariances(bigX, bigY, out _, out _));
+            Assert.Throws<ArgumentException>(() => FeatureScoringTensorOps.DoubleCentredDistances(bigY));
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

@@ -782,7 +782,15 @@ public static class MatrixHelper<T>
         if (CanUseDirectCpu() && leftSide >= 0 && rightSide >= 0
             && matrix.Columns >= bandWidth && actualVector.Length >= size && solutionVector.Length >= size)
         {
-            BandDiagonalMultiplyDirectCpu(leftSide, bandWidth, matrix, solutionVector, actualVector, size);
+            // The kernel writes y[i] while later rows still read x, so when the caller passes the same
+            // storage for both (an in-place multiply) it must read from a snapshot of the original input.
+            var input = actualVector;
+            if (((ReadOnlySpan<T>)solutionVector.AsWritableSpan()).Overlaps(actualVector.AsSpan()))
+            {
+                input = new Vector<T>(actualVector.AsSpan().Slice(0, size).ToArray());
+            }
+
+            BandDiagonalMultiplyDirectCpu(leftSide, bandWidth, matrix, solutionVector, input, size);
             return;
         }
 
@@ -852,7 +860,10 @@ public static class MatrixHelper<T>
                 for (int i = 0; i < nn; i++) Unsafe.Add(ref a, i) = Unsafe.Add(ref src, i);
             }
 
-            double det = 1.0;
+            // The determinant is accumulated as sign-carrying mantissa * 2^exponent so an intermediate
+            // product of pivots cannot overflow or underflow before a later pivot brings it back into range.
+            double mant = 1.0;
+            long exp2 = 0;
             for (int col = 0; col < n; col++)
             {
                 int pivotRow = col;
@@ -869,7 +880,8 @@ public static class MatrixHelper<T>
 
                 if (maxAbs == 0.0)
                 {
-                    det = 0.0;
+                    mant = 0.0;
+                    exp2 = 0;
                     break;
                 }
 
@@ -884,16 +896,16 @@ public static class MatrixHelper<T>
                         Unsafe.Add(ref a, pivOff + j) = t;
                     }
 
-                    det = -det;
+                    mant = -mant;
                 }
 
                 double pivot = Unsafe.Add(ref a, colOff + col);
-                det *= pivot;
-                double invPivot = 1.0 / pivot;
+                MultiplyScaled(ref mant, ref exp2, pivot);
                 for (int row = col + 1; row < n; row++)
                 {
                     int rowOff = row * n;
-                    double factor = Unsafe.Add(ref a, rowOff + col) * invPivot;
+                    // Divide rather than multiply by 1/pivot: the reciprocal of a subnormal pivot is infinite.
+                    double factor = Unsafe.Add(ref a, rowOff + col) / pivot;
                     if (factor == 0.0) continue;
                     for (int j = col + 1; j < n; j++)
                     {
@@ -902,6 +914,7 @@ public static class MatrixHelper<T>
                 }
             }
 
+            double det = ApplyScale(mant, exp2);
             if (typeof(T) == typeof(double)) return Unsafe.As<double, T>(ref det);
             float detF = (float)det;
             return Unsafe.As<float, T>(ref detF);
@@ -910,6 +923,48 @@ public static class MatrixHelper<T>
         {
             ArrayPool<double>.Shared.Return(buf);
         }
+    }
+
+    private const double ScaleUp = 3.2733906078961419e150;   // 2^500
+    private const double ScaleDown = 3.0549363634996047e-151; // 2^-500
+
+    private static bool IsFiniteDouble(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
+    // Multiplies mant * 2^exp2 by factor while keeping mant within [2^-500, 2^500]. Scaling by powers of two
+    // is exact, so in-range products round exactly as a plain running product would.
+    private static void MultiplyScaled(ref double mant, ref long exp2, double factor)
+    {
+        if (!IsFiniteDouble(factor) || !IsFiniteDouble(mant) || factor == 0.0 || mant == 0.0)
+        {
+            mant *= factor;
+            return;
+        }
+
+        while (Math.Abs(factor) > ScaleUp) { factor *= ScaleDown; exp2 += 500; }
+        while (Math.Abs(factor) < ScaleDown) { factor *= ScaleUp; exp2 -= 500; }
+        mant *= factor;
+        while (Math.Abs(mant) > ScaleUp) { mant *= ScaleDown; exp2 += 500; }
+        while (Math.Abs(mant) < ScaleDown) { mant *= ScaleUp; exp2 -= 500; }
+    }
+
+    private static double ApplyScale(double mant, long exp2)
+    {
+        if (!IsFiniteDouble(mant) || mant == 0.0) return mant;
+        while (exp2 > 0 && IsFiniteDouble(mant))
+        {
+            int step = (int)Math.Min(exp2, 500);
+            mant *= Math.Pow(2.0, step);
+            exp2 -= step;
+        }
+
+        while (exp2 < 0 && mant != 0.0)
+        {
+            int step = (int)Math.Min(-exp2, 500);
+            mant *= Math.Pow(2.0, -step);
+            exp2 += step;
+        }
+
+        return mant;
     }
 
     private static Vector<T> ExtractDiagonalDirectCpu(Matrix<T> matrix)
@@ -1248,8 +1303,9 @@ public static class MatrixHelper<T>
             int aRow = r * cols + k + 1;
             double dot = 0.0;
             for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
-            double twoDot = 2.0 * dot;
-            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= twoDot * Unsafe.Add(ref v, i);
+            // dot * (2 * v_i) rather than (2 * dot) * v_i: doubling the dot first can overflow when each
+            // scaled correction still fits.
+            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= dot * (2.0 * Unsafe.Add(ref v, i));
         }
     }
 
@@ -1283,8 +1339,7 @@ public static class MatrixHelper<T>
             int aRow = r * cols + k + 1;
             float dot = 0.0f;
             for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
-            float twoDot = 2.0f * dot;
-            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= twoDot * Unsafe.Add(ref v, i);
+            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= dot * (2.0f * Unsafe.Add(ref v, i));
         }
     }
 

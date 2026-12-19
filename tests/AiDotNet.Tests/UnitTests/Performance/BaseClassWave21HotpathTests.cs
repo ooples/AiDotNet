@@ -624,5 +624,36 @@ public class BaseClassWave21HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void ElasticRegularization_DirectCpu_FloatShrinkFactor_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            double nearOne = 1.0 - Math.Pow(2, -25);
+            var regF = new ElasticNetRegularization<float, Matrix<float>, Tensor<float>>(
+                new RegularizationOptions { Type = RegularizationType.ElasticNet, Strength = nearOne, L1Ratio = 0.0 });
+            var mF = new Matrix<float>(2, 2);
+            mF.AsWritableSpan().Fill(1f);
+            var vF = new Vector<float>(new[] { 1f, -1f });
+            Matrix<float> refM;
+            Vector<float> refV;
+            using (new GradientTape<float>())
+            {
+                refM = regF.Regularize(mF);
+                refV = regF.Regularize(vF);
+            }
+
+            AssertClose(refM.AsSpan(), regF.Regularize(mF).AsSpan(), 0f);
+            AssertClose(refV.AsSpan(), regF.Regularize(vF).AsSpan(), 0f);
+            Assert.Equal(0f, regF.Regularize(mF)[0, 0]);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

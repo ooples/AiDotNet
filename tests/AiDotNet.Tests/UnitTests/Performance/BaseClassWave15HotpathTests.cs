@@ -770,5 +770,37 @@ public class BaseClassWave15HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void ParetoAndNeuralSelectorOps_SubnormalRangeAndConstantColumn()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var obj = new Tensor<double>(new[] { 0.0, 1e-310, 2e-310 }, new[] { 3 });
+            var crowd = ParetoOps.CrowdingDistance(new List<int[]> { new[] { 0, 1, 2 } }, obj);
+            Assert.Equal(1.0, crowd[1]);
+            Assert.Equal(double.MaxValue, crowd[0]);
+
+            // Column 0 is ten copies of 0.1f (its rounded float mean differs from 0.1f); column 1 varies.
+            var data = new float[20];
+            for (int r = 0; r < 10; r++) { data[r * 2] = 0.1f; data[r * 2 + 1] = r; }
+            var x = new Tensor<float>(data, new[] { 10, 2 });
+            var pop = NeuralSelectorOps.StandardizePopulation(x);
+            var samp = NeuralSelectorOps.StandardizeSample(x);
+            for (int r = 0; r < 10; r++)
+            {
+                Assert.Equal(0f, pop[r, 0]);
+                Assert.Equal(0f, samp[r, 0]);
+            }
+
+            Assert.True(Math.Abs(pop[9, 1]) > 1f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

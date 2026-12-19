@@ -164,9 +164,9 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         if (CanUseDirectCpu())
         {
             var result = new Matrix<T>(data.Rows, data.Columns);
-            double factor = 1.0 - Options.Strength;
-            if (factor < 0.0) factor = 0.0;
-            ScaleDirectCpu(data.AsSpan(), result.AsWritableSpan(), factor);
+            // The typed factor matches the fallback's rounding: in float, 1 - strength is formed after the
+            // strength is rounded to float, so a strength just below 1 shrinks to exactly zero on both paths.
+            ScaleDirectCpu(data.AsSpan(), result.AsWritableSpan(), shrinkageFactor);
             return result;
         }
 
@@ -251,7 +251,7 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         }
     }
 
-    private static void ScaleDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, double factor)
+    private static void ScaleDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, T factor)
     {
         int len = srcSpan.Length;
         if (len == 0) return;
@@ -260,11 +260,12 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         {
             ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * factor;
+            double f = Unsafe.As<T, double>(ref factor);
+            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
         }
         else
         {
-            float f = (float)factor;
+            float f = Unsafe.As<T, float>(ref factor);
             ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
             for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;

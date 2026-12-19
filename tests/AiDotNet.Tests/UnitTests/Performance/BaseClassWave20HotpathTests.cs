@@ -752,5 +752,35 @@ public class BaseClassWave20HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void L2Regularization_DirectCpu_FloatShrinkFactor_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // L2: a strength just below 1 rounds to 1f, so the float shrink factor is exactly zero on both paths.
+            double nearOne = 1.0 - Math.Pow(2, -25);
+            var l2F = new L2Regularization<float, Matrix<float>, Tensor<float>>(
+                new RegularizationOptions { Type = RegularizationType.L2, Strength = nearOne });
+            var onesF = new Matrix<float>(2, 2);
+            onesF.AsWritableSpan().Fill(1f);
+            Matrix<float> l2Ref;
+            using (new GradientTape<float>())
+            {
+                l2Ref = l2F.Regularize(onesF);
+            }
+
+            var l2Act = l2F.Regularize(onesF);
+            AssertClose(l2Ref.AsSpan(), l2Act.AsSpan(), 0f);
+            Assert.Equal(0f, l2Act[0, 0]);
+
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

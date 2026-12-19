@@ -59,6 +59,38 @@ internal static class OverflowSafeReductions
         return ops.FromDouble(engine.TensorMean(values.Contiguous().Cast<double>()));
     }
 
+    // A double sum of finite entries can still overflow (two entries of double.MaxValue) even though the mean
+    // is representable. Recompute with every entry divided by the largest magnitude so the partial sums stay
+    // bounded by the entry count. A nonfinite entry means the plain result is already the right answer.
+    private static double ScaledMeanDouble(ref double src, int length, double plainMean)
+    {
+        double maxAbs = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (double.IsNaN(v) || double.IsInfinity(v))
+            {
+                return plainMean;
+            }
+
+            double a = Math.Abs(v);
+            if (a > maxAbs) maxAbs = a;
+        }
+
+        if (maxAbs == 0.0)
+        {
+            return plainMean;
+        }
+
+        double scaledSum = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            scaledSum += Unsafe.Add(ref src, i) / maxAbs;
+        }
+
+        return scaledSum / length * maxAbs;
+    }
+
     private static T MeanDirectCpu<T>(Tensor<T> values)
     {
         var span = values.AsSpan();
@@ -86,6 +118,11 @@ internal static class OverflowSafeReductions
             }
 
             double mean = sum / length;
+            if (double.IsInfinity(sum) || double.IsNaN(sum))
+            {
+                mean = ScaledMeanDouble(ref src, length, mean);
+            }
+
             return Unsafe.As<double, T>(ref mean);
         }
 

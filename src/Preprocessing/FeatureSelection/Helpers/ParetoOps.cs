@@ -398,10 +398,11 @@ internal static class ParetoOps
                         boundary[front[order[count - 1]]] = true;
                         double range = values[order[count - 1]] - values[order[0]];
                         if (!(range > 0.0)) continue;
-                        double invRange = 1.0 / range;
+                        // Divide by the range rather than multiply by 1/range: a subnormal range has an
+                        // infinite reciprocal, which would rank interior members above the boundary sentinel.
                         for (int r = 1; r < count - 1; r++)
                         {
-                            Unsafe.Add(ref distRef, front[order[r]]) += (values[order[r + 1]] - values[order[r - 1]]) * invRange;
+                            Unsafe.Add(ref distRef, front[order[r]]) += (values[order[r + 1]] - values[order[r - 1]]) / range;
                         }
                     }
                 }
