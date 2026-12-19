@@ -111,7 +111,9 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: 9, outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1], contextDim: PP_CONTEXT_DIM, seed: seed,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1],
+            // A supplied conditioner sets the cross-attention width; the release's CLIP ViT-L/14 (768) is the default.
+            contextDim: _conditioner?.EmbeddingDimension ?? PP_CONTEXT_DIM, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
@@ -136,7 +138,7 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
         m.SetProperty("architecture", "task-prompt-sd15-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 1.5 inpainting");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
-        m.SetProperty("context_dim", PP_CONTEXT_DIM);
+        m.SetProperty("context_dim", _predictor.ContextDimension);
         m.SetProperty("latent_channels", LATENT_CHANNELS);
         m.SetProperty("default_guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("tasks", "insertion, removal, shape-guided, outpainting");
