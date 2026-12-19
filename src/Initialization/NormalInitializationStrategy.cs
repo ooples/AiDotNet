@@ -56,13 +56,7 @@ public class NormalInitializationStrategy<T> : InitializationStrategyBase<T>
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
         var span = weights.AsWritableSpan();
-        var draws = new double[span.Length];
-        for (int i = 0; i < draws.Length; i++)
-        {
-            draws[i] = SampleGaussian(_mean, _standardDeviation);
-        }
-
-        ConversionsHelper.FromDoubles<T>(draws, span);
+        ConversionsHelper.FillFromSamples(span, () => SampleGaussian(_mean, _standardDeviation));
     }
 
     /// <inheritdoc />

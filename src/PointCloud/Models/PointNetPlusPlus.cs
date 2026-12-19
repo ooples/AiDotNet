@@ -1531,18 +1531,20 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     private double[] ExtractPositions(Tensor<T> input)
     {
         int numPoints = input.Shape[0];
-        var positions = new double[numPoints * 3];
-        var data = ConversionsHelper.ToDoubles<T>(input.Data.Span);
+        var data = input.Data.Span;
 
+        // Gather only the xyz channels of each row (the feature width does not matter), then convert those 3*N values
+        // in one bulk call.
+        var xyz = new T[numPoints * 3];
         for (int i = 0; i < numPoints; i++)
         {
             int baseIdx = i * _inputChannels;
-            positions[i * 3] = data[baseIdx];
-            positions[i * 3 + 1] = data[baseIdx + 1];
-            positions[i * 3 + 2] = data[baseIdx + 2];
+            xyz[i * 3] = data[baseIdx];
+            xyz[i * 3 + 1] = data[baseIdx + 1];
+            xyz[i * 3 + 2] = data[baseIdx + 2];
         }
 
-        return positions;
+        return ConversionsHelper.ToDoubles<T>(xyz);
     }
 
     private Tensor<T> BuildCentroidPositions(Tensor<T> input, int[] centroidIndices)

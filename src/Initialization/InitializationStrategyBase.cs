@@ -165,13 +165,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             return;
         }
 
-        var draws = new double[span.Length];
-        for (int i = 0; i < draws.Length; i++)
-        {
-            draws[i] = rng.NextDouble() * 2 * limit - limit;
-        }
-
-        ConversionsHelper.FromDoubles<T>(draws, span);
+        ConversionsHelper.FillFromSamples(span, () => rng.NextDouble() * 2 * limit - limit);
     }
 
     /// <summary>
@@ -217,16 +211,13 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             return;
         }
 
-        var draws = new double[span.Length];
-        for (int i = 0; i < draws.Length; i++)
+        ConversionsHelper.FillFromSamples(span, () =>
         {
             double value;
             do { value = SampleGaussian(0, stddev); }
             while (Math.Abs(value) > clipBound);
-            draws[i] = value;
-        }
-
-        ConversionsHelper.FromDoubles<T>(draws, span);
+            return value;
+        });
     }
 
     /// <summary>
@@ -269,10 +260,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
         // Single-threaded but still through the (locked) shared Random.
         var span = weights.AsWritableSpan();
         var rng = Random;
-        var draws = new double[span.Length];
-        for (int i = 0; i < draws.Length; i++)
-            draws[i] = rng.NextDouble() * 2 * limit - limit;
-        ConversionsHelper.FromDoubles<T>(draws, span);
+        ConversionsHelper.FillFromSamples(span, () => rng.NextDouble() * 2 * limit - limit);
     }
 
     /// <summary>
@@ -320,10 +308,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
 
         // Generic-T fallback — single-threaded sequential Box-Muller.
         var span = weights.AsWritableSpan();
-        var draws = new double[span.Length];
-        for (int i = 0; i < draws.Length; i++)
-            draws[i] = SampleGaussian(0, stddev);
-        ConversionsHelper.FromDoubles<T>(draws, span);
+        ConversionsHelper.FillFromSamples(span, () => SampleGaussian(0, stddev));
     }
 
     /// <summary>

@@ -223,7 +223,8 @@ public class OrdinalRegressionLossFitnessCalculator<T, TInput, TOutput> : Fitnes
         }
 
         // Check if values are within a specific range (e.g., 0 to 1 for probabilities)
-        bool withinProbabilityRange = ConversionsHelper.ToDoubles<T>(uniqueValues.ToArray()).All(v => v >= 0.0 && v <= 1.0);
+        // Compared in T itself: a double image would round values just outside [0, 1] (decimal) onto the bounds.
+        bool withinProbabilityRange = ConversionsHelper.AllInRange<T>(uniqueValues.ToArray(), _numOps.Zero, _numOps.One);
 
         // Combine all checks
         return (allIntegers && fewUniqueValues) || evenlySpaced || withinProbabilityRange;

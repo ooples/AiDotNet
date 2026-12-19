@@ -318,15 +318,8 @@ public class LossScaler<T>
     /// <returns>True if any gradient is NaN or infinity; otherwise, false.</returns>
     public bool DetectOverflow(Vector<T> gradients)
     {
-        foreach (double value in ConversionsHelper.ToDoubles<T>(gradients.AsSpan()))
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        // float/double scan directly; other types (complex, decimal) keep their own IsNaN/IsInfinity.
+        return ConversionsHelper.IndexOfNonFinite<T>(gradients.AsSpan()) >= 0;
     }
 
     /// <summary>
@@ -355,15 +348,7 @@ public class LossScaler<T>
         var values = gradients.ToArray();
         _numOps.MultiplyScalar(values, inverseScale, values);
         gradients.CopyFromArray(values);
-        bool hasOverflow = false;
-        foreach (double value in ConversionsHelper.ToDoubles<T>(values))
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value))
-            {
-                hasOverflow = true;
-                break;
-            }
-        }
+        bool hasOverflow = ConversionsHelper.IndexOfNonFinite<T>(values) >= 0;
 
         if (hasOverflow)
         {

@@ -70,35 +70,25 @@ public static class RegressionValidator
     {
         var (resolvedComponent, resolvedOperation) = ValidationHelper<T>.ResolveCallerInfo(component, operation);
 
-        // Check for NaN or infinity in x
-        // Both inputs are scanned on one double image each (row-major for the matrix).
-        var xValues = ConversionsHelper.ToDoubles<T>(x.AsSpan());
-        var yValues = ConversionsHelper.ToDoubles<T>(y.AsSpan());
-        for (int i = 0; i < x.Rows; i++)
+        // Check for NaN or infinity in x (row-major storage). float/double scan directly; other types (complex,
+        // decimal) keep their own IsNaN/IsInfinity, since a complex value has no double image.
+        int badX = ConversionsHelper.IndexOfNonFinite<T>(x.AsSpan());
+        if (badX >= 0)
         {
-            for (int j = 0; j < x.Columns; j++)
-            {
-                double value = xValues[(i * x.Columns) + j];
-                if (double.IsNaN(value) || double.IsInfinity(value))
-                {
-                    throw new InvalidDataValueException(
-                        $"Input matrix contains NaN or infinity at position ({i}, {j}).",
-                        resolvedComponent,
-                        resolvedOperation);
-                }
-            }
+            throw new InvalidDataValueException(
+                $"Input matrix contains NaN or infinity at position ({badX / x.Columns}, {badX % x.Columns}).",
+                resolvedComponent,
+                resolvedOperation);
         }
 
         // Check for NaN or infinity in y
-        for (int i = 0; i < y.Length; i++)
+        int badY = ConversionsHelper.IndexOfNonFinite<T>(y.AsSpan());
+        if (badY >= 0)
         {
-            if (double.IsNaN(yValues[i]) || double.IsInfinity(yValues[i]))
-            {
-                throw new InvalidDataValueException(
-                    $"Target vector contains NaN or infinity at position {i}.",
-                    resolvedComponent,
-                    resolvedOperation);
-            }
+            throw new InvalidDataValueException(
+                $"Target vector contains NaN or infinity at position {badY}.",
+                resolvedComponent,
+                resolvedOperation);
         }
     }
 }

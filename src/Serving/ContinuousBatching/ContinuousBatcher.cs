@@ -1167,18 +1167,11 @@ internal class ContinuousBatcher<T> : IDisposable
         return ArgMaxRow(logits.AsSpan().Slice(baseOffset, vocab));
     }
 
-    /// <summary>First index of the largest value in a row, compared after one bulk conversion.</summary>
-    private static int ArgMaxRow(ReadOnlySpan<T> row)
-    {
-        var values = ConversionsHelper.ToDoubles<T>(row);
-        int best = 0;
-        double bestVal = values[0];
-        for (int v = 1; v < values.Length; v++)
-        {
-            if (values[v] > bestVal) { bestVal = values[v]; best = v; }
-        }
-        return best;
-    }
+    /// <summary>
+    /// First index of the largest value in a row (strict greater-than, so ties keep the first index). float/double
+    /// compare directly; other types compare in T, so decimal logits that round to the same double stay distinct.
+    /// </summary>
+    private static int ArgMaxRow(ReadOnlySpan<T> row) => ConversionsHelper.ArgMax(row);
 
     private IReadOnlyList<int> RunDecodeStepSpeculative(SequenceState<T> sequence)
     {

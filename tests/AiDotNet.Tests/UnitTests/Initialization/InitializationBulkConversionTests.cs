@@ -54,11 +54,31 @@ public class InitializationBulkConversionTests
             }
         }
 
+        // The bound is compared after rounding through T: a draw just under 0.1 rounds to 0.100000001490116 in float.
+        var numOps = MathHelper.GetNumericOperations<T>();
+        double bound = numOps.ToDouble(numOps.FromDouble(0.1));
         var uniform = new Tensor<T>(new[] { 50 });
         new UniformInitializationStrategy<T>(bound: 0.1).InitializeWeights(uniform, 50, 1);
         foreach (var value in uniform.ToArray())
         {
-            Assert.InRange(Convert.ToDouble(value), -0.1, 0.1);
+            Assert.InRange(Convert.ToDouble(value), -bound, bound);
+        }
+    }
+
+    [Fact]
+    public void ChunkedSampling_SpansChunkBoundaries_InDrawOrder()
+    {
+        // More than two staging chunks plus a partial one: every element is written, in the per-element draw order.
+        int length = (2 * 64 * 1024) + 3;
+        var weights = new Tensor<double>(new[] { length });
+        new GlorotUniformInitializationStrategy<double>(new Random(11)).InitializeWeights(weights, 3, 5);
+
+        double limit = Math.Sqrt(6.0 / 8.0);
+        var expected = new Random(11);
+        var actual = weights.ToArray();
+        for (int i = 0; i < length; i++)
+        {
+            Assert.Equal((expected.NextDouble() * 2.0 - 1.0) * limit, actual[i]);
         }
     }
 }
