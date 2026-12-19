@@ -4656,9 +4656,9 @@ jobs:
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
       CUDA_DEVICE_ORDER: PCI_BUS_ID
-      # The GPU runner's .env pins CUDA_VISIBLE_DEVICES to one card for single-GPU jobs;
-      # this job needs both, so clear the pin (an empty value unsets it on Windows).
-      CUDA_VISIBLE_DEVICES: ''
+      # The GPU runner's .env pins CUDA_VISIBLE_DEVICES to one card for single-GPU jobs. This job needs both,
+      # so name both explicitly: an empty value does not reliably unset it, and CUDA then hides every GPU.
+      CUDA_VISIBLE_DEVICES: '0,1'
     defaults:
       run:
         shell: pwsh
@@ -4692,7 +4692,7 @@ jobs:
       - name: Require two visible NVIDIA GPUs
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:CUDA_VISIBLE_DEVICES) { throw "CUDA_VISIBLE_DEVICES is set to '$env:CUDA_VISIBLE_DEVICES'; both GPUs must be visible." }
+          if ($env:CUDA_VISIBLE_DEVICES -ne '0,1') { throw "CUDA_VISIBLE_DEVICES is '$env:CUDA_VISIBLE_DEVICES'; expected '0,1' so both GPUs are visible." }
           $gpus = @(& nvidia-smi --query-gpu=index,name,uuid,driver_version,compute_cap --format=csv,noheader)
           if ($LASTEXITCODE -ne 0) { throw 'nvidia-smi failed.' }
           $gpus | ForEach-Object { Write-Host $_ }

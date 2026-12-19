@@ -70,18 +70,18 @@ internal sealed class StyleTtsZsConformer<T>
     /// <summary>ESPnet's relative position table <c>[2L − 1, d]</c> over relative positions L−1 … −(L−1).</summary>
     private Tensor<T> PositionTable(int length)
     {
-        var table = new Tensor<T>(new[] { 2 * length - 1, Dim });
+        var table = new double[(2 * length - 1) * Dim];
         for (int r = 0; r < 2 * length - 1; r++)
         {
             double position = length - 1 - r;
             for (int k = 0; k < Dim; k += 2)
             {
                 double frequency = Math.Exp(k * -(Math.Log(10000.0) / Dim));
-                table[r, k] = NumOps.FromDouble(Math.Sin(position * frequency));
-                if (k + 1 < Dim) table[r, k + 1] = NumOps.FromDouble(Math.Cos(position * frequency));
+                table[r * Dim + k] = Math.Sin(position * frequency);
+                if (k + 1 < Dim) table[r * Dim + k + 1] = Math.Cos(position * frequency);
             }
         }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(table), new[] { 2 * length - 1, Dim });
     }
 
     private Tensor<T> FeedForwardOf(DenseLayer<T> first, DenseLayer<T> second, Tensor<T> x, bool training, Random random) =>
@@ -94,9 +94,10 @@ internal sealed class StyleTtsZsConformer<T>
         int length = input.Shape[0], d = Dim, heads = Heads, dk = d / heads;
         var x = Dropout(_engine.TensorMultiplyScalar(input, NumOps.FromDouble(Math.Sqrt(d))), training, random);
         var positions = Dropout(PositionTable(length), training, random);
-        var shift = new Tensor<int>(new[] { length * length });
+        var shiftIndices = new int[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) shift[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+            for (int j = 0; j < length; j++) shiftIndices[i * length + j] = i * (2 * length - 1) + (length - 1 - i + j);
+        var shift = new Tensor<int>(shiftIndices, new[] { length * length });
         Tensor<T> Split(Tensor<T> t, int rows) => _engine.TensorPermute(_engine.Reshape(t, new[] { rows, heads, dk }), new[] { 1, 0, 2 });
         Tensor<T> Row(TiedEmbeddingLayer<T> holder) => _engine.Reshape(holder.Forward(new Tensor<T>(new[] { 1 })), new[] { heads, 1, dk });
         var half = NumOps.FromDouble(0.5);

@@ -156,12 +156,13 @@ public sealed class OnnxFullModelAdapter<T>
         var idsLong = new long[batch * seqLen];
         var maskLong = new long[batch * seqLen];
         var posLong = new long[batch * seqLen];
+        var idValues = ConversionsHelper.ToDoubles<T>(tokenIds.ToArray());
         for (int b = 0; b < batch; b++)
         {
             for (int s = 0; s < seqLen; s++)
             {
                 int idx = b * seqLen + s;
-                idsLong[idx] = Convert.ToInt64(_numOps.ToDouble(tokenIds[b, s]));
+                idsLong[idx] = Convert.ToInt64(idValues[idx]);
                 maskLong[idx] = 1L;
                 posLong[idx] = s;
             }
@@ -182,9 +183,10 @@ public sealed class OnnxFullModelAdapter<T>
 
         if (_inputIdsName == null)
         {
-            var tensor = new Tensor<T>(new[] { 1, tokenIds.Count });
-            for (int i = 0; i < tokenIds.Count; i++)
-                tensor[0, i] = _numOps.FromDouble(tokenIds[i]);
+            var idValues = new double[tokenIds.Count];
+            for (int i = 0; i < idValues.Length; i++)
+                idValues[i] = tokenIds[i];
+            var tensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(idValues), new[] { 1, tokenIds.Count });
             var logitsTensor = ForwardLogits(tensor);
             return ExtractLastLogitsFromAiTensor(logitsTensor);
         }
@@ -656,23 +658,27 @@ public sealed class OnnxFullModelAdapter<T>
             if (_vocabularySize == 0)
                 _vocabularySize = vocab;
 
-            var row = new T[vocab];
+            // Gather the last position's logits as floats, then convert them in one vectorized call.
+            var rowFloats = new float[vocab];
             if (dims.Length == 3)
             {
                 int lastSeq = dims[1] - 1;
                 for (int v = 0; v < vocab; v++)
-                    row[v] = _numOps.FromDouble(tensor[0, lastSeq, v]);
+                    rowFloats[v] = tensor[0, lastSeq, v];
             }
             else if (dims.Length == 2)
             {
                 int lastSeq = dims[0] - 1;
                 for (int v = 0; v < vocab; v++)
-                    row[v] = _numOps.FromDouble(tensor[lastSeq, v]);
+                    rowFloats[v] = tensor[lastSeq, v];
             }
             else
             {
                 throw new InvalidOperationException($"Unexpected ONNX logits rank {dims.Length}.");
             }
+
+            var row = new T[vocab];
+            _numOps.FromFloatSpan(rowFloats, row);
 
             return new Vector<T>(row);
         }
@@ -689,18 +695,16 @@ public sealed class OnnxFullModelAdapter<T>
         if (_vocabularySize == 0)
             _vocabularySize = vocab;
 
-        var row = new T[vocab];
+        T[] row;
         if (shape.Length == 3)
         {
             int lastPos = shape[1] - 1;
-            for (int v = 0; v < vocab; v++)
-                row[v] = output[0, lastPos, v];
+            row = output.GetSlice(0).GetSlice(lastPos).ToArray();
         }
         else if (shape.Length == 2)
         {
             int lastPos = shape[0] - 1;
-            for (int v = 0; v < vocab; v++)
-                row[v] = output[lastPos, v];
+            row = output.GetSlice(lastPos).ToArray();
         }
         else
         {

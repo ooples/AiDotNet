@@ -55,11 +55,12 @@ internal static class DeterministicCacheKeyGenerator
         sb.Append("|");
 
         // Add each parameter value in order
-        for (int i = 0; i < parameters.Length; i++)
+        var values = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
+        for (int i = 0; i < values.Length; i++)
         {
             if (i > 0) sb.Append(",");
             // Use invariant culture to ensure consistent number formatting
-            sb.Append(Convert.ToDouble(parameters[i]).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            sb.Append(values[i].ToString("R", System.Globalization.CultureInfo.InvariantCulture));
         }
 
         // Add input data descriptor

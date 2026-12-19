@@ -19,11 +19,10 @@ internal static class WanRope
     /// <summary>The cosines and sines [1, F·H·W, headDim] for a (frames, height, width) token grid in that order.</summary>
     internal static (Tensor<T> Cos, Tensor<T> Sin) Build<T>(int headDim, int frames, int height, int width)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int dh = headDim / 3, dt = headDim - 2 * dh;
         int tokens = frames * height * width;
-        var cos = new Tensor<T>(new[] { 1, tokens, headDim });
-        var sin = new Tensor<T>(new[] { 1, tokens, headDim });
+        var cos = new double[tokens * headDim];
+        var sin = new double[tokens * headDim];
         for (int t = 0; t < frames; t++)
             for (int h = 0; h < height; h++)
                 for (int w = 0; w < width; w++)
@@ -37,14 +36,15 @@ internal static class WanRope
                             double angle = position / Math.Pow(10000.0, 2.0 * j / dim);
                             for (int r = 0; r < 2; r++)
                             {
-                                cos[row + offset + 2 * j + r] = ops.FromDouble(Math.Cos(angle));
-                                sin[row + offset + 2 * j + r] = ops.FromDouble(Math.Sin(angle));
+                                cos[row + offset + 2 * j + r] = Math.Cos(angle);
+                                sin[row + offset + 2 * j + r] = Math.Sin(angle);
                             }
                         }
                         offset += dim;
                     }
                 }
-        return (cos, sin);
+        var shape = new[] { 1, tokens, headDim };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), shape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), shape));
     }
 }
 
@@ -119,12 +119,15 @@ internal static class WanSparseMask
             }
 
         int first = Math.Min(3, chunks);
-        var mask = new Tensor<T>(new[] { bh, l, l });
+        var maskValues = new T[bh * l * l];
+        T one = ops.One;
         var keep = new bool[blocks, blocks];
+        var qValues = ConversionsHelper.ToDoubles<T>(q.ToArray());
+        var kValues = ConversionsHelper.ToDoubles<T>(k.ToArray());
         for (int n = 0; n < bh; n++)
         {
-            var qMean = Means(q, n, blockOf, blocks, hd, l);
-            var kMean = Means(k, n, blockOf, blocks, hd, l);
+            var qMean = Means(qValues, n, blockOf, blocks, hd, l);
+            var kMean = Means(kValues, n, blockOf, blocks, hd, l);
             Array.Clear(keep, 0, keep.Length);
             for (int i = 0; i < chunks; i++)
             {
@@ -161,21 +164,20 @@ internal static class WanSparseMask
             int baseIndex = n * l * l;
             for (int a = 0; a < l; a++)
                 for (int b = 0; b < l; b++)
-                    if (keep[blockOf[a], blockOf[b]]) mask[baseIndex + a * l + b] = ops.One;
+                    if (keep[blockOf[a], blockOf[b]]) maskValues[baseIndex + a * l + b] = one;
         }
-        return mask;
+        return new Tensor<T>(maskValues, new[] { bh, l, l });
     }
 
-    private static double[,] Means<T>(Tensor<T> x, int n, int[] blockOf, int blocks, int hd, int l)
+    private static double[,] Means(double[] x, int n, int[] blockOf, int blocks, int hd, int l)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         var sums = new double[blocks, hd];
         var counts = new int[blocks];
         for (int a = 0; a < l; a++)
         {
             int b = blockOf[a];
             counts[b]++;
-            for (int d = 0; d < hd; d++) sums[b, d] += ops.ToDouble(x[(n * l + a) * hd + d]);
+            for (int d = 0; d < hd; d++) sums[b, d] += x[(n * l + a) * hd + d];
         }
         for (int b = 0; b < blocks; b++)
             for (int d = 0; d < hd; d++) sums[b, d] /= Math.Max(1, counts[b]);
@@ -681,7 +683,9 @@ internal sealed class FlashVsrTcDecoder<T> : LazyWeightModule<T>
 
     private static LazyWeight<T> Dirac(int channels) => new(new[] { channels, channels, 3, 3 }, (tensor, _) =>
     {
-        for (int c = 0; c < channels; c++) tensor[((c * channels + c) * 3 + 1) * 3 + 1] = NumOps.One;
+        var span = tensor.AsWritableSpan();
+        T one = NumOps.One;
+        for (int c = 0; c < channels; c++) span[((c * channels + c) * 3 + 1) * 3 + 1] = one;
     });
 
     private static Tensor<T> Conv(Tensor<T> x, Tensor<T> weight, Tensor<T>? bias)
@@ -804,10 +808,14 @@ internal sealed class LpipsVggBlock<T>
     private List<Tensor<T>> Features(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> images)
     {
         var ops = MathHelper.GetNumericOperations<T>();
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            -Shift[0], -Shift[1], -Shift[2], 1.0 / Scale[0], 1.0 / Scale[1], 1.0 / Scale[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
-            channels[c] = engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorNarrow(images, 1, c, 1), ops.FromDouble(-Shift[c])),
-                ops.FromDouble(1.0 / Scale[c]));
+            channels[c] = engine.TensorMultiplyScalar(engine.TensorAddScalar(engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         int stage = 0;

@@ -45,14 +45,17 @@ public class UpscaleAVideoOptions<T> : DiffusionModelOptions<T>
     }
 
     /// <summary>
-    /// Initializes a new instance by copying from another instance.
+    /// Initializes a new instance by copying from another instance: every diffusion option, and
+    /// <see cref="MaxNoiseLevel"/> when <paramref name="other"/> is an <see cref="UpscaleAVideoOptions{T}"/>
+    /// (otherwise the release's default limit).
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public UpscaleAVideoOptions(UpscaleAVideoOptions<T> other)
+    public UpscaleAVideoOptions(DiffusionModelOptions<T> other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        MaxNoiseLevel = other.MaxNoiseLevel;
+        if (other is UpscaleAVideoOptions<T> upscale)
+            MaxNoiseLevel = upscale.MaxNoiseLevel;
     }
 
     /// <summary>

@@ -249,12 +249,7 @@ public class FromFileInitializationStrategy<T> : InitializationStrategyBase<T>
 
     private T[] ConvertToT(double[] values)
     {
-        var result = new T[values.Length];
-        for (int i = 0; i < values.Length; i++)
-        {
-            result[i] = NumOps.FromDouble(values[i]);
-        }
-        return result;
+        return ConversionsHelper.FromDoubles<T>(values);
     }
 
     private static WeightFileFormat DetectFormat(string filePath)

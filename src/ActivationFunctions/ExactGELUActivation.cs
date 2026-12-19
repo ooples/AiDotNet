@@ -1,4 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -26,6 +32,7 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
 
     private static readonly double InverseSqrt2 = 1.0 / Math.Sqrt(2.0);
     private static readonly double InverseSqrt2Pi = 1.0 / Math.Sqrt(2.0 * Math.PI);
+    private static readonly double InverseSqrtPi = 1.0 / Math.Sqrt(Math.PI);
 
     /// <inheritdoc/>
     protected override bool SupportsScalarOperations() => true;
@@ -46,6 +53,20 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
     public override Tensor<T> Activate(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
+
+        if (GetType() == typeof(ExactGELUActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Length > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return ActivateDouble(input);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return ActivateFloat(input);
+            }
+        }
+
         return ActivationHelper.ExactGelu(input, Engine);
     }
 
@@ -59,6 +80,19 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
         if (input.Length == 0)
             return new Tensor<T>(input._shape);
 
+        if (GetType() == typeof(ExactGELUActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return DerivativeDouble(input);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return DerivativeFloat(input);
+            }
+        }
+
         var engine = Engine;
         var cdf = engine.TensorMultiplyScalar(
             engine.TensorErfc(engine.TensorMultiplyScalar(input, NumOps.FromDouble(-InverseSqrt2))), NumOps.FromDouble(0.5));
@@ -66,6 +100,126 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
             engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorMultiply(input, input), NumOps.FromDouble(-0.5))),
             NumOps.FromDouble(InverseSqrt2Pi));
         return engine.TensorAdd(cdf, engine.TensorMultiply(input, pdf));
+    }
+
+    private static Tensor<T> ActivateDouble(Tensor<T> input)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int len = input.Length;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int i = 0; i < len; i++)
+        {
+            double x = Unsafe.Add(ref src, i);
+            double z = -x * InverseSqrt2;
+            Unsafe.Add(ref dst, i) = 0.5 * x * ErfcExact(z, out _);
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> ActivateFloat(Tensor<T> input)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int len = input.Length;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int i = 0; i < len; i++)
+        {
+            double x = Unsafe.Add(ref src, i);
+            double z = -x * InverseSqrt2;
+            Unsafe.Add(ref dst, i) = (float)(0.5 * x * ErfcExact(z, out _));
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> DerivativeDouble(Tensor<T> input)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int len = input.Length;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int i = 0; i < len; i++)
+        {
+            double x = Unsafe.Add(ref src, i);
+            double z = -x * InverseSqrt2;
+            double erfc = ErfcExact(z, out double expNegZ2);
+            Unsafe.Add(ref dst, i) = 0.5 * erfc + x * (expNegZ2 * InverseSqrt2Pi);
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> DerivativeFloat(Tensor<T> input)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int len = input.Length;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int i = 0; i < len; i++)
+        {
+            double x = Unsafe.Add(ref src, i);
+            double z = -x * InverseSqrt2;
+            double erfc = ErfcExact(z, out double expNegZ2);
+            Unsafe.Add(ref dst, i) = (float)(0.5 * erfc + x * (expNegZ2 * InverseSqrt2Pi));
+        }
+
+        return output;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ErfcExact(double z, out double expNegZ2)
+    {
+        if (double.IsNaN(z))
+        {
+            expNegZ2 = double.NaN;
+            return double.NaN;
+        }
+
+        double az = Math.Abs(z);
+        if (az >= 27.0)
+        {
+            expNegZ2 = 0.0;
+            return z >= 0.0 ? 0.0 : 2.0;
+        }
+
+        double z2 = az * az;
+        expNegZ2 = Math.Exp(-z2);
+
+        if (az < 3.5)
+        {
+            // Non-alternating Kummer series: erf(az) = (2/sqrt(pi)) * exp(-az^2) * az * sum (2*az^2)^k / (2k+1)!!
+            double twoZ2 = 2.0 * z2;
+            double term = 1.0;
+            double sum = 1.0;
+            // Terms peak near k = az^2 and then shrink geometrically, so the relative test always ends the loop;
+            // a fixed term cap would stop short of it near az = 3.5.
+            for (int k = 1; ; k++)
+            {
+                term *= twoZ2 / (2 * k + 1);
+                sum += term;
+                if (term <= sum * 1e-16)
+                {
+                    break;
+                }
+            }
+            double erf = (2.0 * InverseSqrtPi) * expNegZ2 * az * sum;
+            return z >= 0.0 ? 1.0 - erf : 1.0 + erf;
+        }
+
+        // Laplace continued fraction for erfc(az), az >= 3.5
+        double cf = az;
+        for (int k = 24; k >= 1; k--)
+        {
+            cf = az + (0.5 * k) / cf;
+        }
+        double erfcPos = (expNegZ2 * InverseSqrtPi) / cf;
+        return z >= 0.0 ? erfcPos : 2.0 - erfcPos;
     }
 
     private static Tensor<T> Scalar(T value) => new(new[] { 1 }, new Vector<T>(new[] { value }));

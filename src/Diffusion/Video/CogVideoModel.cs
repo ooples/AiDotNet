@@ -180,7 +180,7 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
         int? seed = null)
         : base(
             options ?? CreateDefaultOptions(variant),
-            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions(variant)).CreateSchedulerConfig()),
+            scheduler ?? new DDIMScheduler<T>((options ?? CreateDefaultOptions(variant)).CreateSchedulerConfig(setAlphaToOne: true)),
             defaultNumFrames,
             defaultFPS,
             architecture)
@@ -285,7 +285,7 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     #endregion
 
     /// <summary>
-    /// The checkpoint's noise process (THUDM/CogVideoX-2b and -5b: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction, zero terminal SNR, trailing spacing, set_alpha_to_one).
+    /// The checkpoint's noise process (THUDM/CogVideoX-2b and -5b: CogVideoXDDIMScheduler, VP scaled_linear 0.00085 to 0.012 with v-prediction, zero terminal SNR, trailing spacing). Its sampler also sets set_alpha_to_one, which the default scheduler configures.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions(string variant) => new DiffusionModelOptions<T>
         {
@@ -296,7 +296,6 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
             PredictionType = DiffusionPredictionType.VPrediction,
             TimestepSpacing = TimestepSpacing.Trailing,
             RescaleBetasZeroSnr = true,
-            SetAlphaToOne = true,
             // THUDM/CogVideoX-2b: snr_shift_scale 3.0; CogVideoX-5b: 1.0.
             SnrShiftScale = variant == "2B" ? 3.0 : 1.0
         };

@@ -106,9 +106,11 @@ internal sealed class RvrtGuidedDeformableAttention<T>
         int kvChannels = 2 * projected, attnDim = projected / heads, samples = clip * 9, area = h * w, block = groups * 18;
 
         // im2col of the deformable 3x3 window: a depthwise one-hot kernel puts tap t of channel c in output c·9 + t.
-        var kernel = new Tensor<T>(new[] { kvChannels * 9, 1, 3, 3 });
+        var taps = new T[kvChannels * 81];
+        T unit = ops.One;
         for (int c = 0; c < kvChannels; c++)
-            for (int t = 0; t < 9; t++) kernel[(c * 9 + t) * 9 + t] = ops.One;
+            for (int t = 0; t < 9; t++) taps[(c * 9 + t) * 9 + t] = unit;
+        var kernel = new Tensor<T>(taps, new[] { kvChannels * 9, 1, 3, 3 });
         var one = new[] { 1, 1 };
 
         var outputs = new Tensor<T>[clip];

@@ -177,33 +177,40 @@ public class CRPSScore<T> : ScoringRuleBase<T>
     {
         const double epsilon = 1e-6;
         var parameters = distribution.Parameters;
-        var gradients = new Vector<T>(parameters.Length);
+        int count = parameters.Length;
 
         T baseScore = Score(distribution, observation);
 
-        for (int i = 0; i < parameters.Length; i++)
+        // Forward differences: every perturbed value is converted up front, one distribution is scored per
+        // parameter, and the differences are taken in double once all scores are in.
+        var parameterValues = ConversionsHelper.ToDoubles<T>(parameters.AsSpan());
+        var shiftedValues = new double[count];
+        for (int i = 0; i < count; i++)
         {
-            // Perturb parameter
-            var perturbedParams = new Vector<T>(parameters.Length);
-            for (int j = 0; j < parameters.Length; j++)
-            {
-                perturbedParams[j] = parameters[j];
-            }
-            double paramVal = NumOps.ToDouble(perturbedParams[i]);
-            double perturbedVal = paramVal + epsilon;
-            perturbedParams[i] = NumOps.FromDouble(perturbedVal);
-
-            // Compute score with perturbed parameter
-            var perturbedDist = distribution.Clone();
-            perturbedDist.Parameters = perturbedParams;
-            T perturbedScore = Score(perturbedDist, observation);
-
-            // Finite difference gradient
-            double grad = (NumOps.ToDouble(perturbedScore) - NumOps.ToDouble(baseScore)) / epsilon;
-            gradients[i] = NumOps.FromDouble(grad);
+            shiftedValues[i] = parameterValues[i] + epsilon;
         }
 
-        return gradients;
+        var shifted = ConversionsHelper.FromDoubles<T>(shiftedValues);
+        var perturbedScores = new T[count];
+        for (int i = 0; i < count; i++)
+        {
+            var perturbedParams = parameters.AsSpan().ToArray();
+            perturbedParams[i] = shifted[i];
+
+            var perturbedDist = distribution.Clone();
+            perturbedDist.Parameters = new Vector<T>(perturbedParams);
+            perturbedScores[i] = Score(perturbedDist, observation);
+        }
+
+        double baseValue = NumOps.ToDouble(baseScore);
+        var scoreValues = ConversionsHelper.ToDoubles<T>(perturbedScores);
+        var gradientValues = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            gradientValues[i] = (scoreValues[i] - baseValue) / epsilon;
+        }
+
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(gradientValues));
     }
 
     private static double StandardNormalPdf(double z)

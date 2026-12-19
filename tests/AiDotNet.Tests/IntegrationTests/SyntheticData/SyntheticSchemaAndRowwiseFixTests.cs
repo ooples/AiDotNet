@@ -320,6 +320,30 @@ public class SyntheticSchemaAndRowwiseFixTests
         AssertDiscreteColumn(generated, 2, 0, 10);
     }
 
+    /// <summary>
+    /// The vocabulary was sized from the caller's column metadata, which for a categorical column given without its
+    /// categories holds none, so the column got two value tokens and category 2 was tokenized as category 1: the
+    /// generator could never emit it. The vocabulary now comes from the prepared columns, whose categories are the
+    /// data's.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_CategoricalColumnWithoutCategories_GeneratesEveryCategory()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (data, columns) = CopyTable();
+        Assert.All(columns.Take(2), column => Assert.Empty(column.Categories));
+        var generator = SmallTabLLMGen();
+        generator.Fit(data, columns, 1);
+        var generated = generator.Generate(300);
+
+        for (int column = 0; column < 2; column++)
+        {
+            var seen = new HashSet<double>();
+            for (int i = 0; i < generated.Rows; i++) seen.Add(generated[i, column]);
+            Assert.Equal(new[] { 0.0, 1.0, 2.0 }, seen.OrderBy(v => v).ToArray());
+        }
+    }
+
     [Fact(Timeout = 300000)]
     public async System.Threading.Tasks.Task TabLLMGen_SameSeed_GivesTheSameRows()
     {
@@ -335,6 +359,27 @@ public class SyntheticSchemaAndRowwiseFixTests
         for (int i = 0; i < a.Rows; i++)
             for (int j = 0; j < a.Columns; j++)
                 Assert.Equal(a[i, j], b[i, j]);
+    }
+
+    /// <summary>
+    /// The NN Predict path feeds the architecture's input into embedding-wide FFN layers. An explicit architecture
+    /// whose input is narrower than the embedding (3 columns, EmbeddingDimension 16) reaches them through a projection,
+    /// so a 3-wide input predicts the architecture's 16-wide output instead of failing on the FFN's width.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_Predict_AcceptsTheArchitecturesInputWidth()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var generator = new TabLLMGenGenerator<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: 3, outputSize: 16),
+            new TabLLMGenOptions<double> { Seed = 7, EmbeddingDimension = 16, NumHeads = 2, NumLayers = 1, FeedForwardDimension = 32, DropoutRate = 0.0 });
+        var input = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.1, -0.4, 0.7, 1.2, 0.0, -0.3 }));
+
+        var output = generator.Predict(input);
+
+        Assert.Equal(new[] { 2, 16 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
     }
 
     public static IEnumerable<object[]> RowwiseGenerators()

@@ -650,22 +650,19 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
         // pinned to its exact value 0 so rounding in the ||a||^2 + ||b||^2 - 2ab expansion can never push
         // a point behind a near-duplicate neighbour. Excluding it (the former 1e30 diagonal) replaced the
         // self term with the (k+1)-th neighbour and changed every EdgeConv output.
+        var distanceValues = distancesSq.AsWritableSpan();
+        var zero = NumOps.Zero;
         for (int i = 0; i < numPoints; i++)
         {
-            distancesSq[i, i] = NumOps.Zero;
+            distanceValues[(i * numPoints) + i] = zero;
         }
 
         // Get k smallest distances per row (largest=false)
         var (_, indices) = Engine.TopK(distancesSq, k, axis: 1, largest: false);
 
         // Copy to int[,] result array
-        for (int i = 0; i < numPoints; i++)
-        {
-            for (int j = 0; j < k; j++)
-            {
-                knnIndices[i, j] = indices[i, j];
-            }
-        }
+        var flatIndices = indices.ToArray();
+        Buffer.BlockCopy(flatIndices, 0, knnIndices, 0, numPoints * k * sizeof(int));
 
         return knnIndices;
     }
@@ -723,7 +720,8 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
         // changes under finite differences while its analytical gradient points at different edge
         // slots. Keeping ReduceMax only as the selector preserves exact DGCNN max aggregation while
         // making the differentiable path explicit and independently checkable.
-        var maxMask = new Tensor<T>([numPoints, k, _outputChannels]);
+        var maskValues = new T[numPoints * k * _outputChannels];
+        var one = NumOps.One;
         for (int point = 0; point < numPoints; point++)
         {
             for (int channel = 0; channel < _outputChannels; channel++)
@@ -736,9 +734,11 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
                 int sourceFlatIndex = argMax[point * _outputChannels + channel];
                 int selectedNeighbor = (sourceFlatIndex / _outputChannels) % k;
                 if ((uint)selectedNeighbor < (uint)k)
-                    maxMask[point, selectedNeighbor, channel] = NumOps.One;
+                    maskValues[((point * k) + selectedNeighbor) * _outputChannels + channel] = one;
             }
         }
+
+        var maxMask = new Tensor<T>(maskValues, new[] { numPoints, k, _outputChannels });
         var pooled = Engine.ReduceSum(
             Engine.TensorMultiply(reshaped, maxMask), new[] { 1 }, keepDims: false); // [P, outC]
 

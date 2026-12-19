@@ -306,71 +306,92 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         if (!UseNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        // The paper's reference training restores the iterate with the best
-        // validation quantile loss. Preserve that property at the incremental
-        // Train API boundary: a single-observation pinball gradient is constant
-        // on either side of its kink, so Adam can otherwise step across the
-        // optimum and finish a short training budget worse than its best iterate.
-        // This is parameter selection, not a replacement objective: the candidate
-        // step is still computed by the configured optimizer and quantile loss.
-        var parametersBefore = GetParameters();
-        double lossBefore = NumOps.ToDouble(
-            _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
-
-        if (HasShortfallHead(InInferenceMode(() => ForwardHeads(input))))
-        {
-            // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
-            // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
-            SetTrainingMode(true);
-            TrainDeclaredObjective(new Training.TrainingObjective<T>(
-                new[] { input, target },
-                data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
-            { Optimizer = _optimizer });
-        }
-        else
-        {
-            TrainStandardStep(input, target);
-        }
-
-        double lossAfter = NumOps.ToDouble(
-            _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()));
-        if (double.IsNaN(lossAfter) || double.IsInfinity(lossAfter) || lossAfter > lossBefore)
-        {
-            var candidateParameters = GetParameters();
-            bool accepted = false;
-
-            // Backtrack along the optimizer's proposed direction. Pinball loss is
-            // locally affine away from its kink, so a sufficiently small step in
-            // the computed descent direction must improve the objective; retaining
-            // a smaller improving update is preferable to turning the call into a
-            // no-op by restoring the old iterate outright.
-            var direction = Engine.Subtract(candidateParameters, parametersBefore);
-            var half = NumOps.FromDouble(0.5);
-            var step = direction;
-            for (double scale = 0.5; scale >= 1.0 / 65536.0; scale *= 0.5)
+        // Barrera et al. score their learners on an independent sample. At the incremental Train API boundary the
+        // model holds out NeuralVaROptions.ValidationFraction of each call's rows and exposes the iterate with the lowest
+        // held-out loss (RiskModelBase.TrainWithHeldOutSelection), while the optimizer continues along its own
+        // trajectory. The previous rule rolled the optimizer's step back whenever it raised the training loss; Adam's
+        // step is not a descent direction for every call, so with some initializations most steps were refused and the
+        // shortfall head stopped short of the expected shortfall.
+        bool joint = HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+        TrainWithHeldOutSelection(
+            input,
+            target,
+            _options.ValidationFraction,
+            (rows, rowTargets) =>
             {
-                // before + direction * scale, with the step halved each round.
-                step = Engine.Multiply(step, half);
-                UpdateParameters(Engine.Add(parametersBefore, step));
-                if (ImprovesOn(_lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector()), lossBefore))
+                if (joint)
                 {
-                    accepted = true;
-                    break;
+                    // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
+                    // Rockafellar-Uryasev regression of the expected-shortfall head
+                    // (RiskModelBase.JointQuantileShortfallLoss).
+                    SetTrainingMode(true);
+                    TrainDeclaredObjective(new Training.TrainingObjective<T>(
+                        new[] { rows, rowTargets },
+                        data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
+                    { Optimizer = _optimizer });
                 }
-            }
-
-            if (!accepted)
-                UpdateParameters(parametersBefore);
-        }
+                else
+                {
+                    TrainStandardStep(rows, rowTargets);
+                }
+            },
+            (rows, rowTargets) => NumOps.ToDouble(SelectionLoss(rows, rowTargets, joint)));
 
         return true;
     }
 
-    /// <summary>True when a trial loss is finite and strictly below the loss before the step.</summary>
-    private bool ImprovesOn(T trialLoss, double lossBefore)
+    /// <summary>
+    /// The held-out score an iterate is selected on: with a shortfall head, the configured quantile loss of the VaR head
+    /// plus a strictly consistent Fissler-Ziegel score of the shortfall head; otherwise the quantile loss of the VaR
+    /// prediction.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The training objective regresses the shortfall head onto z = v + (L - v)+ / (1 - alpha) with the candidate's own
+    /// VaR v held fixed. That is the right gradient for the two-step estimator, but it is not a score: its squared
+    /// error includes the spread of z, and the spread vanishes once v sits above every loss (z = v there). A VaR
+    /// raised toward the data's top with an ES head beside it could score better than the trained pair, and selection
+    /// adopted it: NeuralVaRExpectedShortfallTests missed the N(0, 1) expected shortfall 2.063 for seeds 1 and 3 (ES
+    /// 1.57 and 1.61) and passed for all five seeds once selection used this score.
+    /// </para>
+    /// <para>
+    /// The shortfall is scored with phi(e) = s exp(-e / s), which is strictly convex and decreasing:
+    /// S = exp(-e / s) (z - e - s). Its expectation over L is exp(-e / s) (RU(v) - e - s), where RU(v) = v + E(L - v)+ /
+    /// (1 - alpha) is minimized at the VaR with minimum value the expected shortfall (Rockafellar and Uryasev 2000). For
+    /// any e it is minimized in v at the VaR, and at the VaR it is minimized in e at the expected shortfall, so the pair
+    /// (VaR, ES) is the unique minimizer: the score is strictly consistent for it (Fissler and Ziegel 2016), and the
+    /// quantile loss adds a second consistent term for the VaR. s is the standard deviation of the held-out losses,
+    /// so the score has the losses' units, and both candidates of a selection are scored on the same rows with the same s.
+    /// </para>
+    /// </remarks>
+    private T SelectionLoss(Tensor<T> input, Tensor<T> target, bool joint)
     {
-        double trial = NumOps.ToDouble(trialLoss);
-        return !double.IsNaN(trial) && !double.IsInfinity(trial) && trial < lossBefore;
+        if (!joint)
+            return _lossFunction.CalculateLoss(Predict(input).ToVector(), target.ToVector());
+
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var heads = InInferenceMode(() => ForwardHeads(input));
+            var valueAtRisk = RiskHead(heads, 0);
+            var shortfall = RiskHead(heads, 1);
+            var losses = Engine.Reshape(target, valueAtRisk.Shape.ToArray());
+            double quantileScore = NumOps.ToDouble(_lossFunction.CalculateLoss(valueAtRisk.ToVector(), losses.ToVector()));
+
+            double mean = NumOps.ToDouble(Engine.TensorMean(losses));
+            double variance = NumOps.ToDouble(Engine.TensorMean(Engine.TensorSquare(
+                Engine.TensorAddScalar(losses, NumOps.FromDouble(-mean)))));
+            double scale = Math.Sqrt(variance);
+            if (!(scale > 0.0) || double.IsInfinity(scale)) scale = 1.0;
+
+            var excess = Engine.TensorReLU(Engine.TensorSubtract(losses, valueAtRisk));
+            var regressand = Engine.TensorAdd(valueAtRisk,
+                Engine.TensorMultiplyScalar(excess, NumOps.FromDouble(1.0 / (1.0 - _confidenceLevel))));
+            var weight = Engine.TensorExp(Engine.TensorMultiplyScalar(shortfall, NumOps.FromDouble(-1.0 / scale)));
+            var gap = Engine.TensorAddScalar(Engine.TensorSubtract(regressand, shortfall), NumOps.FromDouble(-scale));
+            double shortfallScore = NumOps.ToDouble(Engine.TensorMean(Engine.TensorMultiply(weight, gap)));
+
+            return NumOps.FromDouble(quantileScore + shortfallScore);
+        }
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

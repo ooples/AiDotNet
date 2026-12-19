@@ -91,11 +91,12 @@ public partial class StepAudio<T>
             var fast = new HashSet<LayerBase<T>>(new[] { boosted!.Embeddings, boosted.LmHead }.Where(l => l is not null).Cast<LayerBase<T>>());
             var parameters = new List<Tensor<T>>();
             var rates = new List<T>();
+            T fastRate = Ops.FromDouble(5.0), baseRate = Ops.FromDouble(1.0);
             foreach (var layer in layers)
                 foreach (var p in Training.TapeTrainingStep<T>.CollectParameters(new ILayer<T>[] { layer }, -1))
                 {
                     parameters.Add(p);
-                    for (int i = 0; i < p.Length; i++) rates.Add(Ops.FromDouble(fast.Contains(layer) ? 5.0 : 1.0));
+                    rates.AddRange(Enumerable.Repeat(fast.Contains(layer) ? fastRate : baseRate, p.Length));
                 }
             var options = (AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
             options.LearningRateMask = new Vector<T>(rates.ToArray());
@@ -398,10 +399,10 @@ public partial class StepAudio<T>
         double score;
         using (new NoGradScope<T>())
         {
-            old = ResponseLogProbabilities(core.ChatModel, ids, start).ToArray().Select(v => Ops.ToDouble(v)).ToArray();
-            reference = ResponseLogProbabilities(_reference!, ids, start).ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+            old = ConversionsHelper.ToDoubles<T>(ResponseLogProbabilities(core.ChatModel, ids, start).ToArray());
+            reference = ConversionsHelper.ToDoubles<T>(ResponseLogProbabilities(_reference!, ids, start).ToArray());
             var all = Values(_critic!, _criticHead!, ids);
-            values = Enumerable.Range(0, n).Select(i => Ops.ToDouble(all[start - 1 + i])).ToArray();
+            values = ConversionsHelper.ToDoubles<T>(all.ToArray().AsSpan(start - 1, n));
             score = Ops.ToDouble(Last(Values(_reward!, _rewardHead!, ids))[0]);
         }
         var rewards = Enumerable.Range(0, n).Select(i => -o.KlCoefficient * (old[i] - reference[i])).ToArray();
@@ -418,7 +419,7 @@ public partial class StepAudio<T>
         var returns = advantages.Select((a, t) => a + values[t]).ToArray();
         double mean = advantages.Average(), std = Math.Sqrt(advantages.Select(a => (a - mean) * (a - mean)).Average() + 1e-8);
         var whitened = advantages.Select(a => (a - mean) / std).ToArray();
-        Tensor<T> Vector(double[] v) => new(new[] { v.Length }, new Vector<T>(v.Select(x => Ops.FromDouble(x)).ToArray()));
+        Tensor<T> Vector(double[] v) => new(ConversionsHelper.FromDoubles<T>(v), new[] { v.Length });
 
         var valueLoss = Step("critic", Optimizer("critic", _layers.Critic), () =>
         {

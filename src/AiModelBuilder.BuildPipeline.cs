@@ -710,12 +710,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
-        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var featureObjective = AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        var promptObjective = AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var rollout = validatedKd.EnableOnPolicyRollouts
             ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
             : null;
         if (rollout is not null && fullStudent is null)
             throw new NotSupportedException("On-policy rollouts need a student that can predict (an IFullModel).");
+        // The multi-token heads are attached last, after every check that can refuse the configuration: attaching them
+        // adds layers and forward taps to the caller's student, which only the training loop's finally removes again.
+        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var auxiliaryObjective = KnowledgeDistillation.CompositeDistillationObjective<T>.Combine(
+            multiTokenObjective, featureObjective, promptObjective);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
         T lastStepLoss = numOps.Zero;
@@ -805,11 +811,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
-                            if (multiTokenObjective is not null)
-                            {
-                                multiTokenObjective.BeginStep(inputBatch);
-                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
-                            }
+                            // The student's distillation step binds the auxiliary objective to this batch's input.
+                            lossAdapter.AuxiliaryObjective = auxiliaryObjective;
 
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
@@ -5275,25 +5278,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"Use AiModelBuilder<float, ...> to enable mixed-precision training.");
             }
 
+            var mixedPrecisionConfig = ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
             var mixedPrecisionTargets = new List<string>();
 
             // Enable on neural network model if applicable
             if (_model is NeuralNetworkBase<T> neuralNet)
             {
-                neuralNet.EnableMixedPrecision(_mixedPrecisionConfig);
+                neuralNet.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("model");
             }
 
             // Enable on gradient-based optimizer if applicable
             if (optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gradOptimizer)
             {
-                gradOptimizer.EnableMixedPrecision(_mixedPrecisionConfig);
+                gradOptimizer.EnableMixedPrecision(mixedPrecisionConfig);
                 mixedPrecisionTargets.Add("optimizer");
             }
 
             mixedPrecisionEngaged = mixedPrecisionTargets.Count > 0;
             mixedPrecisionStatus = mixedPrecisionEngaged
-                ? $"engaged: {_mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
+                ? $"engaged: {mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
                 : "ignored: neither the model nor the optimizer supports mixed precision";
         }
         else

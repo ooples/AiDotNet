@@ -94,13 +94,13 @@ internal sealed class ProDiffDenoiser<T>
     {
         int half = _channels / 2;
         double scale = Math.Log(10000) / (half - 1);
-        var embedding = new Tensor<T>(new[] { 1, _channels });
+        var embedding = new double[_channels];
         for (int i = 0; i < half; i++)
         {
             double angle = step * Math.Exp(-scale * i);
-            embedding[0, i] = NumOps.FromDouble(Math.Sin(angle));
-            embedding[0, half + i] = NumOps.FromDouble(Math.Cos(angle));
+            embedding[i] = Math.Sin(angle);
+            embedding[half + i] = Math.Cos(angle);
         }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(embedding), new[] { 1, _channels });
     }
 }

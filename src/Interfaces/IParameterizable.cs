@@ -87,15 +87,17 @@ public interface IParameterizable<T, TInput, TOutput> : IParameterSource<T>
             total += chunk.Length;
         }
 
-        var flat = new Vector<T>(checked((int)total));
+        // Chunks are concatenated with whole-array copies (logical element order).
+        var flat = new T[checked((int)total)];
         int offset = 0;
         foreach (var chunk in buffered)
         {
-            var v = chunk.ToVector();
-            for (int i = 0; i < v.Length; i++) flat[offset++] = v[i];
+            var values = chunk.ToArray();
+            System.Array.Copy(values, 0, flat, offset, values.Length);
+            offset += values.Length;
         }
 
-        SetParameters(flat);
+        SetParameters(new Vector<T>(flat));
     }
 #endif
 

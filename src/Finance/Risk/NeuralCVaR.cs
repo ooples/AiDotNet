@@ -55,7 +55,7 @@ namespace AiDotNet.Finance.Risk;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Optimization of Conditional Value-at-Risk", "https://doi.org/10.21314/JOR.2000.038", Year = 2000, Authors = "R. Tyrrell Rockafellar and Stanislav Uryasev")]
 [ResearchPaper("Statistical Learning of Value-at-Risk and Expected Shortfall", "https://doi.org/10.1111/mafi.70000", Year = 2026, Authors = "Barrera, Crépey, Gobet, Nguyen, and Saadeddine")]
-public partial class NeuralCVaR<T> : RiskModelBase<T>
+public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Shared Fields
 
@@ -113,6 +113,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
             lossFunction)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
+        _options.Validate();
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
@@ -150,6 +151,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
             options?.TimeHorizon ?? 1)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
+        _options.Validate();
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
@@ -283,13 +285,28 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
         return heads;
     }
 
-    /// <summary>The layer stack's raw output: the VaR and expected-shortfall heads.</summary>
+    /// <summary>
+    /// The VaR and expected-shortfall heads: [v, sg(v) + softplus(e)] from the layer stack's two raw outputs [v, e].
+    /// </summary>
+    /// <remarks>
+    /// Expected shortfall is the mean loss beyond the VaR, so it is never below it (Rockafellar and Uryasev 2000). The
+    /// raw stack did not say so: an untrained network could put the ES head under the VaR head, and there, for any
+    /// loss target below the VaR, the joint objective's gradient does not depend on the target at all (the pinball
+    /// gradient is the constant 1 - alpha and the shortfall target collapses to the VaR), so training could not tell
+    /// one target from another. The ES head is therefore the VaR plus a non-negative excess. The VaR enters it without
+    /// a gradient, as in the two-step estimator the joint loss already uses (the shortfall regression holds v fixed),
+    /// so the excess alone regresses the scaled tail excess (L - v)+ / (1 - alpha) and the VaR head stays the pure
+    /// quantile regression.
+    /// </remarks>
     private Tensor<T> ForwardHeads(Tensor<T> input)
     {
         var current = input;
         foreach (var layer in Layers) current = layer.Forward(current);
         RequireTwoHeads(current);
-        return current;
+        var valueAtRisk = RiskHead(current, 0);
+        var excess = Engine.Softplus(RiskHead(current, 1));
+        var shortfall = Engine.TensorAdd(Engine.StopGradient(valueAtRisk), excess);
+        return Engine.Concat(new[] { valueAtRisk, shortfall }, current.Rank - 1);
     }
 
     private static void RequireTwoHeads(Tensor<T> heads)
@@ -318,11 +335,57 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>
     /// variable, whose conditional mean at the true quantile is the conditional expected shortfall. Mean squared error
     /// on the loss itself, the previous objective, learns E[L | x] instead.
     /// </para>
+    /// <para>
+    /// Each call holds out <see cref="NeuralCVaROptions{T}.ValidationFraction"/> of its rows, evenly spaced, takes one
+    /// optimizer step on the rest, and keeps as the model's parameters whichever of the best iterate so far and the new
+    /// one has the lower joint loss on the held-out rows. The optimizer itself continues from its own iterate, so this
+    /// is best-iterate selection (early stopping with the best weights restored), not a restart. The selection guards
+    /// against the network fitting individual training rows: the VaR head can raise its quantile on the few rows in
+    /// the tail, which shrinks the Rockafellar-Uryasev target there and drags the expected-shortfall head below the
+    /// conditional expected shortfall. That selection is this library's guard; Barrera et al. regularize with a
+    /// squared-norm penalty instead (Algorithm 2) and score on an independent test sample.
+    /// </para>
     /// </remarks>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
-        => UseNativeMode
-            ? new[] { new Training.TrainingObjective<T>(new[] { input, expectedOutput }, data => JointLoss(data[0], data[1])) { Optimizer = _optimizer } }
-            : null;
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (!UseNativeMode)
+            throw new InvalidOperationException("Training is only supported in native mode.");
+
+        TrainWithHeldOutSelection(input, target, _options.ValidationFraction, StepOnJointObjective, ValidationLoss);
+        return true;
+    }
+
+    private void StepOnJointObjective(Tensor<T> input, Tensor<T> target)
+    {
+        SetTrainingMode(true);
+        TrainDeclaredObjective(new Training.TrainingObjective<T>(
+            new[] { input, target },
+            data => JointLoss(data[0], data[1]))
+        { Optimizer = _optimizer });
+    }
+
+    private double ValidationLoss(Tensor<T> input, Tensor<T> target)
+    {
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var heads = InInferenceMode(() => ForwardHeads(input));
+            return NumOps.ToDouble(JointQuantileShortfallLoss(heads, target, _quantileLoss, _lossFunction).GetFlat(0));
+        }
+    }
+
+    /// <summary>Supervised: the heads train on the observed losses.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The joint quantile and expected-shortfall loss the model trains on. Predict returns the expected-shortfall head,
+    /// which estimates a tail mean of the loss, not the loss itself, so its squared error against the losses is not
+    /// what training lowers.
+    /// </summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => NumOps.FromDouble(ValidationLoss(input, target));
 
     private Tensor<T> JointLoss(Tensor<T> input, Tensor<T> target)
         => JointQuantileShortfallLoss(ForwardHeads(input), target, _quantileLoss, _lossFunction);

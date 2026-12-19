@@ -421,7 +421,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             var objective = MultiTokenPredictionObjective<float>.Attach(student, depth: 2, weight: 0.3);
             try
             {
-                objective.BeginStep(x);
+                objective.BeginStep(x, null);
                 var prediction = student.Predict(x);
                 var loss = objective.ComputeTapeLoss(prediction);
                 Assert.NotNull(loss);
@@ -432,6 +432,93 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             {
                 objective.Finish(discard: true);
             }
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> MtpBuilder(
+        NeuralNetwork<float> student, KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>> kd)
+        => new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(Optimizer(student))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureKnowledgeDistillation(kd);
+
+    private static StreamingDataLoader<float, Tensor<float>, Tensor<float>> TokenStream(Tensor<float> x)
+    {
+        var inputs = Enumerable.Range(0, Sequences).Select(b =>
+        {
+            var t = new Tensor<float>(new[] { Sequence });
+            for (int s = 0; s < Sequence; s++) t[s] = x[b, s];
+            return t;
+        }).ToArray();
+        var targets = Enumerable.Range(0, Sequences).Select(_ => new Tensor<float>(new[] { Sequence, Vocab })).ToArray();
+        return new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+            sampleCount: Sequences,
+            sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
+            batchSize: 4,
+            prefetchCount: 1,
+            numWorkers: 1);
+    }
+
+    /// <summary>
+    /// A feature pair that cannot be parsed refuses the build before the multi-token heads are attached: the caller's
+    /// student is left without heads or forward taps.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_refused_feature_pair_leaves_no_multi_token_heads_on_the_student(bool streaming)
+    {
+        await Task.Yield();
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var x = Tokens();
+            var teacher = TokenModel();
+            var student = TokenModel();
+            _ = teacher.Predict(x);
+            _ = student.Predict(x);
+            var kd = Kd(teacher, new TaidAdaptiveDistillationStrategy<float>(), new List<float>());
+            kd.MultiTokenLookaheadSteps = 2;
+            kd.FeatureLayerPairs = new Vector<string>(new[] { "no separator" });
+            var builder = MtpBuilder(student, kd);
+            await Assert.ThrowsAnyAsync<ArgumentException>(() => streaming
+                ? builder.ConfigureDataLoader(TokenStream(x)).BuildAsync()
+                : builder.BuildAsync(x, new Tensor<float>(new[] { Sequences, Sequence, Vocab })));
+            Assert.Empty(student.AttachedAuxiliaryTrainingHeads);
+            Assert.All(student.Layers.OfType<LayerBase<float>>(), layer => Assert.Null(layer.ForwardTap));
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    /// <summary>
+    /// Feature matching of the output head beside multi-token prediction: the heads call the student's output head
+    /// again (on the shifted positions) while their term is computed, and those calls must not be taken for the main
+    /// forward's output-head feature, whose size is the teacher's.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Output_head_features_come_from_the_main_forward_beside_multi_token_heads()
+    {
+        await Task.Yield();
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var x = Tokens();
+            var teacher = TokenModel();
+            var student = TokenModel();
+            _ = teacher.Predict(x);
+            _ = student.Predict(x);
+            var losses = new List<float>();
+            var kd = Kd(teacher, new TaidAdaptiveDistillationStrategy<float>(), losses);
+            kd.MultiTokenLookaheadSteps = 1;
+            kd.FeatureLayerPairs = new Vector<string>(new[] { "Layer_2_DenseLayer`1:Layer_2_DenseLayer`1" });
+            kd.FeatureWeight = 0.5;
+            _ = await MtpBuilder(student, kd).BuildAsync(x, new Tensor<float>(new[] { Sequences, Sequence, Vocab }));
+            Assert.NotEmpty(losses);
+            Assert.All(losses, l => Assert.True(!(float.IsNaN(l) || float.IsInfinity(l)), $"loss {l}"));
         }
         finally { AiDotNetEngine.Current = previous; }
     }

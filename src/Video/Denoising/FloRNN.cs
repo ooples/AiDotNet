@@ -343,11 +343,10 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
         var map = new Tensor<T>(new[] { n, c, h, w });
         var span = map.Data.Span;
         int perSample = c * h * w;
-        for (int b = 0; b < n; b++)
-        {
-            var value = NumOps.FromDouble(levels[Math.Min(b, levels.Count - 1)]);
-            for (int k = 0; k < perSample; k++) span[b * perSample + k] = value;
-        }
+        var sampleLevels = new double[n];
+        for (int b = 0; b < n; b++) sampleLevels[b] = levels[Math.Min(b, levels.Count - 1)];
+        var values = ConversionsHelper.FromDoubles<T>(sampleLevels);
+        for (int b = 0; b < n; b++) span.Slice(b * perSample, perSample).Fill(values[b]);
         return map;
     }
 
@@ -407,9 +406,7 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
 
     private ExpandedFlow WrapFlow(Tensor<T> flow)
     {
-        var values = new double[flow.Length];
-        var span = flow.Data.Span;
-        for (int k = 0; k < values.Length; k++) values[k] = NumOps.ToDouble(span[k]);
+        var values = ConversionsHelper.ToDoubles<T>(flow.Data.Span.Slice(0, flow.Length));
         return new ExpandedFlow(flow, values, flow.Shape[0], flow.Shape[2], flow.Shape[3]);
     }
 
@@ -431,7 +428,7 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
             var indices = new Tensor<int>(new[] { pixels });
             var weights = new Tensor<T>(new[] { pixels, 1 });
             var indexSpan = indices.Data.Span;
-            var weightSpan = weights.Data.Span;
+            var cornerWeights = new double[pixels];                               // zero where the corner lands outside
             for (int b = 0; b < n; b++)
                 for (int y = 0; y < he; y++)
                     for (int xx = 0; xx < we; xx++)
@@ -445,21 +442,22 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
                         if (tx < 0 || tx >= we || ty < 0 || ty >= he || double.IsNaN(weight))
                         {
                             indexSpan[source] = 0;
-                            weightSpan[source] = NumOps.Zero;
                             continue;
                         }
                         int target = (b * he + ty) * we + tx;
                         indexSpan[source] = target;
-                        weightSpan[source] = NumOps.FromDouble(weight);
+                        cornerWeights[source] = weight;
                         norm[target] += weight;
                     }
+            ConversionsHelper.FromDoubles<T>(cornerWeights, weights.Data.Span.Slice(0, pixels));
             var part = Engine.ScatterAdd(Engine.TensorMultiply(rows, weights), indices, 0, pixels);
             sum = sum is null ? part : Engine.TensorAdd(sum, part);
         }
 
         var inverse = new Tensor<T>(new[] { pixels, 1 });
-        var inverseSpan = inverse.Data.Span;
-        for (int k = 0; k < pixels; k++) inverseSpan[k] = NumOps.FromDouble(norm[k] == 0 ? 1.0 : 1.0 / norm[k]);
+        var inverses = new double[pixels];
+        for (int k = 0; k < pixels; k++) inverses[k] = norm[k] == 0 ? 1.0 : 1.0 / norm[k];
+        ConversionsHelper.FromDoubles<T>(inverses, inverse.Data.Span.Slice(0, pixels));
         var averaged = Engine.TensorMultiply(sum ?? rows, inverse);
         return Engine.TensorPermute(Engine.Reshape(averaged, new[] { n, he, we, f }), new[] { 0, 3, 1, 2 });
     }
@@ -558,14 +556,14 @@ public partial class FloRNN<T> : VideoDenoisingBase<T>
         int batch = noisy.Rank == 5 ? noisy.Shape[0] : 1;
         int perSample = noisy.Length / batch;
         var levels = new double[batch];
-        var a = noisy.Data.Span;
-        var b = clean.Data.Span;
+        var a = ConversionsHelper.ToDoubles<T>(noisy.Data.Span.Slice(0, batch * perSample));
+        var b = ConversionsHelper.ToDoubles<T>(clean.Data.Span.Slice(0, batch * perSample));
         for (int s = 0; s < batch; s++)
         {
             double sum = 0;
             for (int k = s * perSample; k < (s + 1) * perSample; k++)
             {
-                double d = NumOps.ToDouble(a[k]) - NumOps.ToDouble(b[k]);
+                double d = a[k] - b[k];
                 sum += d * d;
             }
             levels[s] = Math.Sqrt(sum / perSample);

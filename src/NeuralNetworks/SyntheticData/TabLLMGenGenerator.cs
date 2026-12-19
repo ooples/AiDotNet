@@ -90,6 +90,10 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     private int _vocabSize;
     private int _seqLength;
     private readonly List<double[]> _binEdges = new();
+    // Sorted distinct training values of each categorical column (empty for a binned numerical column): one value
+    // token per observed category, decoded back to that category. Sized from the data, not from the metadata's
+    // Categories list, which a caller may leave empty.
+    private readonly List<double[]> _categoryLevels = new();
     private readonly List<int> _colVocabSizes = new();
     private int _specialTokenOffset;
 
@@ -131,19 +135,15 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// Initializes a new instance with default architecture settings.
     /// </summary>
     public TabLLMGenGenerator()
-        // inputSize/outputSize declare the raw tabular feature width the NN-Predict path operates on.
-        // The FFN's first FullyConnectedLayer resolves its input dim from this at construction
-        // (ResolveLazyLayerShapes), so PredictCore — which feeds the input straight into that FFN —
-        // requires the fed width to equal inputSize. The prior default of 10 disagreed with the
-        // standard 16-wide synthetic-tabular sample the generators are exercised with, so the first
-        // FFN layer was sized [.,10] and threw "Matrix dimensions incompatible [1,16] x [10,256]" on
-        // Predict/Clone/BatchConsistency. 16 matches that canonical width; callers that pass their own
-        // architecture are unaffected.
+        // PredictCore feeds its input straight into the transformer's FFN layers, which read EmbeddingDimension-wide
+        // hidden states, so the NN-Predict width is the embedding width: 128 at the paper defaults (as for
+        // REaLTabFormer). A narrower inputSize used to size those FFN layers lazily from the architecture, and
+        // the transformer then fed them 128-wide states.
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.OneDimensional,
             taskType: Enums.NeuralNetworkTaskType.Regression,
-            inputSize: 16,
-            outputSize: 16))
+            inputSize: 128,
+            outputSize: 128))
     {
     }
 
@@ -198,20 +198,44 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             var gelu = new GELUActivation<T>() as IActivationFunction<T>;
             var identity = new IdentityActivation<T>() as IActivationFunction<T>;
 
+            // The FFN pairs read embDim-wide hidden states, not the architecture's input: built with their input
+            // widths (nn.Linear(in, out)), so the base's sequential shape walk -- which starts from the architecture
+            // input -- cannot size them to the raw column count instead.
             _ffnDropouts.Clear();
+            _usingCustomLayers = false;
+            AddPredictInputProjection(embDim, identity);
             for (int layer = 0; layer < _options.NumLayers; layer++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(ffnDim, gelu));
-                Layers.Add(new FullyConnectedLayer<T>(embDim, identity));
+                Layers.Add(new FullyConnectedLayer<T>(embDim, ffnDim, gelu));
+                Layers.Add(new FullyConnectedLayer<T>(ffnDim, embDim, identity));
                 _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
             }
-            _usingCustomLayers = false;
         }
     }
 
     /// <summary>
     /// Rebuilds the auxiliary transformer layers with actual vocabulary dimensions discovered during Fit().
     /// </summary>
+    /// <summary>
+    /// The index in <see cref="NeuralNetworkBase{T}.Layers"/> of the first FFN layer: 1 when the default stack starts
+    /// with the NN-Predict input projection, else 0.
+    /// </summary>
+    private int FfnStart => !_usingCustomLayers && NeedsPredictInputProjection ? 1 : 0;
+
+    private bool NeedsPredictInputProjection
+        => Architecture.InputSize > 0 && Architecture.InputSize != _options.EmbeddingDimension;
+
+    /// <summary>
+    /// Adds the architecture-width-to-embedding projection the NN Predict/Train path needs when the architecture's
+    /// input is not embedding-wide. The FFN layers read EmbeddingDimension-wide hidden states, so an architecture of
+    /// any other input width reaches them through this projection first; the transformer's hidden states skip it.
+    /// </summary>
+    private void AddPredictInputProjection(int embDim, IActivationFunction<T> identity)
+    {
+        if (NeedsPredictInputProjection)
+            Layers.Add(new FullyConnectedLayer<T>(Architecture.InputSize, embDim, identity));
+    }
+
     private void RebuildAuxiliaryLayers()
     {
         _queryLayers.Clear();
@@ -222,17 +246,19 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         int embDim = _options.EmbeddingDimension;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
 
-        _tokenEmbedding = new FullyConnectedLayer<T>(embDim, identity);
+        // Every layer gets its input width: the token embedding reads a _vocabSize one-hot, the attention projections
+        // and the head read embDim-wide states. Lazy, the base's shape walk sized them from the architecture input.
+        _tokenEmbedding = new FullyConnectedLayer<T>(_vocabSize, embDim, identity);
 
         for (int layer = 0; layer < _options.NumLayers; layer++)
         {
-            _queryLayers.Add(new FullyConnectedLayer<T>(embDim, identity));
-            _keyLayers.Add(new FullyConnectedLayer<T>(embDim, identity));
-            _valueLayers.Add(new FullyConnectedLayer<T>(embDim, identity));
-            _outProjLayers.Add(new FullyConnectedLayer<T>(embDim, identity));
+            _queryLayers.Add(new FullyConnectedLayer<T>(embDim, embDim, identity));
+            _keyLayers.Add(new FullyConnectedLayer<T>(embDim, embDim, identity));
+            _valueLayers.Add(new FullyConnectedLayer<T>(embDim, embDim, identity));
+            _outProjLayers.Add(new FullyConnectedLayer<T>(embDim, embDim, identity));
         }
 
-        _outputHead = new FullyConnectedLayer<T>(_vocabSize, identity);
+        _outputHead = new FullyConnectedLayer<T>(embDim, _vocabSize, identity);
 
         // Rebuild default FFN layers if not using custom layers
         if (!_usingCustomLayers)
@@ -240,11 +266,12 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             Layers.Clear();
             int ffnDim = _options.FeedForwardDimension;
             var gelu = new GELUActivation<T>() as IActivationFunction<T>;
+            AddPredictInputProjection(embDim, identity);
 
             for (int layer = 0; layer < _options.NumLayers; layer++)
             {
-                Layers.Add(new FullyConnectedLayer<T>(ffnDim, gelu));
-                Layers.Add(new FullyConnectedLayer<T>(embDim, identity));
+                Layers.Add(new FullyConnectedLayer<T>(embDim, ffnDim, gelu));
+                Layers.Add(new FullyConnectedLayer<T>(ffnDim, embDim, identity));
             }
         }
     }
@@ -282,10 +309,12 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             _random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
         }
 
-        // Build vocabulary and tokenization, then the transformer for this vocabulary.
-        BuildTokenization(data, columns);
+        // Build vocabulary and tokenization, then the transformer for this vocabulary. Both read the prepared
+        // columns: a categorical column given without its categories gets them from the data there, and the
+        // caller's metadata would size it at two tokens and fold every later category into the last one.
+        BuildTokenization(data, _columns);
         BuildSeeded("TabLLMGen.Network", RebuildAuxiliaryLayers);
-        var tokenized = TokenizeData(data, columns);
+        var tokenized = TokenizeData(data, _columns);
 
         int rows = data.Rows;
         int length = _seqLength + 1;
@@ -419,15 +448,14 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // The FFN layers process a single embedding position
-        var current = input;
-        for (int i = 0; i < Layers.Count; i += 2)
+        // The FFN layers process a single embedding position, after the projection from the architecture's input
+        // width when the default stack has one.
+        int start = FfnStart;
+        var current = start == 1 ? Layers[0].Forward(input) : input;
+        for (int i = start; i + 1 < Layers.Count; i += 2)
         {
-            if (i + 1 < Layers.Count)
-            {
-                var ffn1Out = Layers[i].Forward(current);
-                current = Layers[i + 1].Forward(ffn1Out);
-            }
+            var ffn1Out = Layers[i].Forward(current);
+            current = Layers[i + 1].Forward(ffn1Out);
         }
         return current;
     }
@@ -470,6 +498,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     private void BuildTokenization(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
     {
         _binEdges.Clear();
+        _categoryLevels.Clear();
         _colVocabSizes.Clear();
 
         int numBins = _options.NumBins;
@@ -483,14 +512,11 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         for (int c = 0; c < columns.Count; c++)
         {
+            double[] column = Tensor<T>.FromVector(data.GetColumn(c)).Cast<double>().ToArray();
             if (columns[c].IsNumerical)
             {
                 // Compute bin edges for continuous columns
-                var values = new List<double>();
-                for (int r = 0; r < data.Rows; r++)
-                {
-                    values.Add(NumOps.ToDouble(data[r, c]));
-                }
+                var values = new List<double>(column);
                 values.Sort();
 
                 var edges = new double[numBins + 1];
@@ -500,15 +526,20 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     edges[b] = values[Math.Min(idx, values.Count - 1)];
                 }
                 _binEdges.Add(edges);
+                _categoryLevels.Add(Array.Empty<double>());
                 _colVocabSizes.Add(numBins);
                 currentVocab += numBins;
             }
             else
             {
-                int numCats = Math.Max(2, columns[c].Categories.Count);
+                // One token per observed category. The metadata's Categories count used to size this, and an empty
+                // list gave every categorical column two tokens: a third category was folded into the second.
+                var levels = column.Where(v => !double.IsNaN(v)).Distinct().OrderBy(v => v).ToArray();
+                if (levels.Length == 0) levels = new[] { 0.0 };
                 _binEdges.Add(Array.Empty<double>());
-                _colVocabSizes.Add(numCats);
-                currentVocab += numCats;
+                _categoryLevels.Add(levels);
+                _colVocabSizes.Add(levels.Length);
+                currentVocab += levels.Length;
             }
         }
 
@@ -546,8 +577,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
                     }
                     else
                     {
-                        int catIdx = Math.Min(Math.Max((int)Math.Round(val), 0), _colVocabSizes[c] - 1);
-                        tokens[pos++] = valueTokenBase + catIdx;
+                        tokens[pos++] = valueTokenBase + CategoryToken(c, val);
                     }
                 }
 
@@ -569,6 +599,19 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         return Math.Max(0, edges.Length - 2);
     }
 
+    /// <summary>The token of a categorical value: its level's index, or the nearest level's for an unseen value.</summary>
+    private int CategoryToken(int col, double value)
+    {
+        var levels = _categoryLevels[col];
+        if (double.IsNaN(value) || levels.Length == 0) return 0;
+        int index = Array.BinarySearch(levels, value);
+        if (index >= 0) return index;
+        int above = ~index;
+        if (above == 0) return 0;
+        if (above >= levels.Length) return levels.Length - 1;
+        return value - levels[above - 1] <= levels[above] - value ? above - 1 : above;
+    }
+
     private double DetokenizeValue(int token, int colIdx)
     {
         if (colIdx < _binEdges.Count && _binEdges[colIdx].Length > 0)
@@ -582,7 +625,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             return _binEdges[colIdx][^1];
         }
 
-        return Math.Min(Math.Max(token, 0), _colVocabSizes[colIdx] - 1);
+        var categoryLevels = _categoryLevels[colIdx];
+        return categoryLevels[Math.Min(Math.Max(token, 0), categoryLevels.Length - 1)];
     }
 
     #endregion
@@ -713,25 +757,20 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     {
         int d = _options.EmbeddingDimension;
         var tokenEmbedding = _tokenEmbedding ?? throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
+        // Flattened by copying the host ids, not by a Reshape: under a traced training step a Reshape is a lazy node
+        // that the one-hot then read back on the host, which the compiled-step guard cannot replay.
         var x = Engine.Reshape(
-            tokenEmbedding.Forward(Engine.TensorOneHot<T>(Engine.Reshape(ids, new[] { n * length }), _vocabSize)),
+            tokenEmbedding.Forward(Engine.TensorOneHot<T>(new Tensor<int>(ids.ToArray(), new[] { n * length }), _vocabSize)),
             new[] { n * length, d });
 
         // Additive causal mask: position i never attends to a later position j.
         int heads = NumHeads;
-        var future = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { 1, length }),
-                Engine.Reshape(Engine.TensorArange<int>(0, length, 1), new[] { length, 1 })),
-            0).Cast<T>();
-        var mask = Engine.TensorBroadcastTo(
-            Engine.Reshape(Engine.TensorMultiplyScalar(future, NumOps.FromDouble(-1e9)), new[] { 1, length, length }),
-            new[] { n * heads, length, length }).Contiguous();
+        var mask = SyntheticTensorOps<T>.CausalAttentionMask(n * heads, length);
 
         for (int l = 0; l < _queryLayers.Count; l++)
         {
             x = Engine.TensorAdd(x, CausalSelfAttention(x, n, length, l, mask));
-            if (l * 2 + 1 < Layers.Count)
+            if (FfnStart + l * 2 + 1 < Layers.Count)
             {
                 x = Engine.TensorAdd(x, FeedForward(x, l));
             }
@@ -768,7 +807,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <summary>Position-wise FFN (the two layers of block <paramref name="layerIdx"/> in Layers) with residual dropout.</summary>
     private Tensor<T> FeedForward(Tensor<T> x, int layerIdx)
     {
-        var ffnOut = Layers[layerIdx * 2 + 1].Forward(Layers[layerIdx * 2].Forward(x));
+        int first = FfnStart + layerIdx * 2;
+        var ffnOut = Layers[first + 1].Forward(Layers[first].Forward(x));
         if (layerIdx < _ffnDropouts.Count)
         {
             _ffnDropouts[layerIdx].SetTrainingMode(IsTrainingMode);

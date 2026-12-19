@@ -254,8 +254,11 @@ public partial class ImagenModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IMAGEN_PIXEL_CHANNELS,
             outputChannels: IMAGEN_PIXEL_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? 256,
-            channelMultipliers: [1, 2, 4, 8],
+            // Imagen's 64x64 base U-Net (Saharia et al. 2022, App. F; imagen-pytorch BaseUnet64): 512 channels,
+            // multipliers [1, 2, 3, 4], 3 res blocks per level, self- and cross-attention at every level but the first
+            // (downsampling factors [8, 4, 2]). 256 x [1, 2, 4, 8] put 2048-channel attention at the lowest level.
+            baseChannels: PredictorSize.BaseChannels ?? 512,
+            channelMultipliers: [1, 2, 3, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [8, 4, 2],
             contextDim: IMAGEN_CROSS_ATTENTION_DIM,
@@ -268,10 +271,13 @@ public partial class ImagenModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IMAGEN_PIXEL_CHANNELS * 2,
             outputChannels: IMAGEN_PIXEL_CHANNELS,
+            // Imagen's 64->256 Efficient U-Net (App. F; imagen-pytorch SRUnet256): 128 channels, multipliers
+            // [1, 2, 4, 8], attention only at the lowest level (factor 8). Its per-level res-block counts [2, 4, 8, 8]
+            // need per-level depth in the U-Net (U-Net fidelity PR (b)); 2 per level until then.
             baseChannels: PredictorSize.BaseChannels ?? 128,
-            channelMultipliers: [1, 2, 4, 4],
+            channelMultipliers: [1, 2, 4, 8],
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: [4, 2],
+            attentionResolutions: [8],
             contextDim: IMAGEN_CROSS_ATTENTION_DIM,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);

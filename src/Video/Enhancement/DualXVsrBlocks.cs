@@ -17,10 +17,9 @@ internal static class DualXRope
     /// <summary>The cos and sin tables [L, headDim] for tokens whose positions on each axis are given per token.</summary>
     internal static (Tensor<T> Cos, Tensor<T> Sin) Tables<T>(int[][] positions, int headDim, double theta)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int length = positions.Length, axes = positions[0].Length, segment = headDim / axes, half = segment / 2;
-        var cos = new Tensor<T>(new[] { length, headDim });
-        var sin = new Tensor<T>(new[] { length, headDim });
+        var cos = new double[length * headDim];
+        var sin = new double[length * headDim];
         for (int l = 0; l < length; l++)
             for (int a = 0; a < axes; a++)
                 for (int i = 0; i < half; i++)
@@ -28,11 +27,12 @@ internal static class DualXRope
                     double angle = positions[l][a] * Math.Pow(theta, -2.0 * i / segment);
                     foreach (int c in new[] { a * segment + i, a * segment + half + i })
                     {
-                        cos[l * headDim + c] = ops.FromDouble(Math.Cos(angle));
-                        sin[l * headDim + c] = ops.FromDouble(Math.Sin(angle));
+                        cos[l * headDim + c] = Math.Cos(angle);
+                        sin[l * headDim + c] = Math.Sin(angle);
                     }
                 }
-        return (cos, sin);
+        var shape = new[] { length, headDim };
+        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(cos), shape), new Tensor<T>(ConversionsHelper.FromDoubles<T>(sin), shape));
     }
 
     /// <summary>x·cos + rotate_half(x)·sin over [S, L, headDim], rotating the halves of each axis's channels.</summary>

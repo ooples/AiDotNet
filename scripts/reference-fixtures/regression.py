@@ -211,6 +211,7 @@ def build(datasets):
     from sklearn import linear_model as lm
     from sklearn.cross_decomposition import PLSRegression
     from sklearn.decomposition import PCA
+    from sklearn.exceptions import ConvergenceWarning
     from sklearn.ensemble import (AdaBoostRegressor, ExtraTreesRegressor, GradientBoostingRegressor,
                                   HistGradientBoostingRegressor, RandomForestRegressor)
     from sklearn.gaussian_process import GaussianProcessRegressor
@@ -310,6 +311,25 @@ def build(datasets):
     m = SVR(kernel="rbf", C=100.0, epsilon=10.0, gamma=10.0, tol=1e-10).fit(d.xtr, d.ytr)
     entry("sklearn.svm.SVR(kernel='rbf', C=100, epsilon=10, gamma=10)", "SupportVectorRegression", d, m.predict(d.xte),
           tol_iterative(1e-4, "SMO; libsvm stopped at KKT tolerance 1e-10, AiDotNet at its configured tolerance."))
+
+    # Passive-Aggressive regression, PA-I (Crammer et al. 2006, "Online Passive-Aggressive Algorithms", Fig. 1 with
+    # the epsilon-insensitive loss). scikit-learn 1.8 folded PassiveAggressiveRegressor into SGDRegressor as
+    # learning_rate='pa1' (eta0 is the aggressiveness C) and 1.10 removed the old class. AiDotNet's batch Train
+    # centres X and y, runs the PA-I step without an intercept over the rows in order for batchEpochs passes, and
+    # then sets the intercept to the mean residual, so the reference does the same around scikit-learn's updates.
+    xm, ym = d.xtr.mean(axis=0), d.ytr.mean()
+    m = lm.SGDRegressor(loss="epsilon_insensitive", epsilon=0.1, learning_rate="pa1", eta0=1.0, penalty=None,
+                        fit_intercept=False, shuffle=False, max_iter=5, tol=None, average=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=ConvergenceWarning)  # max_iter is the epoch count, not a cap
+        m.fit(d.xtr - xm, d.ytr - ym)
+    pa_intercept = float(np.mean(d.ytr - d.xtr @ m.coef_))
+    entry("sklearn.linear_model.SGDRegressor(loss='epsilon_insensitive', epsilon=0.1, learning_rate='pa1', eta0=1, "
+          "penalty=None, shuffle=False, max_iter=5) on centred X, y", "OnlinePassiveAggressiveRegressor", d,
+          d.xte @ m.coef_ + pa_intercept,
+          {"absolute": 0.0, "relative": 1e-9,
+           "reason": "The same PA-I updates in the same row order on both sides; only the floating-point summation "
+                     "order of the dot products, squared norms and means differs, across 5 x 353 sequential updates."})
 
     m = KNeighborsRegressor(n_neighbors=5).fit(d.xtr, d.ytr)
     entry("sklearn.neighbors.KNeighborsRegressor(n_neighbors=5)", "KNearestNeighborsRegression", d, m.predict(d.xte),

@@ -317,9 +317,9 @@ public partial class E3TTS<T> : TtsModelBase<T>, IEndToEndTts<T>
 
     private Tensor<T> Gaussian(int count, Random random)
     {
-        var result = new Tensor<T>(new[] { count });
-        for (int i = 0; i < count; i++) result[i] = Ops.FromDouble(IndexTtsOps.Gaussian(random));
-        return result;
+        var draws = new double[count];
+        for (int i = 0; i < count; i++) draws[i] = IndexTtsOps.Gaussian(random);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { count });
     }
 
     internal Tensor<T> TrimTrailingSilence(Tensor<T> waveform)

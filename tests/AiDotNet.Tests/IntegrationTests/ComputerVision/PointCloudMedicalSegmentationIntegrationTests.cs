@@ -128,8 +128,24 @@ public class PointCloudMedicalSegmentationIntegrationTests
     {
         var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 1, 1, 1 }, output.Shape.ToArray());
+        // The mask logits of the whole-image box, brought back to the image's size.
+        Assert.Equal(new[] { 1, 1, 32, 32 }, output.Shape.ToArray());
         Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MedSAM_SegmentWithBox_ReturnsTheMaskInsideTheBox()
+    {
+        var model = new MedSAM<double>(Arch(), options: new MedSAMOptions { ModelSize = MedSAMModelSize.ViTBase });
+        var image = Rand(3, 32, 32);
+        var result = model.SegmentWithBox(image, new Tensor<double>(new[] { 4 }, new Vector<double>(new[] { 4.0, 6.0, 20.0, 28.0 })));
+        Assert.Equal(new[] { 32, 32 }, result.Labels.Shape.ToArray());
+        Assert.Equal(new[] { 1, 32, 32 }, result.Probabilities.Shape.ToArray());
+        Assert.All(result.Probabilities.ToArray(), p => Assert.InRange(p, 0.0, 1.0));
+        // A different box is a different prompt.
+        var other = model.SegmentWithBox(image, new Tensor<double>(new[] { 4 }, new Vector<double>(new[] { 0.0, 0.0, 8.0, 8.0 })));
+        Assert.NotEqual(result.Probabilities.ToArray(), other.Probabilities.ToArray());
+        Assert.Throws<ArgumentException>(() => model.SegmentWithBox(image, new Tensor<double>(new[] { 3 })));
     }
 
     [Fact(Timeout = 120000)]
@@ -422,10 +438,16 @@ public class PointCloudMedicalSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BiomedParse_Predict_ReturnsOutput()
     {
+        await Task.Yield();
         var model = new BiomedParse<double>(Arch());
         var output = model.Predict(Rand(1, 3, 32, 32));
-        Assert.Equal(new[] { 1, 1, 1, 1 }, output.Shape.ToArray());
-        Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        // The decoder's 1/32-resolution logits (1x1 for a 32x32 image) are resampled to the image's size by
+        // SegmentationModelBase.Predict, as the reference implementation upsamples its mask logits.
+        Assert.Equal(new[] { 1, 1, 32, 32 }, output.Shape.ToArray());
+        var values = output.ToArray();
+        Assert.All(values, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        // Resampling a single cell yields that cell's value at every pixel.
+        Assert.All(values, v => Assert.Equal(values[0], v, 12));
     }
 
     [Fact(Timeout = 120000)]

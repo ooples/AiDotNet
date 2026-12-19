@@ -45,19 +45,20 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
             double scale = Math.Sqrt(2.0 / _contextDimension);
             T scaleFactor = NumOps.FromDouble(scale);
 
-            for (int row = 0; row < _contextDimension; row++)
+            // Draw both matrices in the original interleaved order, convert once, then scale in T.
+            int cells = _contextDimension * _contextDimension;
+            var transformationDraws = new double[cells];
+            var compressionDraws = new double[cells];
+            for (int k = 0; k < cells; k++)
             {
-                for (int col = 0; col < _contextDimension; col++)
-                {
-                    double randVal = (random.NextDouble() - 0.5) * 2.0;
-                    _transformationMatrices[i][row, col] = NumOps.Multiply(
-                        NumOps.FromDouble(randVal), scaleFactor);
-
-                    randVal = (random.NextDouble() - 0.5) * 2.0;
-                    _compressionMatrices[i][row, col] = NumOps.Multiply(
-                        NumOps.FromDouble(randVal), scaleFactor);
-                }
+                transformationDraws[k] = (random.NextDouble() - 0.5) * 2.0;
+                compressionDraws[k] = (random.NextDouble() - 0.5) * 2.0;
             }
+
+            ConversionsHelper.FromDoubles<T>(transformationDraws, _transformationMatrices[i].AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(compressionDraws, _compressionMatrices[i].AsWritableSpan());
+            _transformationMatrices[i] = AiDotNetEngine.Current.MatrixMultiplyScalar(_transformationMatrices[i], scaleFactor);
+            _compressionMatrices[i] = AiDotNetEngine.Current.MatrixMultiplyScalar(_compressionMatrices[i], scaleFactor);
         }
     }
 
@@ -84,30 +85,15 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
         // requires bit-exact reproducibility so that two networks with
         // identical parameters yield identical predictions.
         var matrix = _transformationMatrices[currentLevel];
-        var transformed = new Vector<T>(_contextDimension);
-        for (int row = 0; row < _contextDimension; row++)
-        {
-            T sum = NumOps.Zero;
-            for (int col = 0; col < _contextDimension; col++)
-            {
-                sum = NumOps.Add(sum, NumOps.Multiply(matrix[row, col], input[col]));
-            }
-            transformed[row] = sum;
-        }
+        var engine = AiDotNetEngine.Current;
+        var transformed = engine.MatrixVectorMultiply(matrix, input);
 
         // Update context state with exponential moving average (momentum-like)
         T momentum = NumOps.FromDouble(0.9);
         T oneMinusMomentum = NumOps.Subtract(NumOps.One, momentum);
 
         var currentContext = _contextStates[currentLevel];
-        var newContext = new Vector<T>(_contextDimension);
-
-        for (int i = 0; i < _contextDimension; i++)
-        {
-            T momentumTerm = NumOps.Multiply(currentContext[i], momentum);
-            T updateTerm = NumOps.Multiply(transformed[i], oneMinusMomentum);
-            newContext[i] = NumOps.Add(momentumTerm, updateTerm);
-        }
+        var newContext = engine.Add(engine.Multiply(currentContext, momentum), engine.Multiply(transformed, oneMinusMomentum));
 
         _contextStates[currentLevel] = newContext;
         return newContext;
@@ -139,16 +125,10 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
             var gradVector = gradients[i];
 
             // Compute gradient for transformation matrix using outer product
-            var matrixGrad = new Matrix<T>(_contextDimension, _contextDimension);
-
-            for (int row = 0; row < _contextDimension; row++)
-            {
-                for (int col = 0; col < _contextDimension; col++)
-                {
-                    T grad = NumOps.Multiply(gradVector[row], contextVector[col]);
-                    matrixGrad[row, col] = grad;
-                }
-            }
+            // Outer product of grad and context, as a [D,1] x [1,D] matmul.
+            var gradColumn = Tensor<T>.FromVector(gradVector).Reshape([_contextDimension, 1]);
+            var contextRow = Tensor<T>.FromVector(contextVector).Reshape([1, _contextDimension]);
+            var matrixGrad = AiDotNetEngine.Current.TensorMatMul(gradColumn, contextRow).ToMatrix();
 
             // Update transformation matrix with gradient descent
             var scaled = matrixGrad.Multiply(learningRates[i]);

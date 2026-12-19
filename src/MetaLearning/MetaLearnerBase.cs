@@ -768,7 +768,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <see cref="IGradientComputable{T, TInput, TOutput}"/> for efficient and accurate gradients.
     /// </para>
     /// </remarks>
-    private Vector<T> ComputeGradientsFallback(
+    private protected Vector<T> ComputeGradientsFallback(
         IFullModel<T, TInput, TOutput> model,
         TInput input,
         TOutput expectedOutput,
@@ -2134,7 +2134,13 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             }
         }
 
-        var (loss, headGradients) = AiDotNet.MetaLearning.Algorithms.FewShotHeads<T>.LossAndGradients(objective, embeddings, placeholder, parameters);
+        var headGradients = new Vector<T>[parameters.Count];
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            parameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))
@@ -2191,7 +2197,13 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             }
         }
 
-        var (loss, headGradients) = AiDotNet.MetaLearning.Algorithms.FewShotHeads<T>.LossAndGradients(objective, embeddings, placeholder, headParameters);
+        var headGradients = new Vector<T>[headParameters.Count];
+        // The head's gradients come from the shared stepper (the episode's gradients are combined across tasks before
+        // one update, so nothing is stepped here).
+        Tensor<T> episodeEmbeddings = embeddings;
+        var (loss, gradients) = AiDotNet.Training.TapeTrainingStepper<T>.ObjectiveGradients(
+            headParameters, () => objective.ComputeTapeLoss(episodeEmbeddings, placeholder));
+        for (int i = 0; i < headGradients.Length; i++) headGradients[i] = gradients[i].ToVector();
 
         double lossValue = NumOps.ToDouble(loss);
         if (double.IsNaN(lossValue) || double.IsInfinity(lossValue))

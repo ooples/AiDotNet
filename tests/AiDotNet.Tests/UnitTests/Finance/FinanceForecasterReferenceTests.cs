@@ -252,7 +252,7 @@ public class FinanceForecasterReferenceTests
     public void NBeatsFinance_trend_stack_forecasts_a_polynomial_of_the_configured_degree()
     {
         var model = SmallNBeats(interpretable: true, stacks: 1);
-        var forecast = model.Predict(T(new[] { 1, 6 }, 0.3, 0.9, 0.4, 1.2, 0.8, 1.5)).ToArray();
+        var forecast = model.Predict(T(new[] { 1, 6, 1 }, 0.3, 0.9, 0.4, 1.2, 0.8, 1.5)).ToArray();
         Assert.Equal(5, forecast.Length);
         // A degree-2 polynomial in t has zero third differences.
         for (int i = 0; i + 3 < forecast.Length; i++)

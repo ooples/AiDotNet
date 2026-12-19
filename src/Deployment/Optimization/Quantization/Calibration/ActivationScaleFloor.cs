@@ -1,3 +1,11 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 
 /// <summary>
@@ -36,6 +44,39 @@ internal static class ActivationScaleFloor
     /// <summary>Median of the finite entries (0 when there are none).</summary>
     internal static double Median(double[] values)
     {
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<double>.Current is null)
+        {
+            int n = values.Length;
+            if (n == 0) return 0.0;
+            var pool = ArrayPool<double>.Shared;
+            double[] buf = pool.Rent(n);
+            try
+            {
+                ref double src = ref MemoryMarshal.GetReference(values.AsSpan());
+                ref double dst = ref MemoryMarshal.GetReference(buf.AsSpan());
+                int count = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref src, i);
+                    if (!double.IsNaN(v) && !double.IsInfinity(v))
+                    {
+                        Unsafe.Add(ref dst, count++) = v;
+                    }
+                }
+
+                if (count == 0) return 0.0;
+                Array.Sort(buf, 0, count);
+                int m = count >> 1;
+                return (count & 1) == 1 ? Unsafe.Add(ref dst, m) : 0.5 * (Unsafe.Add(ref dst, m - 1) + Unsafe.Add(ref dst, m));
+            }
+            finally
+            {
+                pool.Return(buf);
+            }
+        }
+
         var sorted = values.Where(v => !double.IsNaN(v) && !double.IsInfinity(v)).ToArray();
         if (sorted.Length == 0) return 0;
         Array.Sort(sorted);
