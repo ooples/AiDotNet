@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -133,14 +139,30 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         int numColumns = data.Columns;
         var columnsToProcess = GetColumnsToProcess(numColumns);
-        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, columnsToProcess);
         T emptyValue = _strategy == ImputationStrategy.Constant && _fillValue is not null ? _fillValue : NumOps.Zero;
         if (data.Rows == 0 || numColumns == 0)
         {
+            var emptyMask = ScalerTensorOps.ColumnMask<T>(numColumns, columnsToProcess);
             _statistics = ScalerTensorOps.MaskedParameters(
-                mask, PreprocessingTensorOps.Filled(new[] { numColumns }, emptyValue), NumOps.Zero);
+                emptyMask, PreprocessingTensorOps.Filled(new[] { numColumns }, emptyValue), NumOps.Zero);
             return;
         }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, columnsToProcess, NumOps.ToDouble(emptyValue));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, columnsToProcess, (float)NumOps.ToDouble(emptyValue));
+                return;
+            }
+        }
+
+        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, columnsToProcess);
 
         // Statistics of the non-missing (non-NaN) values; a column with no observed value gets 0 (the fill
         // value for the constant strategy), like scikit-learn with keep_empty_features=True.
@@ -189,11 +211,355 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _statistics, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _statistics, GetColumnsToProcess(numColumns));
+            }
+        }
+
         // Missing (NaN) entries of the processed columns take the column statistic.
         var x = Tensor<T>.FromMatrix(data);
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         var fill = Engine.TensorMultiply(ScalerTensorOps.NanMask(x), ScalerTensorOps.BroadcastRow(mask, numRows));
         return Engine.TensorWhere(fill, ScalerTensorOps.BroadcastRow(_statistics, numRows), x).ToMatrix();
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols, double emptyValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var statsVec = new Vector<T>(cols);
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(statsVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 0.0;
+
+        if (_strategy == ImputationStrategy.Constant)
+        {
+            for (int i = 0; i < selectedCols.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            _statistics = statsVec;
+            return;
+        }
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        if (_strategy == ImputationStrategy.Mean)
+        {
+            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+            double[] sums = ArrayPool<double>.Shared.Rent(cols);
+            int[] counts = ArrayPool<int>.Shared.Rent(cols);
+            try
+            {
+                Array.Clear(selected, 0, cols);
+                Array.Clear(sums, 0, cols);
+                Array.Clear(counts, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        if (!double.IsNaN(v))
+                        {
+                            sums[c] += v;
+                            counts[c]++;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    Unsafe.Add(ref dst, c) = counts[c] > 0 ? sums[c] / counts[c] : emptyValue;
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+                ArrayPool<double>.Shared.Return(sums);
+                ArrayPool<int>.Shared.Return(counts);
+            }
+        }
+        else if (_strategy == ImputationStrategy.Median || _strategy == ImputationStrategy.MostFrequent)
+        {
+            double[] buf = ArrayPool<double>.Shared.Rent(rows);
+            try
+            {
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    int col = selectedCols[i];
+                    int count = 0;
+                    for (int r = 0; r < rows; r++)
+                    {
+                        double v = Unsafe.Add(ref src, r * cols + col);
+                        if (!double.IsNaN(v)) buf[count++] = v;
+                    }
+
+                    if (count == 0)
+                    {
+                        Unsafe.Add(ref dst, col) = emptyValue;
+                        continue;
+                    }
+
+                    Array.Sort(buf, 0, count);
+                    if (_strategy == ImputationStrategy.Median)
+                    {
+                        double pos = 0.5 * (count - 1);
+                        int lo = (int)pos;
+                        int hi = lo + 1 < count ? lo + 1 : lo;
+                        Unsafe.Add(ref dst, col) = buf[lo] + (pos - lo) * (buf[hi] - buf[lo]);
+                    }
+                    else
+                    {
+                        double bestVal = buf[0];
+                        int bestCount = 1;
+                        int curCount = 1;
+                        for (int k = 1; k < count; k++)
+                        {
+                            if (buf[k] == buf[k - 1])
+                            {
+                                curCount++;
+                            }
+                            else
+                            {
+                                if (curCount > bestCount)
+                                {
+                                    bestCount = curCount;
+                                    bestVal = buf[k - 1];
+                                }
+                                curCount = 1;
+                            }
+                        }
+                        if (curCount > bestCount)
+                        {
+                            bestVal = buf[count - 1];
+                        }
+                        Unsafe.Add(ref dst, col) = bestVal;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(buf);
+            }
+        }
+        else
+        {
+            throw new ArgumentException($"Unknown imputation strategy: {_strategy}");
+        }
+
+        _statistics = statsVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols, float emptyValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var statsVec = new Vector<T>(cols);
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(statsVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 0f;
+
+        if (_strategy == ImputationStrategy.Constant)
+        {
+            for (int i = 0; i < selectedCols.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            _statistics = statsVec;
+            return;
+        }
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        if (_strategy == ImputationStrategy.Mean)
+        {
+            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+            double[] sums = ArrayPool<double>.Shared.Rent(cols);
+            int[] counts = ArrayPool<int>.Shared.Rent(cols);
+            try
+            {
+                Array.Clear(selected, 0, cols);
+                Array.Clear(sums, 0, cols);
+                Array.Clear(counts, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        if (!float.IsNaN(v))
+                        {
+                            sums[c] += v;
+                            counts[c]++;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    Unsafe.Add(ref dst, c) = counts[c] > 0 ? (float)(sums[c] / counts[c]) : emptyValue;
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+                ArrayPool<double>.Shared.Return(sums);
+                ArrayPool<int>.Shared.Return(counts);
+            }
+        }
+        else if (_strategy == ImputationStrategy.Median || _strategy == ImputationStrategy.MostFrequent)
+        {
+            float[] buf = ArrayPool<float>.Shared.Rent(rows);
+            try
+            {
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    int col = selectedCols[i];
+                    int count = 0;
+                    for (int r = 0; r < rows; r++)
+                    {
+                        float v = Unsafe.Add(ref src, r * cols + col);
+                        if (!float.IsNaN(v)) buf[count++] = v;
+                    }
+
+                    if (count == 0)
+                    {
+                        Unsafe.Add(ref dst, col) = emptyValue;
+                        continue;
+                    }
+
+                    Array.Sort(buf, 0, count);
+                    if (_strategy == ImputationStrategy.Median)
+                    {
+                        double pos = 0.5 * (count - 1);
+                        int lo = (int)pos;
+                        int hi = lo + 1 < count ? lo + 1 : lo;
+                        Unsafe.Add(ref dst, col) = (float)(buf[lo] + (pos - lo) * (buf[hi] - buf[lo]));
+                    }
+                    else
+                    {
+                        float bestVal = buf[0];
+                        int bestCount = 1;
+                        int curCount = 1;
+                        for (int k = 1; k < count; k++)
+                        {
+                            if (buf[k] == buf[k - 1])
+                            {
+                                curCount++;
+                            }
+                            else
+                            {
+                                if (curCount > bestCount)
+                                {
+                                    bestCount = curCount;
+                                    bestVal = buf[k - 1];
+                                }
+                                curCount = 1;
+                            }
+                        }
+                        if (curCount > bestCount)
+                        {
+                            bestVal = buf[count - 1];
+                        }
+                        Unsafe.Add(ref dst, col) = bestVal;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(buf);
+            }
+        }
+        else
+        {
+            throw new ArgumentException($"Unknown imputation strategy: {_strategy}");
+        }
+
+        _statistics = statsVec;
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> statsVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double stRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) && double.IsNaN(v)
+                        ? Unsafe.Add(ref stRef, c)
+                        : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> statsVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float stRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) && float.IsNaN(v)
+                        ? Unsafe.Add(ref stRef, c)
+                        : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+
+        return result;
     }
 
     /// <summary>
