@@ -63,19 +63,37 @@ public class ForecasterPaperReferenceIssue3089Tests
     }
 
     [Fact]
-    public void PatchTST_DefaultLayersRefuseTheChannelMixingInput()
+    public void PatchTST_ChannelMixing_PatchesEveryChannelIntoOneTokenAndForecastsThemTogether()
     {
-        // The default stack patches each channel; with ChannelIndependent = false it would get the raw
-        // [batch, 8, 12] window and silently re-size its embedding and head on the first forward.
+        // Nie et al. 2023, Section 4.2 (channel-independence versus channel-mixing): with ChannelIndependent = false a
+        // patch token is the patchSize x numFeatures block of the window and the flatten head forecasts every channel.
+        // The default stack used to refuse this setting, so the option had no valid value but its default.
         var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            NetworkComplexity.Simple, inputSize: 12, outputSize: 2);
-        var error = Assert.Throws<ArgumentException>(() => new PatchTST<double>(arch, options: new PatchTSTOptions<double>
+            NetworkComplexity.Simple, inputSize: 3, outputSize: 2);
+        var model = new PatchTST<double>(arch, options: new PatchTSTOptions<double>
         {
-            SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 12, PatchSize = 4, Stride = 2,
+            SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 3, PatchSize = 4, Stride = 2,
             NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
             ChannelIndependent = false,
-        }));
-        Assert.Contains("ChannelIndependent", error.Message);
+        });
+        model.SetTrainingMode(false);
+
+        // W_P maps a 4 x 3 = 12-value token to 4: 12 * 4 + 4 = 52 parameters. The head maps the 3 x 4 flattened
+        // encoding to 2 x 3 forecasts: 12 * 6 + 6 = 78.
+        Assert.Equal(52, model.Layers[0].ParameterCount);
+        Assert.Equal(78, model.Layers[^1].ParameterCount);
+
+        var window = new Tensor<double>(new[] { 1, 8, 3 },
+            new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
+        var forecast = model.Predict(window);
+        Assert.Equal(new[] { 1, 2, 3 }, forecast.Shape.ToArray());
+
+        // Channel mixing lets one channel's history move another channel's forecast, which channel independence cannot.
+        // The change alternates in sign so instance normalization (RevIN), which removes a channel's level, keeps it.
+        var changed = new Tensor<double>(new[] { 1, 8, 3 }, new Vector<double>(window.ToArray()));
+        for (int t = 0; t < 8; t++) changed[0, t, 2] += t % 2 == 0 ? 1.0 : -1.0;
+        var moved = model.Predict(changed);
+        Assert.True(Math.Abs(moved[0, 0, 0] - forecast[0, 0, 0]) > 1e-9);
     }
 
     [Fact]

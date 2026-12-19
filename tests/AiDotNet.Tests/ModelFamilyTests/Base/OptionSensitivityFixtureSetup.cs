@@ -56,6 +56,10 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
         => network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+            : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
+            : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
+                ? "music-structure-front-end"
+            : network is AiDotNet.Document.DocumentNeuralNetworkBase<T> && option == "PackedLayoutRows" ? "packed-layout-rows"
             : network is AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLab<T> && KMaXSemanticAtrousOptionFixture.Handles(option) ? "kmax-" + option
             : AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option) ? "image-normalization"
             : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> ? "moshi-" + option
@@ -235,6 +239,20 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
 
+        if (network is AiDotNet.Video.Segmentation.XMem<T> xmem && option == "MemoryTopK")
+            task = OptionSensitivityHarness.Combine(task, ObserveXMemMemoryReadout(xmem, input));
+
+        // PackedLayoutRows states how a token input whose trailing axis is 5 is read: packed (id, x0, y0, x1, y1) rows,
+        // or five token IDs per document. The fixture's page input has no such axis, so the option is observed on one.
+        if (network is AiDotNet.Document.DocumentNeuralNetworkBase<T> document && option == "PackedLayoutRows")
+            task = OptionSensitivityHarness.Combine(task, ObservePackedLayoutRows(document));
+
+        // The log-mel front end (n_fft, hop, sample rate) turns a waveform into the mel frames Predict takes, so these
+        // options act through the analyzer's waveform API and never through Predict on the fixture's mel input.
+        if (network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> analyzer && IsMusicStructureFrontEndOption(option))
+            task = OptionSensitivityHarness.Combine(task, OptionSensitivityHarness.Fingerprint(
+                analyzer.GetSectionProbabilities(Waveform<T>(16384)).ToArray().Select(ops.ToDouble)));
+
         if (network is AiDotNet.PhysicsInformed.ScientificML.HamiltonianNeuralNetwork<T> hamiltonian
             && option is "SymplecticSolverTolerance" or "SymplecticSolverMaxIterations")
         {
@@ -251,6 +269,40 @@ internal static class OptionSensitivityFixtureSetup
         var parameters = network.GetParameters();
         return OptionSensitivityHarness.Combine(task,
             OptionSensitivityHarness.Fingerprint(Enumerable.Range(0, parameters.Length).Select(i => ops.ToDouble(parameters[i]))));
+    }
+
+    /// <summary>
+    /// A layout model's output on a [2, 5] token batch: two packed rows (token, box) when PackedLayoutRows is set, two
+    /// five-token documents when it is not. Every value is a small valid token ID and an ordered box, so both readings
+    /// are legal inputs.
+    /// </summary>
+    private static long ObservePackedLayoutRows<T>(AiDotNet.Document.DocumentNeuralNetworkBase<T> document)
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var rows = new Tensor<T>(new[] { 2, 5 },
+            new Vector<T>(new double[] { 3, 1, 2, 4, 5, 7, 2, 1, 6, 8 }.Select(ops.FromDouble).ToArray()));
+        var output = document.Predict(rows);
+        return OptionSensitivityHarness.Fingerprint(
+            output.Shape.ToArray().Select(d => (double)d).Concat(output.ToArray().Select(ops.ToDouble)));
+    }
+
+    private static bool IsMusicStructureFrontEndOption(string option) => option is "FftSize" or "HopLength" or "SampleRate";
+
+    /// <summary>
+    /// XMem's masks over a three-frame clip tracked through its public long-term API. MemoryTopK sizes the memory
+    /// readout (each query pixel keeps its top-k key affinities), which Predict never reaches: a single frame is
+    /// segmented against an empty memory. Here frame 0 writes the memory and frames 1 and 2 read it.
+    /// </summary>
+    private static long ObserveXMemMemoryReadout<T>(AiDotNet.Video.Segmentation.XMem<T> xmem, Tensor<T> input)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        xmem.ClearAllMemory();
+        var initialMask = xmem.SegmentFrame(input);
+        var next = engine.TensorAddScalar(engine.TensorMultiplyScalar(input, ops.FromDouble(0.5)), ops.FromDouble(0.1));
+        var masks = xmem.TrackObjectLongTerm(new List<Tensor<T>> { input, next, input }, initialMask);
+        xmem.ClearAllMemory();
+        return OptionSensitivityHarness.Fingerprint(masks.SelectMany(mask => mask.ToArray().Select(ops.ToDouble)));
     }
 
     /// <summary>Several sentences, with Chinese numbers for the normalizer.</summary>

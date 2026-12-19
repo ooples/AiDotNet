@@ -425,24 +425,21 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
-            // The default stack is PatchTST's channel-independent backbone (Nie et al. 2023): its patch embedding reads
-            // patchSize-wide patch tokens and its flatten head is sized for numPatches * modelDimension values. The
-            // channel-mixing path feeds the raw [batch, sequenceLength, numFeatures] window instead, which the default
-            // embedding and head would silently re-size to on the first forward (keeping their rows and drawing the
-            // new ones at random). Channel mixing therefore needs layers built for it.
+            // The default stack is PatchTST's backbone (Nie et al. 2023): a patch embedding W_P, the learnable position
+            // encoding, the Transformer encoder and the flatten head. Channel-independent (the paper's model) patches
+            // each channel's series on its own, so a patch token is patchSize values and the head forecasts one
+            // channel. Channel-mixing (the paper's CI-versus-CM comparison, Section 4.2) patches all channels together,
+            // so a token is the patchSize x numFeatures block of the window and the head forecasts every channel at
+            // once (horizon x numFeatures values).
+            var defaultLayers = LayerHelper<T>.CreateDefaultPatchTSTLayers(
+                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
+                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension).ToList();
             if (!_channelIndependent)
-            {
-                throw new ArgumentException(
-                    "PatchTST's default layers implement the channel-independent model (ChannelIndependent = true): " +
-                    "they patch each channel's series. With ChannelIndependent = false the layers receive the raw " +
-                    $"[batch, {SequenceLength}, {NumFeatures}] window, which they are not sized for; supply layers " +
-                    "built for that input through the architecture, or keep ChannelIndependent = true.");
-            }
+                defaultLayers[defaultLayers.Count - 1] = new DenseLayer<T>(
+                    outputSize: PredictionHorizon * NumFeatures, activationFunction: (IActivationFunction<T>?)null);
 
             // Use default layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultPatchTSTLayers(
-                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
-                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension));
+            Layers.AddRange(defaultLayers);
 
             // Store references to specific layers for direct access
             ExtractLayerReferences();
@@ -462,7 +459,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
     private void ResolveNativeLayerShapes(int numPatches)
     {
-        int[] currentShape = [numPatches, _patchSize];
+        int[] currentShape = [numPatches, PatchTokenWidth];
         foreach (var layer in Layers)
         {
             if (layer is LayerBase<T> layerBase && !layerBase.IsShapeResolved)
@@ -1165,12 +1162,55 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ProcessAllChannels(Tensor<T> input)
     {
-        var output = input;
-        foreach (var layer in Layers)
+        if (Architecture.Layers is { Count: > 0 })
         {
-            output = layer.Forward(output);
+            // Layers supplied through the architecture take the raw window, as they always have.
+            var output = input;
+            foreach (var layer in Layers)
+                output = layer.Forward(output);
+            return output;
         }
-        return output;
+
+        // The default channel-mixing stack: one token per patch holding every channel's values in it, and a head that
+        // forecasts all channels together, read back as [1, horizon, channels].
+        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
+        var batchTensors = new List<Tensor<T>>(batchSize);
+        for (int b = 0; b < batchSize; b++)
+        {
+            var output = CreateMixedPatches(input, b);
+            foreach (var layer in Layers)
+                output = layer.Forward(output);
+            batchTensors.Add(Engine.Reshape(output, new[] { 1, PredictionHorizon, NumFeatures }));
+        }
+
+        return batchSize == 1 ? batchTensors[0] : Engine.Concat(batchTensors.ToArray(), 0);
+    }
+
+    /// <summary>Width of one patch token: patchSize values per channel, of one channel (channel-independent) or of
+    /// every channel (channel-mixing).</summary>
+    private int PatchTokenWidth => _channelIndependent ? _patchSize : _patchSize * NumFeatures;
+
+    /// <summary>
+    /// The channel-mixing patches of sample <paramref name="batchIdx"/>: [1, numPatches, patchSize * numFeatures], where
+    /// token p holds time steps p * stride .. p * stride + patchSize - 1 of every channel, channel-major (all of channel
+    /// 0's patch, then channel 1's, and so on).
+    /// </summary>
+    private Tensor<T> CreateMixedPatches(Tensor<T> input, int batchIdx)
+    {
+        int numPatches = CalculateNumPatches();
+        int width = _patchSize * NumFeatures;
+        var data = new T[numPatches * width];
+        int sampleOffset = input.Rank == 3 ? batchIdx * SequenceLength * NumFeatures : 0;
+        var span = input.Data.Span;
+        for (int p = 0; p < numPatches; p++)
+        {
+            int start = p * _stride;
+            for (int c = 0; c < NumFeatures; c++)
+                for (int i = 0; i < _patchSize; i++)
+                    data[p * width + c * _patchSize + i] = span[sampleOffset + (start + i) * NumFeatures + c];
+        }
+
+        return new Tensor<T>(new[] { 1, numPatches, width }, new Vector<T>(data));
     }
 
     #endregion
