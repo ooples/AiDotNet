@@ -515,6 +515,67 @@ public class BaseClassWave20HotpathTests
         }
     }
 
+    // Minimal local model whose Predict returns T[], so Int4 calibration takes its activation path. A Moq proxy of
+    // IFullModel that also implements IModel<T[], T[], object> is all the quantizer reads: parameters and Predict.
+    private static IFullModel<double, double[], double[]> ActivationModel(double[] weights, Func<double[], double[]> predict)
+    {
+        var mock = new Moq.Mock<IFullModel<double, double[], double[]>>();
+        mock.Setup(m => m.GetParameters()).Returns(new Vector<double>(weights));
+        mock.As<IModel<double[], double[], object>>()
+            .Setup(m => m.Predict(Moq.It.IsAny<double[]>()))
+            .Returns(predict);
+        return mock.Object;
+    }
+
+    private static double Int4ActivationScale(IFullModel<double, double[], double[]> model, double[][] samples, bool fallback)
+    {
+        var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.MinMax };
+        var quantizer = new Int4Quantizer<double, double[], double[]>(cfg);
+        if (fallback)
+        {
+            using (new GradientTape<double>())
+                quantizer.Calibrate(model, samples);
+        }
+        else
+        {
+            quantizer.Calibrate(model, samples);
+        }
+
+        return quantizer.GetScaleFactor("global");
+    }
+
+    [Fact]
+    public void Int4Quantizer_ActivationMerge_MatchesFallback_IncludingANaNMinimumInALaterSample()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var weights = new[] { -0.5, 0.25, 0.75, -1.0 };
+            var samples = new[] { new[] { 0.0 }, new[] { 1.0 }, new[] { 2.0 } };
+
+            // Finite outputs: the merged activation range must match the fallback's LINQ Min/Max over every output,
+            // and it must actually move the scale away from the weight-only value.
+            var finite = ActivationModel(weights, x => new[] { -3.0 + x[0], 6.0 * x[0], 0.5 });
+            double fast = Int4ActivationScale(finite, samples, fallback: false);
+            double reference = Int4ActivationScale(finite, samples, fallback: true);
+            Assert.Equal(reference, fast, 12);
+            Assert.NotEqual(1.0 / 7.0, fast, 12);
+
+            // A NaN minimum in a later sample: Enumerable.Min returns NaN, so the fallback scale is NaN. The direct
+            // path used "if (sMin < actMin)", which is false for NaN and silently dropped it.
+            var withNaN = ActivationModel(weights, x => x[0] >= 2.0 ? new[] { double.NaN, 1.0 } : new[] { -1.0 - x[0], 2.0 });
+            double fastNaN = Int4ActivationScale(withNaN, samples, fallback: false);
+            double referenceNaN = Int4ActivationScale(withNaN, samples, fallback: true);
+            Assert.True(double.IsNaN(referenceNaN), $"fallback scale was {referenceNaN:R}");
+            Assert.True(double.IsNaN(fastNaN), $"direct scale was {fastNaN:R}");
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
     [Fact]
     public void Int4Quantizer_NaNWeights_ScaleIndependentOfPosition_OnBothPaths()
     {
