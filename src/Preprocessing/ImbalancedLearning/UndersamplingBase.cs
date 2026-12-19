@@ -1,6 +1,11 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Preprocessing.ImbalancedLearning;
@@ -171,7 +176,7 @@ public abstract class UndersamplingBase<T> : IResamplingStrategy<T>
         indicesToKeep.Sort();
 
         // Build result matrices
-        var (resampledX, resampledY) = ResamplingTensorOps.KeepRows(x, y, indicesToKeep.ToArray());
+        var (resampledX, resampledY) = KeepSelectedRows(x, y, indicesToKeep);
         LastStatistics.TotalResampledSamples = resampledX.Rows;
 
         return (resampledX, resampledY);
@@ -204,12 +209,92 @@ public abstract class UndersamplingBase<T> : IResamplingStrategy<T>
     /// <summary>
     /// Gets the count of samples per class.
     /// </summary>
-    protected NumericDictionary<T, int> GetClassCounts(Vector<T> y) => ResamplingTensorOps.ClassCounts(y);
+    protected NumericDictionary<T, int> GetClassCounts(Vector<T> y)
+    {
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var counts = new NumericDictionary<T, int>();
+            var span = y.AsSpan();
+            for (int i = 0; i < span.Length; i++)
+            {
+                T label = span[i];
+                counts[label] = counts.TryGetValue(label, out int c) ? c + 1 : 1;
+            }
+            return counts;
+        }
+        return ResamplingTensorOps.ClassCounts(y);
+    }
 
     /// <summary>
     /// Gets the indices of samples belonging to a specific class.
     /// </summary>
-    protected List<int> GetClassIndices(Vector<T> y, T targetClass) => ResamplingTensorOps.ClassIndices(y, targetClass);
+    protected List<int> GetClassIndices(Vector<T> y, T targetClass)
+    {
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var span = y.AsSpan();
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                T tc = targetClass;
+                double target = Unsafe.As<T, double>(ref tc);
+                var result = new List<int>();
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (Unsafe.Add(ref src, i) == target) result.Add(i);
+                }
+                return result;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var span = y.AsSpan();
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                T tc = targetClass;
+                float target = Unsafe.As<T, float>(ref tc);
+                var result = new List<int>();
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (Unsafe.Add(ref src, i) == target) result.Add(i);
+                }
+                return result;
+            }
+        }
+        return ResamplingTensorOps.ClassIndices(y, targetClass);
+    }
+
+    private static (Matrix<T> X, Vector<T> Y) KeepSelectedRows(Matrix<T> x, Vector<T> y, List<int> indicesToKeep)
+    {
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int keepCount = indicesToKeep.Count;
+            int numCols = x.Columns;
+            var resX = new Matrix<T>(keepCount, numCols);
+            var resY = new Vector<T>(keepCount);
+            var srcX = x.AsSpan();
+            var srcY = y.AsSpan();
+            var dstX = resX.AsWritableSpan();
+            var dstY = resY.AsWritableSpan();
+
+            for (int i = 0; i < keepCount; i++)
+            {
+                int row = indicesToKeep[i];
+                srcX.Slice(row * numCols, numCols).CopyTo(dstX.Slice(i * numCols, numCols));
+                dstY[i] = srcY[row];
+            }
+
+            return (resX, resY);
+        }
+
+        return ResamplingTensorOps.KeepRows(x, y, indicesToKeep.ToArray());
+    }
 
     /// <summary>
     /// Computes the Euclidean distance between two vectors.
