@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -139,6 +145,18 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
         int inputFeatures = InputFeatureCount;
         int outputFeatures = CountOutputFeatures(inputFeatures);
 
+        if (data.Rank <= 2
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (_enabledFeatures & (DifferencingFeatures.HodrickPrescottFilter | DifferencingFeatures.StlDecomposition)) == 0)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(data, timeSteps, inputFeatures, outputFeatures);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(data, timeSteps, inputFeatures, outputFeatures);
+        }
+
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
 
         for (int f = 0; f < inputFeatures; f++)
@@ -214,6 +232,274 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        if (timeSteps == 0 || outputFeatures == 0) return output;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int featuresPerInput = CountFeaturesPerInput();
+        var enabled = _enabledFeatures;
+        int period = _seasonalPeriod;
+        double invN = 1.0 / timeSteps;
+
+        for (int f = 0; f < inputFeatures; f++)
+        {
+            int outCol = f * featuresPerInput;
+
+            if ((enabled & DifferencingFeatures.FirstDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = double.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev)) ? double.NaN : cur - prev;
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.SecondDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = double.NaN;
+                if (timeSteps > 1) Unsafe.Add(ref dst, outputFeatures + outCol) = double.NaN;
+                for (int t = 2; t < timeSteps; t++)
+                {
+                    double c0 = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double c1 = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    double c2 = Unsafe.Add(ref src, (t - 2) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(c0) || double.IsNaN(c1) || double.IsNaN(c2))
+                        ? double.NaN
+                        : (c0 - c1) - (c1 - c2);
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.SeasonalDifference) != 0)
+            {
+                int limit = Math.Min(period, timeSteps);
+                for (int t = 0; t < limit; t++)
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = double.NaN;
+                for (int t = period; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - period) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev)) ? double.NaN : cur - prev;
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.PercentChange) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = double.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev) || prev == 0.0)
+                        ? double.NaN
+                        : (cur - prev) / prev;
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.LogDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = double.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev) || cur <= 0.0 || prev <= 0.0)
+                        ? double.NaN
+                        : Math.Log(cur) - Math.Log(prev);
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.LinearDetrend) != 0)
+            {
+                double[]? coeffs = _trendCoefficients is not null ? _trendCoefficients[f] : null;
+                WriteDetrendedDouble(ref src, ref dst, f, inputFeatures, outCol, outputFeatures, timeSteps, invN, coeffs);
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.PolynomialDetrend) != 0)
+            {
+                double[]? coeffs = _trendCoefficients is not null ? _trendCoefficients[f] : null;
+                WriteDetrendedDouble(ref src, ref dst, f, inputFeatures, outCol, outputFeatures, timeSteps, invN, coeffs);
+                outCol++;
+            }
+        }
+        return output;
+    }
+
+    private static void WriteDetrendedDouble(
+        ref double src, ref double dst, int f, int inputFeatures, int outCol, int outputFeatures, int timeSteps, double invN, double[]? coeffs)
+    {
+        if (coeffs is null || coeffs.Length == 0)
+        {
+            for (int t = 0; t < timeSteps; t++)
+                Unsafe.Add(ref dst, t * outputFeatures + outCol) = Unsafe.Add(ref src, t * inputFeatures + f);
+            return;
+        }
+
+        int len = coeffs.Length;
+        for (int t = 0; t < timeSteps; t++)
+        {
+            double v = Unsafe.Add(ref src, t * inputFeatures + f);
+            if (double.IsNaN(v))
+            {
+                Unsafe.Add(ref dst, t * outputFeatures + outCol) = double.NaN;
+                continue;
+            }
+            double x = t * invN;
+            double trend = 0.0;
+            double power = 1.0;
+            for (int j = 0; j < len; j++)
+            {
+                trend += coeffs[j] * power;
+                power *= x;
+            }
+            Unsafe.Add(ref dst, t * outputFeatures + outCol) = v - trend;
+        }
+    }
+
+    private Tensor<T> TransformCoreFastFloat(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        if (timeSteps == 0 || outputFeatures == 0) return output;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int featuresPerInput = CountFeaturesPerInput();
+        var enabled = _enabledFeatures;
+        int period = _seasonalPeriod;
+        double invN = 1.0 / timeSteps;
+
+        for (int f = 0; f < inputFeatures; f++)
+        {
+            int outCol = f * featuresPerInput;
+
+            if ((enabled & DifferencingFeatures.FirstDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = float.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev)) ? float.NaN : (float)(cur - prev);
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.SecondDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = float.NaN;
+                if (timeSteps > 1) Unsafe.Add(ref dst, outputFeatures + outCol) = float.NaN;
+                for (int t = 2; t < timeSteps; t++)
+                {
+                    double c0 = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double c1 = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    double c2 = Unsafe.Add(ref src, (t - 2) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(c0) || double.IsNaN(c1) || double.IsNaN(c2))
+                        ? float.NaN
+                        : (float)((c0 - c1) - (c1 - c2));
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.SeasonalDifference) != 0)
+            {
+                int limit = Math.Min(period, timeSteps);
+                for (int t = 0; t < limit; t++)
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = float.NaN;
+                for (int t = period; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - period) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev)) ? float.NaN : (float)(cur - prev);
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.PercentChange) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = float.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev) || prev == 0.0)
+                        ? float.NaN
+                        : (float)((cur - prev) / prev);
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.LogDifference) != 0)
+            {
+                Unsafe.Add(ref dst, outCol) = float.NaN;
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double cur = Unsafe.Add(ref src, t * inputFeatures + f);
+                    double prev = Unsafe.Add(ref src, (t - 1) * inputFeatures + f);
+                    Unsafe.Add(ref dst, t * outputFeatures + outCol) = (double.IsNaN(cur) || double.IsNaN(prev) || cur <= 0.0 || prev <= 0.0)
+                        ? float.NaN
+                        : (float)(Math.Log(cur) - Math.Log(prev));
+                }
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.LinearDetrend) != 0)
+            {
+                double[]? coeffs = _trendCoefficients is not null ? _trendCoefficients[f] : null;
+                WriteDetrendedFloat(ref src, ref dst, f, inputFeatures, outCol, outputFeatures, timeSteps, invN, coeffs);
+                outCol++;
+            }
+
+            if ((enabled & DifferencingFeatures.PolynomialDetrend) != 0)
+            {
+                double[]? coeffs = _trendCoefficients is not null ? _trendCoefficients[f] : null;
+                WriteDetrendedFloat(ref src, ref dst, f, inputFeatures, outCol, outputFeatures, timeSteps, invN, coeffs);
+                outCol++;
+            }
+        }
+        return output;
+    }
+
+    private static void WriteDetrendedFloat(
+        ref float src, ref float dst, int f, int inputFeatures, int outCol, int outputFeatures, int timeSteps, double invN, double[]? coeffs)
+    {
+        if (coeffs is null || coeffs.Length == 0)
+        {
+            for (int t = 0; t < timeSteps; t++)
+                Unsafe.Add(ref dst, t * outputFeatures + outCol) = Unsafe.Add(ref src, t * inputFeatures + f);
+            return;
+        }
+
+        int len = coeffs.Length;
+        for (int t = 0; t < timeSteps; t++)
+        {
+            float fv = Unsafe.Add(ref src, t * inputFeatures + f);
+            if (float.IsNaN(fv))
+            {
+                Unsafe.Add(ref dst, t * outputFeatures + outCol) = float.NaN;
+                continue;
+            }
+            double x = t * invN;
+            double trend = 0.0;
+            double power = 1.0;
+            for (int j = 0; j < len; j++)
+            {
+                trend += coeffs[j] * power;
+                power *= x;
+            }
+            Unsafe.Add(ref dst, t * outputFeatures + outCol) = (float)(fv - trend);
+        }
     }
 
     /// <inheritdoc />

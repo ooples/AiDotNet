@@ -1,7 +1,13 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using System.Globalization;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -138,6 +144,16 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         int timeSteps = GetTimeSteps(data);
         int numFeatures = _featureNames.Length;
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(timeSteps, numFeatures);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(timeSteps, numFeatures);
+        }
+
         var output = new Tensor<T>(new[] { timeSteps, numFeatures });
 
         for (int t = 0; t < timeSteps; t++)
@@ -166,6 +182,145 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(int timeSteps, int numFeatures)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, numFeatures });
+        if (timeSteps == 0 || numFeatures == 0) return output;
+
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int timeFeatureCount = CountTimeFeatures();
+        int calendarFeatureCount = CountCalendarEventFeatures();
+        int tradingFeatureCount = CountTradingFeatures();
+
+        for (int t = 0; t < timeSteps; t++)
+        {
+            int rowOff = t * numFeatures;
+            int outCol = 0;
+            WriteRowDouble(t, timeSteps, timeFeatureCount, calendarFeatureCount, tradingFeatureCount, ref dst, rowOff, ref outCol);
+        }
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastFloat(int timeSteps, int numFeatures)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, numFeatures });
+        if (timeSteps == 0 || numFeatures == 0) return output;
+
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+        int timeFeatureCount = CountTimeFeatures();
+        int calendarFeatureCount = CountCalendarEventFeatures();
+        int tradingFeatureCount = CountTradingFeatures();
+        double[] rowBuf = ArrayPool<double>.Shared.Rent(numFeatures);
+        try
+        {
+            ref double bufRef = ref MemoryMarshal.GetReference(rowBuf.AsSpan());
+            for (int t = 0; t < timeSteps; t++)
+            {
+                int outCol = 0;
+                WriteRowDouble(t, timeSteps, timeFeatureCount, calendarFeatureCount, tradingFeatureCount, ref bufRef, 0, ref outCol);
+                int rowOff = t * numFeatures;
+                for (int c = 0; c < outCol; c++)
+                    Unsafe.Add(ref dst, rowOff + c) = (float)rowBuf[c];
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rowBuf);
+        }
+        return output;
+    }
+
+    private void WriteRowDouble(
+        int t, int timeSteps, int timeFeatureCount, int calendarFeatureCount, int tradingFeatureCount,
+        ref double dst, int rowOff, ref int outCol)
+    {
+        var enabled = _enabledFeatures;
+        if ((enabled & SeasonalityFeatures.FourierFeatures) != 0)
+        {
+            for (int pi = 0; pi < _seasonalPeriods.Length; pi++)
+            {
+                double invP = (2.0 * Math.PI * t) / _seasonalPeriods[pi];
+                for (int k = 1; k <= _fourierTerms; k++)
+                {
+                    double angle = invP * k;
+                    Unsafe.Add(ref dst, rowOff + outCol++) = Math.Sin(angle);
+                    Unsafe.Add(ref dst, rowOff + outCol++) = Math.Cos(angle);
+                }
+            }
+        }
+
+        DateTime? dateOpt = GetDateForTimeStep(t);
+        if (dateOpt.HasValue)
+        {
+            DateTime date = dateOpt.Value;
+            if ((enabled & SeasonalityFeatures.HourOfDay) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = date.Hour / 23.0;
+            if ((enabled & SeasonalityFeatures.DayOfWeek) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (int)date.DayOfWeek / 6.0;
+            if ((enabled & SeasonalityFeatures.DayOfMonth) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (date.Day - 1.0) / (DateTime.DaysInMonth(date.Year, date.Month) - 1);
+            if ((enabled & SeasonalityFeatures.DayOfYear) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (date.DayOfYear - 1.0) / ((DateTime.IsLeapYear(date.Year) ? 366 : 365) - 1);
+            if ((enabled & SeasonalityFeatures.WeekOfYear) != 0)
+            {
+                int woy = CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(date, CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
+                Unsafe.Add(ref dst, rowOff + outCol++) = (woy - 1.0) / 52.0;
+            }
+            if ((enabled & SeasonalityFeatures.MonthOfYear) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (date.Month - 1.0) / 11.0;
+            if ((enabled & SeasonalityFeatures.QuarterOfYear) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = ((date.Month - 1) / 3) / 3.0;
+            if ((enabled & SeasonalityFeatures.Year) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (date.Year - 2000.0) / 50.0;
+
+            if ((enabled & SeasonalityFeatures.IsWeekend) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = (date.DayOfWeek == DayOfWeek.Saturday || date.DayOfWeek == DayOfWeek.Sunday) ? 1.0 : 0.0;
+            if ((enabled & SeasonalityFeatures.MonthStartEnd) != 0)
+            {
+                int dim = DateTime.DaysInMonth(date.Year, date.Month);
+                Unsafe.Add(ref dst, rowOff + outCol++) = date.Day <= 3 ? 1.0 : 0.0;
+                Unsafe.Add(ref dst, rowOff + outCol++) = date.Day >= dim - 2 ? 1.0 : 0.0;
+            }
+            if ((enabled & SeasonalityFeatures.QuarterStartEnd) != 0)
+            {
+                int m = date.Month;
+                bool isQS = (m == 1 || m == 4 || m == 7 || m == 10) && date.Day <= 5;
+                bool isQE = (m == 3 || m == 6 || m == 9 || m == 12) && date.Day >= DateTime.DaysInMonth(date.Year, m) - 4;
+                Unsafe.Add(ref dst, rowOff + outCol++) = isQS ? 1.0 : 0.0;
+                Unsafe.Add(ref dst, rowOff + outCol++) = isQE ? 1.0 : 0.0;
+            }
+            if ((enabled & SeasonalityFeatures.HolidayFeatures) != 0)
+            {
+                bool isHoliday = _holidayDates is not null && _holidayDates.Contains(date.Date);
+                bool isNear = false;
+                if (_holidayDates is not null)
+                {
+                    for (int d = -_holidayWindowDays; d <= _holidayWindowDays; d++)
+                    {
+                        if (_holidayDates.Contains(date.AddDays(d).Date)) { isNear = true; break; }
+                    }
+                }
+                Unsafe.Add(ref dst, rowOff + outCol++) = isHoliday ? 1.0 : 0.0;
+                Unsafe.Add(ref dst, rowOff + outCol++) = (isNear && !isHoliday) ? 1.0 : 0.0;
+            }
+
+            if ((enabled & SeasonalityFeatures.TradingDayOfMonth) != 0)
+                Unsafe.Add(ref dst, rowOff + outCol++) = Math.Max(0, GetTradingDayOfMonth(date)) / 22.0;
+            if ((enabled & SeasonalityFeatures.TradingDayOfWeek) != 0)
+            {
+                int tdow = GetTradingDayOfWeek(date);
+                Unsafe.Add(ref dst, rowOff + outCol++) = tdow == 0 ? 0.0 : (tdow - 1.0) / 4.0;
+            }
+        }
+        else
+        {
+            double normIdx = (double)t / Math.Max(1, timeSteps - 1);
+            for (int i = 0; i < timeFeatureCount; i++) Unsafe.Add(ref dst, rowOff + outCol++) = normIdx;
+            for (int i = 0; i < calendarFeatureCount; i++) Unsafe.Add(ref dst, rowOff + outCol++) = 0.0;
+            for (int i = 0; i < tradingFeatureCount; i++) Unsafe.Add(ref dst, rowOff + outCol++) = normIdx;
+        }
     }
 
     /// <inheritdoc />
