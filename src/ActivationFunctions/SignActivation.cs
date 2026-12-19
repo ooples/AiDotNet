@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -104,6 +111,14 @@ public class SignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Vector<T>(0);
         }
 
+        if (CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var result = new Vector<T>(n);
+            WriteSignDirectCpu(input.AsSpan(), result.AsWritableSpan());
+            return result;
+        }
+
         return Activate(Tensor<T>.FromVector(input)).ToVector();
     }
 
@@ -156,6 +171,16 @@ public class SignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
+        if (CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            var output = TensorAllocator.Rent<T>(input._shape);
+            WriteSignDirectCpu(input.AsSpan(), output.AsWritableSpan());
+            return output;
+        }
+
         // (x > 0) - (x < 0): 1 for positive, -1 for negative and 0 for everything else, the same three
         // branches as the scalar function
         var engine = Engine;
@@ -189,6 +214,39 @@ public class SignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
 
         // Every per-vector Jacobian is all zeros, so the stacked result is a zero tensor
         return new Tensor<T>(outputShape);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void WriteSignDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan)
+    {
+        int n = inSpan.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : 0.0);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x > 0.0f ? 1.0f : (x < 0.0f ? -1.0f : 0.0f);
+            }
+        }
     }
 
 }
