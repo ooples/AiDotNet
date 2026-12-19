@@ -1,4 +1,6 @@
+using AiDotNet.Enums;
 using AiDotNet.Finance.Risk;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -46,7 +48,11 @@ public class NeuralCVaRObjectiveTests
         for (int i = 0; i < Rows; i++) tail += Math.Max(sorted[i] - sampleVaR, 0.0);
         double sampleCVaR = sampleVaR + (tail / (Rows * 0.05));
 
-        var model = new NeuralCVaR<double>();
+        // The default architecture, seeded: unseeded, the initialisation came from the shared generator, so the fit
+        // (and this test's verdict) depended on which tests had run before it.
+        var model = new NeuralCVaR<double>(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: Features, outputSize: 1) { RandomSeed = 2978 });
         var input = new Tensor<double>(x, new[] { Rows, Features });
         var target = new Tensor<double>(y, new[] { Rows, 1 });
         for (int step = 0; step < 300; step++) model.Train(input, target);
