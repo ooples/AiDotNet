@@ -748,12 +748,33 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
         }
         var client = _tcpListener.AcceptTcpClient();
         client.NoDelay = true;
-        ApplyTimeouts(client);
         TryConfigureSocketBuffers(client.Client);
 
-        // Read handshake to identify the connecting rank (exact 4 bytes, zero read-ahead buffering)
+        // Read handshake to identify the connecting rank (exact 4 bytes, zero read-ahead buffering). The handshake
+        // stays inside the rendezvous deadline: a peer that connects late and then stalls fails rendezvous with a
+        // TimeoutException rather than getting a fresh socket timeout. The ordinary timeouts apply afterwards.
         var stream = client.GetStream();
-        int receivedRank = ReadInt32LittleEndian(stream);
+        long handshakeLeft = budgetMs - rendezvous.ElapsedMilliseconds;
+        if (handshakeLeft <= 0)
+        {
+            client.Close();
+            throw new TimeoutException($"Rank {_rank}: the rendezvous deadline of {budgetMs} ms passed before the rank handshake.");
+        }
+
+        client.ReceiveTimeout = (int)handshakeLeft;
+        int receivedRank;
+        try
+        {
+            receivedRank = ReadInt32LittleEndian(stream);
+        }
+        catch (IOException ex)
+        {
+            client.Close();
+            throw new TimeoutException(
+                $"Rank {_rank}: the connecting rank did not complete its handshake within the {budgetMs} ms rendezvous deadline.", ex);
+        }
+
+        ApplyTimeouts(client);
         // Verify the connecting rank is valid (should be a higher rank than us)
         if (receivedRank <= _rank)
         {

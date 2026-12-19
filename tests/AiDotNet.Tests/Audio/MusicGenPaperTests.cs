@@ -124,6 +124,20 @@ public class MusicGenPaperTests
         Assert.Equal(counted, model.GetParameterCount());
     }
 
+    /// <summary>The model keeps the caller's options, so a change made after a count shows in the next count.</summary>
+    [Fact]
+    public void CountBeforeTheBuild_FollowsOptionsChangedAfterAnEarlierCount()
+    {
+        MusicGenOptions? kept = null;
+        var model = Create(o => kept = o);
+        long before = model.GetParameterCount();
+        kept!.TextLayers += 1;
+        long after = model.GetParameterCount();
+        Assert.True(after > before, $"{before} -> {after}");
+        Assert.False(model.IsBuiltForTests);
+        Assert.Equal(after, model.GetParameters().Length);
+    }
+
     /// <summary>A build that fails leaves no layers behind, so retrying fails the same way instead of on a duplicate set.</summary>
     [Fact]
     public void FailedLazyBuild_RollsBack_SoARetryFailsTheSameWay()

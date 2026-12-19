@@ -150,6 +150,38 @@ public sealed class CollectiveFailureTimeoutTests
         }
     }
 
+    /// <summary>
+    /// A peer that connects but never sends its rank fails rendezvous within the rendezvous deadline, as a timeout,
+    /// rather than getting a fresh socket timeout of its own after the accept.
+    /// </summary>
+    [Fact]
+    public void Gloo_APeerThatConnectsButNeverHandshakes_FailsRendezvousAsATimeout()
+    {
+        int port = FreeRendezvousPort();
+        var g0 = new GlooCommunicationBackend<float>(0, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
+        using var silent = new System.Net.Sockets.TcpClient();
+        var connector = Task.Run(async () =>
+        {
+            for (int attempt = 0; attempt < 400 && !silent.Connected; attempt++)
+            {
+                try { await silent.ConnectAsync("127.0.0.1", port); }
+                catch (System.Net.Sockets.SocketException) { await Task.Delay(25); }
+            }
+        });
+        try
+        {
+            var error = Surfaced(() => g0.Initialize(), out var took);
+            Assert.IsType<TimeoutException>(error);
+            Assert.True(silent.Connected, "the silent peer never connected, so the handshake path was not exercised");
+            Assert.True(took < TimeSpan.FromMilliseconds(10_000 + SchedulingSlackMs), $"took {took.TotalMilliseconds:F0} ms");
+        }
+        finally
+        {
+            connector.Wait(TimeSpan.FromSeconds(30));
+            try { g0.Shutdown(); } catch (Exception) { /* never initialized */ }
+        }
+    }
+
     [Fact]
     public void Gloo_ARankThatNeverStarts_FailsRendezvous()
     {

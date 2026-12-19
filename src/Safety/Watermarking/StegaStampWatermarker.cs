@@ -293,6 +293,11 @@ public partial class StegaStampWatermarker<T> : NeuralNetworkBase<T>, IImageWate
     {
         int b = images.Shape[0], s = _options.ImageSize;
         int f = SecretUpsampleFactor;
+        int expectedWidth = 3 * (s / f) * (s / f);
+        if (_secretDense.GetOutputShape()[0] != expectedWidth)
+            throw new InvalidOperationException(
+                $"This model's secret layer has {_secretDense.GetOutputShape()[0]} outputs; {_options.SecretBits} bits at image size " +
+                $"{s} need {expectedWidth}. It was saved before the secret map was widened to two units per bit and must be retrained.");
         var secretMap = Engine.Reshape(_secretDense.Forward(Engine.TensorAddScalar(secrets, NumOps.FromDouble(-0.5))),
             new[] { b, 3, s / f, s / f });
         secretMap = Engine.Upsample(secretMap, f, f);

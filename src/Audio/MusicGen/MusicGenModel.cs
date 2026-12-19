@@ -350,7 +350,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     }
 
     [Scratch]
-    private long? _unbuiltParameterCount;
+    private (string Key, long Parameters, int Quantizers)? _unbuiltCodecCount;
 
     /// <inheritdoc />
     /// <remarks>
@@ -364,7 +364,7 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
     {
         count = 0;
         if (_codec is not null || _options is null || _disposed) return false;
-        count = _unbuiltParameterCount ??= CountWithoutBuilding();
+        count = CountWithoutBuilding();
         return true;
     }
 
@@ -384,11 +384,39 @@ public partial class MusicGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             + T5Seq2Seq<T>.ParameterCount(TextEncoderConfiguration())
             + o.TextModelDim * d + d
             + (o.MelodyConditioning ? MusicGenChroma.Bins * d + d : 0);
+        // The options are mutable and retained, so only the codec subtotal is cached, keyed on the codec's complete
+        // configuration; the other terms are closed-form and recomputed from the current options on every call.
         var codecOptions = CodecOptions();
-        using var codec = new EnCodec<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
-            NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), codecOptions);
-        ValidateCodebooks(codec.QuantizersForBandwidth(codecOptions.TargetBandwidthKbps));
-        return count + codec.GetParameterCount();
+        string key = ConfigurationKey(codecOptions);
+        if (_unbuiltCodecCount is not { } cached || cached.Key != key)
+        {
+            using var codec = new EnCodec<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+                NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), codecOptions);
+            cached = (key, codec.GetParameterCount(), codec.QuantizersForBandwidth(codecOptions.TargetBandwidthKbps));
+            _unbuiltCodecCount = cached;
+        }
+
+        ValidateCodebooks(cached.Quantizers);
+        return count + cached.Parameters;
+    }
+
+    /// <summary>Every public readable property of <paramref name="options"/>, as text, in declaration order.</summary>
+    private static string ConfigurationKey(object options)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var property in options.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (!property.CanRead || property.GetIndexParameters().Length != 0) continue;
+            object? value = property.GetValue(options);
+            text.Append(property.Name).Append('=');
+            if (value is System.Collections.IEnumerable items and not string)
+                foreach (var item in items) text.Append(item).Append(',');
+            else
+                text.Append(value);
+            text.Append(';');
+        }
+
+        return text.ToString();
     }
 
     /// <inheritdoc />
