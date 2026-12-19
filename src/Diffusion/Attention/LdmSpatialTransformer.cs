@@ -29,6 +29,7 @@ public enum LdmFeedForwardType
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 [AutoParameters]
+[ElementWiseShape]
 public partial class LdmTransformerBlock<T> : LayerBase<T>
 {
     private readonly int _channels;
@@ -146,9 +147,11 @@ public partial class LdmTransformerBlock<T> : LayerBase<T>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 [AutoParameters]
+[ElementWiseShape]
 public partial class LdmSpatialTransformer<T> : LayerBase<T>
 {
     private readonly int _channels;
+    private readonly int _spatialSize;
     private readonly bool _linearProjection;
     private readonly GroupNormalizationLayer<T> _norm;
     private readonly ILayer<T> _projIn;
@@ -171,16 +174,17 @@ public partial class LdmSpatialTransformer<T> : LayerBase<T>
         bool linearProjection,
         GroupNormalizationLayer<T> norm,
         ILayer<T> projIn,
-        IEnumerable<LdmTransformerBlock<T>> blocks,
+        List<LdmTransformerBlock<T>> blocks,
         ILayer<T> projOut)
         : base(new[] { 1, channels, spatialSize, spatialSize }, new[] { 1, channels, spatialSize, spatialSize })
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels), "Channels must be positive.");
         _channels = channels;
+        _spatialSize = spatialSize;
         _linearProjection = linearProjection;
         _norm = norm ?? throw new ArgumentNullException(nameof(norm));
         _projIn = projIn ?? throw new ArgumentNullException(nameof(projIn));
-        _blocks = new List<LdmTransformerBlock<T>>(blocks ?? throw new ArgumentNullException(nameof(blocks)));
+        _blocks = blocks ?? throw new ArgumentNullException(nameof(blocks));
         if (_blocks.Count == 0) throw new ArgumentException("A spatial transformer needs at least one block.", nameof(blocks));
         _projOut = projOut ?? throw new ArgumentNullException(nameof(projOut));
     }

@@ -38,21 +38,22 @@ public class UNetDiffusersParameterCountTests
     }
 
     [Fact]
-    public void StableDiffusionXL_MatchesDiffusers_WithoutTheAddedEmbedding()
+    public void StableDiffusionXL_MatchesDiffusers()
     {
-        // stabilityai/stable-diffusion-xl-base-1.0 unet: 2,567,463,684, of which add_embedding (5,245,440) belongs to
-        // SDXLModel's micro-conditioning, not to the predictor.
+        // stabilityai/stable-diffusion-xl-base-1.0 unet: 2,567,463,684, including add_embedding over 2816 inputs
+        // (pooled 1280 + 6 x 256 size/crop sinusoids): 5,245,440.
         var unet = new UNetNoisePredictor<float>(
             inputChannels: 4, baseChannels: 320, channelMultipliers: new[] { 1, 2, 4 }, numResBlocks: 2,
             attentionResolutions: new[] { 4, 2 }, contextDim: 2048, numHeads: 8, inputHeight: 128, seed: 1,
-            attention: new UNetAttentionOptions
+            architectureOptions: new UNetArchitectureOptions
             {
                 TransformerDepth = new[] { 1, 2, 10 },
                 LinearProjection = true,
-                HeadDim = 64
+                HeadDim = 64,
+                AdditionEmbeddingInputDim = 2816
             });
 
-        Assert.Equal(2_567_463_684L - 5_245_440L, unet.ParameterCount);
+        Assert.Equal(2_567_463_684L, unet.ParameterCount);
     }
 
     [Fact]

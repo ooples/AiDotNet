@@ -104,6 +104,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private GroupNormalizationLayer<T>? _outputNorm;
 
+    // SDXL's add_embedding (Linear, SiLU, Linear), present when the architecture options give its input width.
+    private DenseLayer<T>? _addEmbedding1;
+    private DenseLayer<T>? _addEmbedding2;
+
     /// <summary>
     /// Time embedding MLP.
     /// </summary>
@@ -161,7 +165,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly int _numHeads;
 
     // The attention module settings (LDM spatial transformer by default).
-    private readonly UNetAttentionOptions _attention;
+    private readonly UNetArchitectureOptions _attention;
 
     /// <summary>
     /// Latent spatial height for the noise predictor (default: 64).
@@ -284,7 +288,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         List<UNetBlock>? decoderBlocks = null,
         ILossFunction<T>? lossFunction = null,
         int? seed = null,
-        UNetAttentionOptions? attention = null)
+        UNetArchitectureOptions? architectureOptions = null)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -297,7 +301,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         ValidateAttentionResolutions(_attentionResolutions, _channelMultipliers.Length);
         _contextDim = contextDim;
         _numHeads = numHeads;
-        _attention = attention ?? new UNetAttentionOptions();
+        _attention = architectureOptions ?? new UNetArchitectureOptions();
         ValidateAttentionOptions(_attention, _channelMultipliers.Length);
         _timeEmbeddingDim = baseChannels * 4;
         _inputHeight = inputHeight;
@@ -367,6 +371,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _inputConv = CreateInputConv();
         _timeEmbedMlp1 = CreateTimeEmbeddingProjection(first: true);
         _timeEmbedMlp2 = CreateTimeEmbeddingProjection(first: false);
+        if (_attention.AdditionEmbeddingInputDim is int addDim)
+        {
+            _addEmbedding1 = LazyDense(addDim, _timeEmbeddingDim, new SiLUActivation<T>());
+            _addEmbedding2 = LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new IdentityActivation<T>());
+        }
         int outputNormChannels = _baseChannels * _channelMultipliers[0];
         _outputNorm = new GroupNormalizationLayer<T>(
             DiffusionResBlock<T>.ComputeNumGroups(outputNormChannels, 32), outputNormChannels, 1e-5);
@@ -1743,8 +1752,32 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             projOut);
     }
 
-    private static void ValidateAttentionOptions(UNetAttentionOptions options, int levels)
+    /// <summary>
+    /// Whether this U-Net owns SDXL's added-condition embedding (<see cref="UNetArchitectureOptions.AdditionEmbeddingInputDim"/>).
+    /// </summary>
+    public bool HasAddedConditionEmbedding => _attention.AdditionEmbeddingInputDim is not null;
+
+    /// <summary>
+    /// diffusers' <c>add_embedding</c>: maps the raw added conditions ([dim] or [batch, dim], the pooled text embedding
+    /// followed by the size and crop sinusoids) to the vector <see cref="PredictNoiseWithAddedTimeEmbedding"/> adds
+    /// to the time embedding.
+    /// </summary>
+    /// <param name="conditions">The concatenated added conditions.</param>
+    /// <returns>The projected embedding, <see cref="TimeEmbeddingDim"/> wide.</returns>
+    public Tensor<T> ProjectAddedConditions(Tensor<T> conditions)
     {
+        if (conditions is null) throw new ArgumentNullException(nameof(conditions));
+        EnsureLayersInitialized();
+        if (_addEmbedding1 is null || _addEmbedding2 is null)
+            throw new InvalidOperationException(
+                "This U-Net has no added-condition embedding; set UNetArchitectureOptions.AdditionEmbeddingInputDim.");
+        return _addEmbedding2.Forward(_addEmbedding1.Forward(conditions));
+    }
+
+    private static void ValidateAttentionOptions(UNetArchitectureOptions options, int levels)
+    {
+        if (options.AdditionEmbeddingInputDim is int addDim && addDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The added-condition embedding width must be positive.");
         if (options.FeedForwardMultiplier <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "The feed-forward multiplier must be positive.");
         if (options.HeadDim is int headDim && headDim <= 0)
@@ -1802,6 +1835,20 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private ILayer<T> CreateUpsample(int channels, int spatialSize)
     {
         // spatialSize here is the current (smaller) spatial size before upsampling.
+        if (_attention.Upsample == UNetUpsampleKind.NearestConvolution)
+        {
+            int outSize = spatialSize * 2;
+            return new LdmUpsample<T>(channels, LazyConv2D(
+                inputDepth: channels,
+                inputHeight: outSize,
+                inputWidth: outSize,
+                outputDepth: channels,
+                kernelSize: 3,
+                stride: 1,
+                padding: 1,
+                activation: new IdentityActivation<T>()));
+        }
+
         // Fully lazy: shape resolved by the predictor's shape-only forward.
         return DeconvolutionalLayer<T>.WithInputDepth(
             inputDepth: channels,
@@ -1872,6 +1919,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         yield return _inputConv;
         yield return _timeEmbedMlp1;
         yield return _timeEmbedMlp2;
+        yield return _addEmbedding1;
+        yield return _addEmbedding2;
 
         foreach (var block in _encoderBlocks)
         {
@@ -2183,6 +2232,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         CollectLayerGradients(layerGrads, ref totalCount, _inputConv);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp1);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp2);
+        CollectLayerGradients(layerGrads, ref totalCount, _addEmbedding1);
+        CollectLayerGradients(layerGrads, ref totalCount, _addEmbedding2);
 
         for (int i = 0; i < _encoderBlocks.Count; i++)
             CollectBlockGradients(layerGrads, ref totalCount, _encoderBlocks[i]);

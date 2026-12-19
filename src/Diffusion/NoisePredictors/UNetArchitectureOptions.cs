@@ -22,10 +22,11 @@ public enum UNetAttentionKind
 }
 
 /// <summary>
-/// The attention settings of a <see cref="UNetNoisePredictor{T}"/>, as LDM's <c>UNetModel</c> and diffusers'
-/// <c>UNet2DConditionModel</c> configure them.
+/// Architecture settings of a <see cref="UNetNoisePredictor{T}"/> beyond its widths and levels, as LDM's
+/// <c>UNetModel</c> and diffusers' <c>UNet2DConditionModel</c> configure them: the attention module and SDXL's added
+/// embedding.
 /// </summary>
-public sealed class UNetAttentionOptions
+public sealed class UNetArchitectureOptions
 {
     /// <summary>The attention module at each attending level. Default: the LDM spatial transformer.</summary>
     public UNetAttentionKind Kind { get; set; } = UNetAttentionKind.SpatialTransformer;
@@ -54,4 +55,31 @@ public sealed class UNetAttentionOptions
     /// set, a level with C channels has C / HeadDim heads; when null the predictor's head count is used.
     /// </summary>
     public int? HeadDim { get; set; }
+
+    /// <summary>
+    /// Input width of SDXL's added-condition embedding (diffusers <c>projection_class_embeddings_input_dim</c>, 2816 for
+    /// SDXL base: the 1280-wide pooled text embedding plus six 256-wide size and crop sinusoids). When set, the U-Net
+    /// owns <c>add_embedding</c> = Linear(dim, 4·base), SiLU, Linear(4·base, 4·base), and
+    /// <see cref="UNetNoisePredictor{T}.ProjectAddedConditions"/> maps the raw conditions to the vector added to the
+    /// time embedding. Null (default) for models without it.
+    /// </summary>
+    public int? AdditionEmbeddingInputDim { get; set; }
+
+    /// <summary>
+    /// The decoder's 2x upsampling. Default <see cref="UNetUpsampleKind.NearestConvolution"/>, LDM's and diffusers'.
+    /// </summary>
+    public UNetUpsampleKind Upsample { get; set; } = UNetUpsampleKind.NearestConvolution;
+}
+
+/// <summary>
+/// How a <see cref="UNetNoisePredictor{T}"/> decoder doubles its resolution.
+/// </summary>
+public enum UNetUpsampleKind
+{
+    /// <summary>Nearest-neighbour 2x then a 3x3 convolution (LDM <c>Upsample(use_conv=True)</c>, diffusers
+    /// <c>Upsample2D</c>): 9·C² + C parameters.</summary>
+    NearestConvolution,
+
+    /// <summary>A 4x4, stride-2 transposed convolution: 16·C² + C parameters. This library's earlier layout.</summary>
+    TransposedConvolution
 }

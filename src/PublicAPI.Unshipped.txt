@@ -28890,3 +28890,83 @@ static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOut
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
 virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.TimestepProjectionDim.get -> int
 override AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.TimestepProjectionDim.get -> int
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.Attention.LdmFeedForwardType
+AiDotNet.Diffusion.Attention.LdmFeedForwardType.Geglu = 0 -> AiDotNet.Diffusion.Attention.LdmFeedForwardType
+AiDotNet.Diffusion.Attention.LdmFeedForwardType.Gelu = 1 -> AiDotNet.Diffusion.Attention.LdmFeedForwardType
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.Blocks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>!>!
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.Depth.get -> int
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.ForwardWithContext(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? context) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.LdmSpatialTransformer(int channels, int spatialSize, bool linearProjection, AiDotNet.NeuralNetworks.Layers.GroupNormalizationLayer<T>! norm, AiDotNet.Interfaces.ILayer<T>! projIn, System.Collections.Generic.List<AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>!>! blocks, AiDotNet.Interfaces.ILayer<T>! projOut) -> void
+AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>
+AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.ForwardWithContext(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? context) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.HasCrossAttention.get -> bool
+AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.LdmTransformerBlock(int channels, int feedForwardHidden, AiDotNet.Diffusion.Attention.LdmFeedForwardType feedForward, AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>! norm1, AiDotNet.NeuralNetworks.Layers.CrossAttentionLayer<T>! attn1, AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>! norm2, AiDotNet.NeuralNetworks.Layers.CrossAttentionLayer<T>? attn2, AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>! norm3, AiDotNet.NeuralNetworks.Layers.DenseLayer<T>! ffIn, AiDotNet.NeuralNetworks.Layers.DenseLayer<T>! ffOut) -> void
+AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind
+AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind.SelfThenCrossAttention = 1 -> AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind
+AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind.SpatialTransformer = 0 -> AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.FeedForward.get -> AiDotNet.Diffusion.Attention.LdmFeedForwardType
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.FeedForward.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.FeedForwardMultiplier.get -> int
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.FeedForwardMultiplier.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.HeadDim.get -> int?
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.HeadDim.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.Kind.get -> AiDotNet.Diffusion.NoisePredictors.UNetAttentionKind
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.Kind.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.LinearProjection.get -> bool
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.LinearProjection.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.TransformerDepth.get -> int[]?
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.TransformerDepth.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.UNetArchitectureOptions() -> void
+AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions? architectureOptions = null) -> void
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.EnsureInitialized() -> void
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.ResetState() -> void
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.SupportsTraining.get -> bool
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.EnsureInitialized() -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.ResetState() -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.SupportsTraining.get -> bool
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.AdditionEmbeddingInputDim.get -> int?
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.AdditionEmbeddingInputDim.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.HasAddedConditionEmbedding.get -> bool
+AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.ProjectAddedConditions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! conditions) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.IsShapePreserving.get -> bool
+override AiDotNet.Diffusion.Attention.LdmTransformerBlock<T>.IsShapePreserving.get -> bool
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.Diffusion.Attention.LdmSpatialTransformer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>
+AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.LdmUpsample(int channels, AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>! conv) -> void
+AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.Upsample.get -> AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind
+AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.Upsample.set -> void
+AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind
+AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind.NearestConvolution = 0 -> AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind
+AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind.TransposedConvolution = 1 -> AiDotNet.Diffusion.NoisePredictors.UNetUpsampleKind
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.EnsureInitialized() -> void
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.ResetState() -> void
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.SupportsTraining.get -> bool
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void

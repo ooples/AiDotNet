@@ -245,12 +245,12 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// First layer of SDXL's learned add-embedding MLP (linear -> SiLU), mapping the pooled text embedding
     /// concatenated with the Fourier features of the six size/crop conditions to the U-Net's time-embedding width.
     /// </summary>
-    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T> _addEmbeddingLinear1;
+    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T>? _addEmbeddingLinear1;
 
     /// <summary>
     /// Second layer of the add-embedding MLP (linear), whose output is added to the projected time embedding.
     /// </summary>
-    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T> _addEmbeddingLinear2;
+    private readonly AiDotNet.NeuralNetworks.Layers.DenseLayer<T>? _addEmbeddingLinear2;
 
     /// <summary>
     /// Fourier features per size/crop condition (SDXL's addition_time_embed_dim: 256 for a 1280-wide time
@@ -365,8 +365,6 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         _conditioner1 = conditioner1;
         _conditioner2 = useDualEncoder ? conditioner2 : null;
 
-        InitializeLayers(unet, vae, seed);
-
         // SDXL add-embedding (Podell et al., 2023; diffusers TimestepEmbedding over text_embeds + time_ids),
         // sized from the U-Net's configured time-embedding width rather than the paper's fixed 1280.
         var pooledCandidate = _useDualEncoder && _conditioner2 is not null ? _conditioner2 : _conditioner1;
@@ -375,15 +373,25 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         _pooledTextDim = _pooledTextSource is AiDotNet.Diffusion.Conditioning.TextConditioningBase<T> textSource
             ? textSource.PooledEmbeddingDimension
             : _pooledSequenceDim;
+
+        InitializeLayers(unet, vae, seed, _pooledTextDim);
+
         int timeEmbeddingDim = _unet.TimeEmbeddingDim;
         _additionTimeEmbedDim = AdditionTimeEmbedDim(timeEmbeddingDim);
-        _addEmbeddingLinear1 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
-            timeEmbeddingDim, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.SiLUActivation<T>(),
-            AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
-        _addEmbeddingLinear1.ResolveShapesOnly(new[] { _pooledTextDim + (MicroConditionCount * _additionTimeEmbedDim) });
-        _addEmbeddingLinear2 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
-            timeEmbeddingDim, (IActivationFunction<T>?)null, AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
-        _addEmbeddingLinear2.ResolveShapesOnly(new[] { timeEmbeddingDim });
+        // The paper's U-Net owns add_embedding (diffusers UNet2DConditionModel.add_embedding); the default U-Net is
+        // built with it. A U-Net supplied without one gets the same MLP here.
+        if (!_unet.HasAddedConditionEmbedding)
+        {
+            var linear1 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
+                timeEmbeddingDim, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.SiLUActivation<T>(),
+                AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
+            linear1.ResolveShapesOnly(new[] { _pooledTextDim + (MicroConditionCount * _additionTimeEmbedDim) });
+            var linear2 = new AiDotNet.NeuralNetworks.Layers.DenseLayer<T>(
+                timeEmbeddingDim, (IActivationFunction<T>?)null, AiDotNet.Initialization.InitializationStrategies<T>.Lazy);
+            linear2.ResolveShapesOnly(new[] { timeEmbeddingDim });
+            _addEmbeddingLinear1 = linear1;
+            _addEmbeddingLinear2 = linear2;
+        }
 
         // Allocate the 4-stage chain that mirrors SDXL's
         // {cond1, cond2, unet, vae-decode} pipeline. Each stage's host is
@@ -403,24 +411,34 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// Initializes the U-Net and VAE layers.
     /// </summary>
     [MemberNotNull(nameof(_unet), nameof(_vae))]
-    private void InitializeLayers(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
+    private void InitializeLayers(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed, int pooledTextDim)
     {
+        int baseChannels = PredictorSize.BaseChannels ?? 320;
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: SDXL_LATENT_CHANNELS,
             outputChannels: SDXL_LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? 320,
+            baseChannels: baseChannels,
             // SDXL base U-Net (sgm configs/inference/sd_xl_base.yaml; diffusers stable-diffusion-xl-base-1.0
             // unet/config.json): block_out_channels [320, 640, 1280], attention_resolutions [4, 2] (DownBlock2D at
             // full resolution, CrossAttn blocks below), cross_attention_dim 2048. The SD 1.5 layout
             // ([1, 2, 4, 4] with [4, 2, 1]) used here before put attention where SDXL has none.
-            // The paper's transformer depth [0, 2, 10] needs the LDM SpatialTransformer (U-Net fidelity PR (b)).
+            // transformer_layers_per_block [1, 2, 10] (level 0 has none), use_linear_projection, attention_head_dim
+            // [5, 10, 20] = 64-wide heads, and add_embedding over the pooled text plus six 256-wide size/crop
+            // sinusoids (projection_class_embeddings_input_dim 2816).
             channelMultipliers: new[] { 1, 2, 4 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2 },
             contextDim: _crossAttentionDim,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: new UNetArchitectureOptions
+            {
+                TransformerDepth = new[] { 1, 2, 10 },
+                LinearProjection = true,
+                HeadDim = PredictorSize.NumHeads is null ? 64 : null,
+                AdditionEmbeddingInputDim = pooledTextDim + (MicroConditionCount * AdditionTimeEmbedDim(4 * baseChannels))
+            });
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
@@ -1125,6 +1143,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         if (batch > 1)
             timeIds = Engine.TensorBroadcastTo(timeIds, new[] { batch, timeIds._shape[1] });
         var input = Engine.TensorConcatenate(new[] { pooled, timeIds }, 1);
+        if (_unet.HasAddedConditionEmbedding) return _unet.ProjectAddedConditions(input);
+        if (_addEmbeddingLinear1 is null || _addEmbeddingLinear2 is null)
+            throw new InvalidOperationException("The SDXL add-embedding was not built.");
         return _addEmbeddingLinear2.Forward(_addEmbeddingLinear1.Forward(input));
     }
 
