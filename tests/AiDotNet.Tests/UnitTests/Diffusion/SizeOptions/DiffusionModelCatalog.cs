@@ -135,6 +135,8 @@ internal static class DiffusionModelCatalog
     /// blocks per level, nearest + 3x3 conv upsampling, a base-width timestep sinusoid, and SDXL's depth [1, 2, 10] and
     /// add_embedding. SD 1.5, SD 2.1 and SDXL base U-Nets now equal diffusers exactly
     /// (<see cref="DiffusionUNetReferenceCountTests"/>); every U-Net row changed with it.</item>
+    /// <item>PowerPaint declared SD 2.1 / OpenCLIP (1024 context); the released PowerPaint-v1 U-Net and text encoder are
+    /// SD 1.5 inpainting / CLIP ViT-L (768), and its U-Net now equals that checkpoint's (-6,389,760).</item>
     /// </list>
     /// </remarks>
     internal static readonly IReadOnlyDictionary<string, long> PaperParameterCounts = new Dictionary<string, long>(StringComparer.Ordinal)
@@ -239,7 +241,7 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.OmniGen2Model"] = 846529395L,
         ["AiDotNet.Diffusion.ImageEditing.PaintByExampleModel"] = 915406499L,
         ["AiDotNet.Diffusion.ImageEditing.Pix2PixZeroModel"] = 915392099L,
-        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 921796259L,
+        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 915406499L,
         ["AiDotNet.Diffusion.ImageEditing.PromptToPromptModel"] = 915392099L,
         ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 915406499L,
         ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 915406499L,
@@ -307,7 +309,7 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.TextToImage.RAPHAELModel"] = 921781859L,
         ["AiDotNet.Diffusion.TextToImage.RecraftV3Model"] = 3719811059L,
         ["AiDotNet.Diffusion.TextToImage.SANAModel"] = 482477091L,
-        ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 471389859L,
+        ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 2623334819L,
         ["AiDotNet.Diffusion.TextToImage.StableCascadeModel"] = 2583855227L,
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 915392099L,
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion2Model"] = 921781859L,
