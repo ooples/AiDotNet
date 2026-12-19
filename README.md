@@ -21,7 +21,7 @@
 ![Audio](https://img.shields.io/badge/Audio-340%2B-purple)
 ![Video](https://img.shields.io/badge/Video-180%2B-red)
 ![RL Agents](https://img.shields.io/badge/RL_Agents-75%2B-yellow)
-![Diffusion](https://img.shields.io/badge/Diffusion-290%2B-pink)
+![Diffusion](https://img.shields.io/badge/Diffusion-300%2B-pink)
 ![RAG](https://img.shields.io/badge/RAG-35%2B-cyan)
 ![LoRA](https://img.shields.io/badge/LoRA-30%2B-teal)
 ![GPU backends](https://img.shields.io/badge/GPU_backends-6-00bcd4)
@@ -37,7 +37,7 @@
 | Video models | **180+** |
 | Time-series models | **130+** |
 | Reinforcement learning agents | **75+** |
-| Diffusion models | **290+** |
+| Diffusion models | **300+** |
 | LoRA adapters | **30+** |
 | RAG retrievers, rerankers and document stores | **35+** |
 | GPU backends | **CUDA, HIP, Metal, OpenCL, Vulkan, WebGPU** |
