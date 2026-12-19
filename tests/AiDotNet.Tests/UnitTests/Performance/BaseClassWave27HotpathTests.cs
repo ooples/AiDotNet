@@ -231,6 +231,62 @@ public class BaseClassWave27HotpathTests
         }
     }
 
+    /// <summary>The direct path keeps master's log guard, log|x + 1e-7|, for zero and negative values.</summary>
+    [Fact]
+    public void ScaleInvariantDepthLoss_DirectCpu_MatchesFallback_ForZeroAndNegativeValues()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var loss = new ScaleInvariantDepthLoss<double>(lambda: 0.5);
+            var pArr = MakeRandomDoubles(256, 7511, -3.0, 3.0);
+            var yArr = MakeRandomDoubles(256, 7512, -3.0, 3.0);
+            pArr[0] = 0.0; yArr[1] = 0.0; pArr[2] = -1e-7;
+            var pV = new Vector<double>(pArr);
+            var yV = new Vector<double>(yArr);
+
+            double reference;
+            using (new GradientTape<double>())
+            {
+                reference = loss.CalculateLoss(pV, yV);
+            }
+
+            double fast = loss.CalculateLoss(pV, yV);
+            Assert.True(double.IsFinite(reference));
+            Assert.Equal(reference, fast, 9);
+
+            var lossF = new ScaleInvariantDepthLoss<float>(lambda: 0.5);
+            var pF = new Vector<float>(pArr.Select(v => (float)v).ToArray());
+            var yF = new Vector<float>(yArr.Select(v => (float)v).ToArray());
+            float referenceF;
+            using (new GradientTape<float>())
+            {
+                referenceF = lossF.CalculateLoss(pF, yF);
+            }
+
+            // A guarded zero hands the whole evaluation to the engine path, so the two agree exactly here, whatever
+            // the engine's float log makes of zero.
+            Assert.Equal(referenceF, lossF.CalculateLoss(pF, yF));
+
+            // Without a guarded zero the direct path runs and agrees to float precision.
+            var pPos = new Vector<float>(pArr.Select(v => (float)Math.Abs(v) + 0.5f).ToArray());
+            var yPos = new Vector<float>(yArr.Select(v => (float)Math.Abs(v) + 0.5f).ToArray());
+            float referencePos;
+            using (new GradientTape<float>())
+            {
+                referencePos = lossF.CalculateLoss(pPos, yPos);
+            }
+
+            float fastPos = lossF.CalculateLoss(pPos, yPos);
+            Assert.True(Math.Abs(referencePos - fastPos) <= 1e-4f * Math.Max(1f, Math.Abs(referencePos)), $"reference {referencePos}, fast {fastPos}");
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
     [Fact]
     public void ScaleInvariantDepthLoss_DirectCpu_MatchesFallback()
     {

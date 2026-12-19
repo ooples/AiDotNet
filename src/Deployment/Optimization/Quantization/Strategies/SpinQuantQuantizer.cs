@@ -2,7 +2,11 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Helpers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 
@@ -262,6 +266,11 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
 
     private Matrix<T> ComputeRotationGradient(Vector<T> weights, Matrix<T> currentRotation, int size, QuantizationConfiguration config)
     {
+        if (size > 0 && weights.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeRotationGradientDirectCpu(weights, currentRotation, size, config);
+        }
+
         // Work on the first block of weights that the rotation covers.
         int blockCount = Math.Min(size, weights.Length);
         var weightBlock = new Vector<T>(weights.AsSpan().Slice(0, blockCount).ToArray());
@@ -358,6 +367,11 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         var result = new T[n];
         var source = weights.AsSpan();
         var rotationValues = rotation.AsSpan();
+        if (n > 0 && size > 0 && CanUseDirectCpu())
+        {
+            ApplyRotationDirectCpu(source, rotationValues, result, size, rotation.Columns);
+            return new Vector<T>(result);
+        }
 
         // Rotate each block of `size` weights by the leading blockLen × blockLen part of the rotation.
         for (int blockStart = 0; blockStart < n; blockStart += size)
@@ -395,6 +409,13 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
 
         _scaleFactors["global"] = scale;
 
+        if (parameters.Length > 0 && CanUseDirectCpu())
+        {
+            var direct = new T[parameters.Length];
+            QuantizeSymmetricDirectCpu(parameters.AsSpan(), direct, scale, qMax);
+            return new Vector<T>(direct);
+        }
+
         // clamp(round(x / scale), −qMax, qMax) · scale for every element.
         var quantized = Engine.Clamp(Engine.Round(Engine.Divide(parameters, scale)), qMin, qMax);
         return Engine.Multiply(quantized, scale);
@@ -426,6 +447,146 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
         }
 
         return best < 0 ? NumOps.Zero : NumOps.Abs(source[best]);
+    }
+
+    // The direct paths below run master's exact algorithm on raw double/float spans: same block handling, the same
+    // SymmetricScale guard (maxAbs / qMax, else one) and Math.Round (to even) as Engine.Round. They are taken only on
+    // the plain CPU engine, outside graph capture and gradient recording; everything else takes the engine path.
+    private static bool CanUseDirectCpu()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+           && !GraphMode.IsActive
+           && GradientTape<T>.Current is null
+           && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static double[] ToDoubleArray(ReadOnlySpan<T> span) => ConversionsHelper.ToDoubles<T>(span);
+
+    // SymmetricScale in double: maxAbs / qMax when positive, else one.
+    private static double SymmetricScaleDouble(double maxAbs, double qMax)
+    {
+        double scale = maxAbs > 0 ? maxAbs / qMax : 0.0;
+        return scale > 0 ? scale : 1.0;
+    }
+
+    // Squared symmetric round-trip error of rotated, as ComputeQuantizationError computes it.
+    private static double QuantizationErrorDouble(double[] rotated, double qMax)
+    {
+        double maxAbs = 0;
+        for (int i = 0; i < rotated.Length; i++) maxAbs = Math.Max(maxAbs, Math.Abs(rotated[i]));
+        double scale = SymmetricScaleDouble(maxAbs, qMax);
+        double total = 0;
+        for (int i = 0; i < rotated.Length; i++)
+        {
+            double q = Math.Min(Math.Max(Math.Round(rotated[i] / scale), -qMax), qMax);
+            double e = rotated[i] - q * scale;
+            total += e * e;
+        }
+
+        return total;
+    }
+
+    // ComputeRotationGradient: central differences over the leading n x n block (n = min(size, |w|)), eps =
+    // max(1e-5, |R[i, j]|·1e-6); entries outside the block get zero. Perturbing R[row, col] changes only rotated[row],
+    // so each evaluation recomputes that one row instead of the whole product.
+    private static Matrix<T> ComputeRotationGradientDirectCpu(Vector<T> weights, Matrix<T> currentRotation, int size, QuantizationConfiguration config)
+    {
+        int n = Math.Min(size, weights.Length);
+        double qMax = (1L << (config.EffectiveBitWidth - 1)) - 1;
+        var w = ToDoubleArray(weights.AsSpan().Slice(0, n));
+        var r = ToDoubleArray(currentRotation.AsSpan());
+
+        var rotated = new double[n];
+        for (int row = 0; row < n; row++)
+        {
+            double sum = 0;
+            for (int c = 0; c < n; c++) sum += r[row * size + c] * w[c];
+            rotated[row] = sum;
+        }
+
+        var gradient = new double[size * size];
+        for (int row = 0; row < n; row++)
+        {
+            double original = rotated[row];
+            for (int col = 0; col < n; col++)
+            {
+                int k = row * size + col;
+                double eps = Math.Max(1e-5, Math.Abs(r[k]) * 1e-6);
+                double saved = r[k];
+
+                r[k] = saved + eps;
+                rotated[row] = RowDot(r, w, row * size, n);
+                double plus = QuantizationErrorDouble(rotated, qMax);
+
+                r[k] = saved - eps;
+                rotated[row] = RowDot(r, w, row * size, n);
+                double minus = QuantizationErrorDouble(rotated, qMax);
+
+                r[k] = saved;
+                gradient[k] = (plus - minus) / (eps * 2.0);
+            }
+
+            rotated[row] = original;
+        }
+
+        return FromRowMajor(ConversionsHelper.FromDoubles<T>(gradient), size);
+    }
+
+    private static double RowDot(double[] r, double[] w, int offset, int n)
+    {
+        double sum = 0;
+        for (int c = 0; c < n; c++) sum += r[offset + c] * w[c];
+        return sum;
+    }
+
+    // ApplyRotation: each block of `size` weights times the leading blockLen x blockLen part of the rotation.
+    private static void ApplyRotationDirectCpu(ReadOnlySpan<T> weights, ReadOnlySpan<T> rotation, T[] result, int size, int columns)
+    {
+        int n = weights.Length;
+        var w = ToDoubleArray(weights);
+        var r = ToDoubleArray(rotation);
+        var output = new double[n];
+        for (int blockStart = 0; blockStart < n; blockStart += size)
+        {
+            int blockLen = Math.Min(blockStart + size, n) - blockStart;
+            for (int i = 0; i < blockLen; i++)
+            {
+                double sum = 0;
+                for (int c = 0; c < blockLen; c++) sum += r[i * columns + c] * w[blockStart + c];
+                output[blockStart + i] = sum;
+            }
+        }
+
+        ConversionsHelper.FromDoubles<T>(output, result);
+    }
+
+    // QuantizeSymmetric with the already-guarded scale: clamp(round(x / scale), -qMax, qMax) * scale. float divides
+    // and multiplies in float, as the engine does for float vectors; the rounding is Math.Round in double either way.
+    private static void QuantizeSymmetricDirectCpu(ReadOnlySpan<T> source, T[] destination, T scale, T qMax)
+    {
+        int n = source.Length;
+        if (typeof(T) == typeof(float))
+        {
+            float s = Unsafe.As<T, float>(ref scale), q = Unsafe.As<T, float>(ref qMax);
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(source));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(destination.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                float rounded = (float)Math.Round((double)(Unsafe.Add(ref src, i) / s));
+                float clamped = rounded < -q ? -q : rounded > q ? q : rounded;
+                Unsafe.Add(ref dst, i) = clamped * s;
+            }
+        }
+        else
+        {
+            double s = Unsafe.As<T, double>(ref scale), q = Unsafe.As<T, double>(ref qMax);
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(source));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double rounded = Math.Round(Unsafe.Add(ref src, i) / s);
+                double clamped = rounded < -q ? -q : rounded > q ? q : rounded;
+                Unsafe.Add(ref dst, i) = clamped * s;
+            }
+        }
     }
 
     private static Matrix<T> FromRowMajor(T[] values, int size)

@@ -128,6 +128,75 @@ public class BaseClassWave23HotpathTests
         }
     }
 
+    /// <summary>
+    /// The direct path keeps master's zero-scale guard: all-zero and subnormal weights quantize as the engine path does
+    /// (scale one, so tiny values round to zero) instead of dividing by zero. float matches too.
+    /// </summary>
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-310)]
+    public void SpinQuantQuantizer_DirectCpu_MatchesFallback_ForDegenerateScales(double magnitude)
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int8, Strategy = QuantizationStrategy.SpinQuant };
+            var w = MakeRandomDoubles(40, 1011, -1.0, 1.0).Select(v => v * magnitude).ToArray();
+            var model = new VectorModel<double>(new Vector<double>(w));
+
+            IFullModel<double, Matrix<double>, Vector<double>> outRef;
+            using (new GradientTape<double>())
+            {
+                outRef = new SpinQuantQuantizer<double, Matrix<double>, Vector<double>>(cfg, numIterations: 2, learningRate: 0.01, blockSize: 8)
+                    .Quantize(model, cfg);
+            }
+
+            var outFast = new SpinQuantQuantizer<double, Matrix<double>, Vector<double>>(cfg, numIterations: 2, learningRate: 0.01, blockSize: 8)
+                .Quantize(model, cfg);
+            var fast = InterfaceGuard.Parameterizable(outFast).GetParameters();
+            Assert.All(fast.ToArray(), v => Assert.True(double.IsFinite(v)));
+            AssertClose(InterfaceGuard.Parameterizable(outRef).GetParameters().AsSpan(), fast.AsSpan(), 1e-12);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void SpinQuantQuantizer_DirectCpu_MatchesFallback_Float()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int8, Strategy = QuantizationStrategy.SpinQuant };
+            var w = MakeRandomDoubles(64, 1021, -2.0, 2.0).Select(v => (float)v).ToArray();
+            var model = new VectorModel<float>(new Vector<float>(w));
+
+            IFullModel<float, Matrix<float>, Vector<float>> outRef;
+            using (new GradientTape<float>())
+            {
+                outRef = new SpinQuantQuantizer<float, Matrix<float>, Vector<float>>(cfg, numIterations: 1, learningRate: 0.01, blockSize: 8)
+                    .Quantize(model, cfg);
+            }
+
+            var outFast = new SpinQuantQuantizer<float, Matrix<float>, Vector<float>>(cfg, numIterations: 1, learningRate: 0.01, blockSize: 8)
+                .Quantize(model, cfg);
+            var expected = InterfaceGuard.Parameterizable(outRef).GetParameters().ToArray();
+            var actual = InterfaceGuard.Parameterizable(outFast).GetParameters().ToArray();
+            Assert.Equal(expected.Length, actual.Length);
+            // One quantization step of the largest weight bounds the float difference between the two paths.
+            float step = expected.Max(Math.Abs) / 127f;
+            for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - actual[i]) <= step + 1e-5f, $"index {i}");
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
     [Fact]
     public void CalibrationHelper_DirectCpu_MatchesFallback()
     {
