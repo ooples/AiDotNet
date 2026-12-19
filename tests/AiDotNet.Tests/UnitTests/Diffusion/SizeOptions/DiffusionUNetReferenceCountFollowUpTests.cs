@@ -46,8 +46,10 @@ public class DiffusionUNetReferenceCountFollowUpTests
         using var onlyCrossUNet = Build(true);
         using var selfUNet = Build(false);
 
-        // The first attention's keys and values read the 16-wide context: 2 x 32 x 16 weights instead of 2 x 32 x 32.
-        Assert.Equal(2L * 32 * (32 - 16), selfUNet.ParameterCount - onlyCrossUNet.ParameterCount);
+        // At each of the level's transformers (one encoder block, numResBlocks + 1 = 2 decoder blocks; the middle block
+        // never reads the context in its first attention) the first attention's keys and values read the 16-wide
+        // context: 2 x 32 x 16 weights instead of 2 x 32 x 32.
+        Assert.Equal(3L * 2 * 32 * (32 - 16), selfUNet.ParameterCount - onlyCrossUNet.ParameterCount);
     }
 
     [Fact]
