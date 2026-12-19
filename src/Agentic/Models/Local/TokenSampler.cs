@@ -77,11 +77,7 @@ public sealed class TokenSampler<T>
 
         var settings = options ?? new LocalSamplingOptions();
 
-        var scores = new double[count];
-        for (var i = 0; i < count; i++)
-        {
-            scores[i] = Convert.ToDouble(logits[i]);
-        }
+        var scores = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
 
         var allowed = BuildAllowedMask(count, allowedTokenIds);
 

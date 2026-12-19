@@ -49,4 +49,26 @@ public class ContinuousBatcherSamplingFilterTests
         Assert.Equal(0.35 / 0.75, probs[1], 5);
         Assert.Equal(0.0f, probs[2]);
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task GreedyArgMax_Decimal_ComparesNativelyAndKeepsFirstIndexOnTies()
+    {
+        await Task.Yield();
+        // 1 and 1.0000000000000000000000000001 are the same double; the decimal argmax must still pick the larger one,
+        // and an exact tie keeps the first index (strict greater-than).
+        decimal near = decimal.Parse("1.0000000000000000000000000001", System.Globalization.CultureInfo.InvariantCulture);
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var lastPosition = typeof(ContinuousBatcher<decimal>).GetMethod("ArgMaxLastPosition", flags);
+        var atBatchPosition = typeof(ContinuousBatcher<decimal>).GetMethod("ArgMaxAtBatchPosition", flags);
+        Assert.NotNull(lastPosition);
+        Assert.NotNull(atBatchPosition);
+
+        // [batch 2, positions 1, vocab 3]: row 0 has the near-tie maximum at index 1, row 1 an exact tie at 0 and 2.
+        var logits = new Tensor<decimal>(new[] { 1m, near, 0.5m, 2m, -1m, 2m }, new[] { 2, 1, 3 });
+
+        Assert.Equal(1, (int)atBatchPosition!.Invoke(null, new object[] { logits, 0, 0 })!);
+        Assert.Equal(0, (int)atBatchPosition.Invoke(null, new object[] { logits, 1, 0 })!);
+        var single = new Tensor<decimal>(new[] { 0m, 1m, near }, new[] { 1, 3 });
+        Assert.Equal(2, (int)lastPosition!.Invoke(null, new object[] { single })!);
+    }
 }

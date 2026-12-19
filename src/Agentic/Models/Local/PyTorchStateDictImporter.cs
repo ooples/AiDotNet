@@ -72,8 +72,8 @@ internal static class PyTorchStateDictImporter
         for (int i = 0; i < parameterLayers.Count; i++)
             ConvertLayer(parameterLayers[i], modulePrefixes[i], source, values);
 
-        var numOps = MathHelper.GetNumericOperations<T>();
         var current = model.GetParameters();
+        var currentSpan = current.AsSpan();
         var flat = new T[current.Length];
         int offset = 0;
         foreach (var layer in parameterLayers)
@@ -95,7 +95,7 @@ internal static class PyTorchStateDictImporter
                             $"{layer.GetType().Name} has {length} parameters not backed by a Tensor<{typeof(T).Name}>; " +
                             "the PyTorch importer cannot address them.");
                     }
-                    for (int k = 0; k < length; k++) flat[offset + k] = current[offset + k];
+                    currentSpan.Slice(offset, length).CopyTo(flat.AsSpan(offset, length));
                     offset += length;
                     continue;
                 }
@@ -105,22 +105,24 @@ internal static class PyTorchStateDictImporter
                 var existing = tensor.ToVector();
                 if (existing.Length != length)
                     throw LayoutMismatch(layer);
+                // Compared as doubles with ==, so a NaN still counts as a mismatch.
+                var existingValues = ConversionsHelper.ToDoubles<T>(existing.AsSpan());
+                var currentValues = ConversionsHelper.ToDoubles<T>(currentSpan.Slice(offset, length));
                 for (int k = 0; k < length; k++)
                 {
-                    if (!numOps.Equals(existing[k], current[offset + k]))
+                    if (existingValues[k] != currentValues[k])
                         throw LayoutMismatch(layer);
                 }
 
                 if (values.TryGetValue(tensor, out var converted))
                 {
-                    for (int k = 0; k < length; k++)
-                        flat[offset + k] = numOps.FromDouble(converted[k]);
+                    ConversionsHelper.FromDoubles<T>(converted.AsSpan(0, length), flat.AsSpan(offset, length));
                 }
                 else if (isBuffer)
                 {
                     // A buffer this layer's conversion does not set (a statistic with no PyTorch counterpart
                     // here) keeps its current value.
-                    for (int k = 0; k < length; k++) flat[offset + k] = current[offset + k];
+                    currentSpan.Slice(offset, length).CopyTo(flat.AsSpan(offset, length));
                 }
                 else
                 {

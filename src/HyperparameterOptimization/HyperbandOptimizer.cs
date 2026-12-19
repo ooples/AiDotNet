@@ -125,6 +125,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
     /// <summary>
     /// Runs a single Hyperband bracket with successive halving.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     private List<HyperparameterTrial<T>> RunBracket(
         int bracket,
         Func<Dictionary<string, object>, T> objectiveFunction,

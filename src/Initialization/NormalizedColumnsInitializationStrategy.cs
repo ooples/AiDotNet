@@ -53,8 +53,10 @@ public class NormalizedColumnsInitializationStrategy<T> : InitializationStrategy
             for (int row = 0; row < inputSize; row++) squares += flat[row * outputSize + column] * flat[row * outputSize + column];
             double scale = _std / Math.Sqrt(squares);
             for (int row = 0; row < inputSize; row++)
-                span[row * outputSize + column] = NumOps.FromDouble(flat[row * outputSize + column] * scale);
+                flat[row * outputSize + column] *= scale;
         }
+
+        ConversionsHelper.FromDoubles<T>(flat, span);
     }
 
     /// <inheritdoc />

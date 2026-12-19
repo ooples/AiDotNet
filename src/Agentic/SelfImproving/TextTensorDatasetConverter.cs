@@ -67,8 +67,9 @@ public static class TextTensorDatasetConverter
                 : example.Prompt + " " + example.Completion;
             var tokens = tokenizer.Encode(text);
 
-            var input = new Tensor<T>(new[] { 1, sequenceLength, vocabSize });
-            var target = new Tensor<T>(new[] { 1, sequenceLength, vocabSize });
+            // One-hot rows written into flat buffers, wrapped once per example.
+            var inputData = new T[sequenceLength * vocabSize];
+            var targetData = new T[sequenceLength * vocabSize];
             for (var t = 0; t < sequenceLength; t++)
             {
                 // Positions past the encoded text pad with token 0; real tokens
@@ -76,12 +77,12 @@ public static class TextTensorDatasetConverter
                 // would silently fabricate training data.
                 var inputToken = ValidateToken(t < tokens.Count ? tokens[t] : 0, vocabSize, e);
                 var targetToken = ValidateToken(t + 1 < tokens.Count ? tokens[t + 1] : 0, vocabSize, e);
-                input[new[] { 0, t, inputToken }] = one;
-                target[new[] { 0, t, targetToken }] = one;
+                inputData[(t * vocabSize) + inputToken] = one;
+                targetData[(t * vocabSize) + targetToken] = one;
             }
 
-            inputs[e] = input;
-            outputs[e] = target;
+            inputs[e] = new Tensor<T>(inputData, new[] { 1, sequenceLength, vocabSize });
+            outputs[e] = new Tensor<T>(targetData, new[] { 1, sequenceLength, vocabSize });
             weights[e] = example.Reward;
         }
 

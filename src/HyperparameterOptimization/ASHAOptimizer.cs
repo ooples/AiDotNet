@@ -197,6 +197,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     /// <summary>
     /// Determines if a configuration should be promoted to the next rung.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     private bool ShouldPromote(int currentRung, T objectiveValue)
     {
         var rungEntries = _rungs[currentRung];
@@ -258,6 +259,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     /// <summary>
     /// Gets statistics about configurations at each rung.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public Dictionary<int, RungStatistics> GetRungStatistics()
     {
         lock (SyncLock)
@@ -290,6 +292,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     /// <summary>
     /// Gets the best configuration found at the highest rung.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public (Dictionary<string, object>? Config, T? Score) GetBestConfiguration()
     {
         lock (SyncLock)

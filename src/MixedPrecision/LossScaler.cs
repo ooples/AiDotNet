@@ -269,12 +269,9 @@ public class LossScaler<T>
     public void UnscaleGradients(Tensor<T> gradients)
     {
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
-
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            T scaledValue = gradients.GetFlatIndexValue(i);
-            gradients.SetFlatIndex(i, _numOps.Multiply(scaledValue, inverseScale));
-        }
+        var values = gradients.ToArray();
+        _numOps.MultiplyScalar(values, inverseScale, values);
+        gradients.CopyFromArray(values);
     }
 
     /// <summary>
@@ -284,12 +281,7 @@ public class LossScaler<T>
     public void UnscaleGradients(Vector<T> gradients)
     {
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
-
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            T scaledValue = gradients[i];
-            gradients[i] = _numOps.Multiply(scaledValue, inverseScale);
-        }
+        _numOps.MultiplyScalar(gradients.AsSpan(), inverseScale, gradients.AsWritableSpan());
     }
 
     /// <summary>
@@ -326,14 +318,8 @@ public class LossScaler<T>
     /// <returns>True if any gradient is NaN or infinity; otherwise, false.</returns>
     public bool DetectOverflow(Vector<T> gradients)
     {
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            if (HasOverflow(gradients[i]))
-            {
-                return true;
-            }
-        }
-        return false;
+        // float/double scan directly; other types (complex, decimal) keep their own IsNaN/IsInfinity.
+        return ConversionsHelper.IndexOfNonFinite<T>(gradients.AsSpan()) >= 0;
     }
 
     /// <summary>
@@ -357,19 +343,12 @@ public class LossScaler<T>
         _totalUpdates++;
 
         // Combine unscaling and overflow check in single pass for better cache locality
+        // Unscale in one vectorized pass, write back once, then scan the unscaled values for NaN/Inf.
         T inverseScale = _numOps.FromDouble(1.0 / Scale);
-        bool hasOverflow = false;
-
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            T unscaled = _numOps.Multiply(gradients.GetFlatIndexValue(i), inverseScale);
-            gradients.SetFlatIndex(i, unscaled);
-
-            if (!hasOverflow && (_numOps.IsNaN(unscaled) || _numOps.IsInfinity(unscaled)))
-            {
-                hasOverflow = true;
-            }
-        }
+        var values = gradients.ToArray();
+        _numOps.MultiplyScalar(values, inverseScale, values);
+        gradients.CopyFromArray(values);
+        bool hasOverflow = ConversionsHelper.IndexOfNonFinite<T>(values) >= 0;
 
         if (hasOverflow)
         {

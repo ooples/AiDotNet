@@ -449,18 +449,13 @@ public class ParameterRegistry<T>
         var newParams = new Vector<T>(weightsLen + biasLen);
 
         // Copy new weights
-        for (int i = 0; i < weightsLen; i++)
-        {
-            newParams[i] = tensor.Data.Span[i];
-        }
+        var weightDestination = newParams.AsWritableSpan();
+        tensor.Data.Span.Slice(0, weightsLen).CopyTo(weightDestination);
 
         // Copy existing biases
         if (biases != null)
         {
-            for (int i = 0; i < biasLen; i++)
-            {
-                newParams[weightsLen + i] = currentParams[weightsLen + i];
-            }
+            currentParams.AsSpan().Slice(weightsLen, biasLen).CopyTo(weightDestination.Slice(weightsLen, biasLen));
         }
 
         layer.SetParameters(newParams);
@@ -484,17 +479,11 @@ public class ParameterRegistry<T>
         // Copy existing weights
         if (weights != null)
         {
-            for (int i = 0; i < weightsLen; i++)
-            {
-                newParams[i] = currentParams[i];
-            }
+            currentParams.AsSpan().Slice(0, weightsLen).CopyTo(newParams.AsWritableSpan());
         }
 
         // Copy new biases
-        for (int i = 0; i < biasLen; i++)
-        {
-            newParams[weightsLen + i] = tensor.Data.Span[i];
-        }
+        tensor.Data.Span.Slice(0, biasLen).CopyTo(newParams.AsWritableSpan().Slice(weightsLen, biasLen));
 
         layer.SetParameters(newParams);
     }
