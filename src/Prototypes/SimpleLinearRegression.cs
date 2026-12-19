@@ -101,11 +101,7 @@ public class SimpleLinearRegression<T>
             weightGrad = weightGrad.Multiply(invNumSamples);
 
             // bias_gradient = mean(error)
-            var biasGrad = _numOps.Zero;
-            for (int i = 0; i < error.Length; i++)
-            {
-                biasGrad = _numOps.Add(biasGrad, error[i]);
-            }
+            var biasGrad = PrototypeMath.Sum(error);
             biasGrad = _numOps.Multiply(biasGrad, invNumSamples);
 
             // Update weights: weights -= lr * weight_gradient
@@ -134,11 +130,7 @@ public class SimpleLinearRegression<T>
         }
 
         // prediction = dot(weights, features) + bias
-        var dotProduct = _numOps.Zero;
-        for (int i = 0; i < _numFeatures; i++)
-        {
-            dotProduct = _numOps.Add(dotProduct, _numOps.Multiply(_weights[i], features[i]));
-        }
+        var dotProduct = AiDotNetEngine.Current.DotProduct(_weights.ToVector(), features.ToVector());
 
         return _numOps.Add(dotProduct, _bias);
     }
@@ -181,11 +173,7 @@ public class SimpleLinearRegression<T>
         var diff = predictions.Subtract(targets);
         var squared = diff.Multiply(diff);
 
-        var sum = _numOps.Zero;
-        for (int i = 0; i < squared.Length; i++)
-        {
-            sum = _numOps.Add(sum, squared[i]);
-        }
+        var sum = PrototypeMath.Sum(squared);
 
         return _numOps.Divide(sum, _numOps.FromDouble(squared.Length));
     }
@@ -196,28 +184,19 @@ public class SimpleLinearRegression<T>
     public T ComputeR2Score(PrototypeVector<T> predictions, PrototypeVector<T> targets)
     {
         // Compute mean of targets
-        var targetSum = _numOps.Zero;
-        for (int i = 0; i < targets.Length; i++)
-        {
-            targetSum = _numOps.Add(targetSum, targets[i]);
-        }
+        var engine = AiDotNetEngine.Current;
+        var targetSum = PrototypeMath.Sum(targets);
         var targetMean = _numOps.Divide(targetSum, _numOps.FromDouble(targets.Length));
 
         // Compute SS_res (residual sum of squares)
-        var ssRes = _numOps.Zero;
-        for (int i = 0; i < targets.Length; i++)
-        {
-            var diff = _numOps.Subtract(targets[i], predictions[i]);
-            ssRes = _numOps.Add(ssRes, _numOps.Multiply(diff, diff));
-        }
+        var residual = engine.Subtract(targets.ToVector(), predictions.ToVector());
+        var ssRes = engine.DotProduct(residual, residual);
 
         // Compute SS_tot (total sum of squares)
-        var ssTot = _numOps.Zero;
-        for (int i = 0; i < targets.Length; i++)
-        {
-            var diff = _numOps.Subtract(targets[i], targetMean);
-            ssTot = _numOps.Add(ssTot, _numOps.Multiply(diff, diff));
-        }
+        var meanVector = new Vector<T>(targets.Length);
+        meanVector.AsWritableSpan().Fill(targetMean);
+        var centered = engine.Subtract(targets.ToVector(), meanVector);
+        var ssTot = engine.DotProduct(centered, centered);
 
         // R² = 1 - (SS_res / SS_tot)
         var ratio = _numOps.Divide(ssRes, ssTot);
@@ -241,37 +220,13 @@ public class SimpleLinearRegression<T>
     /// Matrix is stored in row-major order (flattened).
     /// </summary>
     private PrototypeVector<T> MatrixVectorMultiply(PrototypeVector<T> matrix, PrototypeVector<T> vector, int rows, int cols)
-    {
-        var result = new T[rows];
-        for (int i = 0; i < rows; i++)
-        {
-            var sum = _numOps.Zero;
-            for (int j = 0; j < cols; j++)
-            {
-                sum = _numOps.Add(sum, _numOps.Multiply(matrix[i * cols + j], vector[j]));
-            }
-            result[i] = sum;
-        }
-        return new PrototypeVector<T>(result);
-    }
+        => PrototypeMath.MatVec(matrix, vector, rows, cols);
 
     /// <summary>
     /// Matrix-vector multiplication with transposed matrix: result = matrix^T @ vector
     /// </summary>
     private PrototypeVector<T> MatrixVectorMultiplyTranspose(PrototypeVector<T> matrix, PrototypeVector<T> vector, int rows, int cols)
-    {
-        var result = new T[cols];
-        for (int i = 0; i < cols; i++)
-        {
-            var sum = _numOps.Zero;
-            for (int j = 0; j < rows; j++)
-            {
-                sum = _numOps.Add(sum, _numOps.Multiply(matrix[j * cols + i], vector[j]));
-            }
-            result[i] = sum;
-        }
-        return new PrototypeVector<T>(result);
-    }
+        => PrototypeMath.MatTVec(matrix, vector, rows, cols);
 
     #endregion
 
@@ -286,7 +241,7 @@ public class SimpleLinearRegression<T>
         }
 
         var weightsStr = _weights.Length <= 5
-            ? string.Join(", ", _weights.ToArray().Select(w => $"{_numOps.ToDouble(w):F4}"))
+            ? string.Join(", ", ConversionsHelper.ToDoubles<T>(_weights.ToArray()).Select(w => $"{w:F4}"))
             : $"[{_weights.Length} weights]";
 
         return $"SimpleLinearRegression<{typeof(T).Name}>(features={_numFeatures}, " +

@@ -104,18 +104,22 @@ public sealed class DriftMonitor<T>
     public void Prime(Vector<T> predicted, Vector<T> actual)
     {
         int n = Math.Min(predicted.Length, actual.Length);
+        var predictedSpan = predicted.AsSpan().Slice(0, n);
+        var actualSpan = actual.AsSpan().Slice(0, n);
+        var predictedValues = ConversionsHelper.ToDoubles<T>(predictedSpan);
+        var actualValues = ConversionsHelper.ToDoubles<T>(actualSpan);
 
         // Pass 1: accumulate the prediction reference (covariate lens) and the error baseline (concept
         // lens), so the concept threshold is known before any indicator is fed to the detector.
         for (int i = 0; i < n; i++)
         {
-            double x = _numOps.ToDouble(predicted[i]);
+            double x = predictedValues[i];
             _refCount++;
             double dx = x - _refMean;
             _refMean += dx / _refCount;
             _refM2 += dx * (x - _refMean);
 
-            double e = Math.Abs(_numOps.ToDouble(predicted[i]) - _numOps.ToDouble(actual[i]));
+            double e = Math.Abs(predictedValues[i] - actualValues[i]);
             _errCount++;
             double de = e - _errMean;
             _errMean += de / _errCount;
@@ -132,7 +136,7 @@ public sealed class DriftMonitor<T>
         // Pass 2: prime the detector's baseline rate with the training exceedance indicators.
         for (int i = 0; i < n; i++)
         {
-            _conceptDetector.AddObservation(ExceedanceIndicator(predicted[i], actual[i]));
+            _conceptDetector.AddObservation(ExceedanceIndicator(predictedSpan[i], actualSpan[i]));
         }
 
         // Priming establishes the baseline; drift state accrues only during Observe/Check.
@@ -204,10 +208,12 @@ public sealed class DriftMonitor<T>
     {
         int n = Math.Min(predicted.Length, actual.Length);
         int firstDriftIndex = -1;
+        var predictedSpan = predicted.AsSpan();
+        var actualSpan = actual.AsSpan();
         for (int i = 0; i < n; i++)
         {
             bool wasInDrift = IsInDrift;
-            Observe(predicted[i], actual[i]);
+            Observe(predictedSpan[i], actualSpan[i]);
             if (!wasInDrift && IsInDrift && firstDriftIndex < 0)
             {
                 firstDriftIndex = i;

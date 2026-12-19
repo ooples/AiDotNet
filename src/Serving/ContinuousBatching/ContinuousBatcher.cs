@@ -708,16 +708,17 @@ internal class ContinuousBatcher<T> : IDisposable
         }
 
         var positions = new int[batch]; // fresh prefill: every row starts at position 0
-        var input = new Tensor<T>([batch, maxLen]);
+        var promptIds = new double[batch * maxLen];
         for (int i = 0; i < batch; i++)
         {
             var seq = sequences[i];
             seq.Status = SequenceStatus.Prefilling;
             seq.GenerationStartedAt = DateTime.UtcNow;
             var toks = seq.TokenIds;
-            for (int t = 0; t < promptLens[i]; t++) input[[i, t]] = ConvertToT(toks[t]);
+            for (int t = 0; t < promptLens[i]; t++) promptIds[(i * maxLen) + t] = toks[t];
             // Right-padded tail (t >= promptLens[i]) stays 0 and is masked out by RowLengths.
         }
+        var input = TokenTensor(promptIds, batch, maxLen);
 
         var ctx = new InferenceForwardContext(seqIds, positions) { RowLengths = promptLens, LoraTasks = AdapterTasksFor(sequences) };
         Tensor<T> logits;
@@ -835,7 +836,7 @@ internal class ContinuousBatcher<T> : IDisposable
         LastBatchedDecodeCount = batch;
         var seqIds = new long[batch];
         var positions = new int[batch];
-        var input = new Tensor<T>([batch, 1]);
+        var lastTokens = new double[batch];
         for (int i = 0; i < batch; i++)
         {
             var seq = sequences[i];
@@ -843,8 +844,9 @@ internal class ContinuousBatcher<T> : IDisposable
             int position = _pagedPositions.TryGetValue(seqId, out var p) ? p : seq.PromptLength;
             seqIds[i] = seqId;
             positions[i] = position;
-            input[[i, 0]] = ConvertToT(seq.TokenIds[seq.TokenIds.Count - 1]);
+            lastTokens[i] = seq.TokenIds[seq.TokenIds.Count - 1];
         }
+        var input = TokenTensor(lastTokens, batch, 1);
 
         var logits = model.PredictWithContext(input, new InferenceForwardContext(seqIds, positions) { LoraTasks = AdapterTasksFor(sequences) });
 
@@ -996,7 +998,7 @@ internal class ContinuousBatcher<T> : IDisposable
         int k = drafts[0].Count;
         var seqIds = new long[b];
         var greedyPos = new int[b];
-        var greedyInput = new Tensor<T>([b, 1]);
+        var greedyIds = new double[b];
         for (int i = 0; i < b; i++)
         {
             var seq = group[i];
@@ -1004,8 +1006,9 @@ internal class ContinuousBatcher<T> : IDisposable
             int p = _pagedPositions.TryGetValue(seqId, out var pp) ? pp : seq.PromptLength;
             seqIds[i] = seqId;
             greedyPos[i] = p;
-            greedyInput[[i, 0]] = ConvertToT(seq.TokenIds[seq.TokenIds.Count - 1]);
+            greedyIds[i] = seq.TokenIds[seq.TokenIds.Count - 1];
         }
+        var greedyInput = TokenTensor(greedyIds, b, 1);
 
         // 1) Batched greedy forward (last token of each @ its own position).
         var specTasks = AdapterTasksFor(group);
@@ -1013,12 +1016,13 @@ internal class ContinuousBatcher<T> : IDisposable
 
         // 2) Batched verify forward (K drafts of each @ position+1).
         var verifyPos = new int[b];
-        var verifyInput = new Tensor<T>([b, k]);
+        var verifyIds = new double[b * k];
         for (int i = 0; i < b; i++)
         {
             verifyPos[i] = greedyPos[i] + 1;
-            for (int j = 0; j < k; j++) verifyInput[[i, j]] = ConvertToT(drafts[i][j]);
+            for (int j = 0; j < k; j++) verifyIds[(i * k) + j] = drafts[i][j];
         }
+        var verifyInput = TokenTensor(verifyIds, b, k);
         var verifyLogits = model.PredictWithContext(verifyInput, new InferenceForwardContext(seqIds, verifyPos) { LoraTasks = specTasks });
         _pagedDraftedTokens += (long)b * k;
 
@@ -1129,17 +1133,14 @@ internal class ContinuousBatcher<T> : IDisposable
     {
         if (_draftModelOverride is { } draftModel)
         {
-            var input = new Vector<int>(tokens.Count);
-            for (int i = 0; i < tokens.Count; i++) input[i] = tokens[i];
+            var input = new Vector<int>(tokens.ToArray());
 
             // Greedy path: temperature 1 keeps the draft model's sampling well-defined (no divide-by-zero);
             // the target-argmax verify below is what guarantees identical output.
             var result = draftModel.GenerateDraft(input, k, MathHelper.GetNumericOperations<T>().One);
 
             int count = Math.Min(k, result.Tokens.Length);
-            var drafted = new List<int>(count);
-            for (int i = 0; i < count; i++) drafted.Add(result.Tokens[i]);
-            return drafted;
+            return new List<int>(result.Tokens.AsSpan().Slice(0, count).ToArray());
         }
         return PromptLookupDraft(tokens, k);
     }
@@ -1147,40 +1148,30 @@ internal class ContinuousBatcher<T> : IDisposable
     // Argmax over the last position of a logits tensor ([1,S,vocab], [S,vocab], [1,vocab], or [vocab]).
     private static int ArgMaxLastPosition(Tensor<T> logits)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         int rank = logits.Shape.Length;
         int vocab = logits.Shape[rank - 1];
         int positions = 1;
         for (int d = 0; d < rank - 1; d++) positions *= logits.Shape[d];
         int baseOffset = (positions - 1) * vocab;
-        var flat = logits.AsSpan();
-        int best = 0;
-        T bestVal = flat[baseOffset];
-        for (int v = 1; v < vocab; v++)
-        {
-            if (numOps.GreaterThan(flat[baseOffset + v], bestVal)) { bestVal = flat[baseOffset + v]; best = v; }
-        }
-        return best;
+        return ArgMaxRow(logits.AsSpan().Slice(baseOffset, vocab));
     }
 
     // Argmax over vocab at (batch row, output position) of a per-position logits tensor
     // ([batch, positions, vocab]; batchRow 0 and rank-2 [positions, vocab] also handled).
     private static int ArgMaxAtBatchPosition(Tensor<T> logits, int batchRow, int posIndex)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         int rank = logits.Shape.Length;
         int vocab = logits.Shape[rank - 1];
         int seq = rank >= 3 ? logits.Shape[rank - 2] : 1;
         int baseOffset = (batchRow * seq + posIndex) * vocab;
-        var flat = logits.AsSpan();
-        int best = 0;
-        T bestVal = flat[baseOffset];
-        for (int v = 1; v < vocab; v++)
-        {
-            if (numOps.GreaterThan(flat[baseOffset + v], bestVal)) { bestVal = flat[baseOffset + v]; best = v; }
-        }
-        return best;
+        return ArgMaxRow(logits.AsSpan().Slice(baseOffset, vocab));
     }
+
+    /// <summary>
+    /// First index of the largest value in a row (strict greater-than, so ties keep the first index). float/double
+    /// compare directly; other types compare in T, so decimal logits that round to the same double stay distinct.
+    /// </summary>
+    private static int ArgMaxRow(ReadOnlySpan<T> row) => ConversionsHelper.ArgMax(row);
 
     private IReadOnlyList<int> RunDecodeStepSpeculative(SequenceState<T> sequence)
     {
@@ -1230,10 +1221,11 @@ internal class ContinuousBatcher<T> : IDisposable
         if (result.NewTokens.Length == 0)
             return Array.Empty<int>();
 
-        var tokens = new List<int>(result.NewTokens.Length);
-        for (int i = 0; i < result.NewTokens.Length; i++)
+        var newTokens = result.NewTokens.ToArray();
+        var tokens = new List<int>(newTokens.Length);
+        for (int i = 0; i < newTokens.Length; i++)
         {
-            int token = result.NewTokens[i];
+            int token = newTokens[i];
             sequence.AppendToken(token);
             tokens.Add(token);
 
@@ -1437,8 +1429,9 @@ internal class ContinuousBatcher<T> : IDisposable
                 int seqLen = logits.Shape.Length > 2 ? logits.Shape[^2] : 1;
                 int localVocabSize = logits.Shape[^1];
 
-                var numOps = MathHelper.GetNumericOperations<T>();
-                var probs = new Matrix<T>(seqLen, localVocabSize);
+                // Logits converted once; each position's softmax is written into one double buffer.
+                var logitValues = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+                var probValues = new double[seqLen * localVocabSize];
                 for (int pos = 0; pos < seqLen; pos++)
                 {
                     // Extract logits for this position
@@ -1446,7 +1439,7 @@ internal class ContinuousBatcher<T> : IDisposable
                     double max = double.NegativeInfinity;
                     for (int v = 0; v < localVocabSize; v++)
                     {
-                        double val = Convert.ToDouble(logits[logits.Shape.Length > 2 ? new[] { 0, pos, v } : new[] { 0, v }]);
+                        double val = logitValues[(logits.Shape.Length > 2 ? pos * localVocabSize : 0) + v];
                         row[v] = val;
                         if (val > max) max = val;
                     }
@@ -1462,10 +1455,12 @@ internal class ContinuousBatcher<T> : IDisposable
 
                     for (int v = 0; v < localVocabSize; v++)
                     {
-                        probs[pos, v] = numOps.FromDouble(row[v] / sum);
+                        probValues[(pos * localVocabSize) + v] = row[v] / sum;
                     }
                 }
 
+                var probs = new Matrix<T>(seqLen, localVocabSize);
+                ConversionsHelper.FromDoubles<T>(probValues, probs.AsWritableSpan());
                 return probs;
             }
 
@@ -1522,18 +1517,17 @@ internal class ContinuousBatcher<T> : IDisposable
     {
         // Create a simple 2D tensor [batch=1, seq_len]. Accepts IReadOnlyList so callers can pass
         // the live token list directly — no per-step ToArray() copy in the decode hot path.
-        var tensor = new Tensor<T>([1, tokenIds.Count]);
-        for (int i = 0; i < tokenIds.Count; i++)
+        var ids = new double[tokenIds.Count];
+        for (int i = 0; i < ids.Length; i++)
         {
-            tensor[[0, i]] = ConvertToT(tokenIds[i]);
+            ids[i] = tokenIds[i];
         }
-        return tensor;
+        return TokenTensor(ids, 1, ids.Length);
     }
 
-    private T ConvertToT(int value)
-    {
-        return MathHelper.GetNumericOperations<T>().FromDouble(value);
-    }
+    /// <summary>Wraps token ids (row-major) as a [rows, cols] tensor, converted in one call.</summary>
+    private static Tensor<T> TokenTensor(double[] ids, int rows, int cols)
+        => new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { rows, cols });
 
     private int SampleFromLogits(Tensor<T> logits, SequenceState<T> sequence, int batchIndex = 0, int lastPositionOverride = -1)
     {
@@ -1550,13 +1544,10 @@ internal class ContinuousBatcher<T> : IDisposable
 
         // Extract logits for sampling
         var lastLogits = new float[vocabSize];
-        for (int i = 0; i < vocabSize; i++)
-        {
-            int[] indices = logits.Shape.Length > 2
-                ? [batchIndex, lastPos, i]
-                : [batchIndex, i];
-            lastLogits[i] = Convert.ToSingle(logits[indices]);
-        }
+        var lastRow = logits.Shape.Length > 2
+            ? logits.GetSlice(batchIndex).GetSlice(lastPos).ToArray()
+            : logits.GetSlice(batchIndex).ToArray();
+        MathHelper.GetNumericOperations<T>().ToFloatSpan(lastRow.AsSpan(0, vocabSize), lastLogits);
 
         // Repetition penalty (Keskar et al. 2019, CTRL; Hugging Face RepetitionPenaltyLogitsProcessor): every token
         // already in the sequence (prompt and generated) has a positive logit divided by the penalty and a negative
