@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.Video.WorldModels;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Cosmos World Foundation Model Platform for Physical AI", "https://arxiv.org/abs/2501.03575")]
+[ResearchPaper("Cosmos World Foundation Model Platform for Physical AI", "https://arxiv.org/abs/2501.03575")]
 public partial class CosmosModel<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

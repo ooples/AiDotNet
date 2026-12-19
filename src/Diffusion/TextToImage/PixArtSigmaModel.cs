@@ -246,12 +246,12 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
     /// PixArt-Sigma's noise process (PixArt-alpha/PixArt-Sigma-XL-2-1024-MS): linear betas 0.0001 to 0.02 over 1000 steps, epsilon prediction.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.Epsilon,
-            TimestepSpacing = TimestepSpacing.Linspace
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.Epsilon,
+        TimestepSpacing = TimestepSpacing.Linspace
+    };
 }

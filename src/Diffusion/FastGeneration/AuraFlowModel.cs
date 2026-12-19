@@ -206,11 +206,11 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     /// AuraFlow's noise process (fal/AuraFlow): a rectified flow over 1000 steps with velocity prediction.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }
