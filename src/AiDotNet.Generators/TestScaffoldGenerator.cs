@@ -7639,6 +7639,42 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "DecoderDimension = 16 })";
             }
+            else if (model.ClassName == "RepViTSAM" && model.TypeParameterCount == 1)
+            {
+                // RepViT-SAM is SAM with RepViT-M2.3 (widths 80-640 over 7, 8, 36, 3 blocks); the fixture keeps every
+                // module (the stem, RepViT blocks with squeeze-and-excitation, the stride-1 last downsample, the neck,
+                // SAM's prompt encoder and two-way decoder) and narrows only the encoder's stages.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Efficient.RepViTSAMOptions { " +
+                    "StageWidths = new[] { 16, 24, 32, 40 }, StageDepths = new[] { 2, 2, 2, 2 } })";
+            }
+            else if (model.ClassName == "SAMHQ" && model.TypeParameterCount == 1)
+            {
+                // HQ-SAM is SAM's ViT, prompt encoder and decoder plus the HQ token and global-local fusion; the
+                // fixture keeps every module (windowed and global attention, the early-feature tap, the fusion) and
+                // narrows only the ViT (production: ViT-L, 1024 wide over 24 blocks).
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions { " +
+                    "EncoderDim = 24, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } })";
+            }
+            else if (model.ClassName == "EoMT" && model.TypeParameterCount == 1)
+            {
+                // EoMT is a DINOv2 ViT whose last blocks also process the queries; the fixture keeps every module
+                // (registers, LayerScale, the query blocks' masked attention, the mask MLP and both ScaleBlocks) and
+                // narrows the ViT and the query set (production: ViT-L, 24 blocks, 200 queries, 133 classes).
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.EoMTOptions { " +
+                    "NumClasses = 4, NumQueries = 6, EmbedDim = 32, Depth = 3, Heads = 2, QueryBlocks = 2 })";
+            }
             else if (model.ClassName == "SlimSAM" && model.TypeParameterCount == 1)
             {
                 // SlimSAM is SAM ViT-B pruned to narrower widths; the fixture narrows it further through its public
