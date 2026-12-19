@@ -6,9 +6,11 @@ gradient with respect to the logits, in float64.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/ComputerVision/ReferenceData/panoptic_ignore_index_reference.json.
 """
 import argparse
-import json
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
 
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/panoptic_ignore_index_reference.json"
 
@@ -26,44 +28,13 @@ def compute():
             "loss": loss.item(), "grad": logits.grad.flatten().tolist()}
 
 
-def compare(stored, result, tolerance=1e-12):
-    """Every field of the fixture, value by value: the shapes (lengths) exactly and each number within the tolerance."""
-    differences = []
-    if set(stored) != set(result):
-        differences.append(f"fields: stored {sorted(stored)} vs computed {sorted(result)}")
-    for key in ("logits", "labels", "grad"):
-        a, b = stored.get(key), result.get(key)
-        if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
-            differences.append(f"{key}: length {len(a) if isinstance(a, list) else a!r} vs {len(b) if isinstance(b, list) else b!r}")
-            continue
-        for i, (x, y) in enumerate(zip(a, b)):
-            if not abs(x - y) < tolerance:
-                differences.append(f"{key}[{i}]: {x!r} vs {y!r}")
-                break
-    if not abs(stored.get("loss", float("nan")) - result["loss"]) < tolerance:
-        differences.append(f"loss: {stored.get('loss')!r} vs {result['loss']!r}")
-    return differences
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     result = compute()
-    if args.write:
-        os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
-        with open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(result, f)
-        print("wrote", round(result["loss"], 12))
-        return
-    with open(FIXTURE, encoding="utf-8") as f:
-        stored = json.load(f)
-    differences = compare(stored, result)
-    same = not differences
-    for difference in differences:
-        print(difference)
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    # Verification compares every recorded field (logits, labels, loss, gradient), not only the loss.
+    _fixture.write_or_verify(_fixture.fixture_path(FIXTURE), result, args.write, relative_tolerance=1e-12)
 
 
 if __name__ == "__main__":

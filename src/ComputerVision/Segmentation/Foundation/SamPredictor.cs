@@ -30,22 +30,23 @@ internal sealed class SamPredictor<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly SamImageTransform _transform;
-    private readonly AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? _owner;
     private int _originalHeight, _originalWidth, _inputHeight, _inputWidth;
 
     /// <param name="engine">The engine.</param>
-    /// <param name="network">The network.</param>
-    /// <param name="transform">How images reach the encoder.</param>
-    /// <param name="owner">The model that owns <paramref name="network"/>: <see cref="SetImage"/> encodes in its
-    /// evaluation mode.</param>
+    /// <param name="network">The SAM network.</param>
+    /// <param name="transform">How images reach the encoder square.</param>
+    /// <param name="model">The model whose layers the network uses, switched to evaluation mode while an image is encoded
+    /// for prompting; null leaves the mode alone.</param>
     public SamPredictor(IEngine engine, SamNetwork<T> network, SamImageTransform transform,
-        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? owner = null)
+        NeuralNetworks.NeuralNetworkBase<T>? model = null)
     {
         _engine = engine;
         Network = network;
         _transform = transform;
-        _owner = owner;
+        _model = model;
     }
+
+    private readonly NeuralNetworks.NeuralNetworkBase<T>? _model;
 
     public SamNetwork<T> Network { get; }
 
@@ -113,22 +114,21 @@ internal sealed class SamPredictor<T>
     /// <summary>The embedding of an image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</summary>
     public Tensor<T> Encode(Tensor<T> image) => Network.EncodeImage(Prepare(Batched(_engine, image)));
 
-    /// <summary>
-    /// Encodes an image once for the prompts that follow (SamPredictor.set_image), without gradients and in the owning
-    /// model's evaluation mode (its mode is restored afterwards). <paramref name="encode"/>, when given, maps the image
-    /// <c>[1, C, H, W]</c> to its embedding in place of <see cref="Encode"/> (a model's own image encoding). The image's
-    /// size and its embedding replace the previous image's together, once the encoding succeeds: a failed call leaves
-    /// the previous image set.
-    /// </summary>
+    /// <summary>Encodes an image once for the prompts that follow (SamPredictor.set_image).</summary>
+    /// <param name="image">The image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
+    /// <param name="encode">Encodes the batched image <c>[1, C, H, W]</c> (a model's own <c>EncodeImage</c>, which a
+    /// subclass may override), or null to prepare and encode it here.</param>
+    /// <remarks>The encoder runs without gradients and in evaluation mode (batch norms read their running statistics and
+    /// leave them unchanged); the model's mode is restored afterwards. The image's size and its embedding are published
+    /// together once encoding succeeded, so a failed encoding leaves the previous image set as it was.</remarks>
     public Tensor<T> SetImage(Tensor<T> image, Func<Tensor<T>, Tensor<T>>? encode = null)
     {
         var x = Batched(_engine, image);
         int originalHeight = x.Shape[2], originalWidth = x.Shape[3];
         var (inputHeight, inputWidth) = ResizedSize(originalHeight, originalWidth);
+        bool wasTraining = _model?.IsTrainingMode ?? false;
+        if (wasTraining) _model!.SetTrainingMode(false);
         Tensor<T> embedding;
-        var owner = _owner;
-        bool wasTraining = owner is not null && owner.IsTrainingMode;
-        if (wasTraining) owner!.SetTrainingMode(false);
         try
         {
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -136,12 +136,11 @@ internal sealed class SamPredictor<T>
         }
         finally
         {
-            if (wasTraining) owner!.SetTrainingMode(true);
+            if (wasTraining) _model!.SetTrainingMode(true);
         }
         _originalHeight = originalHeight;
         _originalWidth = originalWidth;
-        _inputHeight = inputHeight;
-        _inputWidth = inputWidth;
+        (_inputHeight, _inputWidth) = (inputHeight, inputWidth);
         Embedding = embedding;
         return embedding;
     }
@@ -187,6 +186,17 @@ internal sealed class SamPredictor<T>
             if (v > -offset) low++;
         }
         return low == 0 ? 0.0 : (double)high / low;
+    }
+
+    /// <summary>Runs the decoder for prompts in the encoder frame: the IoU predictions and the low-resolution logits.</summary>
+    private (Tensor<T> Iou, Tensor<T> LowRes) DecodeLowRes(Tensor<T>? points, Tensor<T>? labels, bool multimask)
+    {
+        var embedding = EnsureEmbedding();
+        var net = Network;
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (sparse, dense) = net.EncodePrompts(points, labels, null, null);
+        var (low, iou) = net.DecodeMasks(embedding, net.DensePositional(), sparse, dense, multimask);
+        return (iou, low);
     }
 
     /// <summary>Runs the decoder for prompts in the encoder frame and returns the masks at the original size.</summary>
@@ -255,15 +265,36 @@ internal sealed class SamPredictor<T>
         if (!Network.AcceptsMaskPrompts)
             throw new NotSupportedException("This model's prompt encoder takes points and boxes only; it has no mask prompt.");
         int side = 4 * Network.Configuration.Grid, size = Network.Configuration.ImageSize;
-        int planeHeight = mask.Rank >= 2 ? mask.Shape[mask.Rank - 2] : -1;
-        int planeWidth = mask.Rank >= 2 ? mask.Shape[mask.Rank - 1] : -1;
-        bool onePlane = mask.Rank >= 2 && mask.Length == planeHeight * planeWidth;
+        // The layout is read from the spatial shape (leading singleton axes aside), not the element count: a [128, 512]
+        // map of the image and a [256, 256] logits plane hold the same number of values.
+        var dims = mask.Shape.ToArray();
+        int lead = 0;
+        while (dims.Length - lead > 2 && dims[lead] == 1) lead++;
+        if (dims.Length - lead > 2)
+            throw new ArgumentException($"A mask prompt is one plane [H, W]; got shape [{string.Join(", ", dims)}].", nameof(mask));
+        bool lowRes, imageMap;
+        if (dims.Length - lead == 2)
+        {
+            lowRes = dims[lead] == side && dims[lead + 1] == side;
+            imageMap = dims[lead] == _originalHeight && dims[lead + 1] == _originalWidth;
+            // An image the size of the logits plane is that plane: the encoder frame's own mask_input.
+            if (lowRes) imageMap = false;
+        }
+        else
+        {
+            lowRes = mask.Length == side * side;
+            imageMap = mask.Length == _originalHeight * _originalWidth;
+            if (lowRes && imageMap && (_originalHeight != side || _originalWidth != side))
+                throw new ArgumentException(
+                    $"A flat mask prompt of {mask.Length} values is both a {side}x{side} logits plane and a "
+                    + $"{_originalHeight}x{_originalWidth} map of the image; pass it as [H, W] to say which.", nameof(mask));
+        }
         Tensor<T> m;
-        if (onePlane && planeHeight == side && planeWidth == side)
+        if (lowRes)
         {
             m = _engine.Reshape(mask, new[] { 1, 1, side, side });
         }
-        else if (onePlane && planeHeight == _originalHeight && planeWidth == _originalWidth)
+        else if (imageMap)
         {
             m = _engine.Reshape(mask, new[] { 1, 1, _originalHeight, _originalWidth });
             if (_inputHeight != _originalHeight || _inputWidth != _originalWidth)
@@ -312,17 +343,22 @@ internal sealed class SamPredictor<T>
             }
             var points = FromDoubles(coordinates, new[] { n, 1, 2 });
             var labels = FromDoubles(ones, new[] { n, 1 });
-            var (logits, iou, low) = Predict(points, labels, null, null, multimask: true);
-            int masks = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
-            var values = Doubles(logits);
+            // Low-resolution logits and IoU predictions for the whole batch; only the masks that pass the IoU threshold
+            // are brought to the image's size, one at a time, so a large image never holds the batch at full resolution.
+            var (iou, low) = DecodeLowRes(points, labels, multimask: true);
+            int masks = low.Shape[1];
             var ious = Doubles(iou);
             for (int b = 0; b < n; b++)
                 for (int m = 0; m < masks; m++)
                 {
                     double predicted = ious[b * masks + m];
                     if (predicted <= iouThreshold) continue;
-                    var plane = new double[h * w];
-                    Array.Copy(values, (b * masks + m) * h * w, plane, 0, h * w);
+                    var candidateLow = _engine.TensorSlice(low, new[] { b, m, 0, 0 }, new[] { 1, 1, low.Shape[2], low.Shape[3] });
+                    Tensor<T> full;
+                    using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                        full = Postprocess(candidateLow, _inputHeight, _inputWidth, _originalHeight, _originalWidth);
+                    int h = full.Shape[2], w = full.Shape[3];
+                    var plane = Doubles(full);
                     double stability = StabilityScore(plane, 1.0);
                     if (stability < stabilityThreshold) continue;
                     var binary = new double[h * w];
@@ -389,9 +425,12 @@ internal sealed class SamPredictor<T>
     public Tensor<T> Forward(Tensor<T> input, Tensor<T>? boxes = null, bool probabilities = false)
     {
         var net = Network;
-        int b = input.Shape[0], h = input.Shape[2], w = input.Shape[3];
-        int rh = Square ? net.Configuration.ImageSize : h, rw = Square ? net.Configuration.ImageSize : w;
-        var embedding = net.EncodeImage(PrepareTraining(input));
+        int b = input.Shape[0], h = input.Shape[2], w = input.Shape[3], size = net.Configuration.ImageSize;
+        // An image that fits the encoder square is normalized and padded (SAM's Sam.forward); a larger one is resized
+        // to the encoder's longest side first, as SetImage does, and its mask is cropped and brought back to its size.
+        bool resize = Square || h > size || w > size;
+        var (rh, rw) = resize ? ResizedSize(h, w) : (h, w);
+        var embedding = net.EncodeImage(resize ? Prepare(input) : net.Preprocess(input));
         var positional = net.DensePositional();
         Tensor<T>? scaledBoxes = null;
         if (boxes is not null)
@@ -407,7 +446,7 @@ internal sealed class SamPredictor<T>
             var box = scaledBoxes is null ? null : _engine.TensorSlice(scaledBoxes, new[] { i, 0 }, new[] { 1, 4 });
             var (sparse, dense) = net.EncodePrompts(null, null, box, null);
             var low = net.DecodeMasks(one, positional, sparse, dense, multimask: false).Logits;
-            outputs[i] = PostprocessTraining(probabilities ? _engine.TensorSigmoid(low) : low, h, w);
+            outputs[i] = Postprocess(probabilities ? _engine.TensorSigmoid(low) : low, rh, rw, h, w);
         }
         return b == 1 ? outputs[0] : _engine.TensorConcatenate(outputs, 0);
     }

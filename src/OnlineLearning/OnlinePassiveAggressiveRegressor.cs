@@ -75,18 +75,18 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
             () =>
             {
                 if (_weights is null) return new Vector<T>(0);
-                var parameters = new Vector<T>(_weights.Length + 1);
-                for (int i = 0; i < _weights.Length; i++) parameters[i] = _weights[i];
+                var parameters = new T[_weights.Length + 1];
+                _weights.AsSpan().CopyTo(parameters);
                 parameters[_weights.Length] = _bias;
-                return parameters;
+                return new Vector<T>(parameters);
             },
             value =>
             {
                 if (value.Length == 0) return;
                 NumFeatures = value.Length - 1;
-                _weights = new Vector<T>(NumFeatures);
-                for (int i = 0; i < NumFeatures; i++) _weights[i] = value[i];
-                _bias = value[NumFeatures];
+                var values = value.AsSpan();
+                _weights = new Vector<T>(values.Slice(0, NumFeatures).ToArray());
+                _bias = values[NumFeatures];
                 IsInitialized = true;
             }));
     }
@@ -204,11 +204,9 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         // Ensure weights are initialized
         if (_weights is null)
         {
-            _weights = new Vector<T>(NumFeatures);
-            for (int i = 0; i < NumFeatures; i++)
-            {
-                _weights[i] = NumOps.Zero;
-            }
+            var zeros = new T[NumFeatures];
+            zeros.AsSpan().Fill(NumOps.Zero);
+            _weights = new Vector<T>(zeros);
         }
 
         // Compute prediction
@@ -224,10 +222,11 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         if (loss > 0)
         {
             // Compute squared norm of x (plus 1 if fitting intercept)
+            var xs = ConversionsHelper.ToDoubles<T>(x.AsSpan().Slice(0, NumFeatures));
             double normSq = 0;
             for (int i = 0; i < NumFeatures; i++)
             {
-                double xi = NumOps.ToDouble(x[i]);
+                double xi = xs[i];
                 normSq += xi * xi;
             }
             if (updateIntercept)
@@ -242,13 +241,13 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
             double sign = error > 0 ? 1.0 : -1.0;
 
             // Update weights: w = w + τ × sign × x
+            var weightSpan = _weights.AsWritableSpan().Slice(0, NumFeatures);
+            var ws = ConversionsHelper.ToDoubles<T>(weightSpan);
             for (int i = 0; i < NumFeatures; i++)
             {
-                double xi = NumOps.ToDouble(x[i]);
-                double wi = NumOps.ToDouble(_weights[i]);
-                wi += tau * sign * xi;
-                _weights[i] = NumOps.FromDouble(wi);
+                ws[i] += tau * sign * xs[i];
             }
+            ConversionsHelper.FromDoubles<T>(ws, weightSpan);
 
             // Update bias
             if (updateIntercept)
@@ -277,30 +276,34 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         // Center both features and targets before applying the paper PA updates.
         // This isolates slope learning from the intercept, preserves translation
         // equivariance, and avoids biasing the slopes when feature means are nonzero.
+        var ys = ConversionsHelper.ToDoubles<T>(y.AsSpan());
+        var xValues = ConversionsHelper.ToDoubles<T>(x.AsSpan());
+        int columns = x.Columns;
         double targetMean = 0.0;
         for (int row = 0; row < y.Length; row++)
-            targetMean += NumOps.ToDouble(y[row]);
+            targetMean += ys[row];
         targetMean /= y.Length;
 
-        var featureMeans = new double[x.Columns];
-        for (int col = 0; col < x.Columns; col++)
+        var featureMeans = new double[columns];
+        for (int col = 0; col < columns; col++)
         {
             for (int row = 0; row < x.Rows; row++)
-                featureMeans[col] += NumOps.ToDouble(x[row, col]);
+                featureMeans[col] += xValues[row * columns + col];
             featureMeans[col] /= x.Rows;
         }
 
-        var centeredTargets = new Vector<T>(y.Length);
+        var centered = new double[y.Length];
         for (int row = 0; row < y.Length; row++)
-            centeredTargets[row] = NumOps.FromDouble(NumOps.ToDouble(y[row]) - targetMean);
+            centered[row] = ys[row] - targetMean;
+        var centeredTargets = ConversionsHelper.FromDoubles<T>(centered);
 
         _bias = NumOps.Zero;
+        var centeredRow = new double[columns];
         for (int row = 0; row < x.Rows; row++)
         {
-            var centeredInput = new Vector<T>(x.Columns);
-            for (int col = 0; col < x.Columns; col++)
-                centeredInput[col] = NumOps.FromDouble(NumOps.ToDouble(x[row, col]) - featureMeans[col]);
-            PartialFitCore(centeredInput, centeredTargets[row], updateIntercept: false);
+            for (int col = 0; col < columns; col++)
+                centeredRow[col] = xValues[row * columns + col] - featureMeans[col];
+            PartialFitCore(new Vector<T>(ConversionsHelper.FromDoubles<T>(centeredRow)), centeredTargets[row], updateIntercept: false);
         }
 
         if (_weights is null)
@@ -308,13 +311,14 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
 
         // For the learned centered weights, the least-squares-optimal intercept
         // is the mean uncentered residual. Assign it after the slope-only updates.
+        var weights = ConversionsHelper.ToDoubles<T>(_weights.AsSpan());
         double residualSum = 0.0;
         for (int row = 0; row < x.Rows; row++)
         {
             double prediction = 0.0;
             for (int col = 0; col < NumFeatures; col++)
-                prediction += NumOps.ToDouble(_weights[col]) * NumOps.ToDouble(x[row, col]);
-            residualSum += NumOps.ToDouble(y[row]) - prediction;
+                prediction += weights[col] * xValues[row * columns + col];
+            residualSum += ys[row] - prediction;
         }
 
         _bias = NumOps.FromDouble(residualSum / x.Rows);
@@ -371,9 +375,13 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
     private double ComputePrediction(Vector<T> x)
     {
         double prediction = NumOps.ToDouble(_bias);
+        if (NumFeatures == 0) return prediction;
+        var weights = ConversionsHelper.ToDoubles<T>(
+            (_weights ?? throw new InvalidOperationException("_weights has not been initialized.")).AsSpan().Slice(0, NumFeatures));
+        var xs = ConversionsHelper.ToDoubles<T>(x.AsSpan().Slice(0, NumFeatures));
         for (int i = 0; i < NumFeatures; i++)
         {
-            prediction += NumOps.ToDouble((_weights ?? throw new InvalidOperationException("_weights has not been initialized."))[i]) * NumOps.ToDouble(x[i]);
+            prediction += weights[i] * xs[i];
         }
         return prediction;
     }
@@ -421,12 +429,15 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         var result = new Dictionary<string, T>();
         if (_weights is null) return result;
 
-        for (int i = 0; i < _weights.Length; i++)
+        var magnitudes = ConversionsHelper.ToDoubles<T>(_weights.AsSpan());
+        for (int i = 0; i < magnitudes.Length; i++) magnitudes[i] = Math.Abs(magnitudes[i]);
+        var importances = ConversionsHelper.FromDoubles<T>(magnitudes);
+        for (int i = 0; i < importances.Length; i++)
         {
             string name = FeatureNames is not null && i < FeatureNames.Length
                 ? FeatureNames[i]
                 : $"Feature_{i}";
-            result[name] = NumOps.FromDouble(Math.Abs(NumOps.ToDouble(_weights[i])));
+            result[name] = importances[i];
         }
 
         return result;
@@ -472,16 +483,11 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         }
 
         double totalLoss = 0;
+        var targets = ConversionsHelper.ToDoubles<T>(y.AsSpan());
         for (int i = 0; i < x.Rows; i++)
         {
-            var xi = new Vector<T>(x.Columns);
-            for (int j = 0; j < x.Columns; j++)
-            {
-                xi[j] = x[i, j];
-            }
-
-            double prediction = ComputePrediction(xi);
-            double error = Math.Abs(NumOps.ToDouble(y[i]) - prediction);
+            double prediction = ComputePrediction(new Vector<T>(x.GetRowSpan(i).ToArray()));
+            double error = Math.Abs(targets[i] - prediction);
             totalLoss += Math.Max(0, error - _epsilon);
         }
 
@@ -508,16 +514,11 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
         }
 
         double totalSquaredError = 0;
+        var targets = ConversionsHelper.ToDoubles<T>(y.AsSpan());
         for (int i = 0; i < x.Rows; i++)
         {
-            var xi = new Vector<T>(x.Columns);
-            for (int j = 0; j < x.Columns; j++)
-            {
-                xi[j] = x[i, j];
-            }
-
-            double prediction = ComputePrediction(xi);
-            double error = NumOps.ToDouble(y[i]) - prediction;
+            double prediction = ComputePrediction(new Vector<T>(x.GetRowSpan(i).ToArray()));
+            double error = targets[i] - prediction;
             totalSquaredError += error * error;
         }
 

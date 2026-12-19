@@ -25,12 +25,6 @@ public class EfficientSAMOptions : SegmentationModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
-        MaxGradNorm = other.MaxGradNorm;
-        NumClasses = other.NumClasses;
-        DropRate = other.DropRate;
-        IgnoreIndex = other.IgnoreIndex;
         EncoderDim = other.EncoderDim;
         EncoderDepth = other.EncoderDepth;
         EncoderHeads = other.EncoderHeads;
@@ -42,6 +36,12 @@ public class EfficientSAMOptions : SegmentationModelOptions
         MaskDiceWeight = other.MaskDiceWeight;
         FocalGamma = other.FocalGamma;
         FocalAlpha = other.FocalAlpha;
+        Seed = other.Seed;
+        EncoderLayerCount = other.EncoderLayerCount;
+        MaxGradNorm = other.MaxGradNorm;
+        NumClasses = other.NumClasses;
+        DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
     }
 
     /// <summary>Gets or sets the ViT's width. Default: 192 (EfficientSAM-Ti; EfficientSAM-S is 384).</summary>
@@ -100,11 +100,13 @@ public class EfficientSAMOptions : SegmentationModelOptions
         if (EncoderDim % EncoderHeads != 0)
             throw new ArgumentException($"EncoderDim {EncoderDim} must divide by EncoderHeads {EncoderHeads}.", nameof(EncoderDim));
         if (MaxPromptPoints < 2) throw new ArgumentException("MaxPromptPoints must be at least 2 (a box is two points).", nameof(MaxPromptPoints));
-        if (LearningRate <= 0 || WeightDecay < 0) throw new ArgumentException("LearningRate must be positive and WeightDecay non-negative.");
-        if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
-            throw new ArgumentException("The mask loss weights must be non-negative and not both zero.");
-        if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
-        if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
+        if (!IsFinite(LearningRate) || LearningRate <= 0 || !IsFinite(WeightDecay) || WeightDecay < 0)
+            throw new ArgumentException("LearningRate must be finite and positive, and WeightDecay finite and non-negative.");
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0
+            || MaskFocalWeight + MaskDiceWeight <= 0)
+            throw new ArgumentException("The mask loss weights must be finite, non-negative and not both zero.");
+        if (!IsFinite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
+        if (!IsFinite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
 
     private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);

@@ -65,21 +65,42 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
         _input = input ?? throw new ArgumentNullException(nameof(input));
         _labels = labels ?? throw new InvalidOperationException(
             "Prompt-in-the-loop distillation places its prompts from ground-truth masks: train on (image, mask) pairs.");
-        // The frozen teacher encodes in eval mode (BatchNorm on its running statistics, no dropout), as EdgeSAM's
-        // teacher does; its own mode is restored afterwards.
-        var teacherModel = _teacher as NeuralNetworks.NeuralNetworkBase<T>;
-        bool teacherWasTraining = teacherModel?.IsTrainingMode ?? false;
-        teacherModel?.SetTrainingMode(false);
+        // The frozen teacher encodes in evaluation mode (a batch norm's running statistics neither normalize the step's
+        // images nor move), and inside an isolated capture scope, so its image_encoder feature reaches no student tap
+        // that another objective (feature matching) opened before this one.
+        _teacherEmbedding = InTeacherEvaluation(() =>
+        {
+            using (DistillationFeatureTap<T>.Isolated())
+            using (new NoGradScope<T>())
+                return _teacher.SamNetwork.EncodeImage(_teacher.SamPredictor.PrepareTraining(input));
+        });
+        _studentTap = new DistillationFeatureTap<T>(copy: false);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="evaluate"/> with the teacher in evaluation mode and restores its mode afterwards, as the
+    /// frozen-teacher path of the distillation loop does: <see cref="NoGradScope{T}"/> stops gradients but not a batch
+    /// norm's use and update of batch statistics.
+    /// </summary>
+    private TResult InTeacherEvaluation<TResult>(Func<TResult> evaluate)
+    {
+        if (_teacher is not NeuralNetworks.NeuralNetworkBase<T> network || !network.IsTrainingMode)
+            return evaluate();
+        network.SetTrainingMode(false);
         try
         {
-            using (new NoGradScope<T>())
-                _teacherEmbedding = _teacher.SamNetwork.EncodeImage(_teacher.SamPredictor.PrepareTraining(input));
+            return evaluate();
         }
         finally
         {
-            if (teacherModel is not null && teacherWasTraining) teacherModel.SetTrainingMode(true);
+            network.SetTrainingMode(true);
         }
-        _studentTap = new DistillationFeatureTap<T>(copy: false);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The student's image embedding stays in this objective's tap; nothing else is read from the forward.</remarks>
+    public void CaptureMainForward()
+    {
     }
 
     /// <inheritdoc />
@@ -193,19 +214,23 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
             }
 
             // The student's prompt encoder is frozen (FREEZE_PROMPT_ENCODER); its image encoder and mask decoder learn.
+            // Absent prompts (label -2: an empty mask's first point, refinement points where too few cells disagree) are
+            // left out of both decoders' attention, as SAM's training leaves them out; a zero embedding would still attend.
             var (sparse, dense) = studentNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
             // Ignored refinement slots (label -2) are left out of the decoder's attention; -1 stays SAM's learned token.
             var (studentLogits, _) = studentNetwork.DecodeMasks(studentEmbedding, engine.StopGradient(studentNetwork.DensePositional()),
                 engine.StopGradient(sparse), engine.StopGradient(dense), multimask: outputs == 3,
                 sparseValidity: studentNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
-            Tensor<T> teacherLogits, teacherIou;
-            using (new NoGradScope<T>())
+            var (teacherLogits, teacherIou) = InTeacherEvaluation(() =>
             {
-                var (teacherSparse, teacherDense) = teacherNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
-                (teacherLogits, teacherIou) = teacherNetwork.DecodeMasks(teacherEmbedding, teacherNetwork.DensePositional(),
-                    teacherSparse, teacherDense, multimask: outputs == 3,
-                    sparseValidity: teacherNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
-            }
+                using (new NoGradScope<T>())
+                {
+                    var (teacherSparse, teacherDense) = teacherNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
+                    return teacherNetwork.DecodeMasks(teacherEmbedding, teacherNetwork.DensePositional(),
+                        teacherSparse, teacherDense, multimask: outputs == 3,
+                        sparseValidity: teacherNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);
+                }
+            });
 
             var temperature = ops.FromDouble(1.0 / o.Temperature);
             var z = engine.TensorMultiplyScalar(studentLogits, temperature);

@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -69,6 +76,11 @@ public class OrdinalRegressionLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeOrdinalLogisticDirectCpu(predicted.AsSpan(), actual.AsSpan(), _numClasses - 1);
+        }
+
         // One row per sample, one column per threshold j = 0..numClasses-2.
         int n = predicted.Length;
         int thresholdCount = _numClasses - 1;
@@ -91,6 +103,23 @@ public class OrdinalRegressionLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeBceDirectCpu(predicted.AsSpan(), target.AsSpan());
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Ordinal regression: sum of BCE over cumulative thresholds
         var clamped = Engine.TensorClamp(predicted, NumOps.FromDouble(1e-7), NumOps.FromDouble(1.0 - 1e-7));
         var logP = Engine.TensorLog(clamped);
@@ -103,5 +132,89 @@ public class OrdinalRegressionLoss<T> : LossFunctionBase<T>
         var allAxes = Enumerable.Range(0, sum.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(sum, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeOrdinalLogisticDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, int thresholdCount)
+    {
+        int n = pSpan.Length;
+        double log2 = Math.Log(2.0);
+        double total = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double y = Unsafe.Add(ref yRef, i);
+                int c = y > 0.0 ? (y > thresholdCount ? thresholdCount : (int)Math.Ceiling(y)) : 0;
+                double pos = c > 0 ? c * Math.Log(1.0 + Math.Exp(-Unsafe.Add(ref pRef, i))) : 0.0;
+                total += pos + (thresholdCount - c) * log2;
+            }
+
+            return Unsafe.As<double, T>(ref total);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double y = Unsafe.Add(ref yRef, i);
+                int c = y > 0.0 ? (y > thresholdCount ? thresholdCount : (int)Math.Ceiling(y)) : 0;
+                double pos = c > 0 ? c * Math.Log(1.0 + Math.Exp(-(double)Unsafe.Add(ref pRef, i))) : 0.0;
+                total += pos + (thresholdCount - c) * log2;
+            }
+
+            float res = (float)total;
+            return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private static T ComputeBceDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        int n = pSpan.Length;
+        const double eps = 1e-7;
+        const double oneMinusEps = 1.0 - 1e-7;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double pc = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
+                double t = Unsafe.Add(ref tRef, i);
+                sum += t * Math.Log(pc) + (1.0 - t) * Math.Log(1.0 - pc);
+            }
+
+            double res = -(sum / n);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            const float epsF = 1e-7f;
+            const float oneMinusEpsF = 1.0f - 1e-7f;
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float p = Unsafe.Add(ref pRef, i);
+                float pc = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
+                double t = Unsafe.Add(ref tRef, i);
+                sum += t * Math.Log(pc) + (1.0 - t) * Math.Log(1.0f - pc);
+            }
+
+            float res = (float)(-(sum / n));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

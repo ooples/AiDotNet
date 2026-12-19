@@ -42,6 +42,43 @@ internal sealed class SamTraining<T>
     }
 
     /// <summary>
+    /// The training objective of one training call of a SAM-family model: <paramref name="input"/> is one image
+    /// <c>[C, H, W]</c> (or <c>[1, C, H, W]</c>) or a batch <c>[B, C, H, W]</c>, and <paramref name="expectedOutput"/>
+    /// holds each image's ground-truth mask (<c>B·H·W</c> values, image-major). Each image gets its own per-image
+    /// objective (<paramref name="perImage"/>, which draws that image's prompts when called), and the step minimizes their
+    /// mean, so a batch takes one optimizer step.
+    /// </summary>
+    /// <remarks>Declared through <c>DefineTrainingObjectives</c>, the objective runs on both training entry points: a
+    /// direct <c>Train</c> call and an optimizer-driven step with the caller's optimizer.</remarks>
+    internal static Training.TrainingObjective<T> Declare(IEngine engine, Tensor<T> input, Tensor<T> expectedOutput,
+        Func<Tensor<T>, Tensor<T>, Func<Tensor<T>>> perImage)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
+        var images = input.Rank == 3 ? engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] }) : input;
+        if (images.Rank != 4)
+            throw new ArgumentException("The model trains on images [C,H,W] or a batch [B,C,H,W].", nameof(input));
+        int batch = images.Shape[0], channels = images.Shape[1], h = images.Shape[2], w = images.Shape[3];
+        if (expectedOutput.Length != batch * h * w)
+            throw new ArgumentException($"The ground truth is one {h}x{w} mask per image ({batch} x {h} x {w} values); "
+                + $"got {expectedOutput.Length} values.", nameof(expectedOutput));
+        var masks = engine.Reshape(expectedOutput.Contiguous(), new[] { batch, h * w });
+        var objectives = new Func<Tensor<T>>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var image = batch == 1 ? images : engine.TensorSlice(images, new[] { b, 0, 0, 0 }, new[] { 1, channels, h, w });
+            var mask = engine.TensorSlice(masks, new[] { b, 0 }, new[] { 1, h * w });
+            objectives[b] = perImage(image, mask);
+        }
+        return new Training.TrainingObjective<T>(new[] { images }, _ =>
+        {
+            Tensor<T> total = objectives[0]();
+            for (int b = 1; b < batch; b++) total = engine.TensorAdd(total, objectives[b]());
+            return batch == 1 ? total : engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / batch));
+        });
+    }
+
+    /// <summary>
     /// The initial prompt and sampling draws are fixed once per training step. Re-evaluating the
     /// objective uses those same draws against the current predictions, without consuming random state.
     /// </summary>

@@ -25,12 +25,6 @@ public class MobileSAMOptions : SegmentationModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
-        MaxGradNorm = other.MaxGradNorm;
-        NumClasses = other.NumClasses;
-        DropRate = other.DropRate;
-        IgnoreIndex = other.IgnoreIndex;
         EmbedDims = (int[])other.EmbedDims.Clone();
         Depths = (int[])other.Depths.Clone();
         NumHeads = (int[])other.NumHeads.Clone();
@@ -42,6 +36,12 @@ public class MobileSAMOptions : SegmentationModelOptions
         MaskDiceWeight = other.MaskDiceWeight;
         FocalGamma = other.FocalGamma;
         FocalAlpha = other.FocalAlpha;
+        Seed = other.Seed;
+        EncoderLayerCount = other.EncoderLayerCount;
+        MaxGradNorm = other.MaxGradNorm;
+        NumClasses = other.NumClasses;
+        DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
     }
 
     /// <summary>Gets or sets TinyViT's stage widths. Default: 64, 128, 160, 320 (TinyViT-5M, MobileSAM's encoder).</summary>
@@ -109,12 +109,14 @@ public class MobileSAMOptions : SegmentationModelOptions
                 throw new ArgumentException($"Stage {s}'s width {embedDims[s]} must divide by its {numHeads[s]} heads.");
         }
         if (embedDims[0] % 2 != 0) throw new ArgumentException("The first stage width must be even (the stem halves it).", nameof(EmbedDims));
-        if (MlpRatio <= 0 || MbConvExpandRatio <= 0) throw new ArgumentException("MlpRatio and MbConvExpandRatio must be positive.");
+        if (!IsFinite(MlpRatio) || MlpRatio <= 0 || !IsFinite(MbConvExpandRatio) || MbConvExpandRatio <= 0)
+            throw new ArgumentException("MlpRatio and MbConvExpandRatio must be finite and positive.");
         if (LocalConvSize <= 0 || LocalConvSize % 2 == 0) throw new ArgumentException("LocalConvSize must be a positive odd kernel.", nameof(LocalConvSize));
-        if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
-            throw new ArgumentException("The mask loss weights must be non-negative and not both zero.");
-        if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
-        if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
+        if (!IsFinite(MaskFocalWeight) || !IsFinite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0
+            || MaskFocalWeight + MaskDiceWeight <= 0)
+            throw new ArgumentException("The mask loss weights must be finite, non-negative and not both zero.");
+        if (!IsFinite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
+        if (!IsFinite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
 
     private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);

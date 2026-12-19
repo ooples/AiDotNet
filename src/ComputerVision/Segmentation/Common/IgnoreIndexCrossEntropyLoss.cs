@@ -11,7 +11,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// The prediction is logits <c>[B, C, H, W]</c> (or one unbatched <c>[C, H, W]</c>); the target is class labels
-/// <c>[B, H, W]</c> or <c>[B, 1, H, W]</c> (each a class or the ignored label), or a one-hot target of the prediction's
+/// <c>[B, H, W]</c> or <c>[B, 1, H, W]</c> (each a class or the ignored label; one sample's <c>[H, W]</c> beside a
+/// prediction batched as <c>[1, C, H, W]</c>), or a one-hot target of the prediction's
 /// shape, which holds no labels and is scored at every pixel.
 /// </remarks>
 internal sealed class IgnoreIndexCrossEntropyLoss<T> : LossFunctionBase<T>, IIgnoreIndexLoss
@@ -74,6 +75,10 @@ internal sealed class IgnoreIndexCrossEntropyLoss<T> : LossFunctionBase<T>, IIgn
             target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
         if (predicted.Rank != 4)
             throw new ArgumentException($"Expected logits [B, C, H, W] or [C, H, W], got rank {predicted.Rank}.", nameof(predicted));
+        // One sample's labels [H, W] beside a prediction that is already batched [1, C, H, W]: training batches a
+        // single [C, H, W] image before the forward but leaves its label map unbatched.
+        if (target.Rank == 2 && predicted.Shape[0] == 1)
+            target = Engine.Reshape(target, new[] { 1, target.Shape[0], target.Shape[1] });
         if (predicted.Shape[1] != NumClasses)
             throw new ArgumentException($"Expected {NumClasses} classes, got {predicted.Shape[1]}.", nameof(predicted));
         bool oneHotTarget = predicted.Shape.ToArray().SequenceEqual(target.Shape.ToArray());

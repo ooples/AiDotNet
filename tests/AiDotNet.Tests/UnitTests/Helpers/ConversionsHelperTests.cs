@@ -502,5 +502,22 @@ namespace AiDotNetTests.UnitTests.Helpers
             Assert.Equal(values.Select(v => numOps.FromDouble(v)).ToArray(), actual);
             Assert.Throws<ArgumentException>(() => ConversionsHelper.FromDoubles<T>(values, new T[values.Length - 1]));
         }
+
+        /// <summary>
+        /// PointNet++'s max-pool winner is picked in T: decimal features that round to the same double
+        /// (1 and 1 + 1e-28) still select the true maximum, and a real tie keeps the first offset.
+        /// </summary>
+        [Fact]
+        public void ArgMaxStrided_Decimal_ComparesNativelyAndKeepsFirstOnTies()
+        {
+            // Two interleaved channels of three neighbours: channel 0 at even offsets, channel 1 at odd offsets.
+            var values = new[] { 1m, 5m, 1.0000000000000000000000000001m, 5m, 0.5m, 5m };
+            Assert.Equal((double)values[0], (double)values[2]);
+
+            Assert.Equal(1, ConversionsHelper.ArgMaxStrided<decimal>(values, start: 0, count: 3, stride: 2));
+            Assert.Equal(0, ConversionsHelper.ArgMaxStrided<decimal>(values, start: 1, count: 3, stride: 2));
+            Assert.Equal(0, ConversionsHelper.ArgMaxStrided<decimal>(values, start: 0, count: 1, stride: 2));
+            Assert.Equal(2, ConversionsHelper.ArgMaxStrided<double>(new[] { 1.0, 2.0, 3.0 }, 0, 3, 1));
+        }
     }
 }

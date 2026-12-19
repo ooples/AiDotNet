@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -47,6 +54,11 @@ public class PSNRLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeBatchedPsnrDirectCpu(predicted.AsSpan(), actual.AsSpan(), batch: 1, inner: predicted.Length, _weight * Scale);
+        }
+
         double sum = 0;
         for (int i = 0; i < predicted.Length; i++)
         {
@@ -60,6 +72,25 @@ public class PSNRLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            int batch = predicted._shape.Length >= 2 ? predicted._shape[0] : 1;
+            int inner = predicted.Length / batch;
+            T val = ComputeBatchedPsnrDirectCpu(predicted.AsSpan(), target.AsSpan(), batch, inner, _weight * Scale);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         var diff = Engine.TensorSubtract(predicted, target);
         var squared = Engine.TensorMultiply(diff, diff);
         // One sample per leading index; the MSE runs over the remaining axes.
@@ -70,5 +101,59 @@ public class PSNRLoss<T> : LossFunctionBase<T>
         var logs = Engine.TensorLog(Engine.TensorAddScalar(mse, NumOps.FromDouble(Epsilon)));
         var mean = logs.Rank == 0 ? logs : Engine.ReduceMean(logs, Enumerable.Range(0, logs.Rank).ToArray(), keepDims: false);
         return Engine.TensorMultiplyScalar(mean, NumOps.FromDouble(_weight * Scale));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeBatchedPsnrDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, int batch, int inner, double factor)
+    {
+        double logSum = 0.0;
+        double invInner = 1.0 / inner;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int b = 0; b < batch; b++)
+            {
+                int offset = b * inner;
+                double sqSum = 0.0;
+                for (int i = 0; i < inner; i++)
+                {
+                    double d = Unsafe.Add(ref pRef, offset + i) - Unsafe.Add(ref yRef, offset + i);
+                    sqSum += d * d;
+                }
+
+                logSum += Math.Log(sqSum * invInner + Epsilon);
+            }
+
+            double res = factor * (logSum / batch);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int b = 0; b < batch; b++)
+            {
+                int offset = b * inner;
+                double sqSum = 0.0;
+                for (int i = 0; i < inner; i++)
+                {
+                    double d = (double)Unsafe.Add(ref pRef, offset + i) - Unsafe.Add(ref yRef, offset + i);
+                    sqSum += d * d;
+                }
+
+                logSum += Math.Log(sqSum * invInner + Epsilon);
+            }
+
+            float res = (float)(factor * (logSum / batch));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

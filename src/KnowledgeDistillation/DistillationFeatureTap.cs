@@ -20,10 +20,10 @@ namespace AiDotNet.KnowledgeDistillation;
 /// The teacher's tap keeps copies, because a prediction may return its intermediates to the tensor pool when it ends.
 /// </para>
 /// <para>
-/// Taps nest: a feature reaches every open tap on the flow, not only the innermost, so two objectives that each read
-/// the student's forward (feature matching and prompt-in-the-loop distillation together) both see it. A live tap
-/// takes nothing recorded without gradients (a frozen teacher's forward under a no-grad scope), so a teacher that runs
-/// while a student tap is open cannot stand in for the student's feature.
+/// Taps nest. A recording reaches the innermost open tap and every student tap around it, so two objectives that each
+/// read the student's forward (feature matching and prompt-in-the-loop distillation) both see it. A teacher's tap, and
+/// an <see cref="Isolated"/> scope, stop a recording there: what a teacher's forward reports never reaches the student
+/// taps around it. Nested taps are disposed innermost first.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
@@ -34,14 +34,20 @@ internal sealed class DistillationFeatureTap<T> : IDisposable
 
     private readonly DistillationFeatureTap<T>? _previous;
     private readonly bool _copy;
+    private readonly bool _discard;
     private readonly Dictionary<string, Tensor<T>> _features = new(StringComparer.Ordinal);
     private bool _disposed;
 
     /// <summary>Opens a tap on the current flow.</summary>
     /// <param name="copy">Whether to keep copies of the recorded tensors (a teacher's) rather than the live ones (a student's).</param>
-    internal DistillationFeatureTap(bool copy)
+    internal DistillationFeatureTap(bool copy) : this(copy, discard: false)
+    {
+    }
+
+    private DistillationFeatureTap(bool copy, bool discard)
     {
         _copy = copy;
+        _discard = discard;
         Interlocked.Increment(ref s_open);
         _previous = s_current.Value;
         s_current.Value = this;
@@ -50,19 +56,23 @@ internal sealed class DistillationFeatureTap<T> : IDisposable
     /// <summary>The features recorded since the tap opened, by name; a name recorded twice keeps the latest.</summary>
     internal IReadOnlyDictionary<string, Tensor<T>> Features => _features;
 
-    /// <summary>Records <paramref name="value"/> as the feature <paramref name="name"/> when a tap is open.</summary>
+    /// <summary>
+    /// Opens a scope whose recordings are dropped and reach no tap around it: for a teacher's forward run while a
+    /// student's tap is open.
+    /// </summary>
+    internal static DistillationFeatureTap<T> Isolated() => new(copy: false, discard: true);
+
+    /// <summary>Records <paramref name="value"/> as the feature <paramref name="name"/> when a tap is open: in the
+    /// innermost tap and the student taps around it, up to the first teacher tap or isolated scope.</summary>
     internal static void Record(string name, Tensor<T> value)
     {
         if (Volatile.Read(ref s_open) == 0 || value is null) return;
-        bool withoutGradients = AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed;
-        Tensor<T>? copy = null;
         for (var tap = s_current.Value; tap is not null; tap = tap._previous)
         {
             if (tap._disposed) continue;
-            if (tap._copy)
-                tap._features[name] = copy ??= value.Clone();
-            else if (!withoutGradients)
-                tap._features[name] = value;
+            if (tap._discard) return;
+            tap._features[name] = tap._copy ? value.Clone() : value;
+            if (tap._copy) return;
         }
     }
 

@@ -414,7 +414,8 @@ internal sealed class SamNetwork<T>
     /// a box as two points labeled 2 (top-left) and 3 (bottom-right), padded with invalid points (coordinates −1, label
     /// −1) or cut to <see cref="SamConfiguration.MaxPromptPoints"/>; each is the Fourier feature of its pixel centre plus
     /// the learned embedding of its label (an invalid point's, a positive point's, or a box corner's; a negative point
-    /// adds none). Training's absent slots (label −2) are left to <see cref="SparsePromptValidity"/>. There is no mask
+    /// adds none). Training's absent slots (label −2) are left to <see cref="SparsePromptValidity"/>, and are the first cut
+    /// when the prompts exceed the length. There is no mask
     /// prompt (a given one is not used) and no dense embedding, so the dense result is zero.
     /// </summary>
     private (Tensor<T> Sparse, Tensor<T> Dense) EncodeEfficientPrompts(Tensor<T>? points, Tensor<T>? labels, Tensor<T>? boxes, Tensor<T>? masks)
@@ -467,10 +468,58 @@ internal sealed class SamNetwork<T>
         var kinds = labelParts.Count == 1 ? labelParts[0] : _engine.TensorConcatenate(labelParts.ToArray(), 1);
         if (count > max)
         {
-            coordinates = _engine.TensorSlice(coordinates, new[] { 0, 0, 0 }, new[] { n, max, 2 });
-            kinds = _engine.TensorSlice(kinds, new[] { 0, 0 }, new[] { n, max });
+            // Cut to the prompt length keeping the given prompts (points, both box corners, and -1 padding) ahead of
+            // training's absent -2 slots, so absent corrections never evict a corner; the validity mask packs the same way.
+            var order = PromptPackingOrder(labels, boxes is not null, n);
+            coordinates = Packed(coordinates, order, max);
+            kinds = Packed(kinds, order, max);
         }
         return (coordinates, kinds);
+    }
+
+    /// <summary>
+    /// For each prompt set, the order of its entries (the points, then a box's two corners) with training's absent slots
+    /// (label −2) moved after the rest, each group kept in its order.
+    /// </summary>
+    private int[][] PromptPackingOrder(Tensor<T>? labels, bool hasBox, int n)
+    {
+        int given = labels?.Shape[1] ?? 0, count = given + (hasBox ? 2 : 0);
+        var values = labels is null ? Array.Empty<double>() : labels.Contiguous().Cast<double>().ToArray();
+        var order = new int[n][];
+        for (int i = 0; i < n; i++)
+        {
+            var present = new List<int>(count);
+            var absent = new List<int>();
+            for (int k = 0; k < count; k++)
+            {
+                bool isAbsent = k < given && Math.Round(values[i * given + k]) == -2.0;
+                (isAbsent ? absent : present).Add(k);
+            }
+            present.AddRange(absent);
+            order[i] = present.ToArray();
+        }
+        return order;
+    }
+
+    /// <summary>The first <paramref name="max"/> entries of <paramref name="x"/> (<c>[N, count]</c> or
+    /// <c>[N, count, d]</c>) in each prompt set's <paramref name="order"/>, gathered by slices so gradients reach the
+    /// entries kept and an absent slot's coordinates (which may be NaN) never mix into another entry.</summary>
+    private Tensor<T> Packed(Tensor<T> x, int[][] order, int max)
+    {
+        int n = x.Shape[0];
+        bool flat = x.Rank == 2;
+        int d = flat ? 0 : x.Shape[2];
+        var sets = new Tensor<T>[n];
+        for (int i = 0; i < n; i++)
+        {
+            var entries = new Tensor<T>[max];
+            for (int j = 0; j < max; j++)
+                entries[j] = flat
+                    ? _engine.TensorSlice(x, new[] { i, order[i][j] }, new[] { 1, 1 })
+                    : _engine.TensorSlice(x, new[] { i, order[i][j], 0 }, new[] { 1, 1, d });
+            sets[i] = max == 1 ? entries[0] : _engine.TensorConcatenate(entries, 1);
+        }
+        return n == 1 ? sets[0] : _engine.TensorConcatenate(sets, 0);
     }
 
     private Tensor<T> FourierCoordinates(Tensor<T> coordinates)
@@ -500,7 +549,7 @@ internal sealed class SamNetwork<T>
             if (hasBox) parts.Add(Tensor<T>.CreateDefault(new[] { n, 2 }, NumOps.One));
             if (count < max) parts.Add(Tensor<T>.CreateDefault(new[] { n, max - count }, NumOps.One));
             var all = parts.Count == 1 ? valid : _engine.TensorConcatenate(parts.ToArray(), 1);
-            return count > max ? _engine.TensorSlice(all, new[] { 0, 0 }, new[] { n, max }) : all;
+            return count > max ? Packed(all, PromptPackingOrder(labels, hasBox, n), max) : all;
         }
         return _engine.TensorConcatenate(new[] { valid,
             Tensor<T>.CreateDefault(new[] { n, hasBox ? 2 : 1 }, NumOps.One) }, 1);
@@ -630,6 +679,47 @@ internal sealed class SamNetwork<T>
             : SpatialResampling.Resize(_engine, logits, originalHeight, originalWidth);
 
     // ------------------------------------------------------------------ parameters
+
+    /// <summary>
+    /// Declares the prompt encoder's random Fourier matrix (<c>positional_encoding_gaussian_matrix</c>, a buffer, not a
+    /// layer parameter) as model state, so a saved model's prompt and dense position encodings come back with it, whether
+    /// the matrix was drawn from a seed or loaded from a checkpoint.
+    /// </summary>
+    /// <param name="state">The model's state registry.</param>
+    /// <param name="network">The model's native network, or null for a model loaded from ONNX.</param>
+    internal static void DeclareFourierMatrix(AiDotNet.Models.ModelStateRegistry<T> state, Func<SamNetwork<T>?> network)
+        => state.DeclareDoubleVector("SamNetwork.FourierMatrix",
+            () => network()?.FourierMatrix(),
+            value =>
+            {
+                if (value is null) return;
+                var target = network() ?? throw new InvalidOperationException(
+                    "The saved model has a native SAM network but this instance has none; build it with the native constructor.");
+                target.SetFourierMatrix(value);
+            });
+
+    /// <summary>The Fourier matrix <c>[2, PromptDim/2]</c>, row-major.</summary>
+    private Vector<double> FourierMatrix()
+    {
+        int half = Configuration.PromptDim / 2;
+        var values = new double[2 * half];
+        for (int r = 0; r < 2; r++)
+            for (int j = 0; j < half; j++) values[r * half + j] = _gaussian[r, j];
+        return new Vector<double>(values);
+    }
+
+    /// <summary>Installs a Fourier matrix <c>[2, PromptDim/2]</c> (row-major) in both its host and tensor copies.</summary>
+    private void SetFourierMatrix(Vector<double> values)
+    {
+        int half = Configuration.PromptDim / 2;
+        if (values.Length != 2 * half)
+            throw new InvalidOperationException(
+                $"The saved Fourier matrix has {values.Length} values; this network's prompt width needs {2 * half}.");
+        var flat = values.AsSpan().ToArray();
+        _engine.TensorCopy(new Tensor<double>(flat, new[] { 2, half }).Cast<T>(), _gaussianTensor);
+        for (int r = 0; r < 2; r++)
+            for (int j = 0; j < half; j++) _gaussian[r, j] = flat[r * half + j];
+    }
 
     /// <summary>Loads an official state dict, given a reader of a named tensor of a given shape.</summary>
     public void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(TorchTensorSource.From(read));

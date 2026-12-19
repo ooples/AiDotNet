@@ -79,9 +79,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "KnowledgeDistillationOptions.FeatureLayerPairs needs tensor-shaped training data (Tensor<T> inputs and outputs).");
         }
 
+        // The same teacher the response loss reads (ResolveRawTeacherForward): TeacherForward, then TeacherModel, then
+        // Teacher, so the two losses never supervise from different teachers when more than one source is set.
         Func<Tensor<T>, Tensor<T>> teacher;
         NeuralNetworks.NeuralNetworkBase<T>? teacherNetwork = null;
-        if (kd.TeacherModel is { } teacherModel)
+        if (kd.TeacherForward is { } teacherForward)
+        {
+            teacher = x => (object?)teacherForward((TInput)(object)x) as Tensor<T>
+                ?? throw new InvalidOperationException("The teacher forward returned no tensor output.");
+        }
+        else if (kd.TeacherModel is { } teacherModel)
         {
             teacherNetwork = teacherModel as NeuralNetworks.NeuralNetworkBase<T>;
             teacher = x => (object?)teacherModel.Predict((TInput)(object)x) as Tensor<T>
@@ -91,11 +98,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             teacher = x => (object?)teacherWrapper.GetLogits((TInput)(object)x) as Tensor<T>
                 ?? throw new InvalidOperationException("The teacher returned no tensor logits.");
-        }
-        else if (kd.TeacherForward is { } teacherForward)
-        {
-            teacher = x => (object?)teacherForward((TInput)(object)x) as Tensor<T>
-                ?? throw new InvalidOperationException("The teacher forward returned no tensor output.");
         }
         else
         {
@@ -219,24 +221,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 });
         }
 
+        // Every check that can refuse the configuration runs before the multi-token heads are attached: attaching them
+        // adds layers and forward taps to the caller's student, which only the session's end removes again.
         if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
-
+        var featureObjective = AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        var promptObjective = AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
+        // run's (each batch's sampling noise is seeded from the seed and the batch index).
+        var rollout = kd.EnableOnPolicyRollouts
+            ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
+            : null;
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
         IDistillationAuxiliaryObjective<T>? auxiliaryObjective;
-        OnPolicyRollout<T>? rollout;
         try
         {
-            auxiliaryObjective = CompositeDistillationObjective<T>.Combine(
-                multiTokenObjective,
-                AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null),
-                AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null));
-            // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
-            // run's (each batch's sampling noise is seeded from the seed and the batch index).
-            rollout = kd.EnableOnPolicyRollouts
-                ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
-                : null;
+            auxiliaryObjective = CompositeDistillationObjective<T>.Combine(multiTokenObjective, featureObjective, promptObjective);
         }
         catch
         {

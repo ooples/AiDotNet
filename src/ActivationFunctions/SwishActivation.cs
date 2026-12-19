@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -86,6 +93,36 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// <returns>A vector with the Swish activation applied to each element.</returns>
     public override Vector<T> Activate(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var result = new Vector<T>(n);
+            var inSpan = input.AsSpan();
+            var outSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    Unsafe.Add(ref outRef, i) = x / (1.0 + Math.Exp(-x));
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    Unsafe.Add(ref outRef, i) = (float)(x / (1.0 + Math.Exp(-x)));
+                }
+            }
+
+            return result;
+        }
+
         return input.Transform(x => Activate(x));
     }
 
@@ -149,6 +186,14 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             return new Tensor<T>(input._shape);
         }
 
+        if (CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         var engine = Engine;
         var sigmoid = engine.Sigmoid(input);
         var oneMinusSigmoid = engine.TensorAddScalar(engine.TensorNegate(sigmoid), NumOps.One);
@@ -159,6 +204,61 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
         // infinities are replaced: selecting on "not finite" also replaced NaN with the engine's sigmoid(NaN),
         // which the SIMD float sigmoid returns as 1, so NaN must keep the formula (NaN * anything = NaN).
         return engine.TensorWhere(engine.TensorIsInf(input), sigmoid, derivative);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return GetType() == typeof(SwishActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                if (double.IsInfinity(x))
+                {
+                    Unsafe.Add(ref outRef, i) = x > 0.0 ? 1.0 : 0.0;
+                }
+                else
+                {
+                    double s = 1.0 / (1.0 + Math.Exp(-x));
+                    Unsafe.Add(ref outRef, i) = s + x * s * (1.0 - s);
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float xF = Unsafe.Add(ref inRef, i);
+                if (float.IsInfinity(xF))
+                {
+                    Unsafe.Add(ref outRef, i) = xF > 0.0f ? 1.0f : 0.0f;
+                }
+                else
+                {
+                    double x = xF;
+                    double s = 1.0 / (1.0 + Math.Exp(-x));
+                    Unsafe.Add(ref outRef, i) = (float)(s + x * s * (1.0 - s));
+                }
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

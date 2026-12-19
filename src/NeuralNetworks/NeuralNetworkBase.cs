@@ -12020,8 +12020,48 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return available > 0 ? available : 8L * 1024 * 1024 * 1024;
     }
 
+    /// <summary>
+    /// Called after a forward that only sized lazily shaped layers (in inference mode, off the tape) and before the
+    /// training forward of the same step: an observer of the training forward's layer calls (feature distillation)
+    /// marks where that forward's calls begin.
+    /// </summary>
+    internal Action? AfterShapeWarmupForward { get; set; }
+
+    /// <summary>
+    /// Open scopes that need every layer activation of the training forward on the tape (feature distillation of named
+    /// layer outputs): while one is open, training forwards are not gradient-checkpointed, whose segments run their
+    /// inner layers without recording and keep only the segment boundaries.
+    /// </summary>
+    private int _checkpointingSuspended;
+
+    /// <summary>
+    /// Suspends gradient checkpointing (explicit, memory-managed or automatic) for the training forwards until the
+    /// returned scope is disposed, at the cost of keeping every activation of those forwards.
+    /// </summary>
+    internal IDisposable SuspendGradientCheckpointing()
+    {
+        _checkpointingSuspended++;
+        return new CheckpointingSuspension(this);
+    }
+
+    private sealed class CheckpointingSuspension : IDisposable
+    {
+        private NeuralNetworkBase<T>? _owner;
+
+        internal CheckpointingSuspension(NeuralNetworkBase<T> owner) => _owner = owner;
+
+        public void Dispose()
+        {
+            if (_owner is null) return;
+            _owner._checkpointingSuspended--;
+            _owner = null;
+        }
+    }
+
     private int GetEffectiveCheckpointSegmentSize(int layerCount)
     {
+        if (_checkpointingSuspended > 0)
+            return 0;
         if (_gradientCheckpointingSegmentSize > 0)
             return _gradientCheckpointingSegmentSize;
         if (_autoGradientCheckpointingSegmentSize)
@@ -18025,6 +18065,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 using (new NoGradScope<T>())
                     forward(input);
+                AfterShapeWarmupForward?.Invoke();
             }
             catch (Exception ex) when (objective && eagerFallback is not null && ex is not OutOfMemoryException)
             {
@@ -18386,7 +18427,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 // will hit the same path under training mode and surface
                 // the failure with the actionable stack trace there.
             }
-            finally { if (wasTraining) SetTrainingMode(true); }
+            finally
+            {
+                if (wasTraining) SetTrainingMode(true);
+                AfterShapeWarmupForward?.Invoke();
+            }
         }
 
         ParameterBuffer<T>? paramBuffer;
@@ -26623,14 +26668,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="calls">The calls an observer recorded.</param>
     /// <param name="wanted">Which keys to keep, or null for all.</param>
     /// <param name="copy">Whether to keep copies (the calls' tensors may be released) rather than the recorded tensors.</param>
-    /// <remarks>The calls are those of one forward: a teacher's prediction and a student's training forward are keyed by
-    /// the same rule, so a pair naming a later call (<c>#1</c>) selects the same call on both sides.</remarks>
+    /// <param name="firstCall">The first call to key: the calls before it belong to an earlier forward (a warm-up that
+    /// sized lazily shaped layers off the tape), so the keys and their <c>#n</c> suffixes count from it.</param>
     internal Dictionary<string, Tensor<T>> KeyLayerCalls(
-        IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls, Func<string, bool>? wanted, bool copy)
+        IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls, Func<string, bool>? wanted, bool copy,
+        int firstCall = 0)
     {
         var activations = new Dictionary<string, Tensor<T>>();
         var seen = new Dictionary<string, int>();
-        for (int i = 0; i < calls.Count; i++)
+        for (int i = Math.Max(0, firstCall); i < calls.Count; i++)
         {
             var (layer, _, output) = calls[i];
             if (output is null) continue;
@@ -26640,7 +26686,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // sub-layer or a second tower has. A layer invoked more than once (weight sharing,
             // a recurrent step) gets a suffix rather than overwriting its earlier activation.
             int declared = IndexInLayers(layer);
-            string key = $"Layer_{(declared >= 0 ? declared : i)}_{layer.GetType().Name}";
+            string key = $"Layer_{(declared >= 0 ? declared : i - Math.Max(0, firstCall))}_{layer.GetType().Name}";
             if (seen.TryGetValue(key, out int n))
             {
                 seen[key] = n + 1;

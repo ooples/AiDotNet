@@ -86,7 +86,7 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.I
     internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
     /// <summary>MedSAM's inference over the network.</summary>
-    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareMinMax);
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareMinMax, this);
 
     Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
 
@@ -210,30 +210,46 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.I
     }
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+    /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
     /// <summary>
     /// One step of MedSAM's fine-tuning on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
-    /// (<c>H·W</c> values): the mask's box with each side moved out by a random 0 to <see cref="MedSAMOptions.BoxShift"/>
+    /// (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and its masks (each image's loss, averaged): the mask's box with each side moved out by a random 0 to <see cref="MedSAMOptions.BoxShift"/>
     /// pixels (clipped to the image), the prompt encoder frozen, and the Dice loss (sigmoid, squared denominator) plus the
     /// binary cross-entropy of the full-size logits.
     /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var image = SamPredictor<T>.Batched(Engine, input);
-        int h = image.Shape[2], w = image.Shape[3];
-        if (expectedOutput.Length != h * w)
-            throw new ArgumentException($"The ground truth is one {h}x{w} mask.", nameof(expectedOutput));
-        var values = expectedOutput.Contiguous().Cast<double>().ToArray();
-        var truth = new double[h * w];
-        for (int i = 0; i < truth.Length; i++) truth[i] = values[i] > 0.5 ? 1.0 : 0.0;
-        var box = MedSAMTraining.ShiftedBox(truth, h, w, _options.BoxShift, _trainingRandom);
-        var boxTensor = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(box)).Cast<T>();
-        var target = new Tensor<double>(new[] { 1, 1, h, w }, new Vector<double>(truth)).Cast<T>();
-        TrainWithCustomObjective(image, expectedOutput,
-            (_, _) => MedSAMTraining.Loss(Engine, Network, Predictor, image, boxTensor, target), Optimizer);
-        return true;
+        return new[]
+        {
+            SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) =>
+            {
+                int h = image.Shape[2], w = image.Shape[3];
+                var values = mask.Contiguous().Cast<double>().ToArray();
+                var truth = new double[h * w];
+                for (int i = 0; i < truth.Length; i++) truth[i] = values[i] > 0.5 ? 1.0 : 0.0;
+                var box = MedSAMTraining.ShiftedBox(truth, h, w, _options.BoxShift, _trainingRandom);
+                var boxTensor = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(box)).Cast<T>();
+                var target = new Tensor<double>(new[] { 1, 1, h, w }, new Vector<double>(truth)).Cast<T>();
+                return () => MedSAMTraining.Loss(Engine, Network, Predictor, image, boxTensor, target);
+            }),
+        };
+    }
+
+    /// <summary>
+    /// Each step draws its box shift on the host, which a compiled training plan would replay as a constant, so this
+    /// model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        Foundation.SamNetwork<T>.DeclareFourierMatrix(state, () => _network);
     }
 
     /// <inheritdoc />

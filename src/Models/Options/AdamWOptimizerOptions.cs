@@ -179,10 +179,10 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var numOps = MathHelper.GetNumericOperations<T>();
-                for (int i = 0; i < value.Length; i++)
+                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
+                for (int i = 0; i < multipliers.Length; i++)
                 {
-                    double multiplier = numOps.ToDouble(value[i]);
+                    double multiplier = multipliers[i];
                     if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0 || multiplier > 1.0)
                     {
                         throw new ArgumentOutOfRangeException(
@@ -221,10 +221,10 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         {
             if (value is not null)
             {
-                var numOps = MathHelper.GetNumericOperations<T>();
-                for (int i = 0; i < value.Length; i++)
+                var multipliers = ConversionsHelper.ToDoubles<T>(value.AsSpan());
+                for (int i = 0; i < multipliers.Length; i++)
                 {
-                    double multiplier = numOps.ToDouble(value[i]);
+                    double multiplier = multipliers[i];
                     if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0)
                     {
                         throw new ArgumentOutOfRangeException(

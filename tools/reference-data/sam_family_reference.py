@@ -41,7 +41,6 @@ tests/AiDotNet.Tests/ComputerVision/ReferenceData/MODEL_reference.json.
 import argparse
 import importlib
 import inspect
-import json
 import os
 import sys
 import types
@@ -53,7 +52,7 @@ import _fixture  # noqa: E402
 # fixture whether the command runs from the repository root or from tools/reference-data.
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/{}_reference.json"
 # Relative to max(1, |stored value|), for every recomputed number; keys, shapes and labels are compared exactly.
-RELATIVE_TOLERANCE = 1e-9
+RELATIVE_TOLERANCE = 1e-12
 REPOS = {
     "mobilesam": ("MobileSAM-master", "mobile_sam"),
     "edgesam": ("EdgeSAM-master", "edge_sam"),

@@ -109,12 +109,18 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
     public EfficientSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         EfficientSAMOptions? options = null)
-        : base(architecture, onnxModelPath, 1)
+        : base(architecture, onnxModelPath, ValidatedClassCount(options ??= new EfficientSAMOptions()))
     {
         _options = options ?? new EfficientSAMOptions(); Options = _options;
-        _options.Validate();
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClassCount(EfficientSAMOptions options)
+    {
+        options.Validate();
+        return 1;
     }
 
     /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
@@ -245,21 +251,34 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Fou
     }
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+    /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
     /// <summary>
-    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> and its ground-truth mask (<c>H·W</c> values),
-    /// or on a batch <c>[B,C,H,W]</c> and one mask per image: each image's objective, averaged into one optimizer step.
+    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
+    /// (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and its masks: each image's prompt loop, averaged
+    /// (<see cref="SamTraining{T}.Declare"/>).
     /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var images = SamPredictor<T>.Batch(Engine, input);
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        // One optimizer step over every image of the batch, each with its own interactive prompts.
-        var objective = training.BatchObjective(images, expectedOutput, _trainingRandom);
-        TrainWithCustomObjective(images, expectedOutput, (_, _) => objective(), Optimizer);
-        return true;
+        return new[] { SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) => training.Objective(image, mask, _trainingRandom)) };
+    }
+
+    /// <summary>
+    /// The interactive objective draws each step's prompts on the host (the prompt kind, the rounds without a new point)
+    /// and samples corrective points from the step's own predictions, which a compiled training plan would replay as
+    /// constants, so this model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        SamNetwork<T>.DeclareFourierMatrix(state, () => _network);
     }
 
     /// <inheritdoc />

@@ -49,6 +49,29 @@ public class SamPromptReplayTests : IDisposable
     }
 
     [Fact]
+    public void EfficientPromptsCutAbsentSlotsBeforeABoxCorner()
+    {
+        // Four prompt slots: three absent corrections and a box make five entries. Both corners must survive the cut,
+        // so the decoder sees what it sees for the box with two absent corrections (the same tokens, reordered).
+        using var fixture = new TinySam(efficient: true, maxPromptPoints: 4);
+        var net = fixture.Network;
+        var embedding = net.EncodeImage(net.Preprocess(Image(0.3)));
+        var positional = net.DensePositional();
+        var box = new Tensor<double>(new[] { 1.0, 1.0, 6.0, 6.0 }, [1, 4]);
+        Tensor<double> Absent(int count) => new(Enumerable.Range(0, 2 * count).Select(i => 0.5 + i).ToArray(), [1, count, 2]);
+        Tensor<double> AbsentLabels(int count) => new(Enumerable.Repeat(-2.0, count).ToArray(), [1, count]);
+        var (crowdedSparse, crowdedDense) = net.EncodePrompts(Absent(3), AbsentLabels(3), box, null);
+        var (fittingSparse, fittingDense) = net.EncodePrompts(Absent(2), AbsentLabels(2), box, null);
+        var crowdedValidity = net.SparsePromptValidity(AbsentLabels(3), hasBox: true)!;
+        Assert.Equal(new[] { 1.0, 1.0, 0.0, 0.0 }, crowdedValidity.ToArray());
+        var expected = net.DecodeMasks(embedding, positional, fittingSparse, fittingDense, false,
+            net.SparsePromptValidity(AbsentLabels(2), hasBox: true));
+        var actual = net.DecodeMasks(embedding, positional, crowdedSparse, crowdedDense, false, crowdedValidity);
+        Close(expected.Logits.ToArray(), actual.Logits.ToArray());
+        Close(expected.Iou.ToArray(), actual.Iou.ToArray());
+    }
+
+    [Fact]
     public void ErrorPointPlanRebindsErrorsAndDrawsAndRepresentsAnEmptyRegion()
     {
         var engine = AiDotNetEngine.Current;
@@ -254,13 +277,15 @@ public class SamPromptReplayTests : IDisposable
     {
         public List<LayerBase<double>> Layers { get; } = new();
         public SamNetwork<double> Network { get; }
-        public TinySam()
+        public TinySam(bool efficient = false, int maxPromptPoints = 6)
         {
             Network = new SamNetwork<double>(AiDotNetEngine.Current, Layers, new SamConfiguration
             {
                 ImageSize = 8, PatchSize = 4, EncoderDim = 8, EncoderDepth = 1, EncoderHeads = 2,
                 WindowSize = 2, GlobalAttention = new[] { 0 }, OutChannels = 8, MaskInChannels = 4,
                 DecoderDepth = 2, DecoderHeads = 2, DecoderMlp = 16, IouHidden = 8,
+                DecoderStyle = efficient ? SamDecoderStyle.EfficientSam : SamDecoderStyle.Sam,
+                MaxPromptPoints = maxPromptPoints,
             });
             Network.InitializeLikeReference(new Random(17));
         }

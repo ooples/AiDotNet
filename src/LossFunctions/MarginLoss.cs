@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -66,6 +73,17 @@ public class MarginLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeMeanDirectCpu(
+                predicted.AsSpan(),
+                actual.AsSpan(),
+                NumOps.ToDouble(_mPlus),
+                NumOps.ToDouble(_mMinus),
+                NumOps.ToDouble(_lambda),
+                nameof(actual));
+        }
+
         var v = predicted.AsTensor();
         var y = actual.AsTensor();
         ValidateTargets(y, nameof(actual));
@@ -129,6 +147,29 @@ public class MarginLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeMeanDirectCpu(
+                predicted.AsSpan(),
+                target.AsSpan(),
+                NumOps.ToDouble(_mPlus),
+                NumOps.ToDouble(_mMinus),
+                NumOps.ToDouble(_lambda),
+                nameof(target));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         ValidateTargets(target, nameof(target));
 
         // Margin (capsule): mean(t * max(0, m+ - p)² + λ * (1-t) * max(0, p - m-)²)
@@ -144,5 +185,76 @@ public class MarginLoss<T> : LossFunctionBase<T>
         var result = Engine.TensorAdd(posLoss, negLoss);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(
+        ReadOnlySpan<T> pSpan,
+        ReadOnlySpan<T> ySpan,
+        double mPlus,
+        double mMinus,
+        double lambda,
+        string paramName)
+    {
+        int n = pSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double y = Unsafe.Add(ref yRef, i);
+                if (!(y >= 0.0 && y <= 1.0))
+                {
+                    throw new ArgumentOutOfRangeException(
+                        paramName,
+                        $"Margin loss targets must be finite values in [0, 1]; position {i} is {y}.");
+                }
+
+                double p = Unsafe.Add(ref pRef, i);
+                double h1 = mPlus - p;
+                double t1 = h1 > 0.0 ? y * h1 * h1 : 0.0;
+                double h2 = p - mMinus;
+                double t2 = h2 > 0.0 ? lambda * (1.0 - y) * h2 * h2 : 0.0;
+                sum += t1 + t2;
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                float yF = Unsafe.Add(ref yRef, i);
+                if (!(yF >= 0.0f && yF <= 1.0f))
+                {
+                    throw new ArgumentOutOfRangeException(
+                        paramName,
+                        $"Margin loss targets must be finite values in [0, 1]; position {i} is {yF}.");
+                }
+
+                double y = yF;
+                double p = Unsafe.Add(ref pRef, i);
+                double h1 = mPlus - p;
+                double t1 = h1 > 0.0 ? y * h1 * h1 : 0.0;
+                double h2 = p - mMinus;
+                double t2 = h2 > 0.0 ? lambda * (1.0 - y) * h2 * h2 : 0.0;
+                sum += t1 + t2;
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

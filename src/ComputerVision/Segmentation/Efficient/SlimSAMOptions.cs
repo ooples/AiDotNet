@@ -25,12 +25,6 @@ public class SlimSAMOptions : SegmentationModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
-        MaxGradNorm = other.MaxGradNorm;
-        NumClasses = other.NumClasses;
-        DropRate = other.DropRate;
-        IgnoreIndex = other.IgnoreIndex;
         EncoderDim = other.EncoderDim;
         AttentionDim = other.AttentionDim;
         MlpDim = other.MlpDim;
@@ -44,6 +38,12 @@ public class SlimSAMOptions : SegmentationModelOptions
         MaskDiceWeight = other.MaskDiceWeight;
         FocalGamma = other.FocalGamma;
         FocalAlpha = other.FocalAlpha;
+        Seed = other.Seed;
+        EncoderLayerCount = other.EncoderLayerCount;
+        MaxGradNorm = other.MaxGradNorm;
+        NumClasses = other.NumClasses;
+        DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
     }
 
     /// <summary>Gets or sets the pruned ViT's width. Default: 168 (SlimSAM-77; SlimSAM-50 is 384).</summary>

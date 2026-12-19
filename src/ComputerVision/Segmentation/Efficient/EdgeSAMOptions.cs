@@ -25,16 +25,16 @@ public class EdgeSAMOptions : SegmentationModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        MaskFocalWeight = other.MaskFocalWeight;
+        MaskDiceWeight = other.MaskDiceWeight;
+        FocalGamma = other.FocalGamma;
+        FocalAlpha = other.FocalAlpha;
         Seed = other.Seed;
         EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
-        MaskFocalWeight = other.MaskFocalWeight;
-        MaskDiceWeight = other.MaskDiceWeight;
-        FocalGamma = other.FocalGamma;
-        FocalAlpha = other.FocalAlpha;
     }
 
     /// <summary>
