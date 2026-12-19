@@ -129,6 +129,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 
     /// <summary>The CLIP stage outputs of the last encoded batch (strides 4, 8, 16, 32), which CLIP2SAM's FPN and the
     /// CLIP classifier read.</summary>
+    [AiDotNet.Attributes.Scratch]
     public IReadOnlyList<Tensor<T>> LastFeatures { get; private set; } = Array.Empty<Tensor<T>>();
 
     /// <summary>The CLIP ResNet's four stage outputs of a preprocessed batch.</summary>

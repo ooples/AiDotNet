@@ -214,10 +214,11 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
         var c = LogProbabilities(Logits(clip));
         // q^(1-beta) c^beta: beta = 0.9 for the classes ("unseen" without a base/novel split), alpha = 0.1 for the
         // background, both 0 when the mask covers no CLIP cell.
-        var beta = new Tensor<T>(new[] { b, classes + 1 });
+        var betaValues = new double[b * (classes + 1)];
         for (int i = 0; i < b; i++)
             if (valid[i])
-                for (int k = 0; k <= classes; k++) beta[i * (classes + 1) + k] = NumOps.FromDouble(k < classes ? 0.9 : 0.1);
+                for (int k = 0; k <= classes; k++) betaValues[i * (classes + 1) + k] = k < classes ? 0.9 : 0.1;
+        var beta = new Tensor<double>(betaValues, new[] { b, classes + 1 }).Cast<T>();
         var ensemble = Engine.TensorAdd(q, Engine.TensorMultiply(beta, Engine.TensorSubtract(c, q)));
         var classProbabilities = Engine.Reshape(
             Engine.TensorSlice(Engine.Softmax(ensemble, axis: 1), new[] { 0, 0 }, new[] { b, classes }), new[] { b, 1, classes });

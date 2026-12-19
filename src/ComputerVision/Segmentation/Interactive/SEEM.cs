@@ -6,6 +6,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.VisionLanguage.Interfaces;
 using Microsoft.ML.OnnxRuntime;
 
 namespace AiDotNet.ComputerVision.Segmentation.Interactive;
@@ -42,11 +43,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
 /// Focal-T's network has 101,191,152 parameters as the reference builds it without its language encoder. Without a
 /// prompt, <see cref="SegmentationModelBase{T}.Predict"/> runs X-Decoder's semantic inference: per class
 /// <c>log Σ_q softmax(class_q)·sigmoid(mask_q)</c> at the input size. Points, boxes and masks are SEEM's visual
-/// prompts: positive (and negative) points sample point tokens that SEEM's spatial queries attend to. The UniCL language
-/// encoder is not built; the class names' cached text embeddings are a learned table, so text and referring prompts are
-/// not supported (see <see cref="SupportsTextPrompts"/>).
+/// prompts: positive (and negative) points sample point tokens that SEEM's spatial queries attend to. The class names and
+/// text prompts are embedded by a supplied <see cref="ITextEncoder{T}"/> (SEEM's UniCL language encoder in the
+/// reference) and projected into the joint space by the trained <c>lang_proj</c>; without an encoder the class
+/// embeddings are a learned table and a text prompt names one of the classes (<see cref="SegmentFromText"/>).
 /// </para>
-/// </remarks>
 /// </remarks>
 /// <example>
 /// <code>
@@ -78,6 +79,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
 
     #region Fields
     private SEEMModelSize _modelSize;
+    private readonly ITextEncoder<T>? _textEncoder;
     private Common.SeemNetwork<T>? _network;
     #endregion
 
@@ -121,6 +123,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     /// <b>For Beginners:</b> Creates a trainable SEEM model.
     /// </para>
     /// </remarks>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public SEEM(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
@@ -133,6 +137,28 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         // available in a constructor initializer.
         : base(architecture, optimizer, lossFunction, (options ??= new SEEMOptions()).NumClasses)
     {
+        _options = options; Options = _options;
+        _modelSize = _options.ModelSize;
+        InitializeLayers();
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Initializes SEEM in native (trainable) mode with a text encoder for the class names and text prompts.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="textEncoder">The text encoder that embeds the class names and text prompts (SEEM's language encoder).</param>
+    /// <param name="optimizer">Gradient-based optimizer (null: AdamW).</param>
+    /// <param name="lossFunction">Loss function (null: the model's default).</param>
+    /// <param name="options">Optional model options; <see cref="SEEMOptions.ClassNames"/> names the classes.</param>
+    public SEEM(NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        SEEMOptions? options)
+        : base(architecture, optimizer, lossFunction, (options ??= new SEEMOptions()).NumClasses)
+    {
+        _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
         InitializeLayers();
@@ -152,6 +178,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public SEEM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         SEEMOptions? options = null)
@@ -163,7 +191,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         _modelSize = _options.ModelSize;
         InitializeLayers();
     }
-    #endregion
+#pragma warning restore RS0027
     #endregion
 
     #region Private Methods
@@ -173,7 +201,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         var preset = _modelSize == SEEMModelSize.Large ? Common.FocalNetConfiguration.Large() : Common.FocalNetConfiguration.SeemTiny();
         return Common.SeemConfiguration.ForOptions(preset, _height, _width, _channels, _numClasses,
             _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
-            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension);
+            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension,
+            _textEncoder?.TextEmbeddingDimension);
     }
 
     /// <inheritdoc />
@@ -229,6 +258,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         var layers = new List<LayerBase<T>>();
         _network = new Common.SeemNetwork<T>(Engine, layers, BuildConfiguration(),
             Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        if (_textEncoder is not null) _network.EncodeVocabulary(_textEncoder, _options.ClassNames);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
@@ -253,10 +283,13 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     [Scratch]
     private Common.SeemNetwork<T>.Features? _imageFeatures;
 
+    [Scratch]
+    private Common.SeemNetwork<T>.Prediction? _imagePrediction;
+
     /// <inheritdoc/>
-    /// <remarks>False: the language encoder that embeds a text or referring prompt is not built (the class names'
-    /// embeddings are a learned table).</remarks>
-    public override bool SupportsTextPrompts => false;
+    /// <remarks>A text prompt is embedded by the supplied text encoder; without one it names a class
+    /// (<see cref="SEEMOptions.ClassNames"/>, or "class i").</remarks>
+    public override bool SupportsTextPrompts => _useNativeMode;
 
     /// <inheritdoc/>
     public override bool SupportsPointPrompts => _useNativeMode;
@@ -283,6 +316,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         {
             _imageFeatures = Network.Encode(resized);
             var predictions = Network.Decode(_imageFeatures);
+            _imagePrediction = predictions[predictions.Count - 1];
             return RemoveBatchDimension(Network.SemanticLogScores(predictions[predictions.Count - 1], _height, _width));
         }
     }
@@ -341,11 +375,10 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         if (n == 0 || labels.Length != n) throw new ArgumentException("Expected points [N, 2] and labels [N].", nameof(points));
         var positive = new List<(double Y, double X)>();
         var negative = new List<(double Y, double X)>();
+        var xy = points.Contiguous().Cast<double>().ToArray();
+        var marks = labels.Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
-        {
-            var point = Normalized(NumOps.ToDouble(points[2 * i]), NumOps.ToDouble(points[2 * i + 1]));
-            (NumOps.ToDouble(labels[i]) >= 0.5 ? positive : negative).Add(point);
-        }
+            (marks[i] >= 0.5 ? positive : negative).Add(Normalized(xy[2 * i], xy[2 * i + 1]));
         return DecodePrompt(positive, negative);
     }
 
@@ -376,6 +409,38 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         var resized = Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { h, w }, InterpolateMode.Nearest, false);
         var values = resized.Contiguous().Cast<double>().ToArray();
         return DecodePrompt(Cells(h, w, (y, x) => values[y * w + x] > 0), new List<(double Y, double X)>());
+    }
+
+    /// <summary>
+    /// Segments the region a text prompt refers to in the image given to <see cref="PromptableSegmentationBase{T}.SetImage"/>:
+    /// the prompt's embedding in the joint space is scored against every query's class embedding and the best query's
+    /// mask is returned, as SEEM's grounding inference picks it.
+    /// </summary>
+    /// <param name="text">The prompt. Without a text encoder it must be one of the class names.</param>
+    public PromptedSegmentationResult<T> SegmentFromText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("A text prompt is required.", nameof(text));
+        PromptFeatures();
+        var prediction = _imagePrediction ?? throw new InvalidOperationException("Call SetImage before prompting.");
+        Tensor<T> mask;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            Tensor<T> projected;
+            if (_textEncoder is not null)
+            {
+                projected = Network.EncodePrompt(_textEncoder, text);
+            }
+            else
+            {
+                var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
+                int k = Array.FindIndex(names, n => string.Equals(n, text, StringComparison.OrdinalIgnoreCase));
+                if (k < 0)
+                    throw new ArgumentException($"Without a text encoder a text prompt names a class ({string.Join(", ", names)}).", nameof(text));
+                projected = Network.ClassEmbedding(k);
+            }
+            mask = Network.BestQueryMask(prediction, Network.TextLogits(prediction, projected), _height, _width);
+        }
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(mask, _height, _width);
     }
 
     /// <inheritdoc/>

@@ -40,9 +40,10 @@ public class BiomedParseOptions : SegmentationModelOptions
         PixelDecoderLayers = other.PixelDecoderLayers;
         AttentionHeads = other.AttentionHeads;
         FeedForwardDimension = other.FeedForwardDimension;
+        ClassNames = other.ClassNames?.ToArray();
     }
 
-    /// <summary>Gets or sets custom four-stage Focal channel widths (E, 2E, 4E, 8E), or null for Focal-L's 192, 384, 768,
+    /// <summary>Gets or sets custom four-stage Focal channel widths, or null for Focal-L's 192, 384, 768,
     /// 1536.</summary>
     public int[]? ChannelDimensions { get; set; }
 
@@ -71,6 +72,10 @@ public class BiomedParseOptions : SegmentationModelOptions
 
     /// <summary>Gets or sets the feed-forward width of the pixel decoder and decoder, or null for the reference's 2048.</summary>
     public int? FeedForwardDimension { get; set; }
+
+    /// <summary>Gets or sets the class names a supplied text encoder embeds (one per class), or null for "class 0" to
+    /// "class N-1". Unused without a text encoder.</summary>
+    public string[]? ClassNames { get; set; }
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

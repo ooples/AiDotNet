@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
+using AiDotNet.VisionLanguage.Interfaces;
 using Microsoft.ML.OnnxRuntime;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
@@ -41,7 +42,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// (<c>focal</c>, width 192, depths 2-2-18-2, 4 focal levels, post-norm with layer scale), X-Decoder's transformer-encoder
 /// FPN pixel decoder (512 wide, 6 encoder layers) and the SEEM decoder (101 queries, 9 masked-attention layers, 512 wide,
 /// joint visual-semantic space): 277,753,080 parameters as the reference builds them without its PubMedBERT text encoder.
-/// The text encoder is not built: each target class's prompt embedding is a learned row of a class-embedding table, so
+/// Target names and text prompts are embedded by a supplied <see cref="ITextEncoder{T}"/> (PubMedBERT in the reference)
+/// and projected into the joint space by the trained <c>lang_proj</c>; without an encoder each target's embedding is a
+/// learned row of a class-embedding table. <see cref="SegmentWithText"/> grounds a prompt;
 /// <see cref="SegmentationModelBase{T}.Predict"/> returns one grounded mask's logits per class <c>[K, H, W]</c> (each class
 /// takes the queries' masks weighted by how well their class embeddings match the class, the reference's arg-max made
 /// differentiable). The default loss is the reference's binary cross-entropy plus Dice on those masks.
@@ -82,6 +85,7 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
 
     #region Fields
     private SeemNetwork<T>? _network;
+    private readonly ITextEncoder<T>? _textEncoder;
     #endregion
 
     #region Properties
@@ -109,13 +113,15 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyWithLogitsLoss).</param>
+    /// <param name="lossFunction">Loss function (default: binary cross-entropy plus Dice on the mask logits).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Creates a trainable BiomedParse model.
     /// </para>
     /// </remarks>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public BiomedParse(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
@@ -128,6 +134,28 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         // base-constructor argument because `this` is unavailable there.
         : base(architecture, optimizer, lossFunction ?? MaskLoss(), (options ??= new BiomedParseOptions()).NumClasses, BiomedParseModalities)
     {
+        _options = options; Options = _options;
+        ApplyBiomedParseInputFallback(architecture);
+        InitializeLayers();
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Initializes BiomedParse in native (trainable) mode with a text encoder for the target names and text prompts.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="textEncoder">The text encoder that embeds the target names and prompts (PubMedBERT in the reference).</param>
+    /// <param name="optimizer">Gradient-based optimizer (null: AdamW).</param>
+    /// <param name="lossFunction">Loss function (null: the model's default).</param>
+    /// <param name="options">Optional model options; <see cref="BiomedParseOptions.ClassNames"/> names the targets.</param>
+    public BiomedParse(NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        BiomedParseOptions? options)
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(), (options ??= new BiomedParseOptions()).NumClasses, BiomedParseModalities)
+    {
+        _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         _options = options; Options = _options;
         ApplyBiomedParseInputFallback(architecture);
         InitializeLayers();
@@ -164,6 +192,8 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public BiomedParse(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         BiomedParseOptions? options = null)
@@ -176,6 +206,7 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         ApplyBiomedParseInputFallback(architecture);
         InitializeLayers();
     }
+#pragma warning restore RS0027
     #endregion
 
     #region Public Methods
@@ -205,7 +236,8 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     internal SeemConfiguration BuildConfiguration()
         => SeemConfiguration.ForOptions(FocalNetConfiguration.Large(), _height, _width, _channels, _numClasses,
             _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
-            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension);
+            _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension,
+            _textEncoder?.TextEmbeddingDimension);
 
     private SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("BiomedParse loaded from ONNX has no native network.");
 
@@ -250,6 +282,7 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
             throw new NotSupportedException("BiomedParse builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
         _network = new SeemNetwork<T>(Engine, layers, BuildConfiguration(), Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        if (_textEncoder is not null) _network.EncodeVocabulary(_textEncoder, _options.ClassNames);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
@@ -291,6 +324,59 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     // SupportedModalities is supplied to the base constructor via BiomedParseModalities; Supports2D
     // (true) and SupportsFewShot (false) are MedicalSegmentationBase's defaults already, and
     // Supports3D is overridden to false alongside the other properties above.
+
+    /// <summary>
+    /// Segments the target a text prompt names in one image <c>[C, H, W]</c>: the prompt's embedding in the joint space is
+    /// scored against every query's class embedding and the best query's mask is returned, as BiomedParse's grounding
+    /// inference picks it.
+    /// </summary>
+    /// <param name="image">The image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
+    /// <param name="text">The prompt (for example "tumor in liver CT"). Without a text encoder it must be one of the
+    /// class names (<see cref="BiomedParseOptions.ClassNames"/>, or "class i").</param>
+    public MedicalSegmentationResult<T> SegmentWithText(Tensor<T> image, string text)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("A text prompt is required.", nameof(text));
+        if (!_useNativeMode) throw new NotSupportedException("BiomedParse loaded from ONNX takes no text prompt.");
+        var x = image.Rank == 4 ? image : AddBatchDimension(image);
+        if (x.Shape[0] != 1) throw new ArgumentException("BiomedParse grounds a prompt in one image.", nameof(image));
+        int h = x.Shape[2], w = x.Shape[3];
+        Tensor<T> probabilities;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            Tensor<T> projected;
+            if (_textEncoder is not null)
+            {
+                projected = Network.EncodePrompt(_textEncoder, text);
+            }
+            else
+            {
+                var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
+                int k = Array.FindIndex(names, n => string.Equals(n, text, StringComparison.OrdinalIgnoreCase));
+                if (k < 0)
+                    throw new ArgumentException($"Without a text encoder a text prompt names a class ({string.Join(", ", names)}).", nameof(text));
+                projected = Network.ClassEmbedding(k);
+            }
+            var prediction = Network.Run(x);
+            probabilities = Engine.Sigmoid(Network.BestQueryMask(prediction, Network.TextLogits(prediction, projected), h, w));
+        }
+        var values = probabilities.Contiguous().Cast<double>().ToArray();
+        var labels = new double[values.Length];
+        int area = 0; double confidence = 0;
+        for (int p = 0; p < values.Length; p++)
+        {
+            if (values[p] <= 0.5) continue;
+            labels[p] = 1; area++; confidence += values[p];
+        }
+        var structures = new List<SegmentedStructure>();
+        if (area > 0) structures.Add(new SegmentedStructure { ClassId = 1, Name = text, VolumeOrArea = area, MeanConfidence = confidence / area });
+        return new MedicalSegmentationResult<T>
+        {
+            Labels = new Tensor<double>(labels, new[] { h, w }).Cast<T>(),
+            Probabilities = Engine.Reshape(probabilities, new[] { 1, h, w }),
+            Structures = structures,
+        };
+    }
 
     /// <inheritdoc/>
     public override MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice)

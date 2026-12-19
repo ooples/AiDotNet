@@ -447,13 +447,11 @@ public class PointCloudMedicalSegmentationIntegrationTests
         await Task.Yield();
         var model = new BiomedParse<double>(Arch(), options: new BiomedParseOptions { ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var output = model.Predict(Rand(1, 3, 32, 32));
-        // The decoder's 1/32-resolution logits (1x1 for a 32x32 image) are resampled to the image's size by
-        // SegmentationModelBase.Predict, as the reference implementation upsamples its mask logits.
+        // One grounded mask per class from the queries' stride-4 masks, upsampled to the image's size.
         Assert.Equal(new[] { 1, 1, 32, 32 }, output.Shape.ToArray());
         var values = output.ToArray();
         Assert.All(values, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
-        // Resampling a single cell yields that cell's value at every pixel.
-        Assert.All(values, v => Assert.Equal(values[0], v, 12));
+        Assert.Contains(values, v => Math.Abs(v - values[0]) > 1e-9);
     }
 
     [Fact(Timeout = 120000)]

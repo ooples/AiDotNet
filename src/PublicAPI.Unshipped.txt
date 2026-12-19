@@ -29635,3 +29635,61 @@ override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnM
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOpenVocabSAMEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSEEMDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSEEMEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SEEM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SegmentFromText(string! text) -> AiDotNet.Interfaces.PromptedSegmentationResult<T>!
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.AttentionHeads.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.DecoderLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.DecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.FeedForwardDimension.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.FeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.FocalLevels.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.FocalLevels.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.NumQueries.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.NumQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.PixelDecoderLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.BiomedParse(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.SegmentWithText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! text) -> AiDotNet.Interfaces.MedicalSegmentationResult<T>!
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.AttentionHeads.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.AttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.ChannelDimensions.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.ChannelDimensions.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.DecoderDimension.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.DecoderDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.DecoderLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.DecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.FeedForwardDimension.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.FeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.FocalLevels.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.FocalLevels.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.NumQueries.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.NumQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.PixelDecoderLayers.get -> int?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.StageDepths.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions.StageDepths.set -> void
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsBoxPrompts.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsMaskPrompts.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsPointPrompts.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SupportsFusedCompiledTraining.get -> bool

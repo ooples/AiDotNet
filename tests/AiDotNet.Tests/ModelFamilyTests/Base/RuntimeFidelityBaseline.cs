@@ -690,7 +690,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SEEM`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SEEM`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SEEM`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ComputerVision.Segmentation.Interactive.SEEM`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SegGPT`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SegGPT`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Interactive.SegGPT`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },

@@ -48,6 +48,7 @@ public class SEEMOptions : SegmentationModelOptions
         PixelDecoderLayers = other.PixelDecoderLayers;
         AttentionHeads = other.AttentionHeads;
         FeedForwardDimension = other.FeedForwardDimension;
+        ClassNames = other.ClassNames?.ToArray();
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
     }
@@ -80,6 +81,10 @@ public class SEEMOptions : SegmentationModelOptions
 
     /// <summary>Gets or sets the feed-forward width of the pixel decoder and decoder, or null for the reference's 2048.</summary>
     public int? FeedForwardDimension { get; set; }
+
+    /// <summary>Gets or sets the class names a supplied text encoder embeds (one per class), or null for "class 0" to
+    /// "class N-1". Unused without a text encoder.</summary>
+    public string[]? ClassNames { get; set; }
 
     /// <summary>Gets or sets the AdamW learning rate used by native training.</summary>
     public double LearningRate { get; set; } = 1e-3;

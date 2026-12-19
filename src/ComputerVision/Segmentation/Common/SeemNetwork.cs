@@ -59,6 +59,11 @@ internal sealed record SeemConfiguration
     /// <summary>The classes (a background class is added after them).</summary>
     public int Classes { get; init; } = 133;
 
+    /// <summary>The width of a supplied text encoder's embeddings, or null when no encoder is given and the class
+    /// embeddings are a learned table. With an encoder, the class names (and <c>"background"</c>) are encoded once and
+    /// projected into the joint space by the language encoder's <c>lang_proj</c> <c>[text width, DIM_PROJ]</c>.</summary>
+    public int? TextDim { get; init; }
+
     /// <summary>The pixel mean (<c>INPUT.PIXEL_MEAN</c>).</summary>
     public double[] PixelMean { get; init; } = { 123.675, 116.28, 103.53 };
 
@@ -73,17 +78,19 @@ internal sealed record SeemConfiguration
     /// </summary>
     internal static SeemConfiguration ForOptions(FocalNetConfiguration preset, int height, int width, int channels, int classes,
         int[]? channelDimensions, int[]? stageDepths, int? focalLevels, int? decoderDimension, int? queries, int? decoderLayers,
-        int? pixelDecoderLayers, int? heads, int? feedForward)
+        int? pixelDecoderLayers, int? heads, int? feedForward, int? textDim = null)
     {
-        if (channelDimensions is not null && (channelDimensions.Length != 4 || channelDimensions[0] < 1
-            || Enumerable.Range(1, 3).Any(i => channelDimensions[i] != channelDimensions[0] << i)))
-            throw new ArgumentException("FocalNet's four stage widths are E, 2E, 4E and 8E.", nameof(channelDimensions));
+        if (channelDimensions is not null && (channelDimensions.Length != 4 || channelDimensions.Any(w => w < 1)))
+            throw new ArgumentException("FocalNet has four positive stage widths.", nameof(channelDimensions));
         if (stageDepths is not null && (stageDepths.Length != 4 || stageDepths.Any(d => d < 1)))
             throw new ArgumentException("FocalNet has four stages of at least one block.", nameof(stageDepths));
         var backbone = preset with
         {
             InputChannels = channels,
             EmbedDim = channelDimensions?[0] ?? preset.EmbedDim,
+            // The reference doubles the width per stage; other widths are taken as given.
+            StageWidths = channelDimensions is null || Enumerable.Range(1, 3).All(i => channelDimensions[i] == channelDimensions[0] << i)
+                ? null : channelDimensions.ToArray(),
             Depths = stageDepths?.ToArray() ?? preset.Depths,
             FocalLevel = focalLevels ?? preset.FocalLevel,
         };
@@ -103,13 +110,18 @@ internal sealed record SeemConfiguration
             Heads = heads ?? 8,
             FeedForwardDim = feedForward ?? 2048,
             Classes = classes,
+            TextDim = textDim,
         };
     }
 
     /// <summary>The network's parameters, counted as <see cref="SeemNetwork{T}"/> builds them: the reference's backbone,
-    /// pixel decoder and SEEM decoder (whose language encoder is not built), then the class embeddings and logit scale that
-    /// stand in for the language encoder's class-name embeddings.</summary>
-    public long ParameterCount() => Backbone.ParameterCount() + PixelDecoderParameterCount() + DecoderParameterCount() + (Classes + 1L) * ProjectionDim + 1;
+    /// pixel decoder and SEEM decoder, then the language side it trains: <c>lang_proj</c> and <c>logit_scale</c> with a
+    /// supplied text encoder (whose own weights are the caller's), or the learned class-embedding table and logit scale
+    /// without one.</summary>
+    public long ParameterCount() => Backbone.ParameterCount() + PixelDecoderParameterCount() + DecoderParameterCount() + LanguageParameterCount();
+
+    /// <summary>The language-side parameters <see cref="SeemNetwork{T}"/> trains (see <see cref="ParameterCount"/>).</summary>
+    public long LanguageParameterCount() => (TextDim is int t ? (long)t * ProjectionDim : (Classes + 1L) * ProjectionDim) + 1;
 
     /// <summary>The pixel decoder's parameters (<c>TransformerEncoderPixelDecoder</c>).</summary>
     public long PixelDecoderParameterCount()
@@ -270,7 +282,17 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         SpatialEmbed = Table(c.SpatialMemories * d, Normal());
         SpatialFeatured = Table(c.SpatialMemories * d, Normal());
         PositiveNegative = Table(2 * d, Normal());
-        ClassText = Table((c.Classes + 1) * c.ProjectionDim, Normal());
+        if (c.TextDim is int textDim)
+        {
+            if (textDim < 1) throw new ArgumentException("The text encoder's width must be positive.", nameof(configuration));
+            // lang_proj: trunc_normal_(std=0.02), as LanguageEncoder initializes it.
+            LanguageProjection = Add(new BiasFreeLinearLayer<T>(textDim, c.ProjectionDim));
+            TorchParameters.Linear(LanguageProjection, textDim, c.ProjectionDim, TruncNormal(0.02));
+        }
+        else
+        {
+            ClassText = Table((c.Classes + 1) * c.ProjectionDim, Normal());
+        }
         LogitScale = Table(1, () => 1.0);
     }
 
@@ -297,7 +319,92 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>The class names' embeddings in the joint space, the background last (the language encoder's cached
     /// <c>default_text_embeddings</c>).</summary>
-    internal BiasFreeLinearLayer<T> ClassText { get; }
+    internal BiasFreeLinearLayer<T>? ClassText { get; }
+
+    /// <summary>The language encoder's <c>lang_proj</c> from a supplied text encoder's width to the joint space (null
+    /// without an encoder).</summary>
+    internal BiasFreeLinearLayer<T>? LanguageProjection { get; }
+
+    private Tensor<T>? _vocabulary;
+
+    /// <summary>
+    /// Sets the class names' text embeddings <c>[classes + 1, text width]</c> (the background last) a supplied text encoder
+    /// produced; the network projects them by <see cref="LanguageProjection"/> on every forward.
+    /// </summary>
+    internal void SetVocabulary(Tensor<T> embeddings)
+    {
+        var c = Configuration;
+        if (LanguageProjection is null) throw new InvalidOperationException("This network was built without a text encoder.");
+        if (embeddings.Rank != 2 || embeddings.Shape[0] != c.Classes + 1 || embeddings.Shape[1] != c.TextDim)
+            throw new ArgumentException($"Expected class text embeddings [{c.Classes + 1}, {c.TextDim}].", nameof(embeddings));
+        _vocabulary = embeddings;
+    }
+
+    /// <summary>
+    /// Encodes the class names and <c>"background"</c> (which SEEM's semantic vocabulary appends) with a supplied text
+    /// encoder and sets them as the vocabulary. The embeddings are normalized first; the joint-space cosine is unchanged by
+    /// that because <c>lang_proj</c> is linear.
+    /// </summary>
+    internal void EncodeVocabulary(AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T> encoder, IReadOnlyList<string>? classNames)
+    {
+        int k = Configuration.Classes;
+        if (classNames is not null && classNames.Count != k)
+            throw new ArgumentException($"Expected {k} class names, got {classNames.Count}.", nameof(classNames));
+        var names = (classNames ?? Enumerable.Range(0, k).Select(i => $"class {i}").ToList()).Concat(new[] { "background" }).ToList();
+        SetVocabulary(TextEmbeddingClassifier.EncodeNormalized(encoder, names));
+    }
+
+    /// <summary>A text prompt's embedding projected into the joint space <c>[1, DIM_PROJ]</c>.</summary>
+    internal Tensor<T> EncodePrompt(AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T> encoder, string text)
+        => ProjectText(TextEmbeddingClassifier.EncodeNormalized(encoder, new[] { text }));
+
+    /// <summary>Class <paramref name="k"/>'s embedding in the joint space <c>[1, DIM_PROJ]</c> (the background is
+    /// <c>classes</c>).</summary>
+    internal Tensor<T> ClassEmbedding(int k)
+        => _engine.TensorSlice(ClassEmbeddings(), new[] { k, 0 }, new[] { 1, Configuration.ProjectionDim });
+
+    /// <summary>
+    /// The mask <c>[h, w]</c> of the query that best matches one prompt (the reference's arg-max over the grounding
+    /// logits <c>[1, N, 1]</c>) for one image.
+    /// </summary>
+    internal Tensor<T> BestQueryMask(Prediction prediction, Tensor<T> logits, int h, int w)
+    {
+        var scores = logits.Contiguous().Cast<double>().ToArray();
+        int best = 0;
+        for (int i = 1; i < scores.Length; i++) if (scores[i] > scores[best]) best = i;
+        var masks = prediction.MaskLogits;
+        var mask = _engine.TensorSlice(masks, new[] { 0, best, 0, 0 }, new[] { 1, 1, masks.Shape[2], masks.Shape[3] });
+        return _engine.Reshape(Upsampled(mask, h, w), new[] { h, w });
+    }
+
+    /// <summary>Text embeddings <c>[T, text width]</c> projected into the joint space <c>[T, DIM_PROJ]</c>.</summary>
+    internal Tensor<T> ProjectText(Tensor<T> embeddings)
+        => LanguageProjection is null
+            ? throw new InvalidOperationException("This network was built without a text encoder.")
+            : LanguageProjection.Forward(embeddings);
+
+    /// <summary>The class embeddings in the joint space <c>[classes + 1, DIM_PROJ]</c>.</summary>
+    private Tensor<T> ClassEmbeddings()
+    {
+        var c = Configuration;
+        if (ClassText is not null) return _engine.Reshape(Value(ClassText), new[] { c.Classes + 1, c.ProjectionDim });
+        return ProjectText(_vocabulary ?? throw new InvalidOperationException("The class names have not been encoded."));
+    }
+
+    /// <summary>
+    /// Text grounding as BiomedParse and SEEM's grounding head score it: each query's class embedding against the projected
+    /// prompt embeddings <c>[T, DIM_PROJ]</c>, cosine times <c>exp(logit_scale)</c>: <c>[B, N, T]</c>.
+    /// </summary>
+    internal Tensor<T> TextLogits(Prediction prediction, Tensor<T> projectedText)
+    {
+        int b = prediction.QueryEmbeddings.Shape[0], n = prediction.QueryEmbeddings.Shape[1], p = prediction.QueryEmbeddings.Shape[2];
+        int t = projectedText.Shape[0];
+        var similarity = _engine.Reshape(_engine.TensorMatMul(
+            _engine.Reshape(MaskClassificationOps.NormalizeAxis(prediction.QueryEmbeddings, 2), new[] { b * n, p }),
+            _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(projectedText, 1))), new[] { b, n, t });
+        var scale = _engine.TensorExp(Value(LogitScale));
+        return _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1, 1 }), similarity.Shape.ToArray()));
+    }
 
     /// <summary>The language encoder's <c>logit_scale</c> (initially 1; the logits are scaled by its exponential).</summary>
     internal BiasFreeLinearLayer<T> LogitScale { get; }
@@ -332,13 +439,15 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     {
         var c = Configuration;
         int ch = images.Shape[1];
-        var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
-        var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
+        var meanValues = new double[ch];
+        var scaleValues = new double[ch];
         for (int i = 0; i < ch; i++)
         {
-            mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
-            scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
+            meanValues[i] = c.PixelMean[i % c.PixelMean.Length];
+            scaleValues[i] = 1.0 / c.PixelStd[i % c.PixelStd.Length];
         }
+        var mean = new Tensor<double>(meanValues, new[] { 1, ch, 1, 1 }).Cast<T>();
+        var scale = new Tensor<double>(scaleValues, new[] { 1, ch, 1, 1 }).Cast<T>();
         var shape = images.Shape.ToArray();
         return _engine.TensorMultiply(_engine.TensorSubtract(images, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(scale, shape));
     }
@@ -394,8 +503,8 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     // ------------------------------------------------------------------ decoder
 
     /// <summary>One prediction of the decoder: class logits <c>[B, N, classes + 1]</c>, mask logits <c>[B, N, H/4, W/4]</c>
-    /// and mask embeddings <c>[B, N, MaskDim]</c>.</summary>
-    internal sealed record Prediction(Tensor<T> ClassLogits, Tensor<T> MaskLogits, Tensor<T> MaskEmbeddings);
+    /// mask embeddings <c>[B, N, MaskDim]</c> and the queries' class embeddings in the joint space <c>[B, N, DIM_PROJ]</c>.</summary>
+    internal sealed record Prediction(Tensor<T> ClassLogits, Tensor<T> MaskLogits, Tensor<T> MaskEmbeddings, Tensor<T> QueryEmbeddings);
 
     /// <summary>The object queries' predictions (before the first layer, then after each; the last is the output).</summary>
     internal IReadOnlyList<Prediction> Decode(Features features)
@@ -530,10 +639,17 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     internal Tensor<T> GroundedMaskLogits(Prediction prediction, int h, int w)
     {
         int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = Configuration.Classes;
-        var logits = _engine.TensorSlice(prediction.ClassLogits, new[] { 0, 0, 0 }, new[] { b, n, k });
-        var weights = _engine.TensorPermute(_engine.Softmax(logits, axis: 1), new[] { 0, 2, 1 });                 // [B, K, N]
+        return GroundedMasks(prediction, _engine.TensorSlice(prediction.ClassLogits, new[] { 0, 0, 0 }, new[] { b, n, k }), h, w);
+    }
+
+    /// <summary>One mask's logits per prompt <c>[B, T, h, w]</c> from the queries' logits for the prompts <c>[B, N, T]</c>:
+    /// the queries' masks weighted by the softmax over queries.</summary>
+    internal Tensor<T> GroundedMasks(Prediction prediction, Tensor<T> logits, int h, int w)
+    {
+        int b = logits.Shape[0], n = logits.Shape[1], t = logits.Shape[2];
+        var weights = _engine.TensorPermute(_engine.Softmax(logits, axis: 1), new[] { 0, 2, 1 });                 // [B, T, N]
         var masks = _engine.Reshape(Upsampled(prediction.MaskLogits, h, w), new[] { b, n, h * w });
-        return _engine.Reshape(_engine.TensorMatMul(weights, masks), new[] { b, k, h, w });
+        return _engine.Reshape(_engine.TensorMatMul(weights, masks), new[] { b, t, h, w });
     }
 
     private static List<(double Y, double X)> Subsample(IReadOnlyList<(double Y, double X)> points, int max)
@@ -589,7 +705,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         int b = queries.Shape[0], n = queries.Shape[1], h = maskFeatures.Shape[2], w = maskFeatures.Shape[3];
         var normed = Rows(DecoderNorm, queries);
         var classEmbeddings = Rows(ClassEmbed, normed);                                                            // [B, N, P]
-        var text = _engine.Reshape(Value(ClassText), new[] { c.Classes + 1, c.ProjectionDim });
+        var text = ClassEmbeddings();
         var similarity = _engine.Reshape(_engine.TensorMatMul(
             _engine.Reshape(MaskClassificationOps.NormalizeAxis(classEmbeddings, 2), new[] { b * n, c.ProjectionDim }),
             _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(text, 1))), new[] { b, n, c.Classes + 1 });  // [B, N, K + 1]
@@ -597,7 +713,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         var classLogits = _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1, 1 }), similarity.Shape.ToArray()));
         var embedding = Rows(MaskEmbed[2], _engine.ReLU(Rows(MaskEmbed[1], _engine.ReLU(Rows(MaskEmbed[0], normed)))));  // [B, N, M]
         var masks = _engine.TensorMatMul(embedding, _engine.Reshape(maskFeatures, new[] { b, maskFeatures.Shape[1], h * w }));
-        return new Prediction(classLogits, _engine.Reshape(masks, new[] { b, n, h, w }), embedding);
+        return new Prediction(classLogits, _engine.Reshape(masks, new[] { b, n, h, w }), embedding, classEmbeddings);
     }
 
     private Tensor<T> FeedForward(FeedForwardUnit unit, Tensor<T> x)

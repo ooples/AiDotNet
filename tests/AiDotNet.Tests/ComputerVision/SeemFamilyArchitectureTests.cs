@@ -134,6 +134,36 @@ public class SeemFamilyArchitectureTests
     }
 
     [Fact]
+    public void Seem_TextEncoder_ProjectsClassNamesAndGroundsTextPrompts()
+    {
+        var options = new SEEMOptions
+        {
+            NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
+            ClassNames = new[] { "cat", "dog", "sky" },
+        };
+        var model = new SEEM<double>(Architecture(64, 3), new DeterministicTextEncoder<double>(8), null, null, options);
+        // lang_proj [8, 32] and logit_scale replace the learned class table.
+        Assert.Equal((SmallSeem(FocalNetConfiguration.SeemTiny(), 3) with { TextDim = 8 }).ParameterCount(), model.GetParameterCount());
+        Assert.Equal(99_900L + 58_976 + 35_584 + 8 * 32 + 1, model.GetParameterCount());
+        Assert.True(model.SupportsTextPrompts);
+        Assert.Equal(new[] { 1, 3, 64, 64 }, model.Predict(Image(1, 64)).Shape.ToArray());
+        model.SetImage(Image(1, 64).Reshape(new[] { 3, 64, 64 }));
+        var result = model.SegmentFromText("a dog on the grass");
+        Assert.Equal(64, result.Masks.Shape[^1]);
+        AssertTrainStepLearns(model.Predict, model.Train, () => model.GetParameters().ToArray(), Image(1, 64), OneHot(1, 3, 64));
+    }
+
+    [Fact]
+    public void Seem_WithoutTextEncoder_TextPromptNamesAClass()
+    {
+        var model = SmallSeemModel(3);
+        model.SetImage(Image(1, 64).Reshape(new[] { 3, 64, 64 }));
+        Assert.Equal(64, model.SegmentFromText("class 1").Masks.Shape[^1]);
+        Assert.Throws<ArgumentException>(() => model.SegmentFromText("a dog"));
+    }
+
+    [Fact]
     public void BiomedParse_SmallModel_CountShapeAndTraining()
     {
         var model = SmallBiomedParseModel(2);
@@ -144,6 +174,20 @@ public class SeemFamilyArchitectureTests
         var slice = model.SegmentSlice(Image(1, 64).Reshape(new[] { 3, 64, 64 }));
         Assert.Equal(new[] { 64, 64 }, slice.Labels.Shape.ToArray());
         AssertTrainStepLearns(model.Predict, model.Train, () => model.GetParameters().ToArray(), Image(2, 64), OneHot(2, 2, 64));
+    }
+
+    [Fact]
+    public void BiomedParse_TextEncoder_GroundsTextPrompts()
+    {
+        var model = new BiomedParse<double>(Architecture(64, 2), new DeterministicTextEncoder<double>(8), null, null, new BiomedParseOptions
+        {
+            NumClasses = 2, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
+            ClassNames = new[] { "liver", "tumor" },
+        });
+        Assert.Equal(97_500L + 58_976 + 35_584 + 8 * 32 + 1, model.GetParameterCount());
+        var result = model.SegmentWithText(Image(1, 64).Reshape(new[] { 3, 64, 64 }), "tumor in liver CT");
+        Assert.Equal(new[] { 64, 64 }, result.Labels.Shape.ToArray());
     }
 
     [Fact]

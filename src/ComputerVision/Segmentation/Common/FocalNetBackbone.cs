@@ -37,7 +37,11 @@ internal sealed record FocalNetConfiguration
     public double LayerScale { get; init; } = 1e-4;
 
     /// <summary>The channels of stage <paramref name="stage"/>.</summary>
-    public int StageChannels(int stage) => EmbedDim << stage;
+    public int StageChannels(int stage) => StageWidths?[stage] ?? EmbedDim << stage;
+
+    /// <summary>Custom stage widths, or null for the reference's <c>E, 2E, 4E, 8E</c>; the first is the embedding
+    /// width.</summary>
+    public int[]? StageWidths { get; init; }
 
     /// <summary>SEEM's Focal-T (<c>focalt_unicl_lang_v1.yaml</c>: <c>focal_dw</c>, 96, [2, 2, 6, 2], levels 3).</summary>
     public static FocalNetConfiguration SeemTiny() => new();
@@ -52,7 +56,7 @@ internal sealed record FocalNetConfiguration
     /// <summary>The backbone's parameters, counted as <see cref="FocalNetBackbone{T}"/> builds them.</summary>
     public long ParameterCount()
     {
-        long e = EmbedDim, total = InputChannels * e * 49 + e + 2 * e;                                   // stem conv + LN
+        long e = StageChannels(0), total = InputChannels * e * 49 + e + 2 * e;                                   // stem conv + LN
         for (int s = 0; s < 4; s++)
         {
             long d = StageChannels(s), hidden = (long)(d * MlpRatio), gates = FocalLevel + 1;
@@ -64,7 +68,8 @@ internal sealed record FocalNetConfiguration
                 + 2 * d;                                                                                  // gamma_1, gamma_2
             if (DepthwiseResidual) block += 2 * (9 * d + d);                                              // dw1, dw2
             total += Depths[s] * block + 2 * d;                                                           // + norm{s}
-            if (s < 3) total += d * 2 * d * 9 + 2 * d + 2 * (2 * d);                                     // downsample conv + LN
+            long next = s < 3 ? StageChannels(s + 1) : 0;
+            if (s < 3) total += d * next * 9 + next + 2 * next;                                           // downsample conv + LN
         }
         return total;
     }
@@ -103,6 +108,8 @@ internal sealed class FocalNetBackbone<T>
         _engine = engine;
         var c = Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         if (c.Depths.Length != 4 || c.Depths.Any(d => d < 1)) throw new ArgumentException("FocalNet has four stages of at least one block.", nameof(configuration));
+        if (c.StageWidths is { } widths && (widths.Length != 4 || widths.Any(w => w < 1)))
+            throw new ArgumentException("FocalNet has four positive stage widths.", nameof(configuration));
         if (c.EmbedDim < 1 || c.FocalLevel < 1) throw new ArgumentException("FocalNet needs a positive width and at least one focal level.", nameof(configuration));
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> => (TLayer)add(layer);
         ConvolutionalLayer<T> Conv(int inputs, int outputs, int kernel, int stride, int padding, bool bias, int groups = 1)
@@ -123,7 +130,7 @@ internal sealed class FocalNetBackbone<T>
             return holder;
         }
 
-        int e = c.EmbedDim;
+        int e = c.StageChannels(0);
         // focal.py pads the 7×7 stem by 2, focal_dw.py by 3; on sides that are multiples of 32 both give H/4.
         Stem = new PatchEmbedding(Conv(c.InputChannels, e, 7, 4, c.DepthwiseResidual ? 3 : 2, bias: true), Norm(e));
         for (int s = 0; s < 4; s++)
@@ -145,7 +152,11 @@ internal sealed class FocalNetBackbone<T>
             }
             Stages.Add(blocks);
             OutputNorms.Add(Norm(d));
-            if (s < 3) Downsamples.Add(new PatchEmbedding(Conv(d, 2 * d, 3, 2, 1, bias: true), Norm(2 * d)));
+            if (s < 3)
+            {
+                int next = c.StageChannels(s + 1);
+                Downsamples.Add(new PatchEmbedding(Conv(d, next, 3, 2, 1, bias: true), Norm(next)));
+            }
         }
     }
 
