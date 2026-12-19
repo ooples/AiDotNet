@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -99,6 +106,13 @@ public class TaylorSoftmaxActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(input.Length);
+            WriteTaylorSoftmaxDirectCpu(input.AsSpan(), result.AsWritableSpan(), rows: 1, cols: input.Length, _order);
+            return result;
+        }
+
         // Same Taylor polynomial and normalization as the tensor overload
         return Activate(Tensor<T>.FromVector(input)).ToVector();
     }
@@ -111,12 +125,101 @@ public class TaylorSoftmaxActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (CanUseDirectCpu()
+            && input.Length > 0
+            && input._shape.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            int cols = input._shape[input._shape.Length - 1];
+            if (cols > 0)
+            {
+                int rows = input.Length / cols;
+                var output = TensorAllocator.Rent<T>(input._shape);
+                WriteTaylorSoftmaxDirectCpu(input.AsSpan(), output.AsWritableSpan(), rows, cols, _order);
+                return output;
+            }
+        }
+
         int lastAxis = input.Shape.Length - 1;
 
         var result = TaylorPolynomial(input, _order);
         var sum = Engine.ReduceSum(result, new[] { lastAxis }, keepDims: true);
         // The [..., 1] sum is broadcast to the polynomial's shape explicitly rather than left to the divide.
         return Engine.TensorDivide(result, Engine.TensorBroadcastTo(sum, result.Shape.ToArray()));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return GetType() == typeof(TaylorSoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void WriteTaylorSoftmaxDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan, int rows, int cols, int order)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double sum = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref inRef, off + c);
+                    double term = 1.0;
+                    double f = 1.0;
+                    for (int k = 1; k <= order; k++)
+                    {
+                        term *= x * (1.0 / k); // scale x first, as the engine path does, so term * x cannot overflow
+                        f += term;
+                    }
+
+                    Unsafe.Add(ref outRef, off + c) = f;
+                    sum += f;
+                }
+
+                double invSum = 1.0 / sum;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) *= invSum;
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double sum = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref inRef, off + c);
+                    double term = 1.0;
+                    double f = 1.0;
+                    for (int k = 1; k <= order; k++)
+                    {
+                        term *= x * (1.0 / k); // scale x first, as the engine path does, so term * x cannot overflow
+                        f += term;
+                    }
+
+                    Unsafe.Add(ref outRef, off + c) = (float)f;
+                    sum += f;
+                }
+
+                double invSum = 1.0 / sum;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) = (float)(Unsafe.Add(ref outRef, off + c) * invSum);
+                }
+            }
+        }
     }
 
     /// <summary>

@@ -120,7 +120,7 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         SEDOptions? options = null)
         // The base resolves height/width/channels/numClasses/native-mode from the architecture and
         // defaults `optimizer` lazily via CreateDefaultOptimizer(), so null is passed straight through.
-        : base(architecture, optimizer, lossFunction, textEncoder, options ??= new SEDOptions())
+        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new SEDOptions()))
     {
         _options = options; Options = _options;
         // SED's own fallback input geometry is 640x640, not the base's 512.
@@ -154,7 +154,7 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         SEDOptions? options)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession.
-        : base(architecture, onnxModelPath, textEncoder, options ??= new SEDOptions(), maxCategories: 256, maxPromptLength: 77)
+        : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new SEDOptions()), maxCategories: 256, maxPromptLength: 77)
     {
         _options = options; Options = _options;
         // SED's own fallback input geometry is 640x640, not the base's 512.
@@ -165,6 +165,14 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         _depths = [2, 2, 4, 2];
         _decoderDim = 256;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static SEDOptions Validated(SEDOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 

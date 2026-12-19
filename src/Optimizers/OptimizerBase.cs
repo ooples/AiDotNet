@@ -862,8 +862,67 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
+        if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
+    }
+
+    /// <summary>
+    /// The fitness of a model whose training objective is not supervised prediction (a self-supervised, denoising or
+    /// multi-task objective): its own objective on the dataset the fitness calculator scores (its
+    /// <see cref="IPreferredDataSetFitnessCalculator{T, TInput, TOutput}.PreferredDataSetType"/>, validation by default,
+    /// falling back to training data when that split is empty, as <see cref="EvaluateModelDirectly"/> does), oriented
+    /// for <see cref="FitnessCalculator"/>.
+    /// </summary>
+    /// <remarks>
+    /// Such a model ignores the supplied targets (GloVe regresses on co-occurrence counts it builds from the input), so
+    /// scoring its predictions against them ranks epochs by how close the outputs are to placeholder targets, not by how
+    /// well the model fits; the best-epoch choice, early stopping and convergence then follow the wrong signal.
+    /// </remarks>
+    private bool TryTrainingObjectiveFitness(ModelEvaluationInput<T, TInput, TOutput> input, out T fitness)
+    {
+        fitness = NumOps.Zero;
+        if (input.Model is not ITrainingObjectiveProvider<T> provider
+            || provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised)
+            return false;
+
+        // Score the same split the fitness calculator would: held-out model selection must not silently follow the
+        // training objective.
+        var data = input.InputData;
+        var preferred = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> pds
+            ? pds.PreferredDataSetType
+            : Enums.DataSetType.Validation;
+        TInput xSelected = data.XTrain;
+        TOutput ySelected = data.YTrain;
+        if (preferred == Enums.DataSetType.Validation
+            && data.XValidation != null && InputHelper<T, TInput>.GetInputSize(data.XValidation) > 0)
+        {
+            xSelected = data.XValidation;
+            ySelected = data.YValidation;
+        }
+        else if (preferred == Enums.DataSetType.Testing
+            && data.XTest != null && InputHelper<T, TInput>.GetInputSize(data.XTest) > 0)
+        {
+            xSelected = data.XTest;
+            ySelected = data.YTest;
+        }
+
+        if (xSelected is not Tensor<T> x || ySelected is not Tensor<T> y)
+            return false;
+
+        var nn = input.Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        bool wasTraining = nn?.IsTrainingMode ?? false;
+        nn?.SetTrainingMode(false);
+        try
+        {
+            T objective = provider.EvaluateTrainingObjective(x, provider.ResolveTrainingTarget(x, y));
+            fitness = FitnessCalculator.IsHigherScoreBetter ? NumOps.Negate(objective) : objective;
+            return true;
+        }
+        finally
+        {
+            nn?.SetTrainingMode(wasTraining);
+        }
     }
 
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
@@ -1696,6 +1755,34 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// This is a key part of optimization - always keeping track of the best solution found so far.
     /// </para>
     /// </remarks>
+    /// <summary>Set by <see cref="RestartBestSolutionTracking"/>: the next evaluated step becomes the best outright.</summary>
+    private bool _restartBestSolution;
+
+    /// <summary>
+    /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
+    /// Structured pruning calls this after its last pruning: a snapshot from before it is a different (unpruned)
+    /// network, so only steps after it compete for best.
+    /// </summary>
+    internal void RestartBestSolutionTracking()
+    {
+        _restartBestSolution = true;
+        RestartRefusedNonFiniteCandidate = false;
+    }
+
+    /// <summary>
+    /// True when a restart <see cref="RestartBestSolutionTracking"/> asked for is still pending because every step
+    /// evaluated since had a non-finite fitness: the recorded best is from before the restart, and no finite candidate
+    /// replaced it.
+    /// </summary>
+    internal bool RestartRefusedNonFiniteCandidate { get; private set; }
+
+    /// <summary>Drops a pending restart and its state (a new training run starts its own tracking).</summary>
+    internal void ClearBestSolutionRestart()
+    {
+        _restartBestSolution = false;
+        RestartRefusedNonFiniteCandidate = false;
+    }
+
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         try
@@ -1749,8 +1836,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // optimization result (observed as a Transformer build returning a 3-layer default
         // NeuralNetwork only under parallel test execution).
         var bestSolution = bestStepData.Solution;
-        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder)
+        // A restart takes the next FINITE step: a diverged step never replaces a recorded best, so the restart stays
+        // pending and the comparison below keeps the current best (a non-finite score never wins it).
+        if (bestSolution is null || bestStepData.IsUninitializedPlaceholder
+            || _restartBestSolution && IsFiniteFitness(currentStepData.FitnessScore))
         {
+            _restartBestSolution = false;
+            RestartRefusedNonFiniteCandidate = false;
             bestStepData.Solution = currentStepData.Solution;
             bestStepData.FitnessScore = currentStepData.FitnessScore;
             bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;
@@ -1761,6 +1853,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             bestStepData.IsUninitializedPlaceholder = false;
             return;
         }
+
+        if (_restartBestSolution) RestartRefusedNonFiniteCandidate = true;
 
         var currentResult = new ModelResult<T, TInput, TOutput>
         {
@@ -1797,6 +1891,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             CopyDataSubsets(currentStepData, bestStepData);
         }
         bestStepData.SelectedFeatureIndices = bestResult.SelectedFeatureIndices;
+    }
+
+    private static bool IsFiniteFitness(T fitness)
+    {
+        double value = Convert.ToDouble(fitness);
+        return !double.IsNaN(value) && !double.IsInfinity(value);
     }
 
     // The best step's data subsets go with it into the optimization result (its TrainingResult / ValidationResult /

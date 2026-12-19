@@ -126,7 +126,7 @@ public class SvmSmoteAugmenter<T> : TabularAugmenterBase<T>
         int numSynthetic = (int)Math.Ceiling(supportVectorIndices.Count * SamplingRatio);
         var sources = new int[numSynthetic];
         var targets = new int[numSynthetic];
-        var gaps = new Vector<T>(numSynthetic);
+        var gapValues = new double[numSynthetic];
 
         // Precompute minority distances for neighbor finding
         var minorityDistances = ComputeDistanceMatrix(minorityData);
@@ -147,11 +147,12 @@ public class SvmSmoteAugmenter<T> : TabularAugmenterBase<T>
 
             sources[syntheticIndex] = svIdx;
             targets[syntheticIndex] = neighborIdx;
-            gaps[syntheticIndex] = NumOps.FromDouble(gap);
+            gapValues[syntheticIndex] = gap;
 
             syntheticIndex++;
         }
 
+        var gaps = new Vector<T>(ConversionsHelper.FromDoubles<T>(gapValues));
         return TabularEngineOps<T>.InterpolateRows(minorityData, sources, targets, gaps, numSynthetic);
     }
 

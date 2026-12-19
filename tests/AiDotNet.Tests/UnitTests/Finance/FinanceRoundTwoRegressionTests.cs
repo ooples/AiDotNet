@@ -4,6 +4,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Finance.Portfolio;
 using AiDotNet.Finance.Probabilistic;
 using AiDotNet.Finance.Risk;
 using AiDotNet.Finance.Trading.Agents;
@@ -278,7 +279,7 @@ public sealed class FinanceRoundTwoRegressionTests
         Assert.True(maxChange > 1e-6, $"reversing the history changed the forecast by only {maxChange}.");
     }
 
-    private static Tensor<double> Variables(int batch, double scaleVariable3)
+    private static Tensor<double> Variables(int batch, double scaleVariable3, double shiftVariable3 = 0.0)
     {
         var x = new Tensor<double>(new[] { batch, 96, 7 });
         for (int b = 0; b < batch; b++)
@@ -286,7 +287,7 @@ public sealed class FinanceRoundTwoRegressionTests
                 for (int v = 0; v < 7; v++)
                 {
                     double value = Math.Sin(0.05 * i) * (1 + v) + v;
-                    if (v == 3) value *= scaleVariable3;
+                    if (v == 3) value = value * scaleVariable3 + shiftVariable3;
                     x[b, i, v] = b == 0 ? value : 100 * value + 50;
                 }
 
@@ -305,14 +306,19 @@ public sealed class FinanceRoundTwoRegressionTests
         var single = model.Forecast(Variables(1, 1.0));
         Assert.Equal(new[] { 1, 24, 7 }, single.Shape.ToArray());
 
-        var scaled = model.Forecast(Variables(1, 1000.0));
+        // Series Stationarization alone (Liu et al. 2022, Sec. 3.1): z = (x - mean) / sqrt(var + 1e-5) per row and
+        // variable. Shifting variable 3 leaves every variable's z unchanged, so variable 0's forecast cannot move; pooled
+        // statistics would move it, since the shift changes both the pooled mean and the pooled variance. A shift, not a
+        // scale: scaling by c turns z into c d / sqrt(c^2 var + 1e-5), which the paper's epsilon makes differ by
+        // 1e-5 / (2 var) relative. De-stationary attention is off here because its tau and delta are learned from the
+        // raw series and its statistics (Eq. 6), so they legitimately carry variable 3's level into every variable.
+        var stationarizationOnly = new NonStationaryTransformer<double>(Arch(7, 7),
+            new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0, UseDeStationaryAttention = false });
+        var unshifted = stationarizationOnly.Forecast(Variables(1, 1.0));
+        var shifted = stationarizationOnly.Forecast(Variables(1, 1.0, shiftVariable3: 1000.0));
         for (int h = 0; h < 24; h++)
         {
-            // Variable 0's input is unchanged; only the mixing through attention may move it, not variable 3's scale.
-            // An absolute bound, not rounding to 6 places: two values 1e-7 apart can round to different 6th decimals.
-            // Variable 3's own normalization (std = sqrt(var + 1e-5)) moves by ~7e-7 relative when it is scaled, and
-            // that reaches variable 0 through the input projection.
-            Assert.Equal(single[0, h, 0], scaled[0, h, 0], 5e-7);
+            Assert.Equal(unshifted[0, h, 0], shifted[0, h, 0], 9);
         }
 
         var both = model.Forecast(Variables(2, 1.0));
@@ -345,13 +351,18 @@ public sealed class FinanceRoundTwoRegressionTests
         // normalized series. tau = exp(MLP(sigma, x)) and Delta = MLP(mu, x) put the lost statistics back into
         // every attention layer, so the de-stationary model is NOT equivariant. tau and Delta were parameters that
         // nothing read.
-        static double MaxEquivarianceGap(bool deStationary)
+        static double MaxEquivarianceGap(bool deStationary, double magnitude)
         {
             var model = new NonStationaryTransformer<double>(Arch(7, 7), new NonStationaryTransformerOptions<double>
             {
                 Seed = 42, Dropout = 0.0, UseDeStationaryAttention = deStationary,
             });
+            // The paper's z = (x - mean) / sqrt(var + 1e-5) is equivariant only up to its epsilon: scaling by a turns z
+            // into a d / sqrt(a^2 var + 1e-5), off by 1e-5 (1 - 1 / a^2) / (2 var) relative (9e-6 for variable 0 of
+            // Variables, var 0.5). A 1000x series puts that at 1e-11, so the check is of the equivariance itself. The
+            // de-stationary check keeps the unit series: its tau = exp(MLP(raw x, sigma)) saturates on a 1000x one.
             var x = Variables(1, 1.0);
+            for (int i = 0; i < x.Length; i++) x[i] = magnitude * x.GetFlat(i);
             var shifted = new Tensor<double>(x.Shape.ToArray());
             for (int i = 0; i < x.Length; i++) shifted[i] = 3.0 * x.GetFlat(i) + 20.0;
             var plain = model.Forecast(x);
@@ -362,8 +373,8 @@ public sealed class FinanceRoundTwoRegressionTests
             return gap;
         }
 
-        Assert.True(MaxEquivarianceGap(false) < 1e-6, "Normalization alone must be scale/offset equivariant.");
-        Assert.True(MaxEquivarianceGap(true) > 1e-6, "De-stationary attention must see the series statistics.");
+        Assert.True(MaxEquivarianceGap(false, 1000.0) < 1e-6, "Normalization alone must be scale/offset equivariant.");
+        Assert.True(MaxEquivarianceGap(true, 1.0) > 1e-6, "De-stationary attention must see the series statistics.");
     }
 
     [Fact]
@@ -443,5 +454,19 @@ public sealed class FinanceRoundTwoRegressionTests
             new Tensor<double>(history, new[] { 1, 168, 1 }));
         AssertSameSeedSameModel(() => new NonStationaryTransformer<double>(Arch(7, 7),
             new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 }), Variables(1, 1.0));
+    }
+
+    [Fact]
+    public void GatRejectsABatchOfWindowsInsteadOfTrainingOnRawPanels()
+    {
+        // The stack reads per-window asset tokens and that window's graph; a [batch, lookback, assets] tensor fed to
+        // the standard step would reach the graph-attention layer as raw node features (or train on a stale graph).
+        const int assets = 12;
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = assets, CorrelationWindow = 40, Seed = 11 };
+        var model = new GraphAttentionPortfolio<double>(options);
+        var batch = new Tensor<double>(new[] { 2, 40, assets });
+        var holding = new Tensor<double>(new[] { 2, 20, assets });
+
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(batch, holding));
     }
 }

@@ -465,7 +465,7 @@ internal sealed class VfifTfl<T> : LazyWeightModule<T>
         Tensor<T> ToTensor(double[] values)
         {
             var t = new Tensor<T>(new[] { nW, n, n });
-            for (int i = 0; i < values.Length; i++) t[i] = NumOps.FromDouble(values[i]);
+            ConversionsHelper.FromDoubles<T>(values, t.AsWritableSpan());
             return t;
         }
         var masks = (ToTensor(VfiformerOps.ShiftMask(h, w, _window, _shift)), _cross ? ToTensor(VfiformerOps.CrossMask(h, w, _window, _shift)) : (Tensor<T>?)null);

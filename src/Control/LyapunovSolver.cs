@@ -69,28 +69,25 @@ public sealed class LyapunovSolver<T>
 
         // Expanding (AᵀP + PA)[r,c] gives sum_k A[k,r]P[k,c] + sum_k P[r,k]A[k,c], so the
         // coefficient of P[i,j] is A[i,r] when j == c, plus A[j,c] when i == r.
-        var system = new Matrix<T>(n * n, n * n);
-
+        // That is Aᵀ ⊗ I (the j == c term) plus I ⊗ Aᵀ (the i == r term), each entry 0 + its terms.
+        var a = stateMatrix.AsSpan();
+        var left = new T[n * n * n * n];
+        var right = new T[n * n * n * n];
+        left.AsSpan().Fill(NumOps.Zero);
+        right.AsSpan().Fill(NumOps.Zero);
         for (int r = 0; r < n; r++)
         {
             for (int c = 0; c < n; c++)
             {
                 int row = r * n + c;
-
-                for (int i = 0; i < n; i++)
-                {
-                    for (int j = 0; j < n; j++)
-                    {
-                        T coefficient = NumOps.Zero;
-
-                        if (j == c) coefficient = NumOps.Add(coefficient, stateMatrix[i, r]);
-                        if (i == r) coefficient = NumOps.Add(coefficient, stateMatrix[j, c]);
-
-                        system[row, i * n + j] = coefficient;
-                    }
-                }
+                for (int i = 0; i < n; i++) left[row * n * n + i * n + c] = a[i * n + r];
+                for (int j = 0; j < n; j++) right[row * n * n + r * n + j] = a[j * n + c];
             }
         }
+
+        var system = ControlMath<T>.Add(
+            ControlMath<T>.Add(Filled(n * n, NumOps.Zero), FromValues(n * n, left)),
+            FromValues(n * n, right));
 
         return SolveSystem(system, constantTerm, n, continuous: true);
     }
@@ -115,26 +112,15 @@ public sealed class LyapunovSolver<T>
 
         // (AᵀPA)[r,c] = sum_k sum_l A[k,r] P[k,l] A[l,c], so the coefficient of P[i,j] is
         // A[i,r]*A[j,c]; the -P term subtracts one on the diagonal entry.
-        var system = new Matrix<T>(n * n, n * n);
-
-        for (int r = 0; r < n; r++)
-        {
-            for (int c = 0; c < n; c++)
-            {
-                int row = r * n + c;
-
-                for (int i = 0; i < n; i++)
-                {
-                    for (int j = 0; j < n; j++)
-                    {
-                        T coefficient = NumOps.Multiply(stateMatrix[i, r], stateMatrix[j, c]);
-                        if (i == r && j == c) coefficient = NumOps.Subtract(coefficient, NumOps.One);
-
-                        system[row, i * n + j] = coefficient;
-                    }
-                }
-            }
-        }
+        // That is Aᵀ ⊗ Aᵀ − I: the [r, c, i, j] entry Aᵀ[r, i]·Aᵀ[c, j] by one broadcast multiply.
+        var engine = AiDotNetEngine.Current;
+        var transposed = ControlMath<T>.Transpose(stateMatrix).AsSpan().Slice(0, n * n).ToArray();
+        var shape = new[] { n, n, n, n };
+        var kronecker = engine.TensorMultiply(
+            engine.TensorBroadcastTo(new Tensor<T>(transposed, new[] { n, 1, n, 1 }), shape),
+            engine.TensorBroadcastTo(new Tensor<T>((T[])transposed.Clone(), new[] { 1, n, 1, n }), shape));
+        var system = ControlMath<T>.Subtract(
+            engine.Reshape(kronecker, new[] { n * n, n * n }).ToMatrix(), Matrix<T>.CreateIdentity(n * n));
 
         return SolveSystem(system, constantTerm, n, continuous: false);
     }
@@ -213,17 +199,24 @@ public sealed class LyapunovSolver<T>
     /// <summary>
     /// Solves the vectorized system and folds the answer back into a symmetric matrix.
     /// </summary>
+    private static Matrix<T> FromValues(int size, T[] values)
+    {
+        var matrix = new Matrix<T>(size, size);
+        values.AsSpan().CopyTo(matrix.AsWritableSpan());
+        return matrix;
+    }
+
+    private static Matrix<T> Filled(int size, T value)
+    {
+        var matrix = new Matrix<T>(size, size);
+        matrix.AsWritableSpan().Fill(value);
+        return matrix;
+    }
+
     private static Matrix<T> SolveSystem(
         Matrix<T> system, Matrix<T> constantTerm, int n, bool continuous)
     {
-        var rightHandSide = new Vector<T>(n * n);
-        for (int r = 0; r < n; r++)
-        {
-            for (int c = 0; c < n; c++)
-            {
-                rightHandSide[r * n + c] = NumOps.Negate(constantTerm[r, c]);
-            }
-        }
+        var rightHandSide = new Vector<T>(constantTerm.Negate().AsSpan().Slice(0, n * n).ToArray());
 
         Vector<T> solved;
         try
@@ -235,20 +228,15 @@ public sealed class LyapunovSolver<T>
             throw BuildSingularException(continuous);
         }
 
-        var solution = new Matrix<T>(n, n);
-        for (int r = 0; r < n; r++)
+        foreach (double value in ConversionsHelper.ToDoubles<T>(solved.AsSpan().Slice(0, n * n)))
         {
-            for (int c = 0; c < n; c++)
+            if (double.IsNaN(value) || double.IsInfinity(value))
             {
-                double value = NumOps.ToDouble(solved[r * n + c]);
-                if (double.IsNaN(value) || double.IsInfinity(value))
-                {
-                    throw BuildSingularException(continuous);
-                }
-
-                solution[r, c] = solved[r * n + c];
+                throw BuildSingularException(continuous);
             }
         }
+
+        var solution = FromValues(n, solved.AsSpan().Slice(0, n * n).ToArray());
 
         // The solution is symmetric as a matter of theory; projecting removes the asymmetry rounding
         // introduces rather than letting it propagate into whatever consumes the result.

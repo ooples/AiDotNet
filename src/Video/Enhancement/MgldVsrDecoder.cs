@@ -353,31 +353,33 @@ internal sealed class MgldRaft<T>
     // CorrBlock lookup: each pyramid level sampled on a (2r + 1)² grid around coords / 2^i (bilinear, zeros, align_corners).
     private Tensor<T> Lookup(IEngine engine, IReadOnlyList<Tensor<T>> pyramid, Tensor<T> coords)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = coords.Shape[0], h = coords.Shape[2], w = coords.Shape[3], side = 2 * Radius + 1;
+        var coordValues = ConversionsHelper.ToDoubles<T>(coords.ToArray());                  // [n, 2, h, w]
         var output = new List<Tensor<T>>();
         for (int level = 0; level < pyramid.Count; level++)
         {
             var corr = pyramid[level];
             int ch = corr.Shape[2], cw = corr.Shape[3];
-            var grid = new Tensor<T>(new[] { n * h * w, side, side, 2 });
+            var grid = new double[n * h * w * side * side * 2];
             for (int b = 0; b < n; b++)
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
                     {
                         int row = (b * h + y) * w + x;
-                        double cx = ops.ToDouble(coords[b, 0, y, x]) / (1 << level), cy = ops.ToDouble(coords[b, 1, y, x]) / (1 << level);
+                        double cx = coordValues[((b * 2) * h + y) * w + x] / (1 << level), cy = coordValues[((b * 2 + 1) * h + y) * w + x] / (1 << level);
                         // torch.meshgrid(dy, dx) stacked: the last axis holds (dy, dx) and is read as (x, y), so the first
                         // grid axis offsets x and the second offsets y, as the release does.
                         for (int i = 0; i < side; i++)
                             for (int j = 0; j < side; j++)
                             {
                                 double sx = cx + (i - Radius), sy = cy + (j - Radius);
-                                grid[row, i, j, 0] = ops.FromDouble(cw > 1 ? 2 * sx / (cw - 1) - 1 : 0);
-                                grid[row, i, j, 1] = ops.FromDouble(ch > 1 ? 2 * sy / (ch - 1) - 1 : 0);
+                                int at = ((row * side + i) * side + j) * 2;
+                                grid[at] = cw > 1 ? 2 * sx / (cw - 1) - 1 : 0;
+                                grid[at + 1] = ch > 1 ? 2 * sy / (ch - 1) - 1 : 0;
                             }
                     }
-            var sampled = engine.GridSample(corr, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, true);
+            var gridTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { n * h * w, side, side, 2 });
+            var sampled = engine.GridSample(corr, gridTensor, GridSampleMode.Bilinear, GridSamplePadding.Zeros, true);
             output.Add(engine.TensorPermute(engine.Reshape(sampled, new[] { n, h, w, side * side }), new[] { 0, 3, 1, 2 }));
         }
         return engine.TensorConcatenate(output.ToArray(), 1);
@@ -424,14 +426,7 @@ internal sealed class MgldRaft<T>
         var context = _context.Forward(engine, reference);
         var net = engine.Tanh(engine.TensorNarrow(context, 1, 0, Hidden));
         var inp = engine.ReLU(engine.TensorNarrow(context, 1, Hidden, Context));
-        var coords0 = new Tensor<T>(new[] { n, 2, h8, w8 });
-        for (int b = 0; b < n; b++)
-            for (int y = 0; y < h8; y++)
-                for (int x = 0; x < w8; x++)
-                {
-                    coords0[b, 0, y, x] = ops.FromDouble(x);
-                    coords0[b, 1, y, x] = ops.FromDouble(y);
-                }
+        var coords0 = AiDotNet.Video.FrameInterpolation.AmtOps.CoordsGrid<T>(n, h8, w8);
         var coords1 = coords0;
         Tensor<T> flowUp = new Tensor<T>(new[] { n, 2, H, W });
         for (int it = 0; it < iterations; it++)
@@ -469,11 +464,14 @@ internal static class MgldFlow
         var threshold = engine.TensorAddScalar(engine.TensorMultiplyScalar(magnitude, ops.FromDouble(0.01)), ops.FromDouble(0.5));
         var diffForward = Norm(engine, engine.TensorAdd(forward, BasicVsrBlocks.FlowWarp(engine, backward, forward, GridSamplePadding.Zeros)));
         var diffBackward = Norm(engine, engine.TensorAdd(backward, BasicVsrBlocks.FlowWarp(engine, forward, backward, GridSamplePadding.Zeros)));
+        var limits = ConversionsHelper.ToDoubles<T>(threshold.ToArray());
+        T one = ops.One, zero = ops.Zero;
         Tensor<T> Above(Tensor<T> diff)
         {
-            var mask = new Tensor<T>(diff.Shape.ToArray());
-            for (int i = 0; i < mask.Length; i++) mask[i] = ops.ToDouble(diff[i]) > ops.ToDouble(threshold[i]) ? ops.One : ops.Zero;
-            return mask;
+            var values = ConversionsHelper.ToDoubles<T>(diff.ToArray());
+            var mask = new T[values.Length];
+            for (int i = 0; i < mask.Length; i++) mask[i] = values[i] > limits[i] ? one : zero;
+            return new Tensor<T>(mask, diff.Shape.ToArray());
         }
         return (Above(diffForward), Above(diffBackward));
     }
@@ -535,14 +533,8 @@ internal static class MgldFlow
     internal static Tensor<T> WarpingLossGradient<T>(Tensor<T> frames, IReadOnlyList<Tensor<T>> flowsToNext,
         IReadOnlyList<Tensor<T>> flowsToPrevious, IReadOnlyList<Tensor<T>> visibleNext, IReadOnlyList<Tensor<T>> visiblePrevious)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int t = frames.Shape[0], c = frames.Shape[1], h = frames.Shape[2], w = frames.Shape[3], plane = h * w, size = c * plane;
-        double[] Values(Tensor<T> x)
-        {
-            var values = new double[x.Length];
-            for (int i = 0; i < values.Length; i++) values[i] = ops.ToDouble(x[i]);
-            return values;
-        }
+        double[] Values(Tensor<T> x) => ConversionsHelper.ToDoubles<T>(x.ToArray());
         var x = Values(frames.IsContiguous ? frames : frames.Contiguous());
         var grad = new double[x.Length];
 
@@ -584,9 +576,7 @@ internal static class MgldFlow
             Term(i + 1, i, flowsToNext[i], visibleNext[i]);
             Term(i, i + 1, flowsToPrevious[i], visiblePrevious[i]);
         }
-        var result = new Tensor<T>(frames.Shape.ToArray());
-        for (int i = 0; i < grad.Length; i++) result[i] = ops.FromDouble(grad[i]);
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(grad), frames.Shape.ToArray());
     }
 
     /// <summary>kornia's <c>sobel</c>: the normalized 3x3 Sobel gradients (replicate padding) as √(gx² + gy² + 1e-6) per channel.</summary>
@@ -596,12 +586,13 @@ internal static class MgldFlow
         int n = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
         var flat = engine.PadNd(engine.Reshape(x, new[] { n * c, 1, h, w }), new[] { 1, 1, 1, 1 }, PadMode.Replicate, ops.Zero);
         double[] sx = { -1, 0, 1, -2, 0, 2, -1, 0, 1 }, sy = { -1, -2, -1, 0, 0, 0, 1, 2, 1 };
-        var kernel = new Tensor<T>(new[] { 2, 1, 3, 3 });
+        var kernelValues = new double[18];
         for (int i = 0; i < 9; i++)
         {
-            kernel[i] = ops.FromDouble(sx[i] / 8.0);
-            kernel[9 + i] = ops.FromDouble(sy[i] / 8.0);
+            kernelValues[i] = sx[i] / 8.0;
+            kernelValues[9 + i] = sy[i] / 8.0;
         }
+        var kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(kernelValues), new[] { 2, 1, 3, 3 });
         var g = engine.Conv2D(flat, kernel, new[] { 1, 1 }, new[] { 0, 0 }, new[] { 1, 1 });
         var magnitude = engine.TensorSqrt(engine.TensorAddScalar(engine.ReduceSum(engine.TensorSquare(g), new[] { 1 }, keepDims: true), ops.FromDouble(1e-6)));
         return engine.Reshape(magnitude, new[] { n, c, h, w });

@@ -33,19 +33,11 @@ internal static class MgldOps
 
     internal static LazyWeight<T> Weight<T>(int[] shape, int fanIn, MgldInit init)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         return init switch
         {
             MgldInit.Zero => LazyWeight<T>.Constant(shape, 0.0),
-            MgldInit.Normal002 => new LazyWeight<T>(shape, (tensor, random) =>
-            {
-                for (int i = 0; i < tensor.Length; i++) tensor[i] = ops.FromDouble(0.02 * Gaussian(random));
-            }),
-            MgldInit.ScaledKaiming => new LazyWeight<T>(shape, (tensor, random) =>
-            {
-                double std = 0.1 * Math.Sqrt(2.0 / fanIn);
-                for (int i = 0; i < tensor.Length; i++) tensor[i] = ops.FromDouble(std * Gaussian(random));
-            }),
+            MgldInit.Normal002 => new LazyWeight<T>(shape, (tensor, random) => WriteGaussian(tensor, random, 0.02)),
+            MgldInit.ScaledKaiming => new LazyWeight<T>(shape, (tensor, random) => WriteGaussian(tensor, random, 0.1 * Math.Sqrt(2.0 / fanIn))),
             _ => LazyWeight<T>.Uniform(shape, fanIn),
         };
     }
@@ -71,19 +63,27 @@ internal static class MgldOps
     /// openaimodel's <c>timestep_embedding</c>: [cos, sin] of t·10000^(−i/half) for i below half the width, one row a
     /// timestep.
     /// </summary>
+    // Fills a fresh weight with std-scaled standard normal draws, in draw order.
+    private static void WriteGaussian<T>(Tensor<T> tensor, Random random, double std)
+    {
+        var draws = new double[tensor.Length];
+        for (int i = 0; i < draws.Length; i++) draws[i] = std * Gaussian(random);
+        if (!tensor.IsContiguous) throw new InvalidOperationException("A lazy weight is a contiguous tensor.");
+        ConversionsHelper.FromDoubles<T>(draws, tensor.AsWritableSpan());
+    }
+
     internal static Tensor<T> TimestepEmbedding<T>(IReadOnlyList<double> timesteps, int dim)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int half = dim / 2;
-        var embedding = new Tensor<T>(new[] { timesteps.Count, dim });
+        var embedding = new double[timesteps.Count * dim];                       // an odd last column stays zero
         for (int b = 0; b < timesteps.Count; b++)
             for (int i = 0; i < half; i++)
             {
                 double angle = timesteps[b] * Math.Exp(-Math.Log(10000.0) * i / half);
-                embedding[b, i] = ops.FromDouble(Math.Cos(angle));
-                embedding[b, half + i] = ops.FromDouble(Math.Sin(angle));
+                embedding[b * dim + i] = Math.Cos(angle);
+                embedding[b * dim + half + i] = Math.Sin(angle);
             }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(embedding), new[] { timesteps.Count, dim });
     }
 
     /// <summary>Repeats each of B rows T times: one row a frame.</summary>

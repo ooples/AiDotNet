@@ -1596,7 +1596,9 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         var reshaped = Engine.Reshape(features, [numCentroids, maxNeighbors, outChannels]);
         var maskValues = new T[numCentroids * maxNeighbors * outChannels];
         var maxIndices = new int[numCentroids * outChannels];
-        var data = ConversionsHelper.ToDoubles<T>(features.Data.Span);
+        // The winners are chosen in T itself (ConversionsHelper.ArgMaxStrided), not on a double copy: decimal
+        // features that round to the same double must still pick the true maximum, as the original scalar code did.
+        var featureValues = features.IsContiguous ? features : features.Contiguous();
         var one = NumOps.One;
 
         // ARGMAX in plain loops is fine -- an index is not differentiable and never carried a
@@ -1614,18 +1616,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             for (int ch = 0; ch < outChannels; ch++)
             {
                 int baseIdx = (c * maxNeighbors) * outChannels + ch;
-                double maxVal = data[baseIdx];
-                int maxIdx = 0;
-                for (int k = 1; k < count; k++)
-                {
-                    int idx = (c * maxNeighbors + k) * outChannels + ch;
-                    double val = data[idx];
-                    if (val > maxVal)
-                    {
-                        maxVal = val;
-                        maxIdx = k;
-                    }
-                }
+                int maxIdx = ConversionsHelper.ArgMaxStrided<T>(featureValues.AsSpan(), baseIdx, count, outChannels);
                 maxIndices[c * outChannels + ch] = maxIdx;
                 maskValues[((c * maxNeighbors) + maxIdx) * outChannels + ch] = one;
             }

@@ -47,6 +47,11 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     private readonly int _headDimension;
     private readonly double _theta;
 
+    // The rotation pairs still in use, as indices into the constructed head dimension's pairs (pair i rotates
+    // dimensions 2i and 2i+1 by frequency i); null while all are. Structured pruning removes whole pairs, so the
+    // remaining dimensions keep their own frequencies.
+    private int[]? _keptPairs;
+
     // Hugging Face rope_scaling (llama3, longrope, yarn, ...): rescaled inverse frequencies and an attention factor
     // on cos and sin. Null for plain RoPE.
     private readonly RotaryScaling? _scaling;
@@ -96,7 +101,40 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// <summary>
     /// Gets the head dimension this RoPE layer operates on.
     /// </summary>
-    public int HeadDimension => _headDimension;
+    public int HeadDimension => RotatedDimension;
+
+    /// <summary>The width rotated now: the constructed head dimension, or two per pair kept by structured pruning.</summary>
+    private int RotatedDimension => _keptPairs is null ? _headDimension : 2 * _keptPairs.Length;
+
+    /// <summary>The rotation pairs kept by structured pruning (indices into the constructed head dimension's pairs), or
+    /// null while all are.</summary>
+    internal IReadOnlyList<int>? KeptPairs => _keptPairs;
+
+    /// <summary>
+    /// Keeps only the rotation pairs <paramref name="pairs"/> lists (ascending indices into the pairs rotated now): the
+    /// head dimension shrinks to two per pair, and each kept pair keeps its frequency.
+    /// </summary>
+    internal void KeepPairs(IReadOnlyList<int> pairs)
+    {
+        if (pairs is null) throw new ArgumentNullException(nameof(pairs));
+        int current = RotatedDimension / 2;
+        var kept = new int[pairs.Count];
+        for (int i = 0; i < kept.Length; i++)
+        {
+            if (pairs[i] < 0 || pairs[i] >= current || i > 0 && pairs[i] <= pairs[i - 1])
+                throw new ArgumentException($"Rotation pairs must be ascending indices in 0..{current - 1}.", nameof(pairs));
+            kept[i] = _keptPairs is null ? pairs[i] : _keptPairs[pairs[i]];
+        }
+        int before = RotatedDimension;
+        _keptPairs = kept.Length == _headDimension / 2 ? null : kept;
+        ResizeChannelShapes(before, RotatedDimension, channelsFirst: false, input: true, output: true);
+        lock (_cacheLock)
+        {
+            int length = _scaling is null ? _maxSequenceLength : Math.Min(_maxSequenceLength, _scaling.ShortRegimeLength);
+            var (cos, sin) = BuildCacheRows(0, length, length);
+            _caches = new RopeCacheSnapshot(cos, sin, Math.Max(0, length));
+        }
+    }
 
     /// <summary>
     /// Gets the base frequency parameter theta.
@@ -154,9 +192,12 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
 
     /// <summary>The inverse frequency of each rotation pair for a sequence of <paramref name="sequenceLength"/> positions.</summary>
     internal double[] InverseFrequencies(int sequenceLength)
-        => _scaling is null
+    {
+        var all = _scaling is null
             ? RotaryFrequencies.Default(_theta, _headDimension)
             : _scaling.InverseFrequencies(_theta, _headDimension, sequenceLength);
+        return _keptPairs is null ? all : _keptPairs.Select(pair => all[pair]).ToArray();
+    }
 
     /// <summary>
     /// Builds the cos/sin cache rows for positions [startPos, endPos):
@@ -167,11 +208,22 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
     /// <param name="sequenceLength">The sequence length the frequencies are evaluated for (length-dependent scaling).</param>
     private (Tensor<T> Cos, Tensor<T> Sin) BuildCacheRows(int startPos, int endPos, int sequenceLength)
     {
+        var (cos, sin) = BuildAllPairRows(startPos, endPos, sequenceLength);
+        if (_keptPairs is null || cos.Length == 0) return (cos, sin);
+        // Only the kept pairs' columns: the remaining dimensions rotate exactly as before pruning.
+        using var noGrad = new NoGradScope<T>();
+        return (AiDotNet.Pruning.ChannelSlicing.Keep(cos, 1, _keptPairs), AiDotNet.Pruning.ChannelSlicing.Keep(sin, 1, _keptPairs));
+    }
+
+    /// <summary>The cos/sin rows for every pair of the constructed head dimension.</summary>
+    private (Tensor<T> Cos, Tensor<T> Sin) BuildAllPairRows(int startPos, int endPos, int sequenceLength)
+    {
         int halfDim = _headDimension / 2;
         int count = endPos - startPos;
         if (count <= 0 || halfDim <= 0)
         {
-            return (new Tensor<T>([Math.Max(0, count), halfDim]), new Tensor<T>([Math.Max(0, count), halfDim]));
+            int columns = _keptPairs?.Length ?? halfDim;
+            return (new Tensor<T>([Math.Max(0, count), columns]), new Tensor<T>([Math.Max(0, count), columns]));
         }
 
         // The caches are constants built from fresh tensors, so they stay off the tape. They outlive the call, so they
@@ -299,18 +351,18 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
         int seqLen = queries.Shape[rank - 2];
         int headDim = queries.Shape[rank - 1];
 
-        if (headDim != _headDimension)
+        if (headDim != RotatedDimension)
         {
             throw new ArgumentException(
-                $"Expected head dimension {_headDimension}, got {headDim}.");
+                $"Expected head dimension {RotatedDimension}, got {headDim}.");
         }
 
         // Validate key tensor shape matches query head dimension
         int keyHeadDim = keys.Shape[keys.Shape.Length - 1];
-        if (keyHeadDim != _headDimension)
+        if (keyHeadDim != RotatedDimension)
         {
             throw new ArgumentException(
-                $"Key head dimension ({keyHeadDim}) must match query head dimension ({_headDimension}).",
+                $"Key head dimension ({keyHeadDim}) must match query head dimension ({RotatedDimension}).",
                 nameof(keys));
         }
 
@@ -381,10 +433,10 @@ public partial class RotaryPositionalEncodingLayer<T> : LayerBase<T>, IShapeCont
         }
 
         int headDim = input.Shape[rank - 1];
-        if (headDim != _headDimension)
+        if (headDim != RotatedDimension)
         {
             throw new ArgumentException(
-                $"RoPE expected head dimension {_headDimension}, got {headDim}.",
+                $"RoPE expected head dimension {RotatedDimension}, got {headDim}.",
                 nameof(input));
         }
 

@@ -468,7 +468,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
     }
 
     /// <summary>Construction state: the 'numFeatures' the layer was built with.</summary>
-    private readonly int _numFeatures;
+    private int _numFeatures;
 
     /// <summary>
     /// AiDotNet#1370 eager-init constructor. Pass <paramref name="numFeatures"/> at

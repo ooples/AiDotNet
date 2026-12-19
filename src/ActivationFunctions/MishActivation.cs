@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -101,9 +108,79 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (GetType() == typeof(MishActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpu(input);
+        }
+
         var softplus = Engine.Softplus(input);
         var tanh = Engine.Tanh(softplus);
         return Engine.TensorMultiply(input, tanh);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double y;
+                if (x > 20.0)
+                {
+                    y = x;
+                }
+                else if (x < -20.0)
+                {
+                    y = x * Math.Exp(x);
+                }
+                else
+                {
+                    y = x * Math.Tanh(Math.Log(1.0 + Math.Exp(x)));
+                }
+
+                Unsafe.Add(ref outRef, i) = y;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double y;
+                if (x > 20.0)
+                {
+                    y = x;
+                }
+                else if (x < -20.0)
+                {
+                    y = x * Math.Exp(x);
+                }
+                else
+                {
+                    y = x * Math.Tanh(Math.Log(1.0 + Math.Exp(x)));
+                }
+
+                Unsafe.Add(ref outRef, i) = (float)y;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

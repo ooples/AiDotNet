@@ -8,7 +8,7 @@ namespace AiDotNet.Models.Options;
 /// <para>
 /// The defaults are Schulman et al. 2017's MuJoCo setting (Table 3), the one for separate fully-connected policy and
 /// value networks: a horizon of 2048 steps, Adam at 3e-4, 10 epochs of minibatches of 64, γ = 0.99, λ = 0.95, ε = 0.2
-/// and no entropy bonus. Baselines' <c>ppo1</c> (the paper's code) supplies the rest: Adam's ε = 1e-5, observations
+/// and, because the action space defaults to discrete, the Atari entropy bonus c₂ = 0.01 (Table 5; MuJoCo uses none). Baselines' <c>ppo1</c> (the paper's code) supplies the rest: Adam's ε = 1e-5, observations
 /// clipped to ±5 after standardizing, and the value loss at weight 1. CleanRL's additions are available as options:
 /// <see cref="MaxGradientNorm"/> = 0.5 and <see cref="TradingAgentOptions{T}.EntropyCoefficient"/> = 0.01 with
 /// <see cref="TradingAgentOptions{T}.ValueCoefficient"/> = 0.5.
@@ -28,9 +28,12 @@ public class FinancialPPOAgentOptions<T> : TradingAgentOptions<T>
         // Schulman et al. 2017, section 6.1: "a fully-connected MLP with two hidden layers of 64 units, and
         // tanh nonlinearities". The agent applies tanh; this is the paper's width.
         HiddenLayers = new[] { 64, 64 };
-        // Table 3 (MuJoCo) has no entropy term: the paper adds c₂·S only where policy and value share parameters.
-        // Baselines' run_mujoco passes entcoeff = 0.0.
-        EntropyCoefficient = 0.0;
+        // The agent's action space defaults to discrete (ContinuousActions = false), so the entropy bonus defaults to
+        // the paper's discrete setting: Table 5 (Atari) uses c₂ = 0.01, as do Baselines' run_atari (entcoeff = 0.01)
+        // and CleanRL's discrete ppo.py (ent_coef = 0.01). Without it a categorical policy collapses onto whichever
+        // action its first updates favour and stops exploring (seed 5 of the oracle regression plateaued at a 0.04
+        // late reward). Table 3 (MuJoCo) has no entropy term; set 0 for that continuous-control setting.
+        EntropyCoefficient = 0.01;
         // Baselines adds the value loss at weight 1 (total_loss = pol_surr + pol_entpen + vf_loss); the paper's c₁
         // only matters for shared parameters, which this agent does not have.
         ValueCoefficient = 1.0;

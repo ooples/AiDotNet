@@ -205,6 +205,17 @@ internal sealed class LicensingTelemetryCollector : IDisposable
             return 0;
         }
 
+        // Checked again at send time, so events queued before offline mode was turned on never leave the host:
+        // they are dropped instead.
+        if (LicenseValidator.OfflineOnlyRequested())
+        {
+            while (_queue.TryDequeue(out _))
+            {
+            }
+
+            return 0;
+        }
+
         var batch = DequeueBatch(MaxBatchSize);
         if (batch.Count == 0)
         {
@@ -264,7 +275,8 @@ internal sealed class LicensingTelemetryCollector : IDisposable
 
     private void Enqueue(TelemetryEvent telemetryEvent)
     {
-        if (!_enabled || _disposed) return;
+        // AIDOTNET_LICENSE_OFFLINE=1 promises no network at all, so it overrides AIDOTNET_TELEMETRY.
+        if (!_enabled || _disposed || LicenseValidator.OfflineOnlyRequested()) return;
 
         telemetryEvent.TimestampUtc = DateTimeOffset.UtcNow;
         telemetryEvent.LibraryVersion = GetLibraryVersion();

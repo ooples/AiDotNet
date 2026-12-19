@@ -409,10 +409,9 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
     {
         int n = output.Shape[0], c = Channels, h = output.Shape[2], w = output.Shape[3], plane = h * w;
         int outC = output.Shape[1];
-        var result = new Tensor<T>(new[] { n, c, h, w });
-        var o = output.Data.Span;
-        var y = noisy.Data.Span;
-        var r = result.Data.Span;
+        var o = ConversionsHelper.ToDoubles<T>(output.ToArray());
+        var y = ConversionsHelper.ToDoubles<T>(noisy.ToArray());
+        var r = new double[n * c * h * w];
         double inv = 1.0 / (sigma * sigma + Epsilon);
         var a = new double[c, c];
         var m = new double[c, c];
@@ -424,7 +423,7 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
                 int index = c;
                 for (int i = 0; i < c; i++)
                     for (int j = 0; j < c - i; j++)
-                        a[i, j] = NumOps.ToDouble(o[(b * outC + index++) * plane + p]);
+                        a[i, j] = o[(b * outC + index++) * plane + p];
                 var cov = new double[c, c];
                 for (int i = 0; i < c; i++)
                     for (int j = 0; j < c; j++)
@@ -436,10 +435,10 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
                 var precision = Invert(cov);
                 for (int i = 0; i < c; i++)
                 {
-                    double s = inv * NumOps.ToDouble(y[(b * c + i) * plane + p]);
+                    double s = inv * y[(b * c + i) * plane + p];
                     for (int j = 0; j < c; j++)
                     {
-                        s += precision[i, j] * NumOps.ToDouble(o[(b * outC + j) * plane + p]);
+                        s += precision[i, j] * o[(b * outC + j) * plane + p];
                         m[i, j] = precision[i, j] + (i == j ? inv : 0);
                     }
                     rhs[i] = s;
@@ -449,10 +448,10 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
                 {
                     double s = 0;
                     for (int j = 0; j < c; j++) s += mInverse[i, j] * rhs[j];
-                    r[(b * c + i) * plane + p] = NumOps.FromDouble(s);
+                    r[(b * c + i) * plane + p] = s;
                 }
             }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(r), new[] { n, c, h, w });
     }
 
     // Gauss-Jordan with partial pivoting on a small symmetric positive-definite matrix.

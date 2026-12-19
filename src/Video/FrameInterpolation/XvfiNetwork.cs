@@ -17,16 +17,18 @@ internal static class XvfiOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0], h = x.Shape[2], w = x.Shape[3];
-        var flowValues = flow.ToArray();
-        var mask = new Tensor<T>(new[] { n, 1, h, w });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());
+        var maskValues = new T[n * h * w];
+        T one = ops.One, zero = ops.Zero;
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int xx = 0; xx < w; xx++)
                 {
-                    double sx = xx + ops.ToDouble(flowValues[(b * 2 * h + y) * w + xx]);
-                    double sy = y + ops.ToDouble(flowValues[((b * 2 + 1) * h + y) * w + xx]);
-                    mask[(b * h + y) * w + xx] = Footprint(sx, w) * Footprint(sy, h) >= 0.999 ? ops.One : ops.Zero;
+                    double sx = xx + flowValues[(b * 2 * h + y) * w + xx];
+                    double sy = y + flowValues[((b * 2 + 1) * h + y) * w + xx];
+                    maskValues[(b * h + y) * w + xx] = Footprint(sx, w) * Footprint(sy, h) >= 0.999 ? one : zero;
                 }
+        var mask = new Tensor<T>(maskValues, new[] { n, 1, h, w });
         return engine.TensorMultiply(BasicVsrBlocks.FlowWarp(engine, x, flow, GridSamplePadding.Zeros), engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
     }
 
@@ -278,9 +280,11 @@ internal sealed class XvfiVfiNet<T> : LazyWeightModule<T>
         var flowT0 = Engine.TensorAdd(Scale(forward, -(1 - t) * t), Scale(backward, t * t));
         var flowT1 = Engine.TensorAdd(Scale(forward, (1 - t) * (1 - t)), Scale(backward, -t * (1 - t)));
         var norm = Engine.TensorAdd(Scale(norm0, 1 - t), Scale(norm1, t));
-        var normValues = norm.ToArray();
-        var landed = new Tensor<T>(norm._shape);
-        for (int i = 0; i < landed.Length; i++) landed[i] = ops.ToDouble(normValues[i]) > 0 ? ops.One : ops.Zero;
+        var normValues = ConversionsHelper.ToDoubles<T>(norm.ToArray());
+        var landedValues = new T[normValues.Length];
+        T one = ops.One, zero = ops.Zero;
+        for (int i = 0; i < landedValues.Length; i++) landedValues[i] = normValues[i] > 0 ? one : zero;
+        var landed = new Tensor<T>(landedValues, norm._shape);
         var divisor = Engine.TensorBroadcastTo(Engine.TensorAdd(norm, Engine.ScalarMinusTensor(ops.One, landed)), flowT0.Shape.ToArray());
         var landedFull = Engine.TensorBroadcastTo(landed, flowT0.Shape.ToArray());
         Tensor<T> Normalize(Tensor<T> f)

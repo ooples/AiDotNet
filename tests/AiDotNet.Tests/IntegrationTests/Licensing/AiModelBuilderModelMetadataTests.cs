@@ -26,9 +26,10 @@ public class AiModelBuilderModelMetadataTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
-    public void SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
+    public async System.Threading.Tasks.Task SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
     {
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("metadata425"));
+        await System.Threading.Tasks.Task.Yield();
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("metadata425"));
         var (x, y) = CreateLinearDataset(samples: 40, features: 3, seed: 42);
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
@@ -51,6 +52,13 @@ public class AiModelBuilderModelMetadataTests : IDisposable
         string path = Path.Combine(Path.GetTempPath(), $"aimf-metadata-{Guid.NewGuid():N}.aimf");
         try
         {
+#if NET471
+            // Documented contract (ModelPayloadEncryption): AIMF payload encryption needs AES-GCM, so the
+            // net462/net471/netstandard2.0 builds refuse to save an encrypted model.
+            var refused = Assert.Throws<PlatformNotSupportedException>(() => builder.SaveModel(result, path));
+            Assert.Contains("requires .NET Core 3.0 or later", refused.Message);
+            Assert.False(File.Exists(path));
+#else
             builder.SaveModel(result, path);
 
             var info = ModelLoader.Inspect(path);
@@ -70,6 +78,7 @@ public class AiModelBuilderModelMetadataTests : IDisposable
             var predictions = loaded.Predict(testX).ToArray();
             Assert.Equal(5, predictions.Length);
             Assert.All(predictions, p => Assert.False(double.IsNaN(p) || double.IsInfinity(p)));
+#endif
         }
         finally
         {
@@ -78,8 +87,9 @@ public class AiModelBuilderModelMetadataTests : IDisposable
     }
 
     [Fact(Timeout = 30000)]
-    public void ConfigureExport_RejectsAnInvalidSpdxLicense()
+    public async System.Threading.Tasks.Task ConfigureExport_RejectsAnInvalidSpdxLicense()
     {
+        await System.Threading.Tasks.Task.Yield();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
 
         Assert.Throws<ArgumentException>(() => builder.ConfigureExport(new ExportConfig { License = "Apache 2.0" }));

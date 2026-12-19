@@ -37,6 +37,7 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     private readonly int _outChannels;
     private readonly int _stride;
     private readonly bool _useSE;
+    private readonly RepViTTokenMixerForm _form;
 
     private readonly ConvolutionalLayer<T> _tokenDepthwise;
     private readonly BatchNormalizationLayer<T> _tokenDepthwiseBn;
@@ -47,16 +48,24 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     private readonly SqueezeAndExcitationLayer<T>? _se;
     private readonly ConvolutionalLayer<T> _channelExpand;
     private readonly BatchNormalizationLayer<T> _channelExpandBn;
-    private readonly ActivationLayer<T> _gelu;
     private readonly ConvolutionalLayer<T> _channelProject;
     private readonly BatchNormalizationLayer<T> _channelProjectBn;
 
     /// <summary>Creates one RepViT block for known input and output channel widths.</summary>
-    public RepViTBlockLayer(
+    public RepViTBlockLayer(int inChannels, int outChannels, int stride = 1, bool useSE = false)
+        : this(inChannels, outChannels, stride, useSE, RepViTTokenMixerForm.OuterNorm)
+    {
+    }
+
+    /// <summary>Creates one RepViT block whose stride-1 token mixer has the given form.</summary>
+    /// <remarks>The construction state lives on this constructor, so the generated factory that rebuilds a block (clone
+    /// and deserialization) restores its token-mixer form: an EdgeSAM block stays EdgeSAM's branch-normalized form.</remarks>
+    internal RepViTBlockLayer(
         [LayerState] int inChannels,
         [LayerState] int outChannels,
-        [LayerState] int stride = 1,
-        [LayerState] bool useSE = false)
+        [LayerState] int stride,
+        [LayerState] bool useSE,
+        [LayerState(Key = "TokenMixerForm")] RepViTTokenMixerForm form)
         : base([inChannels, -1, -1], [outChannels, -1, -1])
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));
@@ -70,23 +79,28 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         _outChannels = outChannels;
         _stride = stride;
         _useSE = useSE;
+        _form = form;
 
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
+        // EdgeSAM's Conv2d_BN convolutions have no bias (the BatchNorm after each supplies the shift).
+        var normed = form == RepViTTokenMixerForm.BranchNorm ? Enums.BiasMode.Never : Enums.BiasMode.Auto;
         _tokenDepthwise = new ConvolutionalLayer<T>(
-            inChannels, 3, stride, 1, identity, groups: inChannels);
+            inChannels, 3, stride, 1, identity, groups: inChannels, biasMode: normed);
         _tokenDepthwiseBn = CreateChannelsFirstBatchNorm(inChannels);
 
         if (stride == 1)
         {
-            // RepVGGDW training form: Conv3x3-BN + Conv1x1 + identity, followed by BN.
+            // RepVGGDW training form: Conv3x3-BN + Conv1x1 + identity, followed by BN (RepViT); or
+            // Conv3x3-BN + Conv1x1-BN + identity with no outer BN (the earlier form EdgeSAM keeps).
             _tokenReparamPointwise = new ConvolutionalLayer<T>(
-                inChannels, 1, 1, 0, identity, groups: inChannels);
+                inChannels, 1, 1, 0, identity, groups: inChannels,
+                biasMode: normed);
             _tokenReparamBn = CreateChannelsFirstBatchNorm(inChannels);
         }
         else
         {
             // Downsampling token mixer projects channels only after its depthwise spatial step.
-            _tokenProjection = new ConvolutionalLayer<T>(outChannels, 1, 1, 0, identity);
+            _tokenProjection = new ConvolutionalLayer<T>(outChannels, 1, 1, 0, identity, biasMode: normed);
             _tokenProjectionBn = CreateChannelsFirstBatchNorm(outChannels);
         }
 
@@ -95,10 +109,9 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
                 inChannels, GetSEReductionRatio(inChannels), firstActivation: (IActivationFunction<T>?)null)
             : null;
 
-        _channelExpand = new ConvolutionalLayer<T>(outChannels * 2, 1, 1, 0, identity);
+        _channelExpand = new ConvolutionalLayer<T>(outChannels * 2, 1, 1, 0, identity, biasMode: normed);
         _channelExpandBn = CreateChannelsFirstBatchNorm(outChannels * 2);
-        _gelu = new ActivationLayer<T>((IActivationFunction<T>)new GELUActivation<T>());
-        _channelProject = new ConvolutionalLayer<T>(outChannels, 1, 1, 0, identity);
+        _channelProject = new ConvolutionalLayer<T>(outChannels, 1, 1, 0, identity, biasMode: normed);
         _channelProjectBn = CreateChannelsFirstBatchNorm(outChannels);
 
         // The reference initializes the final channel-mixer BN scale to zero, making this
@@ -194,7 +207,9 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
                 ?? throw new InvalidOperationException("Stride-1 token mixer was not initialized.");
             var outputBn = _tokenReparamBn
                 ?? throw new InvalidOperationException("Stride-1 token mixer BN was not initialized.");
-            token = outputBn.Forward(Engine.TensorAdd(Engine.TensorAdd(token, pointwise.Forward(x)), x));
+            token = _form == RepViTTokenMixerForm.BranchNorm
+                ? Engine.TensorAdd(Engine.TensorAdd(token, outputBn.Forward(pointwise.Forward(x))), x)
+                : outputBn.Forward(Engine.TensorAdd(Engine.TensorAdd(token, pointwise.Forward(x)), x));
             token = ApplySqueezeExcitation(token);
         }
         else
@@ -208,7 +223,8 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         }
 
         var channel = _channelExpandBn.Forward(_channelExpand.Forward(token));
-        channel = _gelu.Forward(channel);
+        // nn.GELU: the exact (erf) GELU, not the tanh approximation.
+        channel = AiDotNet.Helpers.ActivationHelper.ExactGelu(channel, Engine);
         channel = _channelProjectBn.Forward(_channelProject.Forward(channel));
         var output = Engine.TensorAdd(token, channel);
 
@@ -256,7 +272,72 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         metadata["OutChannels"] = _outChannels.ToString();
         metadata["Stride"] = _stride.ToString();
         metadata["UseSE"] = _useSE.ToString();
+        metadata["TokenMixerForm"] = _form.ToString();
         return metadata;
+    }
+
+    /// <summary>
+    /// Loads the official block's tensors below <paramref name="prefix"/>: <c>token_mixer</c> (a stride-2 <c>Conv2d_BN</c>,
+    /// squeeze-and-excitation and <c>Conv2d_BN</c>; or <c>RepVGGDW</c>'s <c>conv</c> and <c>conv1</c>, plus its <c>bn</c> in
+    /// RepViT's form, then squeeze-and-excitation) and <c>channel_mixer.m</c> (two <c>Conv2d_BN</c>s around the GELU).
+    /// The layer must have run once so every convolution knows its input width.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        void ConvBn(ConvolutionalLayer<T> conv, BatchNormalizationLayer<T> bn, string name, int inputsPerGroup, int kernel)
+        {
+            // The official convolution has no bias; a convolution here that keeps one gets a zero bias.
+            conv.MaterializeParameters();
+            var filters = conv.GetFilters();
+            source.CopyTo($"{name}.c.weight", new[] { conv.OutputDepth, inputsPerGroup, kernel, kernel }, filters);
+            Engine.InvalidatePersistentTensor(filters);
+            if (conv.GetBiases() is { } biases)
+            {
+                biases.AsWritableSpan().Clear();
+                biases.IncrementVersion();
+                Engine.InvalidatePersistentTensor(biases);
+            }
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(bn, source, $"{name}.bn.", conv.OutputDepth);
+        }
+        void Squeeze(string name)
+        {
+            if (_se is null) return;
+            var tensors = _se.GetTrainableParameters();
+            int reduced = tensors[1].Length;
+            source.CopyTransposedTo($"{name}.fc1.weight", new[] { reduced, _inChannels, 1, 1 }, reduced, _inChannels, tensors[0]);
+            source.CopyTo($"{name}.fc1.bias", new[] { reduced }, tensors[1]);
+            source.CopyTransposedTo($"{name}.fc2.weight", new[] { _inChannels, reduced, 1, 1 }, _inChannels, reduced, tensors[2]);
+            source.CopyTo($"{name}.fc2.bias", new[] { _inChannels }, tensors[3]);
+            foreach (var t in tensors) Engine.InvalidatePersistentTensor(t);
+        }
+        string token = $"{prefix}.token_mixer";
+        if (_stride == 1)
+        {
+            var pointwise = _tokenReparamPointwise ?? throw new InvalidOperationException("Stride-1 token mixer was not initialized.");
+            var bn = _tokenReparamBn ?? throw new InvalidOperationException("Stride-1 token mixer BN was not initialized.");
+            ConvBn(_tokenDepthwise, _tokenDepthwiseBn, $"{token}.0.conv", 1, 3);
+            if (_form == RepViTTokenMixerForm.BranchNorm)
+            {
+                ConvBn(pointwise, bn, $"{token}.0.conv1", 1, 1);
+            }
+            else
+            {
+                AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(pointwise, source, $"{token}.0.conv1.weight",
+                    new[] { _inChannels, 1, 1, 1 }, $"{token}.0.conv1.bias");
+                AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(bn, source, $"{token}.0.bn.", _inChannels);
+            }
+            Squeeze($"{token}.1");
+        }
+        else
+        {
+            var projection = _tokenProjection ?? throw new InvalidOperationException("Downsampling token projection was not initialized.");
+            var projectionBn = _tokenProjectionBn ?? throw new InvalidOperationException("Downsampling token projection BN was not initialized.");
+            ConvBn(_tokenDepthwise, _tokenDepthwiseBn, $"{token}.0", 1, 3);
+            Squeeze($"{token}.1");
+            ConvBn(projection, projectionBn, $"{token}.2", _inChannels, 1);
+        }
+        ConvBn(_channelExpand, _channelExpandBn, $"{prefix}.channel_mixer.m.0", _outChannels, 1);
+        ConvBn(_channelProject, _channelProjectBn, $"{prefix}.channel_mixer.m.2", 2 * _outChannels, 1);
     }
 
     private static BatchNormalizationLayer<T> CreateChannelsFirstBatchNorm(int channels)
@@ -296,7 +377,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     private IEnumerable<LayerBase<T>> EnumerateAllLayers()
     {
         foreach (var layer in EnumerateParameterLayers()) yield return layer;
-        yield return _gelu;
     }
 
     private static Vector<T> Concatenate(IEnumerable<LayerBase<T>> layers, bool gradients)
@@ -308,4 +388,14 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         }
         return Vector<T>.Concatenate(parts);
     }
+}
+
+/// <summary>The form of a stride-1 RepViT token mixer (the training-time <c>RepVGGDW</c>).</summary>
+internal enum RepViTTokenMixerForm
+{
+    /// <summary>RepViT's form: <c>BN(Conv3x3-BN(x) + Conv1x1(x) + x)</c>, the 1×1 branch with a bias.</summary>
+    OuterNorm,
+
+    /// <summary>The earlier form EdgeSAM keeps: <c>Conv3x3-BN(x) + Conv1x1-BN(x) + x</c>, with no outer BN.</summary>
+    BranchNorm,
 }

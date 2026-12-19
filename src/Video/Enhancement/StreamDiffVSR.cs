@@ -539,7 +539,7 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
             var grads = tape.ComputeGradients(loss(velocity, frame), new[] { last });
             if (!grads.TryGetValue(last, out var g)) return 0.0;
             double sum = 0;
-            for (int i = 0; i < g.Length; i++) sum += NumOps.ToDouble(g[i]) * NumOps.ToDouble(g[i]);
+            foreach (double v in ConversionsHelper.ToDoubles<T>(g.ToArray())) sum += v * v;
             return Math.Sqrt(sum);
         }
         double reconstruction = Norm((v, frame) => ReconstructionLoss(batch, v, frame));

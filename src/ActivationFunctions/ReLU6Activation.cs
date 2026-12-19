@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -95,6 +102,38 @@ public class ReLU6Activation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// <returns>A new vector with the ReLU6 function applied to each element.</returns>
     public override Vector<T> Activate(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var inSpan = input.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                var arr = new double[n];
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    Unsafe.Add(ref outRef, i) = x <= 0.0 ? 0.0 : (x >= 6.0 ? 6.0 : x);
+                }
+
+                return new Vector<T>(Unsafe.As<double[], T[]>(ref arr));
+            }
+            else
+            {
+                var arr = new float[n];
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                for (int i = 0; i < n; i++)
+                {
+                    float x = Unsafe.Add(ref inRef, i);
+                    Unsafe.Add(ref outRef, i) = x <= 0.0f ? 0.0f : (x >= 6.0f ? 6.0f : x);
+                }
+
+                return new Vector<T>(Unsafe.As<float[], T[]>(ref arr));
+            }
+        }
+
         return input.Transform(x => MathHelper.Min(_six, MathHelper.Max(NumOps.Zero, x)));
     }
 
@@ -132,10 +171,56 @@ public class ReLU6Activation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             return new Tensor<T>(input._shape);
         }
 
+        if (CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         // 1 where 0 < x < 6, 0 elsewhere: the product of the two 0/1 comparison masks
         var engine = Engine;
         return engine.TensorMultiply(
             engine.TensorGreaterThan(input, NumOps.Zero), engine.TensorLessThan(input, _six));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return GetType() == typeof(ReLU6Activation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = (x > 0.0 && x < 6.0) ? 1.0 : 0.0;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = (x > 0.0f && x < 6.0f) ? 1.0f : 0.0f;
+            }
+        }
+
+        return output;
     }
 
 }

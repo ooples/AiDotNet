@@ -79,6 +79,24 @@ public class MeshCNNOptions : NeuralNetworkOptions
     /// In a triangular mesh, each edge has 4 neighboring edges (2 from each adjacent face).
     /// This is the standard value and should not be changed unless using a different mesh type.
     /// </para>
+    /// <para>
+    /// Requirements (validated when the model is constructed):
+    /// <list type="bullet">
+    /// <item><description>The value must be a positive even number. The edge convolution pairs neighbor
+    /// <c>i</c> of the first face with neighbor <c>i + NumNeighbors / 2</c> of the second face to build
+    /// MeshCNN's order-invariant features (<c>a + c</c>, <c>|a - c|</c>), so an odd count has no pairing.</description></item>
+    /// <item><description>When <see cref="PoolTargets"/> is non-empty the value must be exactly 4: edge-collapse
+    /// pooling rewires the 4-edge one-ring of a triangle mesh.</description></item>
+    /// </list>
+    /// </para>
+    /// <para>
+    /// <b>Migration:</b> earlier versions concatenated raw neighbor features and pooled by a learned score, so
+    /// they also accepted odd counts and pooling with counts other than 4. Those configurations are now rejected
+    /// with an <see cref="System.ArgumentException"/>; the adjacency is never reinterpreted with a different
+    /// neighbor count. To migrate, supply MeshCNN's 4-neighbor triangle adjacency (<c>gemm_edges</c> order), or
+    /// use an even count with an empty <see cref="PoolTargets"/>. Checkpoints written by the earlier layers
+    /// must be retrained, because the convolution weights now act on the symmetric features.
+    /// </para>
     /// </remarks>
     public int NumNeighbors { get; set; } = 4;
 

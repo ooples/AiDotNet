@@ -142,16 +142,20 @@ public class SDXLAddEmbeddingTests
             weights[i] = 0.05 * Math.Sin(0.37 * (i + 1));
         unet.SetParameters(weights);
 
+        // Without added conditions the U-Net projects SDXL's default ones (the sample's size, no crop, zero pooled
+        // text), so passing that projection explicitly must give the same prediction.
         var plain = unet.PredictNoise(latents, 500, null).ToArray();
         Assert.Contains(plain, value => value != 0.0);
-        var zero = unet.PredictNoiseWithAddedTimeEmbedding(latents, 500, null, new Tensor<double>(new[] { 1, unet.TimeEmbeddingDim })).ToArray();
+        var defaults = unet.ProjectAddConditions(
+            SdxlAddConditions<double>.Default(latents, null, unet.AddEmbeddingInputDim, unet.TimeEmbeddingDim));
+        var explicitDefaults = unet.PredictNoiseWithAddedTimeEmbedding(latents, 500, null, defaults).ToArray();
         var shifted = new Tensor<double>(new[] { 1, unet.TimeEmbeddingDim });
         for (int i = 0; i < shifted.Length; i++)
             shifted[i] = 0.5;
         var moved = unet.PredictNoiseWithAddedTimeEmbedding(latents, 500, null, shifted).ToArray();
 
         for (int i = 0; i < plain.Length; i++)
-            Assert.Equal(plain[i], zero[i], 10);
+            Assert.Equal(plain[i], explicitDefaults[i], 10);
         double difference = 0;
         for (int i = 0; i < plain.Length; i++)
             difference += Math.Abs(plain[i] - moved[i]);

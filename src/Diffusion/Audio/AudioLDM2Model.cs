@@ -87,7 +87,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
     {
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_audioVAE);
-        RegisterParameterComponent(_projectionLayer);
+        RegisterParameterComponent(_projectionModel);
     }
 
     #region Constants
@@ -118,13 +118,9 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
     public const int AUDIOLDM2_LATENT_CHANNELS = 8;
 
     /// <summary>
-    /// AudioLDM 2 U-Net base channels (larger than AudioLDM 1).
+    /// AudioLDM 2 U-Net base channels: block_out_channels [128, 256, 384, 640] in every released checkpoint.
     /// </summary>
-    /// <remarks>
-    /// 384 base channels (1.5x AudioLDM 1's 256), providing more capacity
-    /// for the larger dual-encoder conditioning architecture.
-    /// </remarks>
-    public const int AUDIOLDM2_BASE_CHANNELS = 384;
+    public const int AUDIOLDM2_BASE_CHANNELS = 128;
 
     /// <summary>
     /// Combined context dimension from dual encoders.
@@ -171,7 +167,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
     /// <summary>
     /// Projection layer to combine dual encoder outputs.
     /// </summary>
-    private ProjectionLayer<T> _projectionLayer;
+    private AudioLDM2ProjectionModel<T> _projectionModel;
 
     /// <summary>
     /// Model variant configuration.
@@ -278,7 +274,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
     /// <summary>
     /// Initializes the U-Net, AudioVAE, and projection layers.
     /// </summary>
-    [MemberNotNull(nameof(_unet), nameof(_audioVAE), nameof(_projectionLayer))]
+    [MemberNotNull(nameof(_unet), nameof(_audioVAE), nameof(_projectionModel))]
     private void InitializeLayers(
         UNetNoisePredictor<T>? unet,
         AudioVAE<T>? audioVAE,
@@ -293,147 +289,77 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels,
             layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
-        var (baseChannels, numResBlocks) = variant switch
-        {
-            AudioLDM2Variant.Base => (256, 2),
-            AudioLDM2Variant.Large => (384, 2),
-            AudioLDM2Variant.Music => (384, 3),
-            _ => (384, 2)
-        };
-
+        // cvssp/audioldm2, audioldm2-music and audioldm2-large unet (AudioLDM2UNet2DConditionModel): block_out_channels
+        // [128, 256, 384, 640], cross-attention blocks at the lower three levels, and at each attention site one
+        // transformer per entry of cross_attention_dim [None, 768, 1024] (large: [None, 768, 1024, None] with two
+        // blocks each), None attending to the site's own tokens. 346,943,496 parameters (large 718,012,296).
+        bool large = variant == AudioLDM2Variant.Large;
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM2_LATENT_CHANNELS,
             outputChannels: AUDIOLDM2_LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? baseChannels,
-            channelMultipliers: new[] { 1, 2, 3, 4, 4 },
-            numResBlocks: PredictorSize.NumResBlocks ?? numResBlocks,
-            attentionResolutions: new[] { 4, 2, 1 },
-            contextDim: AUDIOLDM2_CONTEXT_DIM,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 3, 5 },
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 2, 4, 8 },
+            contextDim: 0,
             architecture: Architecture,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: large ? new[] { 2, 2, 2, 2 } : null,
+            attentionContextDims: large
+                ? new[] { 0, AUDIOLDM2_LANGUAGE_MODEL_DIM, AUDIOLDM2_CONTEXT_DIM, 0 }
+                : new[] { 0, AUDIOLDM2_LANGUAGE_MODEL_DIM, AUDIOLDM2_CONTEXT_DIM });
 
-        var clapDim = 512;
-        var languageDim = variant == AudioLDM2Variant.Music ? 1024 : 768;
+        // diffusers AudioLDM2ProjectionModel (projection_model config: text_encoder_dim 512, text_encoder_1_dim 1024,
+        // langauge_model_dim 768): 1,184,256 parameters.
+        _projectionModel = new AudioLDM2ProjectionModel<T>(CLAP_DIM, AUDIOLDM2_CONTEXT_DIM, AUDIOLDM2_LANGUAGE_MODEL_DIM, seed);
+    }
 
-        _projectionLayer = new ProjectionLayer<T>(
-            inputDim: clapDim + languageDim,
-            outputDim: AUDIOLDM2_CONTEXT_DIM,
-            seed: seed);
+    /// <summary>Width of the CLAP text embedding.</summary>
+    private const int CLAP_DIM = 512;
+
+    /// <summary>Width of the language model's hidden states (GPT-2), the U-Net's first cross-attention context.</summary>
+    private const int AUDIOLDM2_LANGUAGE_MODEL_DIM = 768;
+
+    /// <summary>
+    /// The U-Net's contexts for a CLAP embedding and a T5 embedding (null without a language conditioner), one per
+    /// stacked transformer: none for the self-attending slots, the projection model's sequence
+    /// <c>[sos, proj(clap), eos, sos_1, proj_1(t5), eos_1]</c> for the 768-wide slot and the T5 states for the 1024-wide
+    /// slot. diffusers feeds the projection model's sequence to GPT-2 and attends to the 8 states it generates; without
+    /// a GPT-2 the sequence itself is the 768-wide context.
+    /// </summary>
+    private IReadOnlyList<Tensor<T>?> BuildContexts(Tensor<T> clapEmbedding, Tensor<T>? languageEmbedding)
+    {
+        var sequence = _projectionModel.Forward(clapEmbedding, languageEmbedding);
+        var contexts = new List<Tensor<T>?> { null, sequence, languageEmbedding };
+        if (_unet.AttentionContextSlotCount == 4) contexts.Add(null);
+        return contexts;
+    }
+
+    /// <summary>The contexts for <paramref name="prompt"/>, or the unconditional contexts when it is null or empty.</summary>
+    private IReadOnlyList<Tensor<T>?> EncodeContexts(IConditioningModule<T> clap, string? prompt)
+    {
+        bool unconditional = string.IsNullOrEmpty(prompt);
+        var text = prompt ?? string.Empty;
+        var clapEmbedding = unconditional ? clap.GetUnconditionalEmbedding(1) : clap.EncodeText(clap.Tokenize(text));
+        Tensor<T>? languageEmbedding = null;
+        if (_languageConditioner is not null)
+            languageEmbedding = unconditional
+                ? _languageConditioner.GetUnconditionalEmbedding(1)
+                : _languageConditioner.EncodeText(_languageConditioner.Tokenize(text));
+        return BuildContexts(clapEmbedding, languageEmbedding);
+    }
+
+    /// <summary>The U-Net's noise prediction for <paramref name="contexts"/>.</summary>
+    private Tensor<T> PredictWithContexts(Tensor<T> latent, int timestep, IReadOnlyList<Tensor<T>?>? contexts)
+    {
+        if (contexts is null) return _unet.PredictNoise(latent, timestep, null);
+        if (_unet.AttentionContextSlotCount == contexts.Count)
+            return _unet.PredictNoiseWithContexts(latent, timestep, contexts);
+        return _unet.PredictNoise(latent, timestep, contexts[2] ?? contexts[1]);
     }
 
     #endregion
-
-    /// <summary>
-    /// Combines embeddings from both encoders.
-    /// </summary>
-    /// <param name="clapEmbedding">CLAP encoder output.</param>
-    /// <param name="languageEmbedding">T5/GPT-2 encoder output.</param>
-    /// <returns>Combined and projected embedding.</returns>
-    private Tensor<T> CombineEmbeddings(Tensor<T> clapEmbedding, Tensor<T>? languageEmbedding)
-    {
-        if (languageEmbedding == null)
-        {
-            // Only CLAP embedding, project to context dimension
-            var batchSize = clapEmbedding.Shape[0];
-            var seqLen = clapEmbedding.Shape.Length > 2 ? clapEmbedding.Shape[1] : 1;
-            var clapDim = clapEmbedding.Shape.Length > 2 ? clapEmbedding.Shape[2] : clapEmbedding.Shape[1];
-
-            // Create zero padding for language embedding
-            var padSize = AUDIOLDM2_CONTEXT_DIM - clapDim;
-            var paddedShape = clapEmbedding.Shape.Length > 2
-                ? new[] { batchSize, seqLen, AUDIOLDM2_CONTEXT_DIM }
-                : new[] { batchSize, AUDIOLDM2_CONTEXT_DIM };
-
-            var padded = new Tensor<T>(paddedShape);
-            var paddedSpan = padded.AsWritableSpan();
-            var clapSpan = clapEmbedding.AsSpan();
-
-            // Copy CLAP embedding
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int s = 0; s < seqLen; s++)
-                {
-                    for (int d = 0; d < clapDim && d < padded.Length; d++)
-                    {
-                        var srcIdx = b * seqLen * clapDim + s * clapDim + d;
-                        var dstIdx = b * seqLen * AUDIOLDM2_CONTEXT_DIM + s * AUDIOLDM2_CONTEXT_DIM + d;
-                        if (srcIdx < clapSpan.Length && dstIdx < paddedSpan.Length)
-                        {
-                            paddedSpan[dstIdx] = clapSpan[srcIdx];
-                        }
-                    }
-                }
-            }
-
-            return padded;
-        }
-
-        // Concatenate and project both embeddings
-        var combined = ConcatenateEmbeddings(clapEmbedding, languageEmbedding);
-        return _projectionLayer.Forward(combined);
-    }
-
-    /// <summary>
-    /// Concatenates CLAP and language embeddings along the feature dimension.
-    /// </summary>
-    private Tensor<T> ConcatenateEmbeddings(Tensor<T> clap, Tensor<T> language)
-    {
-        var batchSize = clap.Shape[0];
-        var clapSeqLen = clap.Shape.Length > 2 ? clap.Shape[1] : 1;
-        var langSeqLen = language.Shape.Length > 2 ? language.Shape[1] : 1;
-        var outputSeqLen = Math.Max(clapSeqLen, langSeqLen);
-        var clapDim = clap.Shape.Length > 2 ? clap.Shape[2] : clap.Shape[1];
-        var langDim = language.Shape.Length > 2 ? language.Shape[2] : language.Shape[1];
-        var totalDim = clapDim + langDim;
-
-        var resultShape = clap.Shape.Length > 2
-            ? new[] { batchSize, outputSeqLen, totalDim }
-            : new[] { batchSize, totalDim };
-
-        var result = new Tensor<T>(resultShape);
-        var resultSpan = result.AsWritableSpan();
-        var clapSpan = clap.AsSpan();
-        var langSpan = language.AsSpan();
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int s = 0; s < outputSeqLen; s++)
-            {
-                // Copy CLAP features (only if within clap's actual sequence length)
-                if (s < clapSeqLen)
-                {
-                    for (int d = 0; d < clapDim; d++)
-                    {
-                        var srcIdx = b * clapSeqLen * clapDim + s * clapDim + d;
-                        var dstIdx = b * outputSeqLen * totalDim + s * totalDim + d;
-                        if (srcIdx < clapSpan.Length && dstIdx < resultSpan.Length)
-                        {
-                            resultSpan[dstIdx] = clapSpan[srcIdx];
-                        }
-                    }
-                }
-                // Positions beyond clapSeqLen remain zero-initialized
-
-                // Copy language features (only if within language's actual sequence length)
-                if (s < langSeqLen)
-                {
-                    for (int d = 0; d < langDim; d++)
-                    {
-                        var srcIdx = b * langSeqLen * langDim + s * langDim + d;
-                        var dstIdx = b * outputSeqLen * totalDim + s * totalDim + clapDim + d;
-                        if (srcIdx < langSpan.Length && dstIdx < resultSpan.Length)
-                        {
-                            resultSpan[dstIdx] = langSpan[srcIdx];
-                        }
-                    }
-                }
-                // Positions beyond langSeqLen remain zero-initialized
-            }
-        }
-
-        return result;
-    }
 
     /// <summary>
     /// Generates audio from a text prompt using dual encoders.
@@ -500,50 +426,13 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         var latentShape = new[] { 1, LatentChannels, latentTimeFrames, MelChannels / VAE.DownsampleFactor };
 
         // Encode prompts with both encoders
-        Tensor<T>? combinedEmbedding = null;
-        Tensor<T>? negativeEmbedding = null;
-
+        IReadOnlyList<Tensor<T>?>? combinedEmbedding = null;
+        IReadOnlyList<Tensor<T>?>? negativeEmbedding = null;
         if (_clapConditioner != null)
         {
-            var clapTokens = _clapConditioner.Tokenize(prompt);
-            var clapEmbed = _clapConditioner.EncodeText(clapTokens);
-
-            Tensor<T>? langEmbed = null;
-            if (_languageConditioner != null)
-            {
-                var langTokens = _languageConditioner.Tokenize(prompt);
-                langEmbed = _languageConditioner.EncodeText(langTokens);
-            }
-
-            combinedEmbedding = CombineEmbeddings(clapEmbed, langEmbed);
-
-            // Negative prompt embedding
+            combinedEmbedding = EncodeContexts(_clapConditioner, prompt);
             if (guidanceScale > 1.0)
-            {
-                if (!string.IsNullOrEmpty(negativePrompt))
-                {
-                    var negClapTokens = _clapConditioner.Tokenize(negativePrompt ?? string.Empty);
-                    var negClapEmbed = _clapConditioner.EncodeText(negClapTokens);
-
-                    Tensor<T>? negLangEmbed = null;
-                    if (_languageConditioner != null)
-                    {
-                        var negLangTokens = _languageConditioner.Tokenize(negativePrompt ?? string.Empty);
-                        negLangEmbed = _languageConditioner.EncodeText(negLangTokens);
-                    }
-
-                    negativeEmbedding = CombineEmbeddings(negClapEmbed, negLangEmbed);
-                }
-                else
-                {
-                    negativeEmbedding = _clapConditioner.GetUnconditionalEmbedding(1);
-                    if (_languageConditioner != null)
-                    {
-                        var uncondLang = _languageConditioner.GetUnconditionalEmbedding(1);
-                        negativeEmbedding = CombineEmbeddings(negativeEmbedding, uncondLang);
-                    }
-                }
-            }
+                negativeEmbedding = EncodeContexts(_clapConditioner, negativePrompt);
         }
 
         // Initialize random latent
@@ -564,13 +453,13 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
                 if (combinedEmbedding != null && negativeEmbedding != null && guidanceScale > 1.0)
                 {
                     // Classifier-free guidance
-                    var condPred = _unet.PredictNoise(modelInput, timestep, combinedEmbedding);
-                    var uncondPred = _unet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    var condPred = PredictWithContexts(modelInput, timestep, combinedEmbedding);
+                    var uncondPred = PredictWithContexts(modelInput, timestep, negativeEmbedding);
                     noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
                 }
                 else if (combinedEmbedding != null)
                 {
-                    noisePrediction = _unet.PredictNoise(modelInput, timestep, combinedEmbedding);
+                    noisePrediction = PredictWithContexts(modelInput, timestep, combinedEmbedding);
                 }
                 else
                 {
@@ -658,40 +547,10 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         latent = _audioVAE.ScaleLatent(latent);
 
         // Encode prompts with dual encoders
-        var clapTokens = _clapConditioner.Tokenize(prompt);
-        var clapEmbed = _clapConditioner.EncodeText(clapTokens);
-
-        Tensor<T>? langEmbed = null;
-        if (_languageConditioner != null)
-        {
-            var langTokens = _languageConditioner.Tokenize(prompt);
-            langEmbed = _languageConditioner.EncodeText(langTokens);
-        }
-
-        var combinedEmbedding = CombineEmbeddings(clapEmbed, langEmbed);
-
-        Tensor<T>? negativeEmbedding = null;
-        if (guidanceScale > 1.0)
-        {
-            if (!string.IsNullOrEmpty(negativePrompt))
-            {
-                var negClapTokens = _clapConditioner.Tokenize(negativePrompt ?? string.Empty);
-                var negClapEmbed = _clapConditioner.EncodeText(negClapTokens);
-
-                Tensor<T>? negLangEmbed = null;
-                if (_languageConditioner != null)
-                {
-                    var negLangTokens = _languageConditioner.Tokenize(negativePrompt ?? string.Empty);
-                    negLangEmbed = _languageConditioner.EncodeText(negLangTokens);
-                }
-
-                negativeEmbedding = CombineEmbeddings(negClapEmbed, negLangEmbed);
-            }
-            else
-            {
-                negativeEmbedding = _clapConditioner.GetUnconditionalEmbedding(1);
-            }
-        }
+        var combinedEmbedding = EncodeContexts(_clapConditioner, prompt);
+        IReadOnlyList<Tensor<T>?>? negativeEmbedding = guidanceScale > 1.0
+            ? EncodeContexts(_clapConditioner, negativePrompt)
+            : null;
 
         // Calculate starting timestep based on strength
         SetSchedulerTimesteps(numInferenceSteps, latent._shape);
@@ -716,13 +575,13 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
 
                 if (negativeEmbedding != null)
                 {
-                    var condPred = _unet.PredictNoise(modelInput, timestep, combinedEmbedding);
-                    var uncondPred = _unet.PredictNoise(modelInput, timestep, negativeEmbedding);
+                    var condPred = PredictWithContexts(modelInput, timestep, combinedEmbedding);
+                    var uncondPred = PredictWithContexts(modelInput, timestep, negativeEmbedding);
                     noisePrediction = ApplyGuidance(uncondPred, condPred, guidanceScale);
                 }
                 else
                 {
-                    noisePrediction = _unet.PredictNoise(modelInput, timestep, combinedEmbedding);
+                    noisePrediction = PredictWithContexts(modelInput, timestep, combinedEmbedding);
                 }
                 return noisePrediction;
             });
@@ -851,109 +710,146 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
 public enum AudioLDM2Variant
 {
     /// <summary>
-    /// Base model (256 base channels, faster inference).
+    /// cvssp/audioldm2: one transformer block per context at each attention site.
     /// </summary>
     Base,
 
     /// <summary>
-    /// Large model (384 base channels, higher quality).
+    /// cvssp/audioldm2-large: two transformer blocks per context and a second self-attending transformer at each site.
     /// </summary>
     Large,
 
     /// <summary>
-    /// Music-optimized model (384 base channels, 3 res blocks).
+    /// cvssp/audioldm2-music: the base U-Net layout, trained on music.
     /// </summary>
     Music
 }
 
 /// <summary>
-/// Projection layer for combining dual encoder outputs.
+/// AudioLDM 2's projection model (diffusers <c>AudioLDM2ProjectionModel</c>): projects the CLAP and T5 text embeddings to
+/// the language model's width and brackets each with learned start and end embeddings, giving
+/// <c>[sos, proj(clap), eos, sos_1, proj_1(t5), eos_1]</c>.
 /// </summary>
 /// <typeparam name="T">Numeric type.</typeparam>
-internal class ProjectionLayer<T> : IParameterSource<T>
+internal sealed class AudioLDM2ProjectionModel<T> : IParameterSource<T>
 {
-    private readonly INumericOperations<T> _numOps;
-    private readonly Matrix<T> _weights;
-    private readonly Vector<T> _bias;
-    private readonly int _inputDim;
+    private readonly int _clapDim;
+    private readonly int _t5Dim;
     private readonly int _outputDim;
 
-    /// <summary>
-    /// Creates a new projection layer.
-    /// </summary>
-    public ProjectionLayer(int inputDim, int outputDim, int? seed = null)
+    // diffusers' parameter order: sos_embed, eos_embed, sos_embed_1, eos_embed_1, projection, projection_1.
+    private readonly Tensor<T> _sos;
+    private readonly Tensor<T> _eos;
+    private readonly Tensor<T> _sos1;
+    private readonly Tensor<T> _eos1;
+    private readonly Tensor<T> _weight;
+    private readonly Tensor<T> _bias;
+    private readonly Tensor<T> _weight1;
+    private readonly Tensor<T> _bias1;
+
+    public AudioLDM2ProjectionModel(int clapDim, int t5Dim, int outputDim, int? seed = null)
     {
-        _numOps = MathHelper.GetNumericOperations<T>();
-        _inputDim = inputDim;
+        if (clapDim <= 0) throw new ArgumentOutOfRangeException(nameof(clapDim));
+        if (t5Dim <= 0) throw new ArgumentOutOfRangeException(nameof(t5Dim));
+        if (outputDim <= 0) throw new ArgumentOutOfRangeException(nameof(outputDim));
+        _clapDim = clapDim;
+        _t5Dim = t5Dim;
         _outputDim = outputDim;
 
         var rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
-        var scale = Math.Sqrt(2.0 / inputDim);
+        // torch.ones for the start/end embeddings; nn.Linear's uniform(-1/sqrt(fan_in), 1/sqrt(fan_in)) for the maps.
+        _sos = Filled(outputDim, 1.0);
+        _eos = Filled(outputDim, 1.0);
+        _sos1 = Filled(outputDim, 1.0);
+        _eos1 = Filled(outputDim, 1.0);
+        _weight = Uniform(new[] { outputDim, clapDim }, 1.0 / Math.Sqrt(clapDim), rng);
+        _bias = Uniform(new[] { outputDim }, 1.0 / Math.Sqrt(clapDim), rng);
+        _weight1 = Uniform(new[] { outputDim, t5Dim }, 1.0 / Math.Sqrt(t5Dim), rng);
+        _bias1 = Uniform(new[] { outputDim }, 1.0 / Math.Sqrt(t5Dim), rng);
+    }
 
-        _weights = new Matrix<T>(outputDim, inputDim);
-        _bias = new Vector<T>(outputDim);
+    private IEnumerable<Tensor<T>> Tensors()
+    {
+        yield return _sos;
+        yield return _eos;
+        yield return _sos1;
+        yield return _eos1;
+        yield return _weight;
+        yield return _bias;
+        yield return _weight1;
+        yield return _bias1;
+    }
 
-        // Xavier initialization
-        var weightValues = new double[outputDim * inputDim];
-        for (int i = 0; i < weightValues.Length; i++)
+    private static Tensor<T> Filled(int length, double value)
+    {
+        var tensor = new Tensor<T>(new[] { length });
+        tensor.Fill(MathHelper.GetNumericOperations<T>().FromDouble(value));
+        return tensor;
+    }
+
+    private static Tensor<T> Uniform(int[] shape, double bound, Random rng)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        return AiDotNetEngine.Current.TensorRandomUniformRange(
+            shape, numOps.FromDouble(-bound), numOps.FromDouble(bound), rng.Next());
+    }
+
+    /// <summary>
+    /// The projected sequence [batch, Nc + 2 (+ Nt + 2), outputDim] for a CLAP embedding ([batch, Nc, clapDim] or
+    /// [batch, clapDim]) and an optional T5 embedding ([batch, Nt, t5Dim]).
+    /// </summary>
+    public Tensor<T> Forward(Tensor<T> clap, Tensor<T>? t5)
+    {
+        if (clap is null) throw new ArgumentNullException(nameof(clap));
+        var parts = new List<Tensor<T>>();
+        int batch = clap.Shape[0];
+        parts.AddRange(Bracket(Project(clap, _weight, _bias, _clapDim), _sos, _eos));
+        if (t5 is not null)
+            parts.AddRange(Bracket(Project(t5, _weight1, _bias1, _t5Dim), _sos1, _eos1));
+        return AiDotNetEngine.Current.TensorConcatenate(parts.ToArray(), 1);
+
+        IEnumerable<Tensor<T>> Bracket(Tensor<T> sequence, Tensor<T> start, Tensor<T> end)
         {
-            weightValues[i] = (rng.NextDouble() * 2 - 1) * scale;
+            var engine = AiDotNetEngine.Current;
+            var shape = new[] { batch, 1, _outputDim };
+            yield return engine.TensorBroadcastTo(start.Reshape(new[] { 1, 1, _outputDim }), shape);
+            yield return sequence;
+            yield return engine.TensorBroadcastTo(end.Reshape(new[] { 1, 1, _outputDim }), shape);
         }
-
-        ConversionsHelper.FromDoubles<T>(weightValues, _weights.AsWritableSpan());
-        _bias.Fill(_numOps.Zero);
     }
 
-    /// <summary>
-    /// Forward pass through the projection layer.
-    /// </summary>
-    public Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> Project(Tensor<T> input, Tensor<T> weight, Tensor<T> bias, int inputDim)
     {
-        var batchSize = input.Shape[0];
-        var seqLen = input.Shape.Length > 2 ? input.Shape[1] : 1;
-        var inputDim = input.Shape.Length > 2 ? input.Shape[2] : input.Shape[1];
-
-        var outputShape = input.Shape.Length > 2
-            ? new[] { batchSize, seqLen, _outputDim }
-            : new[] { batchSize, _outputDim };
-
-        // output = input[..., :k] @ weights[:, :k]^T + bias with k = min(inputDim, configured input dim)
         var engine = AiDotNetEngine.Current;
-        int shared = Math.Min(inputDim, _inputDim);
-        var rows = engine.TensorNarrow(engine.Reshape(input, new[] { batchSize * seqLen, inputDim }), 1, 0, shared);
-        var weights = engine.TensorNarrow(
-            new Tensor<T>(_weights.AsSpan().ToArray(), new[] { _outputDim, _inputDim }), 1, 0, shared);
-        var projected = engine.TensorMatMul(rows, engine.TensorTranspose(weights));
-        var bias = engine.TensorBroadcastTo(engine.Reshape(_bias.AsTensor(), new[] { 1, _outputDim }), projected._shape);
-        return engine.Reshape(engine.TensorAdd(projected, bias), outputShape);
+        int width = input.Shape[input.Shape.Length - 1];
+        if (width != inputDim)
+            throw new ArgumentException($"Expected a {inputDim}-wide embedding; got {width}.", nameof(input));
+        int batch = input.Shape[0];
+        int tokens = input.Length / (batch * inputDim);
+        var rows = engine.Reshape(input, new[] { batch * tokens, inputDim });
+        var projected = engine.TensorAdd(
+            engine.TensorMatMul(rows, engine.TensorTranspose(weight)),
+            engine.TensorBroadcastTo(bias.Reshape(new[] { 1, _outputDim }), new[] { batch * tokens, _outputDim }));
+        return engine.Reshape(projected, new[] { batch, tokens, _outputDim });
     }
 
-    /// <summary>
-    /// Gets all parameters.
-    /// </summary>
-    public Vector<T> GetParameters()
-    {
-        // Row-major weights followed by the bias
-        return Vector<T>.Concatenate(new Vector<T>(_weights.AsSpan().ToArray()), _bias.Clone());
-    }
+    /// <inheritdoc />
+    public long ParameterCount => Tensors().Sum(tensor => (long)tensor.Length);
 
-    /// <summary>
-    /// Sets all parameters.
-    /// </summary>
+    /// <inheritdoc />
+    public Vector<T> GetParameters() => Vector<T>.Concatenate(Tensors().Select(tensor => new Vector<T>(tensor.AsSpan().ToArray())).ToArray());
+
+    /// <inheritdoc />
     public void SetParameters(Vector<T> parameters)
     {
-        var expected = _inputDim * _outputDim + _outputDim;
-        if (parameters.Length != expected)
-            throw new ArgumentException($"Expected {expected} parameters, got {parameters.Length}.");
-
-        // Row-major weights followed by the bias
-        int weightCount = _inputDim * _outputDim;
-        parameters.AsSpan().Slice(0, weightCount).CopyTo(_weights.AsWritableSpan());
-        parameters.AsSpan().Slice(weightCount, _outputDim).CopyTo(_bias.AsWritableSpan());
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        if (parameters.Length != ParameterCount)
+            throw new ArgumentException($"Expected {ParameterCount} parameters, got {parameters.Length}.", nameof(parameters));
+        int offset = 0;
+        foreach (var tensor in Tensors())
+        {
+            parameters.AsSpan().Slice(offset, tensor.Length).CopyTo(tensor.AsWritableSpan());
+            offset += tensor.Length;
+        }
     }
-
-    /// <summary>
-    /// Gets the parameter count.
-    /// </summary>
-    public long ParameterCount => _inputDim * _outputDim + _outputDim;
 }

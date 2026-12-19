@@ -229,4 +229,16 @@ public class PruningWriteBackParityTests
                 BitConverter.ToInt32(BitConverter.GetBytes(actual[i]), 0));
         }
     }
+
+    [Fact]
+    public void NonZero_ComplexValues_UseTheTypedZeroTestInsteadOfADoubleImage()
+    {
+        // A complex value with a nonzero imaginary part has no double image (its ToDouble throws), so the kept-weight
+        // test must compare against the typed zero, as the pre-sweep per-element Equals(value, Zero) did.
+        var values = new[]
+        {
+            new Complex<double>(0, 0), new Complex<double>(0, 2), new Complex<double>(-1.5, 0), new Complex<double>(3, -4),
+        };
+        Assert.Equal(new[] { false, true, true, true }, PruningValues.NonZero<Complex<double>>(values));
+    }
 }

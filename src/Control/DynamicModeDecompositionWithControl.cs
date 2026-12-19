@@ -67,6 +67,7 @@ namespace AiDotNet.Control;
 public sealed class DynamicModeDecompositionWithControl<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static IEngine Engine => AiDotNetEngine.Current;
 
     private readonly double _singularValueThreshold;
 
@@ -156,12 +157,9 @@ public sealed class DynamicModeDecompositionWithControl<T>
         // Omega = [X; Upsilon], stacking states above inputs so one regression recovers [A B].
         int stackedRows = stateCount + inputCount;
         var stacked = new Matrix<T>(stackedRows, snapshotCount);
-
-        for (int c = 0; c < snapshotCount; c++)
-        {
-            for (int r = 0; r < stateCount; r++) stacked[r, c] = states[r, c];
-            for (int r = 0; r < inputCount; r++) stacked[stateCount + r, c] = inputs[r, c];
-        }
+        var stackedValues = stacked.AsWritableSpan();
+        states.AsSpan().Slice(0, stateCount * snapshotCount).CopyTo(stackedValues);
+        inputs.AsSpan().Slice(0, inputCount * snapshotCount).CopyTo(stackedValues.Slice(stateCount * snapshotCount));
 
         var svd = new SvdDecomposition<T>(stacked);
 
@@ -183,16 +181,19 @@ public sealed class DynamicModeDecompositionWithControl<T>
         var stateMatrix = new Matrix<T>(stateCount, stateCount);
         var inputMatrix = new Matrix<T>(stateCount, inputCount);
 
+        var operatorValues = operators.AsSpan();
+        var stateValues = stateMatrix.AsWritableSpan();
+        var inputValues = inputMatrix.AsWritableSpan();
         for (int r = 0; r < stateCount; r++)
         {
-            for (int c = 0; c < stateCount; c++) stateMatrix[r, c] = operators[r, c];
-            for (int c = 0; c < inputCount; c++) inputMatrix[r, c] = operators[r, stateCount + c];
+            var row = operatorValues.Slice(r * operators.Columns, stackedRows);
+            row.Slice(0, stateCount).CopyTo(stateValues.Slice(r * stateCount, stateCount));
+            row.Slice(stateCount, inputCount).CopyTo(inputValues.Slice(r * inputCount, inputCount));
         }
 
         T residual = ComputeResidual(operators, stacked, nextStates);
 
-        var singularValues = new Vector<T>(available);
-        for (int i = 0; i < available; i++) singularValues[i] = svd.S[i];
+        var singularValues = new Vector<T>(svd.S.AsSpan().Slice(0, available).ToArray());
 
         return new SystemIdentificationResult<T>(
             stateMatrix, inputMatrix, singularValues, retained, residual);
@@ -205,10 +206,11 @@ public sealed class DynamicModeDecompositionWithControl<T>
     {
         if (available == 0) return 0;
 
+        var values = ConversionsHelper.ToDoubles<T>(singularValues.AsSpan().Slice(0, available));
         double largest = 0.0;
         for (int i = 0; i < available; i++)
         {
-            largest = Math.Max(largest, Math.Abs(NumOps.ToDouble(singularValues[i])));
+            largest = Math.Max(largest, Math.Abs(values[i]));
         }
 
         if (largest <= 0.0) return 0;
@@ -218,7 +220,7 @@ public sealed class DynamicModeDecompositionWithControl<T>
         int significant = 0;
         for (int i = 0; i < available; i++)
         {
-            if (Math.Abs(NumOps.ToDouble(singularValues[i])) > cutoff) significant++;
+            if (Math.Abs(values[i]) > cutoff) significant++;
         }
 
         return requested is null ? significant : Math.Min(requested.Value, significant);
@@ -230,26 +232,25 @@ public sealed class DynamicModeDecompositionWithControl<T>
     private static Matrix<T> BuildTruncatedPseudoInverse(
         SvdDecomposition<T> svd, int retained, int stackedRows, int snapshotCount)
     {
-        var pseudoInverse = new Matrix<T>(snapshotCount, stackedRows);
+        // The first `retained` rows of Vᵀ, each divided by its singular value: S⁻¹Vᵀ, [retained, snapshots].
+        var leadingVt = new Matrix<T>(retained, snapshotCount);
+        var vtValues = svd.Vt.AsSpan();
+        var leadingValues = leadingVt.AsWritableSpan();
+        for (int k = 0; k < retained; k++)
+            vtValues.Slice(k * svd.Vt.Columns, snapshotCount).CopyTo(leadingValues.Slice(k * snapshotCount, snapshotCount));
+        var singular = new Tensor<T>(svd.S.AsSpan().Slice(0, retained).ToArray(), new[] { retained, 1 });
+        var scaled = Engine.TensorDivide(Tensor<T>.FromMatrix(leadingVt),
+            Engine.TensorBroadcastTo(singular, new[] { retained, snapshotCount })).ToMatrix();
 
-        for (int r = 0; r < snapshotCount; r++)
-        {
-            for (int c = 0; c < stackedRows; c++)
-            {
-                T accumulator = NumOps.Zero;
-                for (int k = 0; k < retained; k++)
-                {
-                    // Vt is Vᵀ, so V[r, k] is Vt[k, r]; U is stackedRows-by-something so Uᵀ[k, c]
-                    // is U[c, k].
-                    T scaled = NumOps.Divide(svd.Vt[k, r], svd.S[k]);
-                    accumulator = NumOps.Add(accumulator, NumOps.Multiply(scaled, svd.U[c, k]));
-                }
+        // The first `retained` columns of U, [stackedRows, retained].
+        var leadingU = new Matrix<T>(stackedRows, retained);
+        var uValues = svd.U.AsSpan();
+        var leadingUValues = leadingU.AsWritableSpan();
+        for (int c = 0; c < stackedRows; c++)
+            uValues.Slice(c * svd.U.Columns, retained).CopyTo(leadingUValues.Slice(c * retained, retained));
 
-                pseudoInverse[r, c] = accumulator;
-            }
-        }
-
-        return pseudoInverse;
+        // V·S⁻¹·Uᵀ = (S⁻¹Vᵀ)ᵀ·(U)ᵀ over the retained directions.
+        return ControlMath<T>.Multiply(ControlMath<T>.Transpose(scaled), ControlMath<T>.Transpose(leadingU));
     }
 
     /// <summary>
