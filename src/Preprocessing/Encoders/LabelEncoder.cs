@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -88,6 +93,14 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         var engine = Engine;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data);
+        }
+
         int numRows = data.Rows;
         int numColumns = data.Columns;
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
@@ -123,6 +136,14 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         var engine = Engine;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return InverseTransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return InverseTransformCoreFloat(data);
+        }
+
         int numRows = data.Rows;
         int numColumns = data.Columns;
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
@@ -141,6 +162,204 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data)
+    {
+        var categories = _categories ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int j = 0; j < numCols; j++)
+        {
+            int nCats = categories[j].Length;
+            if (!processSet.Contains(j) || nCats == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                double val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchDouble(ref cats, nCats, val);
+                Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0;
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data)
+    {
+        var categories = _categories ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int j = 0; j < numCols; j++)
+        {
+            int nCats = categories[j].Length;
+            if (!processSet.Contains(j) || nCats == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                float val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchFloat(ref cats, nCats, val);
+                Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0f;
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> InverseTransformCoreDouble(Matrix<T> data)
+    {
+        var categories = _categories ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int j = 0; j < numCols; j++)
+        {
+            int nCats = categories[j].Length;
+            if (!processSet.Contains(j) || nCats == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                double val = Unsafe.Add(ref src, pos);
+                if (!double.IsNaN(val) && !double.IsInfinity(val))
+                {
+                    double trunc = Math.Truncate(val);
+                    if (trunc >= 0.0 && trunc < nCats)
+                    {
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
+                        continue;
+                    }
+                }
+                Unsafe.Add(ref dst, pos) = val;
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> InverseTransformCoreFloat(Matrix<T> data)
+    {
+        var categories = _categories ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int j = 0; j < numCols; j++)
+        {
+            int nCats = categories[j].Length;
+            if (!processSet.Contains(j) || nCats == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                float val = Unsafe.Add(ref src, pos);
+                if (!float.IsNaN(val) && !float.IsInfinity(val))
+                {
+                    double trunc = Math.Truncate(val);
+                    if (trunc >= 0.0 && trunc < nCats)
+                    {
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
+                        continue;
+                    }
+                }
+                Unsafe.Add(ref dst, pos) = val;
+            }
+        }
+
+        return result;
+    }
+
+    private static int BinarySearchDouble(ref double sorted, int length, double value)
+    {
+        int lo = 0;
+        int hi = length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            double c = Unsafe.Add(ref sorted, mid);
+            if (c == value) return mid;
+            if (c < value) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return -1;
+    }
+
+    private static int BinarySearchFloat(ref float sorted, int length, float value)
+    {
+        int lo = 0;
+        int hi = length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            float c = Unsafe.Add(ref sorted, mid);
+            if (c == value) return mid;
+            if (c < value) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return -1;
     }
 
     /// <summary>

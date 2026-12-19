@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -117,6 +122,14 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Encoder has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data);
+        }
+
         int numRows = data.Rows;
         var result = new T[numRows, _nOutputFeatures];
         var columnsToProcess = GetColumnsToProcess(data.Columns);
@@ -164,6 +177,102 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return new Matrix<T>(result);
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data)
+    {
+        var starts = _featureIndicesStart ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        int[] startArr = new int[numCols];
+        for (int col = 0; col < numCols; col++)
+        {
+            isProcessed[col] = processSet.Contains(col);
+            startArr[col] = starts[col];
+        }
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        int nComponents = _nComponents;
+        bool altSign = _alternateSign;
+
+        for (int i = 0; i < numRows; i++)
+        {
+            int rowSrc = i * numCols;
+            int rowDst = i * outCols;
+            for (int col = 0; col < numCols; col++)
+            {
+                int outputStart = startArr[col];
+                double value = Unsafe.Add(ref src, rowSrc + col);
+
+                if (!isProcessed[col])
+                {
+                    Unsafe.Add(ref dst, rowDst + outputStart) = value;
+                    continue;
+                }
+
+                int hash = ComputeHash(col, value);
+                int bucket = Math.Abs(hash) % nComponents;
+                double sign = altSign ? ((hash >= 0) ? 1.0 : -1.0) : 1.0;
+                Unsafe.Add(ref dst, rowDst + outputStart + bucket) += sign;
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data)
+    {
+        var starts = _featureIndicesStart ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        int[] startArr = new int[numCols];
+        for (int col = 0; col < numCols; col++)
+        {
+            isProcessed[col] = processSet.Contains(col);
+            startArr[col] = starts[col];
+        }
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        int nComponents = _nComponents;
+        bool altSign = _alternateSign;
+
+        for (int i = 0; i < numRows; i++)
+        {
+            int rowSrc = i * numCols;
+            int rowDst = i * outCols;
+            for (int col = 0; col < numCols; col++)
+            {
+                int outputStart = startArr[col];
+                float value = Unsafe.Add(ref src, rowSrc + col);
+
+                if (!isProcessed[col])
+                {
+                    Unsafe.Add(ref dst, rowDst + outputStart) = value;
+                    continue;
+                }
+
+                int hash = ComputeHash(col, (double)value);
+                int bucket = Math.Abs(hash) % nComponents;
+                float sign = altSign ? ((hash >= 0) ? 1.0f : -1.0f) : 1.0f;
+                Unsafe.Add(ref dst, rowDst + outputStart + bucket) += sign;
+            }
+        }
+
+        return result;
     }
 
     private int ComputeHash(int columnIndex, double value)

@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -126,8 +131,19 @@ public class BackwardDifferenceEncoder<T> : TransformerBase<T, Matrix<T>, Matrix
             throw new InvalidOperationException("BackwardDifferenceEncoder has not been fitted.");
         }
 
-        var engine = Engine;
         int numRows = data.Rows;
+        if (_nInputFeatures == 0 || _nOutputFeatures == 0)
+            return new Matrix<T>(numRows, 0);
+
+        var engine = Engine;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data);
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(_nInputFeatures));
         var blocks = new List<Tensor<T>>(_nInputFeatures);
 
@@ -148,6 +164,158 @@ public class BackwardDifferenceEncoder<T> : TransformerBase<T, Matrix<T>, Matrix
         if (blocks.Count == 0)
             return new Matrix<T>(numRows, 0);
         return engine.TensorConcatenate(blocks.ToArray(), 1).ToMatrix();
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data)
+    {
+        var categoriesMap = _categories ?? throw new InvalidOperationException("BackwardDifferenceEncoder has not been fitted.");
+        var contrastMap = _contrastMatrices ?? throw new InvalidOperationException("BackwardDifferenceEncoder has not been fitted.");
+
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(_nInputFeatures));
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        bool throwOnUnknown = _handleUnknown == BackwardDifferenceHandleUnknown.Error;
+
+        int outCol = 0;
+        for (int j = 0; j < _nInputFeatures; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    Unsafe.Add(ref dst, r * outCols + outCol) = Unsafe.Add(ref src, r * numCols + j);
+                }
+                outCol++;
+                continue;
+            }
+
+            var catsTensor = categoriesMap[j];
+            var contrastTensor = contrastMap[j];
+            int nCats = catsTensor.Length;
+            int nBlockCols = Math.Max(1, nCats - 1);
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catsTensor.AsSpan()));
+            ref double contrast = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(contrastTensor.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                double val = Unsafe.Add(ref src, r * numCols + j);
+                int idx = BinarySearchDouble(ref cats, nCats, val);
+                if (idx < 0)
+                {
+                    if (throwOnUnknown)
+                        throw new ArgumentException($"Unknown category value: {val} in column {j}");
+                    continue;
+                }
+
+                int contrastBase = idx * nBlockCols;
+                int dstBase = r * outCols + outCol;
+                for (int c = 0; c < nBlockCols; c++)
+                {
+                    Unsafe.Add(ref dst, dstBase + c) = Unsafe.Add(ref contrast, contrastBase + c);
+                }
+            }
+
+            outCol += nBlockCols;
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data)
+    {
+        var categoriesMap = _categories ?? throw new InvalidOperationException("BackwardDifferenceEncoder has not been fitted.");
+        var contrastMap = _contrastMatrices ?? throw new InvalidOperationException("BackwardDifferenceEncoder has not been fitted.");
+
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(_nInputFeatures));
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        bool throwOnUnknown = _handleUnknown == BackwardDifferenceHandleUnknown.Error;
+
+        int outCol = 0;
+        for (int j = 0; j < _nInputFeatures; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    Unsafe.Add(ref dst, r * outCols + outCol) = Unsafe.Add(ref src, r * numCols + j);
+                }
+                outCol++;
+                continue;
+            }
+
+            var catsTensor = categoriesMap[j];
+            var contrastTensor = contrastMap[j];
+            int nCats = catsTensor.Length;
+            int nBlockCols = Math.Max(1, nCats - 1);
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catsTensor.AsSpan()));
+            ref float contrast = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(contrastTensor.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                float val = Unsafe.Add(ref src, r * numCols + j);
+                int idx = BinarySearchFloat(ref cats, nCats, val);
+                if (idx < 0)
+                {
+                    if (throwOnUnknown)
+                        throw new ArgumentException($"Unknown category value: {val} in column {j}");
+                    continue;
+                }
+
+                int contrastBase = idx * nBlockCols;
+                int dstBase = r * outCols + outCol;
+                for (int c = 0; c < nBlockCols; c++)
+                {
+                    Unsafe.Add(ref dst, dstBase + c) = Unsafe.Add(ref contrast, contrastBase + c);
+                }
+            }
+
+            outCol += nBlockCols;
+        }
+
+        return result;
+    }
+
+    private static int BinarySearchDouble(ref double sorted, int length, double value)
+    {
+        int lo = 0;
+        int hi = length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            double c = Unsafe.Add(ref sorted, mid);
+            if (c == value) return mid;
+            if (c < value) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return -1;
+    }
+
+    private static int BinarySearchFloat(ref float sorted, int length, float value)
+    {
+        int lo = 0;
+        int hi = length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            float c = Unsafe.Add(ref sorted, mid);
+            if (c == value) return mid;
+            if (c < value) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return -1;
     }
 
     /// <summary>
