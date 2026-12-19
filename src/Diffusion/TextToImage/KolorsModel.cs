@@ -94,6 +94,9 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
     public const int DefaultHeight = 1024;
     private const int LATENT_CHANNELS = 4;
     private const int CROSS_ATTENTION_DIM = 4096;
+
+    /// <summary>The U-Net's cross-attention width, which encoder_hid_proj maps ChatGLM3's states to.</summary>
+    private const int UNET_CROSS_ATTENTION_DIM = 2048;
     private const double DEFAULT_GUIDANCE_SCALE = 5.0;
 
     #endregion
@@ -157,7 +160,9 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae,
         int? seed)
     {
-        // SDXL-like U-Net with ChatGLM3 cross-attention dimension
+        // Kwai-Kolors/Kolors-diffusers unet: SDXL's layout (transformer_layers_per_block [1, 2, 10]) with a 2048-wide
+        // cross-attention fed by encoder_hid_proj from ChatGLM3's 4096-wide states, and a text_time add-embedding of
+        // input width 5632 (the 4096-wide pooled ChatGLM3 embedding plus six 256-wide Fourier embeddings).
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
@@ -166,9 +171,13 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
             channelMultipliers: [1, 2, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2],
-            contextDim: CROSS_ATTENTION_DIM,
+            contextDim: UNET_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
+            addEmbeddingInputDim: CROSS_ATTENTION_DIM + (SdxlAddConditions<T>.ConditionCount
+                * SdxlAddConditions<T>.FourierWidth(4 * (PredictorSize.BaseChannels ?? 320))),
+            encoderHidDim: CROSS_ATTENTION_DIM);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

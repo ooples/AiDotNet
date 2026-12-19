@@ -49,6 +49,19 @@ public class DiffusionTestScaleSweepTests
             ["AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel"] = ([1, 7, 2, 16, 16], [1, 4, 2, 16, 16]),
         };
 
+    /// <summary>
+    /// Models whose fixed reference widths leave too little room under the cap at the shared test scale, with the
+    /// smaller test-scale U-Net width each builds instead. Kolors keeps ChatGLM's 4096-to-2048 text projection
+    /// (8.4M parameters at any U-Net width) and ControlNet-Union holds a second SDXL encoder; both keep SDXL's
+    /// 2048-wide context, whose key and value projections scale with the U-Net width.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, int> SmallerTestScaleBaseChannels =
+        new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["AiDotNet.Diffusion.TextToImage.KolorsModel"] = 16,
+            ["AiDotNet.Diffusion.Control.ControlNetUnionModel"] = 16,
+        };
+
     public static IEnumerable<object[]> Models =>
         DiffusionModelCatalog.ModelTypes
             .Select(DiffusionModelCatalog.NameOf)
@@ -63,6 +76,8 @@ public class DiffusionTestScaleSweepTests
             ModelTestScale.CreateBoundedOptions(typeof(DiffusionModelOptions<float>)));
         Assert.NotNull(options.NoisePredictor.BaseChannels);
         Assert.NotNull(options.Vae.BaseChannels);
+        if (SmallerTestScaleBaseChannels.TryGetValue(modelName, out int baseChannels))
+            options.NoisePredictor.BaseChannels = baseChannels;
 
         using var model = DiffusionModelCatalog.Build(DiffusionModelCatalog.Find(modelName), options, boundOtherOptions: true);
 

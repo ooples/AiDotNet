@@ -238,24 +238,46 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels,
             layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
 
-        var unetBaseChannels = isVersion2 ? 384 : 256;
-        var contextDim = isVersion2 ? 1024 : 768;
+        if (isVersion2)
+        {
+            var unetBaseChannels = 384;
+            var contextDim = 1024;
+            _unet = unet ?? new UNetNoisePredictor<T>(
+                inputChannels: AUDIOLDM_LATENT_CHANNELS,
+                outputChannels: AUDIOLDM_LATENT_CHANNELS,
+                baseChannels: PredictorSize.BaseChannels ?? unetBaseChannels,
+                channelMultipliers: new[] { 1, 2, 4, 4 },
+                numResBlocks: PredictorSize.NumResBlocks ?? 2,
+                attentionResolutions: new[] { 4, 2, 1 },
+                contextDim: contextDim,
+                architecture: Architecture,
+                seed: seed,
+                numHeads: PredictorSize.NumHeads ?? 8);
+            return;
+        }
 
+        // cvssp/audioldm-s-full-v2 unet (185,036,552 parameters): block_out_channels [128, 256, 384, 640] with
+        // cross-attention blocks at the lower three levels whose cross-attention attends to the block's own tokens
+        // (cross_attention_dim equal to the block width, no encoder_hidden_states), and the CLAP text embedding (512)
+        // as class labels: class_embed_type "simple_projection", concatenated to the time embedding.
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: AUDIOLDM_LATENT_CHANNELS,
             outputChannels: AUDIOLDM_LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? unetBaseChannels,
-            // AudioLDM U-Net (diffusers cvssp/audioldm-l-full unet/config.json, base 256; -s/-m use 128/192):
-            // channel multipliers [1, 2, 3, 5], DownBlock2D at full resolution and CrossAttn blocks at the three
-            // lower levels, i.e. downsampling factors [8, 4, 2].
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 3, 5 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
-            attentionResolutions: new[] { 8, 4, 2 },
-            contextDim: contextDim,
+            attentionResolutions: new[] { 2, 4, 8 },
+            contextDim: 0,
             architecture: Architecture,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            attentionContextDims: new[] { 0 },
+            classEmbeddingInputDim: AUDIOLDM_CLAP_DIM,
+            concatenateClassEmbedding: true);
     }
+
+    /// <summary>Width of AudioLDM's CLAP text embedding, the U-Net's class labels.</summary>
+    private const int AUDIOLDM_CLAP_DIM = 512;
 
     #endregion
 
