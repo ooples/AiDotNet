@@ -1206,7 +1206,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SegGPT_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new SegGPT<float>(Arch(), options: new SegGPTOptions { NumClasses = 5, ModelSize = SegGPTModelSize.ViTLarge });
+        using var model = new SegGPT<float>(Arch(), options: new SegGPTOptions { ModelSize = SegGPTModelSize.ViTLarge, PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 });
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

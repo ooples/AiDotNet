@@ -64,6 +64,6 @@ public class UniVSTests : SegmentationTestBase
             inputDepth: Channels,
             outputSize: NumClasses);
 
-        return new UniVS<double>(architecture, options: new UniVSOptions { NumClasses = NumClasses, DropRate = 0.0 });
+        return new UniVS<double>(architecture, options: new UniVSOptions { NumClasses = NumClasses, DropRate = 0.0, NumQueries = 8 });
     }
 }

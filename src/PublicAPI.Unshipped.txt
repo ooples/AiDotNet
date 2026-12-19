@@ -29280,6 +29280,62 @@ override AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel<T>.Forward
 static AiDotNet.TransferLearning.Algorithms.TransferLearningBase<T, TInput, TOutput>.SourceInputWidth(object! sourceModel, int? sourceDataColumns = null) -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.EmbeddingDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskTransformerArchitectureOptions() -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskTransformerArchitectureOptions(AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions! other) -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneChannels.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneDepths.get -> int[]?
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.BackboneDepths.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.DecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.ExtraFeatureLevels.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.ExtraFeatureLevels.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.HiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.HiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.MaskDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumSamplingPoints.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.NumSamplingPoints.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
+AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions.Architecture.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.Architecture.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.Architecture.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.Architecture.get -> AiDotNet.ComputerVision.Segmentation.Common.MaskTransformerArchitectureOptions!
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.Architecture.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.NumLearnableQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.NumLearnableQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumQueries.set -> void
+AiDotNet.Enums.MixedQueryTransformerModelSize.SwinBase = 2 -> AiDotNet.Enums.MixedQueryTransformerModelSize
+override AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateKMaXDeepLabDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateKMaXDeepLabEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMaskDINODecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMaskDINOEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMixedQueryTransformerDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMixedQueryTransformerEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateQueryMeldNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateQueryMeldNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSegGPTDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSegGPTEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUNINEXTDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUNINEXTEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniVSDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniVSEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransUNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.ComputerVision.Segmentation.Medical.TransUNetOptions.HiddenSize.get -> int?

@@ -34,6 +34,8 @@ public class UniVSOptions : SegmentationModelOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        NumQueries = other.NumQueries;
+        Architecture = new Common.MaskTransformerArchitectureOptions(other.Architecture);
         NumPromptPoints = other.NumPromptPoints;
         PromptMemoryLength = other.PromptMemoryLength;
     }
@@ -88,4 +90,12 @@ public class UniVSOptions : SegmentationModelOptions
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
     public void Validate() => ValidateSegmentationCore();
+
+    /// <summary>
+    /// The pixel decoder's and the query decoder's widths and depths. Defaults to UniVS's configuration (configs/univs/Base.yaml, Mask2Former's): 256-wide, a 6-layer deformable encoder with 1024-wide FFNs over res3-res5, 9 decoder layers with 2048-wide FFNs, 8 heads and 4 sampling points.
+    /// </summary>
+    public Common.MaskTransformerArchitectureOptions Architecture { get; set; } = new Common.MaskTransformerArchitectureOptions();
+
+    /// <summary>Learnable object queries of the Mask2Former decoder (<c>NUM_OBJECT_QUERIES</c>, 200 in UniVS).</summary>
+    public int NumQueries { get; set; } = 200;
 }

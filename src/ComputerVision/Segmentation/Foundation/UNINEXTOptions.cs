@@ -18,7 +18,7 @@ public class UNINEXTOptions : PanopticSegmentationOptions
     public UNINEXTOptions()
     {
         NumClasses = 80;   // COCO
-        NumQueries = 300;
+        NumQueries = 900;   // Yan et al. 2023, Sec. 4.1
         DropRate = 0.1;
         ModelSize = UNINEXTModelSize.R50;
     }
@@ -38,6 +38,7 @@ public class UNINEXTOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        Architecture = new Common.MaskTransformerArchitectureOptions(other.Architecture);
     }
 
     /// <summary>
@@ -56,4 +57,9 @@ public class UNINEXTOptions : PanopticSegmentationOptions
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
+
+    /// <summary>
+    /// The pixel decoder's and the query decoder's widths and depths. Defaults to UNINEXT's configuration (Yan et al. 2023, Sec. 4.1, Deformable DETR / DINO settings): 256-wide, a 6-layer deformable encoder with 2048-wide FFNs over four levels, 6 decoder layers with 2048-wide FFNs, 8 heads and 4 sampling points.
+    /// </summary>
+    public Common.MaskTransformerArchitectureOptions Architecture { get; set; } = new Common.MaskTransformerArchitectureOptions { PixelDecoderFeedForwardDimension = 2048, DecoderLayers = 6, ExtraFeatureLevels = 1 };
 }
