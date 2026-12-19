@@ -164,7 +164,12 @@ public class StructuredPruningCompressionTests
         var slimmed = network.Predict(x).ToArray();
         Assert.True(network.GetParameters().Length < before, "Slimming removed no parameters.");
         Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
-        Assert.Equal(2 * 8, Parameters(network.Layers[1]));
+        // The batch normalization keeps 8 channels: gamma and beta (trainable) plus its running mean and variance, which
+        // ParameterCount carries as persistent buffers.
+        var batchNorm = Assert.IsType<BatchNormalizationLayer<float>>(network.Layers[1]);
+        Assert.Equal(2 * 8, batchNorm.TrainableParameterCount);
+        Assert.Equal(2 * 8, batchNorm.GetRegisteredBuffers().Sum(buffer => buffer.Tensor.Length));
+        Assert.Equal(4 * 8, Parameters(batchNorm));
         Assert.Equal(zeroed.Length, slimmed.Length);
         for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
         return Task.CompletedTask;
