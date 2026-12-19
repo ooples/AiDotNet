@@ -62,6 +62,49 @@ public class PanopticIgnoreIndexReferenceTests
     }
 
     [Fact]
+    public void SemanticLoss_BatchesASingleImagesLabelMask()
+    {
+        var k = Fixture();
+        var all = Values(k.GetProperty("logits"));
+        var labels = Values(k.GetProperty("labels")).Take(12).ToArray();
+        var logits = new Tensor<double>(new[] { 1, 5, 3, 4 }, new Vector<double>(all.Take(60).ToArray()));
+        var loss = new IgnoreIndexCrossEntropyLoss<double>(5, 255);
+        double batched = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 1, 3, 4 }, new Vector<double>(labels)))[0];
+        double single = loss.ComputeTapeLoss(logits, new Tensor<double>(new[] { 3, 4 }, new Vector<double>(labels)))[0];
+        Assert.Equal(batched, single);
+    }
+
+    [Fact]
+    public void SemanticLoss_CountsTheScoredPixels_ForDistributedWeighting()
+    {
+        var loss = new IgnoreIndexCrossEntropyLoss<double>(3, 255);
+        var logits = new Tensor<double>(new[] { 1, 3, 2, 2 });
+        var labels = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new double[] { 0, 255, 2, 255 }));
+        MeanReductionRecord<double>? captured;
+        using (var scope = MeanReductionCapture<double>.Begin())
+        {
+            loss.ComputeTapeLoss(logits, labels);
+            captured = scope.Captured;
+        }
+        Assert.NotNull(captured);
+        Assert.Same(loss, captured!.Loss);
+        Assert.Equal(2L, loss.CountMeanReductionElements(labels));
+        Assert.Equal(2L, loss.CountMeanReductionElements(labels, captured.Layout));
+        var ignored = new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new double[] { 255, 255, 255, 255 }));
+        Assert.Equal(0L, loss.CountMeanReductionElements(ignored, captured.Layout));
+
+        // A one-hot target scores every pixel.
+        var oneHot = new Tensor<double>(new[] { 1, 3, 2, 2 }, new Vector<double>(new double[] { 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0 }));
+        using (var scope = MeanReductionCapture<double>.Begin())
+        {
+            loss.ComputeTapeLoss(logits, oneHot);
+            captured = scope.Captured;
+        }
+        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot, captured!.Layout));
+        Assert.Equal(4L, loss.CountMeanReductionElements(oneHot));
+    }
+
+    [Fact]
     public void Resolve_KeepsTheDefault_WithoutAnIgnoredLabel_AndWrapsAGivenLoss()
     {
         Assert.Null(IgnoreIndexCrossEntropyLoss<double>.Resolve(null, null, 5));

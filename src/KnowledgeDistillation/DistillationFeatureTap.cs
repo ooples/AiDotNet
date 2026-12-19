@@ -19,6 +19,12 @@ namespace AiDotNet.KnowledgeDistillation;
 /// The student's tap keeps the live tensors, so a loss on them reaches the student's parameters on the gradient tape.
 /// The teacher's tap keeps copies, because a prediction may return its intermediates to the tensor pool when it ends.
 /// </para>
+/// <para>
+/// Taps nest: a feature reaches every open tap on the flow, not only the innermost, so two objectives that each read
+/// the student's forward (feature matching and prompt-in-the-loop distillation together) both see it. A live tap
+/// takes nothing recorded without gradients (a frozen teacher's forward under a no-grad scope), so a teacher that runs
+/// while a student tap is open cannot stand in for the student's feature.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 internal sealed class DistillationFeatureTap<T> : IDisposable
@@ -47,8 +53,17 @@ internal sealed class DistillationFeatureTap<T> : IDisposable
     /// <summary>Records <paramref name="value"/> as the feature <paramref name="name"/> when a tap is open.</summary>
     internal static void Record(string name, Tensor<T> value)
     {
-        if (Volatile.Read(ref s_open) == 0 || s_current.Value is not { } tap || value is null) return;
-        tap._features[name] = tap._copy ? value.Clone() : value;
+        if (Volatile.Read(ref s_open) == 0 || value is null) return;
+        bool withoutGradients = AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed;
+        Tensor<T>? copy = null;
+        for (var tap = s_current.Value; tap is not null; tap = tap._previous)
+        {
+            if (tap._disposed) continue;
+            if (tap._copy)
+                tap._features[name] = copy ??= value.Clone();
+            else if (!withoutGradients)
+                tap._features[name] = value;
+        }
     }
 
     /// <inheritdoc />
@@ -56,7 +71,13 @@ internal sealed class DistillationFeatureTap<T> : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (ReferenceEquals(s_current.Value, this)) s_current.Value = _previous;
+        // The innermost tap still open becomes current again, whatever order nested taps are closed in.
+        if (ReferenceEquals(s_current.Value, this))
+        {
+            var open = _previous;
+            while (open is not null && open._disposed) open = open._previous;
+            s_current.Value = open;
+        }
         Interlocked.Decrement(ref s_open);
     }
 }

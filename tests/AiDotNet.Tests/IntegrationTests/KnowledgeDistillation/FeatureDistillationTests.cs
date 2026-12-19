@@ -131,7 +131,10 @@ public class FeatureDistillationTests
             _ = await builder.BuildAsync(x, y);
     }
 
-    private const string HiddenLayer = "Layer_0_DenseLayer";
+    // GetNamedLayerActivations keys a layer by its type's CLR name, which for a generic layer carries the arity
+    // ("DenseLayer`1"), so the key is derived from the type rather than spelled out.
+    private static readonly string HiddenLayer = $"Layer_0_{typeof(DenseLayer<float>).Name}";
+    private static readonly string OutputLayer = $"Layer_1_{typeof(DenseLayer<float>).Name}";
 
     [Theory(Timeout = 120000)]
     [InlineData(false)]
@@ -294,5 +297,133 @@ public class FeatureDistillationTests
         kd.FeatureLayerPairs = null;
         kd.Strategy = new PromptInTheLoopDistillationStrategy<float>();
         await Assert.ThrowsAnyAsync<NotSupportedException>(() => Build(Classifier(2), kd, x, y, false, 0.02));
+    });
+
+    [Theory]
+    [InlineData(double.PositiveInfinity, 1.0)]
+    [InlineData(1.0, double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity, 1.0)]
+    [InlineData(double.NaN, 1.0)]
+    public void Prompt_in_the_loop_rejects_non_finite_loss_weights(double bce, double dice)
+        => Assert.Throws<ArgumentException>(() =>
+            new PromptInTheLoopDistillationOptions { BceWeight = bce, DiceWeight = dice }.Validate());
+
+    [Fact]
+    public void Hybrid_rejects_a_prompt_in_the_loop_child_whose_loss_it_would_never_run()
+    {
+        var error = Assert.Throws<ArgumentException>(() => new HybridDistillationStrategy<float>(new[]
+        {
+            ((IDistillationStrategy<float>)new PromptInTheLoopDistillationStrategy<float>(), 1.0),
+        }));
+        Assert.Contains("PromptInTheLoopDistillationStrategy", error.Message);
+    }
+
+    /// <summary>The student's training forward on the tape, layer by layer (the observer records each call).</summary>
+    private static Tensor<float> Forward(NeuralNetworkBase<float> network, Tensor<float> x)
+    {
+        var current = x;
+        foreach (var layer in network.Layers) current = layer.Forward(current);
+        return current;
+    }
+
+    private static FeatureDistillationObjective<float> FeatureObjective(NeuralNetwork<float> student, NeuralNetwork<float> teacher, string pair)
+        => new(student, t => teacher.Predict(t), teacher, new[] { pair }, 1.0);
+
+    /// <summary>An objective that runs one of the student's layers again while it scores, as multi-token prediction's
+    /// output head and prompt-in-the-loop's decoder do.</summary>
+    private sealed class ExtraForwardObjective : IDistillationAuxiliaryObjective<float>
+    {
+        private readonly ILayer<float> _layer;
+        private readonly Tensor<float> _input;
+        internal ExtraForwardObjective(ILayer<float> layer, Tensor<float> input) { _layer = layer; _input = input; }
+        public double MainLossWeight => 1.0;
+        public void BeginStep(Tensor<float> input, Tensor<float>? labels) { }
+        public Tensor<float>? ComputeTapeLoss(Tensor<float> mainPrediction)
+        {
+            _ = _layer.Forward(_input);
+            return null;
+        }
+        public void EndStep() { }
+    }
+
+    [Fact]
+    public Task Feature_terms_read_the_main_forward_after_a_warm_up_and_before_other_objectives_rerun_layers() => WithCpuEngine(() =>
+    {
+        var teacher = Classifier(1);
+        var student = Classifier(2);
+        var x = Tensor(3, 1.0, 4, InputDim);
+        var teacherOutput = teacher.GetNamedLayerActivations(x)[OutputLayer];
+        var feature = FeatureObjective(student, teacher, $"{OutputLayer}:{OutputLayer}");
+        // Listed first, the extra forward would run the student's output layer again before the feature term reads it.
+        var extra = new ExtraForwardObjective(student.Layers[1], Tensor(9, 1.0, 4, Hidden));
+        var objective = CompositeDistillationObjective<float>.Combine(extra, feature)!;
+
+        objective.BeginStep(x, null);
+        try
+        {
+            // A first step's shape warm-up: one forward without gradients before the training forward.
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<float>())
+                _ = Forward(student, Tensor(11, 1.0, 4, InputDim));
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<float>();
+            var prediction = Forward(student, x);
+            var loss = objective.ComputeTapeLoss(prediction);
+            Assert.NotNull(loss);
+            Assert.Equal(Mse(prediction, teacherOutput), loss![0], 5);
+        }
+        finally
+        {
+            objective.EndStep();
+        }
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void Layer_feature_distillation_rejects_a_gradient_checkpointed_student()
+    {
+        var student = Classifier(2);
+        student.SetGradientCheckpointingSegmentSize(1);
+        var feature = FeatureObjective(student, Classifier(1), $"{HiddenLayer}:{HiddenLayer}");
+        Assert.Throws<NotSupportedException>(() => feature.BeginStep(Tensor(3, 1.0, 4, InputDim), null));
+    }
+
+    [Fact]
+    public void Nested_feature_taps_all_see_the_students_feature_and_none_sees_a_no_grad_teachers()
+    {
+        var student = Tensor(1, 1.0, 2, 3);
+        var teacher = Tensor(2, 1.0, 2, 3);
+        var outer = new DistillationFeatureTap<float>(copy: false);
+        // A frozen teacher encoding without gradients while the student's tap is open (prompt-in-the-loop's BeginStep).
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<float>())
+            DistillationFeatureTap<float>.Record("image_encoder", teacher);
+        var inner = new DistillationFeatureTap<float>(copy: false);
+        DistillationFeatureTap<float>.Record("image_encoder", student);
+        Assert.Same(student, outer.Features["image_encoder"]);
+        Assert.Same(student, inner.Features["image_encoder"]);
+
+        // Closed outer-first, the flow must not be left on a closed tap.
+        outer.Dispose();
+        inner.Dispose();
+        using var next = new DistillationFeatureTap<float>(copy: false);
+        DistillationFeatureTap<float>.Record("image_encoder", teacher);
+        Assert.Same(student, outer.Features["image_encoder"]);
+        Assert.Same(teacher, next.Features["image_encoder"]);
+    }
+
+    [Fact(Timeout = 300000)]
+    public Task Prompt_in_the_loop_encodes_the_teacher_in_eval_mode_and_restores_its_mode() => WithCpuEngine(() =>
+    {
+        // MobileSAM's TinyViT encoder has BatchNorm: a training-mode encode would move its running statistics.
+        var teacher = new MobileSAM<float>(ImageArchitecture(), options: new MobileSAMOptions { NumClasses = 1 });
+        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
+        var (x, y) = Masks(2);
+        var before = ImageEmbedding(teacher, x).ToArray();
+        teacher.SetTrainingMode(true);
+        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 7 });
+        objective.BeginStep(x, y);
+        objective.EndStep();
+        Assert.True(teacher.IsTrainingMode);
+        teacher.SetTrainingMode(false);
+        Assert.Equal(before, ImageEmbedding(teacher, x).ToArray());
+        return Task.CompletedTask;
     });
 }

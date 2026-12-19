@@ -26623,11 +26623,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="calls">The calls an observer recorded.</param>
     /// <param name="wanted">Which keys to keep, or null for all.</param>
     /// <param name="copy">Whether to keep copies (the calls' tensors may be released) rather than the recorded tensors.</param>
-    /// <param name="latestCall">Whether a layer called more than once keeps only its latest call under the plain key
-    /// (a training step whose first forward warmed up lazily sized layers off the tape), rather than suffixed keys.</param>
+    /// <remarks>The calls are those of one forward: a teacher's prediction and a student's training forward are keyed by
+    /// the same rule, so a pair naming a later call (<c>#1</c>) selects the same call on both sides.</remarks>
     internal Dictionary<string, Tensor<T>> KeyLayerCalls(
-        IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls, Func<string, bool>? wanted, bool copy,
-        bool latestCall = false)
+        IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls, Func<string, bool>? wanted, bool copy)
     {
         var activations = new Dictionary<string, Tensor<T>>();
         var seen = new Dictionary<string, int>();
@@ -26642,18 +26641,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // a recurrent step) gets a suffix rather than overwriting its earlier activation.
             int declared = IndexInLayers(layer);
             string key = $"Layer_{(declared >= 0 ? declared : i)}_{layer.GetType().Name}";
-            // With latestCall, a later call of the layer overwrites the earlier ones under the plain key.
-            if (!latestCall)
+            if (seen.TryGetValue(key, out int n))
             {
-                if (seen.TryGetValue(key, out int n))
-                {
-                    seen[key] = n + 1;
-                    key = $"{key}#{n + 1}";
-                }
-                else
-                {
-                    seen[key] = 0;
-                }
+                seen[key] = n + 1;
+                key = $"{key}#{n + 1}";
+            }
+            else
+            {
+                seen[key] = 0;
             }
 
             if (wanted is null || wanted(key))

@@ -63,18 +63,69 @@ internal sealed class IgnoreIndexCrossEntropyLoss<T> : LossFunctionBase<T>, IIgn
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
+        var callerTargetShape = target.Shape.ToArray();
         if (predicted.Rank == 3)
         {
             predicted = Engine.Reshape(predicted, new[] { 1 }.Concat(predicted.Shape.ToArray()).ToArray());
             target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
         }
+        // A single image batched after its label mask was read: [1, C, H, W] logits with an [H, W] mask.
+        if (predicted.Rank == 4 && predicted.Shape[0] == 1 && target.Rank == 2)
+            target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
         if (predicted.Rank != 4)
             throw new ArgumentException($"Expected logits [B, C, H, W] or [C, H, W], got rank {predicted.Rank}.", nameof(predicted));
         if (predicted.Shape[1] != NumClasses)
             throw new ArgumentException($"Expected {NumClasses} classes, got {predicted.Shape[1]}.", nameof(predicted));
-        if (!predicted.Shape.ToArray().SequenceEqual(target.Shape.ToArray()))
+        bool oneHotTarget = predicted.Shape.ToArray().SequenceEqual(target.Shape.ToArray());
+        if (!oneHotTarget)
             SegmentationTargets.ValidateClassLabels(target, NumClasses, nameof(target), IgnoreIndex);
         var (oneHot, valid) = SegmentationTargets.MaskedOneHot(Engine, predicted.Shape.ToArray(), target, IgnoreIndex);
+        RecordReductionLayout(new ReductionLayout(callerTargetShape, oneHotTarget, NumClasses, IgnoreIndex));
         return SegmentationTargets.MeanCrossEntropy(Engine, predicted, oneHot, valid, 1.0);
+    }
+
+    // How the last target was scored, so distributed training weights a rank by the pixels its mean divided by.
+    private readonly object _reductionLayoutLock = new();
+    private ReductionLayout? _reductionLayout;
+
+    private sealed record ReductionLayout(int[] TargetShape, bool OneHot, int Classes, int? IgnoreIndex);
+
+    private void RecordReductionLayout(ReductionLayout layout)
+    {
+        lock (_reductionLayoutLock)
+            _reductionLayout = layout;
+        // The objective being scored keeps this layout, so its count does not depend on what this instance scores later.
+        MeanReductionCapture<T>.Record(this, layout);
+    }
+
+    /// <inheritdoc />
+    internal override long? CountMeanReductionElements(Tensor<T> target, object? reductionLayout)
+        => reductionLayout is ReductionLayout recorded ? CountWithLayout(target, recorded)
+            : CountMeanReductionElements(target);
+
+    /// <inheritdoc />
+    /// <remarks>The scored pixels: those whose label is not the ignored one (zero when all are ignored), or every
+    /// pixel of a one-hot target.</remarks>
+    internal override long? CountMeanReductionElements(Tensor<T> target)
+    {
+        ReductionLayout? layout;
+        lock (_reductionLayoutLock) layout = _reductionLayout;
+        return layout is null ? null : CountWithLayout(target, layout);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Host count of the scored pixels of one batch, once per step for gradient weighting")]
+    private long? CountWithLayout(Tensor<T> target, ReductionLayout layout)
+    {
+        if (target is null) return null;
+        long recorded = 1;
+        foreach (int d in layout.TargetShape) recorded *= d;
+        if (recorded != target.Length) return null;   // this loss did not score a target of this shape
+        if (layout.OneHot) return target.Length / layout.Classes;
+        if (layout.IgnoreIndex is not int ignored) return target.Length;
+        var values = target.Contiguous().AsSpan();
+        long count = 0;
+        for (int i = 0; i < values.Length; i++)
+            if (NumOps.ToDouble(values[i]) != ignored) count++;
+        return count;
     }
 }

@@ -26,6 +26,25 @@ def compute():
             "loss": loss.item(), "grad": logits.grad.flatten().tolist()}
 
 
+def compare(stored, result, tolerance=1e-12):
+    """Every field of the fixture, value by value: the shapes (lengths) exactly and each number within the tolerance."""
+    differences = []
+    if set(stored) != set(result):
+        differences.append(f"fields: stored {sorted(stored)} vs computed {sorted(result)}")
+    for key in ("logits", "labels", "grad"):
+        a, b = stored.get(key), result.get(key)
+        if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
+            differences.append(f"{key}: length {len(a) if isinstance(a, list) else a!r} vs {len(b) if isinstance(b, list) else b!r}")
+            continue
+        for i, (x, y) in enumerate(zip(a, b)):
+            if not abs(x - y) < tolerance:
+                differences.append(f"{key}[{i}]: {x!r} vs {y!r}")
+                break
+    if not abs(stored.get("loss", float("nan")) - result["loss"]) < tolerance:
+        differences.append(f"loss: {stored.get('loss')!r} vs {result['loss']!r}")
+    return differences
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -39,7 +58,10 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = abs(stored["loss"] - result["loss"]) < 1e-12
+    differences = compare(stored, result)
+    same = not differences
+    for difference in differences:
+        print(difference)
     print("fixture matches" if same else "fixture differs")
     sys.exit(0 if same else 1)
 
