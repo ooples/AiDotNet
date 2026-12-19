@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -70,6 +76,18 @@ public class MultiClusterFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCoreCpuFast(data, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
         var x = FilterStatisticTensorOps.AsTensor(data);
 
@@ -110,11 +128,368 @@ public class MultiClusterFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
         IsFitted = true;
     }
 
+    private void FitCoreCpuFast(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int kEig = Math.Min(_nClusters, n - 1);
+        if (kEig <= 0)
+        {
+            _mcfsScores = new Vector<T>(p);
+            int tk = Math.Min(_nFeaturesToSelect, p);
+            var sel = new int[tk];
+            for (int i = 0; i < tk; i++) sel[i] = i;
+            _selectedIndices = sel;
+            return;
+        }
+
+        int nn = n * n;
+        double negCoeff = -1.0 / (2.0 * _sigma * _sigma);
+        int kNn = Math.Min(Math.Max(0, _nNeighbors), Math.Max(0, n - 1));
+
+        double[] mat = ArrayPool<double>.Shared.Rent(nn);
+        bool[] linked = ArrayPool<bool>.Shared.Rent(nn);
+        double[] dInvSqrt = ArrayPool<double>.Shared.Rent(n);
+        double[] eigVecs = ArrayPool<double>.Shared.Rent(kEig * n);
+        double[] prod = ArrayPool<double>.Shared.Rent(n);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        int[] bestIdx = ArrayPool<int>.Shared.Rent(Math.Max(1, kNn));
+        double[] bestDist = ArrayPool<double>.Shared.Rent(Math.Max(1, kNn));
+
+        try
+        {
+            ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
+            if (isDouble)
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                for (int i = 0; i < n; i++)
+                {
+                    mat[i * n + i] = 0.0;
+                    int iOff = i * p;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        int jOff = j * p;
+                        double acc = 0.0;
+                        for (int f = 0; f < p; f++)
+                        {
+                            double diff = Unsafe.Add(ref xRef, iOff + f) - Unsafe.Add(ref xRef, jOff + f);
+                            acc += diff * diff;
+                        }
+                        mat[i * n + j] = acc;
+                        mat[j * n + i] = acc;
+                    }
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                for (int i = 0; i < n; i++)
+                {
+                    mat[i * n + i] = 0.0;
+                    int iOff = i * p;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        int jOff = j * p;
+                        double acc = 0.0;
+                        for (int f = 0; f < p; f++)
+                        {
+                            double diff = Unsafe.Add(ref xRef, iOff + f) - Unsafe.Add(ref xRef, jOff + f);
+                            acc += diff * diff;
+                        }
+                        mat[i * n + j] = acc;
+                        mat[j * n + i] = acc;
+                    }
+                }
+            }
+
+            Array.Clear(linked, 0, nn);
+            if (kNn > 0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int count = 0;
+                    int rowOff = i * n;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (j == i) continue;
+                        double d = mat[rowOff + j];
+                        if (count < kNn)
+                        {
+                            int pos = count++;
+                            while (pos > 0 && (d < bestDist[pos - 1] || (d == bestDist[pos - 1] && j < bestIdx[pos - 1])))
+                            {
+                                bestDist[pos] = bestDist[pos - 1];
+                                bestIdx[pos] = bestIdx[pos - 1];
+                                pos--;
+                            }
+                            bestDist[pos] = d;
+                            bestIdx[pos] = j;
+                        }
+                        else if (d < bestDist[kNn - 1] || (d == bestDist[kNn - 1] && j < bestIdx[kNn - 1]))
+                        {
+                            int pos = kNn - 1;
+                            while (pos > 0 && (d < bestDist[pos - 1] || (d == bestDist[pos - 1] && j < bestIdx[pos - 1])))
+                            {
+                                bestDist[pos] = bestDist[pos - 1];
+                                bestIdx[pos] = bestIdx[pos - 1];
+                                pos--;
+                            }
+                            bestDist[pos] = d;
+                            bestIdx[pos] = j;
+                        }
+                    }
+
+                    for (int m = 0; m < count; m++)
+                    {
+                        int nb = bestIdx[m];
+                        linked[rowOff + nb] = true;
+                        linked[nb * n + i] = true;
+                    }
+                }
+            }
+
+            // Build W in-place and compute D^-1/2
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * n;
+                double rowSum = 0.0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (linked[rowOff + j])
+                    {
+                        double w = Math.Exp(mat[rowOff + j] * negCoeff);
+                        mat[rowOff + j] = w;
+                        rowSum += w;
+                    }
+                    else
+                    {
+                        mat[rowOff + j] = 0.0;
+                    }
+                }
+                double sr = Math.Sqrt(rowSum);
+                dInvSqrt[i] = sr > 1e-5 ? (1.0 / sr) : 0.0;
+            }
+
+            // L = D^-1/2 W D^-1/2 in-place
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * n;
+                double di = dInvSqrt[i];
+                for (int j = 0; j < n; j++)
+                    mat[rowOff + j] *= di * dInvSqrt[j];
+            }
+
+            // Draw kEig start vectors in exact same order as CenteredUniformStarts
+            for (int s = 0; s < kEig; s++)
+            {
+                int sOff = s * n;
+                for (int i = 0; i < n; i++)
+                    eigVecs[sOff + i] = random.NextDouble() - 0.5;
+            }
+
+            // Power iteration with Gram-Schmidt deflation (50 iterations, keepPreviousOnZeroNorm = true)
+            for (int s = 0; s < kEig; s++)
+            {
+                int vOff = s * n;
+                for (int iter = 0; iter < 50; iter++)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        int rowOff = i * n;
+                        double acc = 0.0;
+                        for (int j = 0; j < n; j++)
+                            acc += mat[rowOff + j] * eigVecs[vOff + j];
+                        prod[i] = acc;
+                    }
+
+                    for (int prev = 0; prev < s; prev++)
+                    {
+                        int pOff = prev * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++)
+                            dot += eigVecs[pOff + i] * prod[i];
+                        for (int i = 0; i < n; i++)
+                            prod[i] -= eigVecs[pOff + i] * dot;
+                    }
+
+                    double normSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                        normSq += prod[i] * prod[i];
+                    double norm = Math.Sqrt(normSq);
+                    if (norm > 1e-10)
+                    {
+                        double invNorm = 1.0 / norm;
+                        for (int i = 0; i < n; i++)
+                            eigVecs[vOff + i] = prod[i] * invNorm;
+                    }
+                }
+            }
+
+            double invN = 1.0 / n;
+            for (int f = 0; f < p; f++)
+            {
+                double sum = 0.0;
+                if (isDouble)
+                {
+                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + f);
+                        colBuf[i] = v;
+                        sum += v;
+                    }
+                }
+                else
+                {
+                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + f);
+                        colBuf[i] = v;
+                        sum += v;
+                    }
+                }
+
+                double mean = sum * invN;
+                double ss = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = colBuf[i] - mean;
+                    colBuf[i] = d;
+                    ss += d * d;
+                }
+
+                double std = Math.Sqrt(ss * invN);
+                if (!(std > 1e-10))
+                {
+                    scores[f] = 0.0;
+                    continue;
+                }
+
+                double invStd = 1.0 / std;
+                for (int i = 0; i < n; i++)
+                    colBuf[i] *= invStd;
+
+                double maxScore = 0.0;
+                for (int s = 0; s < kEig; s++)
+                {
+                    int vOff = s * n;
+                    double dot = 0.0;
+                    for (int i = 0; i < n; i++)
+                        dot += colBuf[i] * eigVecs[vOff + i];
+                    double sc = Math.Abs(dot) * invN;
+                    if (sc > maxScore)
+                        maxScore = sc;
+                }
+                scores[f] = maxScore;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreVec.AsWritableSpan()));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref dst, f) = scores[f];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreVec.AsWritableSpan()));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref dst, f) = (float)scores[f];
+            }
+            _mcfsScores = scoreVec;
+
+            int topK = Math.Min(_nFeaturesToSelect, p);
+            for (int f = 0; f < p; f++)
+                order[f] = f;
+            for (int a = 1; a < p; a++)
+            {
+                int key = order[a];
+                double keyVal = isDouble ? scores[key] : (float)scores[key];
+                int b = a - 1;
+                while (b >= 0)
+                {
+                    int cur = order[b];
+                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
+                    bool move = double.IsNaN(curVal)
+                        ? !double.IsNaN(keyVal)
+                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
+                    if (!move) break;
+                    order[b + 1] = cur;
+                    b--;
+                }
+                order[b + 1] = key;
+            }
+
+            var selected = new int[topK];
+            Array.Copy(order, 0, selected, 0, topK);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(bestDist);
+            ArrayPool<int>.Shared.Return(bestIdx);
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(prod);
+            ArrayPool<double>.Shared.Return(eigVecs);
+            ArrayPool<double>.Shared.Return(dInvSqrt);
+            ArrayPool<bool>.Shared.Return(linked);
+            ArrayPool<double>.Shared.Return(mat);
+        }
+    }
+
     /// <inheritdoc />
     protected override Matrix<T> TransformCore(Matrix<T> data)
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("MultiClusterFS has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int cols = data.Columns;
+            int outCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, outCols);
+            if (rows > 0 && outCols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

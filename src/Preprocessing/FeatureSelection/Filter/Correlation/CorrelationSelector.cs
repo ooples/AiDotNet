@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -159,6 +165,19 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
+        int n = data.Rows;
+        int p = data.Columns;
+
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCoreCpuFast(data, n, p);
+            return;
+        }
+
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
         var processSet = new HashSet<int>(columnsToProcess);
 
@@ -214,6 +233,162 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _selectedFeatures = selectedList.ToArray();
     }
 
+    private void FitCoreCpuFast(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double invN = 1.0 / n;
+        var columnsToProcess = GetColumnsToProcess(p);
+
+        bool[] inProcess = ArrayPool<bool>.Shared.Rent(p);
+        double[] centered = ArrayPool<double>.Shared.Rent(p * n);
+        double[] normInv = ArrayPool<double>.Shared.Rent(p);
+        bool[] usable = ArrayPool<bool>.Shared.Rent(p);
+        double[] corrArr = ArrayPool<double>.Shared.Rent(p * p);
+        int[] selectedBuf = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(inProcess, 0, p);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                int col = columnsToProcess[i];
+                if ((uint)col < (uint)p)
+                    inProcess[col] = true;
+            }
+
+            ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
+            for (int j = 0; j < p; j++)
+            {
+                double sum = 0.0;
+                int colOff = j * n;
+                if (isDouble)
+                {
+                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        centered[colOff + i] = v;
+                        sum += v;
+                    }
+                }
+                else
+                {
+                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        centered[colOff + i] = v;
+                        sum += v;
+                    }
+                }
+
+                double mean = sum * invN;
+                double ss = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = centered[colOff + i] - mean;
+                    centered[colOff + i] = d;
+                    ss += d * d;
+                }
+
+                if (ss > 1e-10)
+                {
+                    usable[j] = true;
+                    normInv[j] = 1.0 / Math.Sqrt(ss);
+                }
+                else
+                {
+                    usable[j] = false;
+                    normInv[j] = 0.0;
+                }
+            }
+
+            for (int a = 0; a < p; a++)
+            {
+                corrArr[a * p + a] = 1.0;
+                int aOff = a * n;
+                bool aOk = usable[a];
+                double aInv = normInv[a];
+                for (int b = a + 1; b < p; b++)
+                {
+                    double rVal = 0.0;
+                    if (aOk && usable[b])
+                    {
+                        int bOff = b * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++)
+                            dot += centered[aOff + i] * centered[bOff + i];
+                        rVal = dot * aInv * normInv[b];
+                    }
+                    corrArr[a * p + b] = rVal;
+                    corrArr[b * p + a] = rVal;
+                }
+            }
+
+            var corrMat = new Matrix<T>(p, p);
+            int pp = p * p;
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrMat.AsWritableSpan()));
+                for (int idx = 0; idx < pp; idx++)
+                    Unsafe.Add(ref dst, idx) = corrArr[idx];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrMat.AsWritableSpan()));
+                for (int idx = 0; idx < pp; idx++)
+                    Unsafe.Add(ref dst, idx) = (float)corrArr[idx];
+            }
+            _correlationMatrix = corrMat;
+
+            double thresh = isDouble ? _threshold : (float)_threshold;
+            int selCount = 0;
+            for (int i = 0; i < p; i++)
+            {
+                if (!inProcess[i])
+                {
+                    selectedBuf[selCount++] = i;
+                    continue;
+                }
+
+                bool isIndependent = true;
+                int iRow = i * p;
+                for (int s = 0; s < selCount; s++)
+                {
+                    int j = selectedBuf[s];
+                    if (!inProcess[j])
+                        continue;
+
+                    double cVal = isDouble ? Math.Abs(corrArr[iRow + j]) : Math.Abs((float)corrArr[iRow + j]);
+                    if (cVal > thresh)
+                    {
+                        isIndependent = false;
+                        break;
+                    }
+                }
+
+                if (isIndependent)
+                    selectedBuf[selCount++] = i;
+            }
+
+            if (selCount == 0 && p > 0)
+                selectedBuf[selCount++] = 0;
+
+            var selected = new int[selCount];
+            Array.Copy(selectedBuf, 0, selected, 0, selCount);
+            _selectedFeatures = selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(selectedBuf);
+            ArrayPool<double>.Shared.Return(corrArr);
+            ArrayPool<bool>.Shared.Return(usable);
+            ArrayPool<double>.Shared.Return(normInv);
+            ArrayPool<double>.Shared.Return(centered);
+            ArrayPool<bool>.Shared.Return(inProcess);
+        }
+    }
+
     /// <summary>
     /// Removes features that are highly correlated with other selected features.
     /// </summary>
@@ -232,6 +407,45 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (_selectedFeatures is null)
         {
             throw new InvalidOperationException("Selector has not been fitted.");
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int cols = data.Columns;
+            int outCols = _selectedFeatures.Length;
+            var result = new Matrix<T>(rows, outCols);
+            if (rows > 0 && outCols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedFeatures[c]);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedFeatures[c]);
+                    }
+                }
+            }
+            return result;
         }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedFeatures);
