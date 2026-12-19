@@ -291,8 +291,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.PaintByExampleModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.Pix2PixZeroModel"] = 943174827L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 9 (865,925,124) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 949578987L,
+        // diffusers 0.36 from_config: UNet2DConditionModel from the PowerPaint-v1 unet config (JunhaoZhuang/PowerPaint-v1, packaged for diffusers as Sanster/PowerPaint-V1-stable-diffusion-inpainting: SD 1.5 inpainting, in_channels 9, cross_attention_dim 768; 859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.PromptToPromptModel"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
