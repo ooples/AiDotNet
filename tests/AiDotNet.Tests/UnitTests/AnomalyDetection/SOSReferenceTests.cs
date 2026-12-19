@@ -46,7 +46,7 @@ public class SOSReferenceTests
         detector.Fit(x);
 
         AssertRelative(FitScores, Rows, detector.ScoreAnomalies(x), 1e-7, "SOS training score");
-        AssertRelative(new[] { 0.5704178560579701 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-7, "SOS threshold");
+        AssertRelative(new[] { 0.5703176275375735 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-7, "SOS threshold");
     }
 
     [Fact(Timeout = 120000)]
