@@ -413,7 +413,6 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
 
     /// <summary>Decodes chunks and joins them by linear overlap-add with triangular weights (reference
     /// <c>_linear_overlap_add</c>).</summary>
-    [AiDotNet.Attributes.ScalarKernel("one scale conversion per decoded frame; the scale is applied to the whole frame by an engine op")]
     public Tensor<T> DecodeFrames(IReadOnlyList<EncodedFrame> frames)
     {
         ThrowIfDisposed();
