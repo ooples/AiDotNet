@@ -163,10 +163,22 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         int effectiveK = Math.Min(_kNeighbors, x.Rows - 1);
 
-        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+        if (classCounts.Count == 2
+            && !CleanAllClasses
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null)
         {
+            T majorityClass = minorityClass;
+            foreach (var kvp in classCounts)
+            {
+                if (!EqualityComparer<T>.Default.Equals(kvp.Key, minorityClass))
+                {
+                    majorityClass = kvp.Key;
+                    break;
+                }
+            }
+
             if (typeof(T) == typeof(double))
                 return ResampleFastDouble(x, y, minorityClass, majorityClass, effectiveK);
             if (typeof(T) == typeof(float))
