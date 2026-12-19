@@ -1418,7 +1418,10 @@ public abstract class ReinforcementLearningTestBase<T>
             },
             model => DescribeAgent(model, battery),
             controlGroup: option == "WarmupSteps" ? "rl-warmup"
-                : option == "HypernetEmbed" ? "qmix-two-layer-hypernet" : "rl-default");
+                : option == "HypernetEmbed" ? "qmix-two-layer-hypernet"
+                // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
+                : option == "EpsilonEnd" ? "rl-epsilon-floor"
+                : "rl-default");
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
 

@@ -181,12 +181,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public double Threshold
     {
         get => _options.Threshold;
-        set
-        {
-            if (double.IsNaN(value) || value < 0.0 || value > 1.0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Threshold must be a probability in [0, 1].");
-            _options.Threshold = value;
-        }
+        set => _options.Threshold = value;
     }
 
     /// <inheritdoc/>
@@ -194,12 +189,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int MinSpeechDurationMs
     {
         get => _options.MinSpeechDurationMs;
-        set
-        {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum speech duration cannot be negative.");
-            _options.MinSpeechDurationMs = value;
-        }
+        set => _options.MinSpeechDurationMs = value;
     }
 
     /// <inheritdoc/>
@@ -207,12 +197,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int MinSilenceDurationMs
     {
         get => _options.MinSilenceDurationMs;
-        set
-        {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum silence duration cannot be negative.");
-            _options.MinSilenceDurationMs = value;
-        }
+        set => _options.MinSilenceDurationMs = value;
     }
 
     #endregion

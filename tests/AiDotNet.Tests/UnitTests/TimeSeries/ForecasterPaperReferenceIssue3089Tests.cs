@@ -96,6 +96,57 @@ public class ForecasterPaperReferenceIssue3089Tests
         Assert.True(Math.Abs(moved[0, 0, 0] - forecast[0, 0, 0]) > 1e-9);
     }
 
+    private static PatchTST<double> CreateChannelMixingPatchTst(bool instanceNormalization) =>
+        new(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            NetworkComplexity.Simple, inputSize: 3, outputSize: 2), options: new PatchTSTOptions<double>
+        {
+            SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 3, PatchSize = 4, Stride = 2,
+            NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
+            ChannelIndependent = false, UseInstanceNormalization = instanceNormalization,
+        });
+
+    [Fact]
+    public void PatchTST_RejectsAWindowOfAnotherLayoutWithTheSameElementCount()
+    {
+        // [1, 4, 6] has the 24 values of an [1, 8, 3] window; it used to be read as one and forecast from misread data.
+        var model = CreateChannelMixingPatchTst(instanceNormalization: false);
+        model.SetTrainingMode(false);
+        var wrong = new Tensor<double>(new[] { 1, 4, 6 }, new Vector<double>(Enumerable.Range(0, 24).Select(i => 0.1 * i).ToArray()));
+        Assert.ThrowsAny<ArgumentException>(() => model.Predict(wrong));
+        Assert.ThrowsAny<ArgumentException>(() => model.Forecast(wrong));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PatchTST_ForecastGradientReachesTheInputWindow(bool channelIndependent, bool instanceNormalization)
+    {
+        // Patching, channel extraction and RevIN copied values off the tape, so no gradient reached the window.
+        var model = channelIndependent
+            ? new PatchTST<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 3, outputSize: 2), options: new PatchTSTOptions<double>
+            {
+                SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 3, PatchSize = 4, Stride = 2,
+                NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
+                UseInstanceNormalization = instanceNormalization,
+            })
+            : CreateChannelMixingPatchTst(instanceNormalization);
+        model.SetTrainingMode(false);
+        var window = new Tensor<double>(new[] { 1, 8, 3 },
+            new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
+
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var forecast = model.PredictWithGradients(window);
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var loss = engine.ReduceSum(engine.TensorMultiply(forecast, forecast), Enumerable.Range(0, forecast.Rank).ToArray(), keepDims: false);
+        var gradients = tape.ComputeGradients(loss, sources: new[] { window });
+
+        Assert.True(gradients.TryGetValue(window, out var gradient) && gradient is not null, "no gradient reached the input window");
+        Assert.Contains(gradient!.ToArray(), g => Math.Abs(g) > 1e-12);
+    }
+
     [Fact]
     public void PatchTST_PositionEncodingReachesTheForecast()
     {

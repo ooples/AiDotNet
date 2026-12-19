@@ -103,4 +103,18 @@ public class SileroVadFramePayloadTests
         vad.Threshold = 0.75;
         Assert.Equal(0.75, options.Threshold);
     }
+
+    /// <summary>The model reads its thresholds from the options it holds, so the options reject invalid values themselves.</summary>
+    [Fact]
+    public void Options_RejectInvalidThresholds_AndKeepTheValidOnes()
+    {
+        var options = new SileroVadOptions();
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.Threshold = double.NaN);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.Threshold = 1.5);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.MinSpeechDurationMs = -1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.MinSilenceDurationMs = -1);
+        Assert.Equal(0.5, options.Threshold);
+        Assert.Equal(250, options.MinSpeechDurationMs);
+        Assert.Equal(100, options.MinSilenceDurationMs);
+    }
 }

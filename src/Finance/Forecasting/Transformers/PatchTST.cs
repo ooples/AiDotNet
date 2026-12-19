@@ -726,6 +726,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         if (input is null)
             throw new ArgumentNullException(nameof(input));
 
+        // The base ForecastCore validates the window; this override replaces it, so it validates here. Without the check
+        // a window of another layout with the same element count was read as [SequenceLength, NumFeatures].
+        ValidateInputShape(input);
+
         if (UseNativeMode)
         {
             return ForecastNative(input, quantiles);
@@ -1197,20 +1201,28 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </summary>
     private Tensor<T> CreateMixedPatches(Tensor<T> input, int batchIdx)
     {
+        // Tape-recorded slices, so the forecast's gradient reaches the input window.
+        var sample = SampleWindow(input, batchIdx);                                   // [SequenceLength, NumFeatures]
         int numPatches = CalculateNumPatches();
-        int width = _patchSize * NumFeatures;
-        var data = new T[numPatches * width];
-        int sampleOffset = input.Rank == 3 ? batchIdx * SequenceLength * NumFeatures : 0;
-        var span = input.Data.Span;
+        var tokens = new Tensor<T>[numPatches];
         for (int p = 0; p < numPatches; p++)
         {
-            int start = p * _stride;
-            for (int c = 0; c < NumFeatures; c++)
-                for (int i = 0; i < _patchSize; i++)
-                    data[p * width + c * _patchSize + i] = span[sampleOffset + (start + i) * NumFeatures + c];
+            var block = Engine.TensorSlice(sample, new[] { p * _stride, 0 }, new[] { _patchSize, NumFeatures });
+            // Channel-major: [patchSize, channels] -> [channels, patchSize] -> one row.
+            tokens[p] = Engine.Reshape(Engine.TensorPermute(block, new[] { 1, 0 }).Contiguous(), new[] { 1, _patchSize * NumFeatures });
         }
 
-        return new Tensor<T>(new[] { 1, numPatches, width }, new Vector<T>(data));
+        return Engine.Reshape(Engine.TensorConcatenate(tokens, 0), new[] { 1, numPatches, _patchSize * NumFeatures });
+    }
+
+    /// <summary>Sample <paramref name="batchIdx"/> of a [batch, steps, features] or [steps, features] window, as [steps, features].</summary>
+    private Tensor<T> SampleWindow(Tensor<T> input, int batchIdx)
+    {
+        var window = input.IsContiguous ? input : input.Contiguous();
+        return input.Rank == 3
+            ? Engine.Reshape(Engine.TensorSlice(window, new[] { batchIdx, 0, 0 }, new[] { 1, SequenceLength, NumFeatures }),
+                new[] { SequenceLength, NumFeatures })
+            : Engine.Reshape(window, new[] { SequenceLength, NumFeatures });
     }
 
     #endregion
@@ -1271,18 +1283,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     private Tensor<T> CreatePatches(Tensor<T> sequence)
     {
         int numPatches = CalculateNumPatches();
-        var patchData = new T[numPatches * _patchSize];
-
+        var patches = new Tensor<T>[numPatches];
         for (int p = 0; p < numPatches; p++)
-        {
-            int startIdx = p * _stride;
-            for (int i = 0; i < _patchSize; i++)
-            {
-                patchData[p * _patchSize + i] = sequence.Data.Span[startIdx + i];
-            }
-        }
+            patches[p] = Engine.Reshape(Engine.TensorSlice(sequence, new[] { p * _stride }, new[] { _patchSize }), new[] { 1, _patchSize });
 
-        return new Tensor<T>(new[] { numPatches, _patchSize }, new Vector<T>(patchData));
+        return Engine.TensorConcatenate(patches, 0);
     }
 
     /// <summary>
@@ -1312,25 +1317,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ExtractChannel(Tensor<T> input, int batchIdx, int channelIdx)
     {
-        var channelData = new T[SequenceLength];
-
-        if (input.Rank == 3)
-        {
-            for (int t = 0; t < SequenceLength; t++)
-            {
-                int idx = (batchIdx * SequenceLength * NumFeatures) + (t * NumFeatures) + channelIdx;
-                channelData[t] = input.Data.Span[idx];
-            }
-        }
-        else
-        {
-            for (int t = 0; t < SequenceLength; t++)
-            {
-                channelData[t] = input.Data.Span[(t * NumFeatures) + channelIdx];
-            }
-        }
-
-        return new Tensor<T>(new[] { SequenceLength }, new Vector<T>(channelData));
+        var column = Engine.TensorSlice(SampleWindow(input, batchIdx), new[] { 0, channelIdx }, new[] { SequenceLength, 1 });
+        return Engine.Reshape(column.Contiguous(), new[] { SequenceLength });
     }
 
     /// <summary>
@@ -1368,11 +1356,17 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             // Per (instance, feature) over the time axis only, as in the RevIN reference: each batch row keeps its own
             // statistics, so no row's forecast depends on the rest of its batch (#2915). The statistics are constants
             // for the reverse step (paper-faithful affine reverse).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var normalized = NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out var mean, out var std);
+            // The statistics are detached (the reference's .detach()), but (x - mean) / std stays on the tape so the
+            // forecast's gradient reaches the input window.
+            Tensor<T> mean, std;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
             _instanceMean = mean;
             _instanceStd = std;
-            return normalized;
+            int batch = mean.Shape[0];
+            var series = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(),
+                new[] { batch, input.Length / (batch * NumFeatures), NumFeatures });
+            return Engine.Reshape(Engine.TensorDivide(Engine.TensorSubtract(series, mean), std), (int[])input._shape.Clone());
         }
 
         if (_instanceMean is null || _instanceStd is null)
