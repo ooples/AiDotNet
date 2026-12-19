@@ -81,7 +81,13 @@ internal sealed class DistillationFeatureTap<T> : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (ReferenceEquals(s_current.Value, this)) s_current.Value = _previous;
+        // The innermost tap still open becomes current again, whatever order nested taps are closed in.
+        if (ReferenceEquals(s_current.Value, this))
+        {
+            var open = _previous;
+            while (open is not null && open._disposed) open = open._previous;
+            s_current.Value = open;
+        }
         Interlocked.Decrement(ref s_open);
     }
 }

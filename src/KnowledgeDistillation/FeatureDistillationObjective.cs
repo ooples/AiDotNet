@@ -166,7 +166,11 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
         if (_studentObserver is { } observer)
         {
             var wanted = new HashSet<string>(_pairs.Select(p => p.Student), StringComparer.Ordinal);
-            foreach (var feature in _student.KeyLayerCalls(observer.Calls, wanted.Contains, copy: false, _trainingCallsStart))
+            // The calls since the builder's shape warm-up (when it ran one), then the training forward among them: a
+            // warm-up forward off the tape that raised no event is skipped by where the tape starts.
+            var calls = new List<(AiDotNet.Interfaces.ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)>();
+            for (int i = Math.Max(0, _trainingCallsStart); i < observer.Calls.Count; i++) calls.Add(observer.Calls[i]);
+            foreach (var feature in _student.KeyLayerCalls(TrainingForwardCalls(calls), wanted.Contains, copy: false))
                 student[feature.Key] = feature.Value;
             observer.Dispose();
             _studentObserver = null;
@@ -206,6 +210,34 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
         if (total is null) return null;
         var numOps = MathHelper.GetNumericOperations<T>();
         return engine.TensorMultiplyScalar(total, numOps.FromDouble(_weight / _pairs.Length));
+    }
+
+    /// <summary>
+    /// The calls of the step's training forward among those the student's observer recorded since the step began.
+    /// </summary>
+    /// <remarks>
+    /// A first step may run one forward without gradients before it (a warm-up that sizes lazily shaped layers), and
+    /// none of that forward's outputs is on the tape. The training forward is the one from the first call whose output
+    /// carries a gradient, backed up to where that forward started: its leading calls that come before any trainable
+    /// layer have no gradient either, and the forward starts with the layer every forward of the model starts with.
+    /// Later forwards (another objective running the student's layers again) are scored after this one
+    /// (<see cref="CompositeDistillationObjective{T}"/> scores feature terms first), so they are not among the calls yet.
+    /// </remarks>
+    private static IReadOnlyList<(AiDotNet.Interfaces.ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> TrainingForwardCalls(
+        IReadOnlyList<(AiDotNet.Interfaces.ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> calls)
+    {
+        int onTape = -1;
+        for (int i = 0; i < calls.Count; i++)
+            if (calls[i].Output?.GradFn is not null) { onTape = i; break; }
+        if (onTape <= 0) return calls;
+        var first = calls[0].Layer;
+        int start = 0;
+        for (int i = onTape; i >= 0; i--)
+            if (ReferenceEquals(calls[i].Layer, first)) { start = i; break; }
+        if (start == 0) return calls;
+        var forward = new List<(AiDotNet.Interfaces.ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)>(calls.Count - start);
+        for (int i = start; i < calls.Count; i++) forward.Add(calls[i]);
+        return forward;
     }
 
     /// <inheritdoc />

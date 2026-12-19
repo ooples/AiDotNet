@@ -5488,7 +5488,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // sequence dimension, which the generic GraphNN [nodes, features] test input
         // can't supply. Let those fall through to the Forecasting family; only pure
         // (non-forecasting) graph networks are classified as GraphNN here.
-        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase)
+        //
+        // A portfolio optimizer that attends over an asset graph (GraphAttentionPortfolio) is likewise a portfolio
+        // optimizer first: it reads the [lookback, assets] return panel its architecture declares, builds the graph
+        // from that panel's volatilities and correlations, and returns one weight per asset. The [8, 128] GraphNN
+        // input has no such panel, so all 38 generated GraphAttentionPortfolio tests failed with "Need at least 30
+        // steps for a volatility estimate". It falls through to the PortfolioOptimizer family, whose fixture takes
+        // the panel from the model's declared architecture, as SignatureInformedTransformer's does.
+        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase
+            && !model.ExtendsPortfolioOptimizerBase)
             return TestFamily.GraphNN;
 
         // === TIER 2: Mid-level NN hierarchy (base class chain detection) ===
@@ -9059,14 +9067,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     $"NumClasses = 4, InputChannels = {inputChannels}, GridSize = 0.05, Strides = new[] {{ 2 }}, " +
                     "EncoderDepths = new[] { 1, 1 }, EncoderChannels = new[] { 8, 16 }, EncoderNumHeads = new[] { 2, 2 }, " +
                     $"EncoderPatchSizes = new[] {{ 16, 16 }}, {tail}, Seed = 7 }})";
-            }
-            else if (model.ClassName == "OnlinePassiveAggressiveRegressor" && model.TypeParameterCount == 1)
-            {
-                // Keep the paper's one-pass default for online PartialFit and the default
-                // offline Train wrapper. The generated batch invariants use the public epoch
-                // control to let the bounded PA-I updates converge even when targets are
-                // deliberately scaled by 100x.
-                constructorExpr = $"new {typeName}<double>(batchEpochs: 5)";
             }
             else if (model.ClassName == "Oscar" && model.TypeParameterCount == 1)
             {
@@ -13738,7 +13738,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // below. Production behavior is unchanged; only generated fixtures use the bounded constructors.
             else if (model.HasParameterlessConstructor
                      && model.ClassName is not ("RAFT" or "DPFlow" or "FlashVSR" or
-                                                "FlowFormer" or "FlowFormerPlusPlus" or "FILM"))
+                                                "FlowFormer" or "FlowFormerPlusPlus" or "FILM" or "SlowFast"))
             {
                 // Zero-arg constructor: simple instantiation. A foundation-scale VLM whose constructor
                 // parameters are all optional reaches this branch instead of the architecture branch
@@ -14187,15 +14187,35 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "AsymmetricDecoderWidths = new[] { 4, 4, 4, 4, 4 }, AsymmetricDisplacement = 1, " +
                     "SynthesisWidths = new[] { 4, 4, 4 } })";
             }
+            else if (model.ClassName == "SlowFast" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Video.ActionRecognition.", System.StringComparison.Ordinal))
+            {
+                // SlowFast classifies a CLIP: its frame-stacked stems are sized for SlowFrames * Alpha frames. The
+                // parameterless constructor declares a single 224x224 image, so the generated fixture fed one frame
+                // to stems built for a 32-frame clip ("Expected input depth 12, but got 3" in the slow pathway). Build
+                // it on the temporal-video fixture's 4-frame clip with a clip length that matches: SlowFrames 2 at
+                // Alpha 2 keeps both pathways (2 slow frames, 4 fast frames) and the lateral fusion.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputFrames: 4, inputDepth: 3, inputHeight: 32, inputWidth: 32, " +
+                    "outputSize: 4), " +
+                    "options: new AiDotNet.Video.Options.SlowFastOptions { SlowFrames = 2, Alpha = 2 })";
+            }
             else if (model.ClassName == "FILM" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.FrameInterpolation.", System.StringComparison.Ordinal))
             {
                 // Retain FILM's seven-scale, 64-feature production default. The fixture
                 // keeps its multi-scale flow/warping topology with two scales at CI width.
+                // inputDepth is ONE frame's channels, the frame-interpolation contract (see the two-frame
+                // InputShape branch): FILM resolves its shared feature extractor from a probe frame of
+                // InputDepth channels, and the 6-channel fixture input is the two frames stacked. Declaring
+                // 6 resolved that convolution to 6 and every real 3-channel frame then failed with
+                // "Expected input depth 6, but got 3".
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 3), " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 3), " +
                     "options: new AiDotNet.Video.Options.FILMOptions { NumScales = 2, NumFeatures = 8 }" + ")";
             }
             else if (model.ClassName == "DynamiCrafter"
@@ -19296,6 +19316,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("        if (value == 0.0) return tensor;");
             sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
             sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}System.Math.Sin((i + 1) * (value + 0.5) * 2.0);");
+            sb.AppendLine("        return tensor;");
+            sb.AppendLine("    }");
+        }
+
+        if (model.ClassName is "SignatureInformedTransformer" or "GraphAttentionPortfolio")
+        {
+            // GraphAttentionPortfolio (Korangi et al. 2024) is in the same position: it divides the return panel by its
+            // root mean square and builds the asset graph from volatilities and correlations, so a constant panel is
+            // one scale-free, uncorrelated, zero-volatility market whatever its value.
+            //
+            // SIT (Hwang and Zohren 2025) reads a price window only through the truncated signatures of its paths and
+            // their pairwise signed areas. A signature depends on a path's increments alone (it is invariant to
+            // translation), and the paths are scaled by their mean price, so every constant window is the same flat
+            // path and the model necessarily scores 0.1-everywhere and 0.9-everywhere alike. Give each probe value its
+            // own price PATTERN, as VideoLISA does for its normalizing encoder, so the input-sensitivity invariants
+            // still catch a model that ignores its prices.
+            sb.AppendLine();
+            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+            sb.AppendLine("        if (value == 0.0) return tensor;");
+            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
+            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}(1.0 + value + 0.25 * System.Math.Sin((i + 1) * (value + 0.5) * 2.0));");
             sb.AppendLine("        return tensor;");
             sb.AppendLine("    }");
         }

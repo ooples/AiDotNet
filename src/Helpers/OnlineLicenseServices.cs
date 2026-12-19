@@ -44,6 +44,9 @@ internal static class OnlineLicenseServices
 
     private static string CrlPath => Path.Combine(CacheDir, "revocations.crl");
 
+    /// <summary>Durable record of token ids (jti) and signing-key ids (kid) a verified revocation list denied.</summary>
+    internal static string RevokedTokensPath => Path.Combine(CacheDir, "revoked-tokens.txt");
+
     // One cache file per key (keyed by a short hash of the key, never the plaintext key) so multiple keys on
     // one machine don't clobber each other's offline tokens.
     private static string TokenPath(string licenseKey) =>
@@ -52,6 +55,56 @@ internal static class OnlineLicenseServices
     private static bool IsRevokedAt(string path) => VolatileRevocations.ContainsKey(path) || File.Exists(path + ".revoked");
 
     internal static bool HasRecordedRevocation(string licenseKey) => IsRevokedAt(TokenPath(licenseKey));
+
+    // ── Withdrawn online-validation receipts ──
+    // A definitive server denial (expired, invalid, seat limit) withdraws the key's outage receipt. Deleting the
+    // receipt can fail (permissions, a held lock); this marker is the second, independent record, so a restart
+    // during a later outage cannot let a surviving receipt authorise persistence. It does not change any
+    // validation status; it only makes the receipt unusable. A later successful online validation clears it.
+    private static string ReceiptWithdrawalPath(string licenseKey) => TokenPath(licenseKey) + ".receipt-withdrawn";
+
+    internal static bool RecordReceiptWithdrawal(string licenseKey)
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllText(ReceiptWithdrawalPath(licenseKey), "withdrawn");
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: unable to record a receipt withdrawal: " + ex.Message);
+            return false;
+        }
+    }
+
+    internal static bool HasReceiptWithdrawal(string licenseKey) => File.Exists(ReceiptWithdrawalPath(licenseKey));
+
+    internal static bool ClearReceiptWithdrawal(string licenseKey)
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                File.Delete(ReceiptWithdrawalPath(licenseKey));
+            }
+
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: unable to clear a receipt withdrawal: " + ex.Message);
+            return false;
+        }
+    }
 
     internal static (string? Memory, string? Durable) ReadRevocationVersion(string licenseKey)
     {
@@ -197,6 +250,123 @@ internal static class OnlineLicenseServices
         }
     }
 
+    /// <summary>Minimum spacing between revocation-list-only refreshes (aidn2 tokens on connected hosts).</summary>
+    private static readonly TimeSpan RevocationListRefreshInterval = TimeSpan.FromDays(1);
+    private static long _lastRevocationListAttemptTicks;
+
+    /// <summary>TEST-ONLY: the test host sets this so validations never reach the network in the background.</summary>
+    internal static bool RevocationListRefreshDisabledForTesting { get; set; }
+
+    /// <summary>
+    /// Fetches the signed revocation list in the background, at most once a day, for a host that validates a
+    /// signed aidn2 token locally but is not in offline-only mode. The request is an anonymous GET of
+    /// get-revocations: no license key, token, machine id or other license data is sent. Never blocks the
+    /// caller and never throws; a failure is retried on a later validation, no sooner than the interval.
+    /// </summary>
+    internal static void RefreshRevocationListInBackground(IReadOnlyList<string> validateUrls)
+    {
+        if (RevocationListRefreshDisabledForTesting && LicensingHttp.OverrideClient is null) return;
+        long now = DateTime.UtcNow.Ticks;
+        long last = System.Threading.Interlocked.Read(ref _lastRevocationListAttemptTicks);
+        if (now - last < RevocationListRefreshInterval.Ticks) return;
+        // A cached list that is still fresh (perhaps fetched by another process) defers the next attempt only
+        // until it turns stale, not for a whole interval from now.
+        DateTime cachedAt = CachedCrlWriteTimeUtc();
+        bool stale = RevocationListIsStale();
+        long next = stale ? now : Math.Min(now, cachedAt.Ticks);
+        if (System.Threading.Interlocked.CompareExchange(ref _lastRevocationListAttemptTicks, next, last) != last) return;
+        if (!stale) return;
+
+        try
+        {
+#if AIDN_LEGACY_TFM
+            var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            var thread = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    RefreshRevocationListNow(validateUrls);
+                }
+                finally
+                {
+                    done.TrySetResult(true);
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "aidotnet-license-crl-refresh"
+            };
+            System.Threading.Volatile.Write(ref _lastBackgroundRefresh, done.Task);
+            thread.Start();
+#else
+            System.Threading.Volatile.Write(
+                ref _lastBackgroundRefresh, System.Threading.Tasks.Task.Run(() => RefreshRevocationListNow(validateUrls)));
+#endif
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "OnlineLicenseServices: failed to schedule the revocation-list refresh: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    // The most recently scheduled background refresh. It never faults (RefreshRevocationListNow never throws).
+    private static System.Threading.Tasks.Task _lastBackgroundRefresh = CompletedTask();
+
+    private static System.Threading.Tasks.Task CompletedTask()
+    {
+        var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        done.SetResult(true);
+        return done.Task;
+    }
+
+    /// <summary>
+    /// TEST-ONLY: completes once the most recently scheduled background revocation-list refresh has fetched,
+    /// installed and cached its list (or given up), so a test can wait for it instead of sleeping.
+    /// </summary>
+    internal static System.Threading.Tasks.Task LastBackgroundRefreshForTesting =>
+        System.Threading.Volatile.Read(ref _lastBackgroundRefresh);
+
+    /// <summary>TEST-ONLY: resets the in-process revocation-list refresh throttle.</summary>
+    internal static void ResetRevocationListThrottleForTesting() =>
+        System.Threading.Interlocked.Exchange(ref _lastRevocationListAttemptTicks, 0);
+
+    private static bool RevocationListIsStale()
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                return !File.Exists(CrlPath) || DateTime.UtcNow - File.GetLastWriteTimeUtc(CrlPath) >= RevocationListRefreshInterval;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: cannot read the cached revocation list's age: " + ex.Message);
+            return true;
+        }
+    }
+
+    /// <summary>Fetches, verifies, installs and caches the signed revocation list (anonymous GET). Never throws.</summary>
+    internal static void RefreshRevocationListNow(IReadOnlyList<string> validateUrls)
+    {
+        try
+        {
+            var crlUrls = DeriveFunctionUrls(validateUrls, "get-revocations");
+            if (crlUrls.Count == 0) return;
+            string crl = LicensingHttp.SendWithFallback(crlUrls, url => Send(url, null)).Body;
+            if (crl.Trim().Length > 0 && LicenseRevocationProvider.TryInstallFetched(crl, DateTimeOffset.UtcNow))
+            {
+                WriteAtomic(CrlPath, crl);
+            }
+        }
+        catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "OnlineLicenseServices: revocation-list refresh failed: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
     private static void RefreshCore(IReadOnlyList<string> validateUrls, string licenseKey, string machineIdHash)
     {
         // CRL first: cheapest, benefits every key type (revocation enforcement offline).
@@ -297,6 +467,21 @@ internal static class OnlineLicenseServices
             System.Diagnostics.Trace.TraceWarning(
                 "OnlineLicenseServices: cached offline token read failed: " + ex.GetType().Name + ": " + ex.Message);
             return null;
+        }
+    }
+
+    /// <summary>Last-write time of the cached CRL, or <see cref="DateTime.MinValue"/> when there is none.</summary>
+    internal static DateTime CachedCrlWriteTimeUtc()
+    {
+        try
+        {
+            var info = new FileInfo(CrlPath);
+            return info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: cannot stat the cached CRL: " + ex.Message);
+            return DateTime.MinValue;
         }
     }
 
@@ -425,15 +610,44 @@ internal static class OnlineLicenseServices
                 Directory.CreateDirectory(dir);
             }
 
-            // Write to a temp file then move, so a concurrent reader never sees a half-written file.
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content);
-            if (File.Exists(path))
+            // Write to a temp file then swap it in, so a concurrent reader never sees a half-written file. The
+            // temp name is unique per write: another process writing the same cache file at the same time has
+            // its own temp file, and the destination is replaced in one step (never deleted first), so neither
+            // writer can remove the other's completed file.
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                File.Delete(path);
-            }
+                File.WriteAllText(tmp, content);
+                if (!File.Exists(path))
+                {
+                    try
+                    {
+                        File.Move(tmp, path);
+                        return;
+                    }
+                    catch (IOException) when (File.Exists(path))
+                    {
+                        // Another writer created the file first: replace it below.
+                    }
+                }
 
-            File.Move(tmp, path);
+                // File.Move cannot overwrite on net471 / netstandard2.0; File.Replace swaps atomically everywhere.
+                AiDotNet.Data.RobustFileOps.ReplaceWithRetry(tmp, path, destinationBackupPath: null);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmp))
+                    {
+                        File.Delete(tmp);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: failed to remove a temporary file: " + ex.Message);
+                }
+            }
         }
     }
 

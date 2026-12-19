@@ -49,7 +49,11 @@ internal sealed class CompositeDistillationObjective<T> : IDistillationAuxiliary
         CaptureMainForward();
         var engine = AiDotNetEngine.Current;
         Tensor<T>? total = null;
-        foreach (var part in _parts)
+        // Feature terms read the layer calls of the step's forward, so they are scored before any other term runs the
+        // student's layers again (multi-token prediction's heads and output head, prompt-in-the-loop's mask decoder):
+        // otherwise a later call of a layer would stand in for the main forward's.
+        foreach (var part in _parts.Where(p => p is FeatureDistillationObjective<T>)
+            .Concat(_parts.Where(p => p is not FeatureDistillationObjective<T>)))
         {
             if (part.ComputeTapeLoss(mainPrediction) is not { } term) continue;
             total = total is null ? term : engine.TensorAdd(total, engine.Reshape(term, total.Shape.ToArray()));
@@ -63,6 +67,7 @@ internal sealed class CompositeDistillationObjective<T> : IDistillationAuxiliary
     public void EndStep()
     {
         List<Exception>? errors = null;
+        // In the reverse of BeginStep's order, so the scopes the parts opened (feature taps, observers) close innermost first.
         for (int i = _parts.Length - 1; i >= 0; i--)
         {
             var part = _parts[i];

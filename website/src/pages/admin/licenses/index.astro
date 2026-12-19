@@ -59,6 +59,18 @@ const productsJson = JSON.stringify(PRODUCTS);
           <span><span id="revoked-count" class="font-semibold text-red-500">--</span> revoked</span>
         </div>
         <button
+          id="revoke-offline-btn"
+          type="button"
+          class="px-3 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-red-400 hover:text-red-500 transition-colors"
+          title="Revoke one offline license file by the Issuance id in its header"
+        >Revoke offline file</button>
+        <button
+          id="export-crl-btn"
+          type="button"
+          class="px-3 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-brand-blue hover:text-brand-blue transition-colors"
+          title="Download a signed revocation list for air-gapped hosts (AIDOTNET_LICENSE_CRL_FILE)"
+        >Export revocation list</button>
+        <button
           id="issue-license-btn"
           class="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-brand-blue to-brand-purple text-white text-sm font-medium rounded-xl hover:shadow-lg transition-all"
         >
@@ -534,9 +546,16 @@ const productsJson = JSON.stringify(PRODUCTS);
         const expires = l.expires_at ? new Date(l.expires_at).toLocaleDateString() : 'Never';
         const activations = `${l.activationCount || 0} / ${l.max_activations}`;
 
+        // Enterprise AiDotNet licenses can receive a signed offline license file (air-gapped hosts). The
+        // admin-issue-offline-license function enforces the same conditions; this only hides the action
+        // where the backend would refuse it.
+        const offlineButton = l.status === 'active' && l.tier === 'enterprise' && l.product === 'aidotnet'
+          ? `<button class="offline-license-btn text-sm font-medium text-purple-500 hover:underline mr-2" data-id="${l.id}" title="Issue a signed offline license file (downloads it)">Issue offline license</button>`
+          : '';
         let actions = '';
         if (l.status === 'active') {
           actions = `
+            ${offlineButton}
             <button class="suspend-btn text-sm font-medium text-yellow-500 hover:underline mr-2" data-id="${l.id}">Suspend</button>
             <button class="revoke-btn text-sm font-medium text-red-500 hover:underline" data-id="${l.id}">Revoke</button>
           `;
@@ -660,6 +679,179 @@ const productsJson = JSON.stringify(PRODUCTS);
       btn.insertAdjacentElement('afterend', dismiss);
     }
 
+    /** Reads the edge function's error message from a failed supabase.functions.invoke call. */
+    async function invokeErrorMessage(error: unknown): Promise<string | undefined> {
+      try {
+        const ctx = (error as { context?: Response }).context;
+        if (ctx && typeof ctx.json === 'function') {
+          const errBody = await ctx.json();
+          if (errBody && typeof errBody.message === 'string') return errBody.message;
+          if (errBody && typeof errBody.error === 'string') return errBody.error;
+        }
+      } catch {
+        // Body missing or not JSON: the caller shows a generic message.
+      }
+      return undefined;
+    }
+
+    /**
+     * Whether a failed admin-issue-offline-license call is a confirmed refusal: the function itself answered with
+     * a client error (4xx with its own { success: false } body), so nothing was recorded. Anything else (a lost
+     * connection, a gateway or relay error, a timeout, or a server error, which can happen after the issuance
+     * was recorded) leaves the outcome unknown.
+     */
+    async function isConfirmedIssuanceRefusal(error: unknown): Promise<boolean> {
+      try {
+        const ctx = (error as { context?: Response }).context;
+        if (!ctx || typeof ctx.status !== 'number' || ctx.status < 400 || ctx.status >= 500) return false;
+        const errBody = await ctx.clone().json();
+        return errBody?.success === false && typeof errBody.error === 'string';
+      } catch {
+        return false;
+      }
+    }
+
+    const ISSUANCE_OUTCOME_UNKNOWN =
+      'The offline license may or may not have been issued: the request failed before a definite answer arrived. '
+      + 'Before retrying, look in offline_license_issuances for a row for this license issued just now; if there is '
+      + 'one, revoke it with Revoke offline file (it holds a seat and you never received its file), then try again.';
+
+    /** Hands text to the browser as a file download without putting it in the page. */
+    function downloadText(text: string, fileName: string): void {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+        a.rel = 'noopener';
+        a.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+    }
+
+    async function revokeOfflineFile(): Promise<void> {
+      const input = prompt('Issuance id of the offline license file to revoke (the "# Issuance:" line in its header).', '');
+      if (input === null) return;
+      const issuanceId = input.trim().toLowerCase();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(issuanceId)) {
+        alert('That is not an issuance id (a UUID).');
+        return;
+      }
+      if (!confirm(`Revoke offline license file ${issuanceId}? This cannot be undone.`)) return;
+      const reason = prompt('Reason (optional, kept in the audit trail).', '') ?? '';
+      try {
+        const { error } = await supabase.functions.invoke('admin-issue-offline-license', {
+          body: { action: 'revoke', issuance_id: issuanceId, reason },
+        });
+        if (error) {
+          const serverMsg = await invokeErrorMessage(error);
+          console.error('Offline license revoke failed:', { status: (error as { context?: Response }).context?.status, serverMsg });
+          alert(`The file was not revoked.${serverMsg ? `\n\n${serverMsg}` : ''}`);
+          return;
+        }
+        alert('Revoked. Online hosts refuse it within a day. Export a new revocation list for air-gapped hosts.');
+      } catch (err) {
+        console.error('Offline license revoke threw:', err instanceof Error ? err.name : 'unknown');
+        alert('The file was not revoked. Check your connection and try again.');
+      }
+    }
+
+    async function exportRevocationList(): Promise<void> {
+      const daysInput = prompt('Validity of the revocation list in days (1-365). Re-export before it expires.', '90');
+      if (daysInput === null) return;
+      const days = Number(daysInput.trim());
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        alert('Validity must be a whole number of days from 1 to 365.');
+        return;
+      }
+      try {
+        const { data, error } = await supabase.functions.invoke('admin-issue-offline-license', {
+          body: { action: 'export_crl', expires_in_days: days },
+        });
+        if (error) {
+          const serverMsg = await invokeErrorMessage(error);
+          console.error('Revocation list export failed:', { status: (error as { context?: Response }).context?.status, serverMsg });
+          alert(`The revocation list was not exported.${serverMsg ? `\n\n${serverMsg}` : ''}`);
+          return;
+        }
+        const result = data as { crl_file?: unknown; file_name?: unknown };
+        if (typeof result?.crl_file !== 'string' || typeof result.file_name !== 'string') {
+          alert('The revocation list response was malformed.');
+          return;
+        }
+        downloadText(result.crl_file, result.file_name);
+      } catch (err) {
+        console.error('Revocation list export threw:', err instanceof Error ? err.name : 'unknown');
+        alert('The revocation list was not exported. Check your connection and try again.');
+      }
+    }
+
+    document.getElementById('revoke-offline-btn')?.addEventListener('click', () => { void revokeOfflineFile(); });
+    document.getElementById('export-crl-btn')?.addEventListener('click', () => { void exportRevocationList(); });
+
+    /**
+     * Issues an enterprise offline license file through the admin-issue-offline-license edge function and
+     * hands it to the browser as a download. The token is never written into the page: it only exists in
+     * the response object and the Blob behind a short-lived object URL, which is revoked straight away.
+     */
+    async function issueOfflineLicense(id: string): Promise<void> {
+      const machineInput = prompt(
+        'Machine id hash of the target host (64 hex characters).\n'
+        + 'Get it on the host with: AiDotNetLicenseKey.GetMachineIdHash()\n'
+        + 'Leave empty ONLY for an air-gapped host whose id cannot be read (the file will work on any machine).',
+        '',
+      );
+      if (machineInput === null) return;
+      const machineIdHash = machineInput.trim().toLowerCase();
+      if (machineIdHash.length > 0 && !/^[0-9a-f]{64}$/.test(machineIdHash)) {
+        alert('The machine id hash must be exactly 64 hexadecimal characters.');
+        return;
+      }
+      if (machineIdHash.length === 0 && !confirm(
+        'Issue an UNBOUND offline license file?\n\n'
+        + 'It will validate on ANY machine until it expires. If it leaks, only hosts that receive an updated '
+        + 'revocation list will reject it. Prefer a machine-bound file whenever the host id can be read.',
+      )) return;
+
+      const daysInput = prompt('Validity in days (1-365).', '365');
+      if (daysInput === null) return;
+      const days = Number(daysInput.trim());
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        alert('Validity must be a whole number of days from 1 to 365.');
+        return;
+      }
+
+      const body: Record<string, unknown> = { license_id: id, expires_in_days: days };
+      if (machineIdHash.length > 0) body.machine_id_hash = machineIdHash;
+      else body.allow_unbound = true;
+
+      try {
+        const { data, error } = await supabase.functions.invoke('admin-issue-offline-license', { body });
+        if (error) {
+          const confirmed = await isConfirmedIssuanceRefusal(error);
+          const serverMsg = await invokeErrorMessage(error);
+          console.error('Offline license issuance failed:', { status: (error as { context?: Response }).context?.status, serverMsg, confirmed });
+          alert(confirmed
+            ? `Offline license was not issued.${serverMsg ? `\n\n${serverMsg}` : ''}`
+            : `${ISSUANCE_OUTCOME_UNKNOWN}${serverMsg ? `\n\n${serverMsg}` : ''}`);
+          return;
+        }
+        const result = data as { license_file?: unknown; file_name?: unknown; expires_at?: unknown; clamped_to_license_expiry?: unknown };
+        if (typeof result?.license_file !== 'string' || typeof result.file_name !== 'string') {
+          alert('Offline license was issued but the response was malformed. Find it in offline_license_issuances, revoke it with Revoke offline file, and try again.');
+          return;
+        }
+        downloadText(result.license_file, result.file_name);
+        const expires = typeof result.expires_at === 'string' ? new Date(result.expires_at).toLocaleDateString() : 'unknown';
+        alert(`Offline license file downloaded. Expires ${expires}.`
+          + (result.clamped_to_license_expiry === true ? ' (Shortened to the license\'s own expiry.)' : ''));
+      } catch (err) {
+        console.error('Offline license issuance threw:', err instanceof Error ? err.name : 'unknown');
+        alert(ISSUANCE_OUTCOME_UNKNOWN);
+      }
+    }
+
     function attachHandlers() {
       const tbody = document.getElementById('licenses-body');
       if (!tbody) return;
@@ -667,7 +859,9 @@ const productsJson = JSON.stringify(PRODUCTS);
       tbody.querySelectorAll('.suspend-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
           const id = (btn as HTMLElement).dataset.id;
-          if (!id || !confirm('Suspend this license? The user will lose access until reactivated.')) return;
+          if (!id || !confirm('Suspend this license? Online use stops until it is reactivated.\n\n'
+            + 'Offline license files issued for it stay valid until they expire: revoke them separately '
+            + '(Revoke offline file) if access must end now.')) return;
           await updateLicenseStatus(id, 'suspended');
         });
       });
@@ -677,6 +871,22 @@ const productsJson = JSON.stringify(PRODUCTS);
           const id = (btn as HTMLElement).dataset.id;
           if (!id || !confirm('Revoke this license permanently? This cannot be undone.')) return;
           await updateLicenseStatus(id, 'revoked');
+        });
+      });
+
+      tbody.querySelectorAll('.offline-license-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const buttonEl = btn as HTMLButtonElement;
+          const id = buttonEl.dataset.id;
+          if (!id || buttonEl.dataset.inFlight === 'true') return;
+          buttonEl.dataset.inFlight = 'true';
+          buttonEl.disabled = true;
+          try {
+            await issueOfflineLicense(id);
+          } finally {
+            delete buttonEl.dataset.inFlight;
+            buttonEl.disabled = false;
+          }
         });
       });
 

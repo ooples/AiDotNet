@@ -76,7 +76,7 @@ public class AiModelBuilderLicensingTests : IDisposable
         var loader = DataLoaders.FromMatrixVector(x, y);
 
         // Set license key during training so we don't consume trial ops
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("trainbypass1"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("trainbypass1"));
 
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(loader)
@@ -91,7 +91,7 @@ public class AiModelBuilderLicensingTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SerializeModel_WithLicenseKey_Succeeds()
     {
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("testlicense"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("testlicense"));
         var result = TrainSimpleModel();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
 
@@ -104,7 +104,7 @@ public class AiModelBuilderLicensingTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task DeserializeModel_WithLicenseKey_Succeeds()
     {
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("testlicense"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("testlicense"));
         var result = TrainSimpleModel();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
 
@@ -140,7 +140,7 @@ public class AiModelBuilderLicensingTests : IDisposable
     public async Task DeserializeModel_WithoutLicense_CountsOneTrialOperation()
     {
         // Serialize with license key
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("testlicense"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("testlicense"));
         var result = TrainSimpleModel();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
         byte[] data = builder.SerializeModel(result);
@@ -182,7 +182,7 @@ public class AiModelBuilderLicensingTests : IDisposable
     public async Task DeserializeModel_ExhaustedTrial_ThrowsLicenseRequiredException()
     {
         // Serialize with license key
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("testlicense"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("testlicense"));
         var result = TrainSimpleModel();
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
         byte[] data = builder.SerializeModel(result);
@@ -228,7 +228,7 @@ public class AiModelBuilderLicensingTests : IDisposable
 
         // Set a license key so any incidental internal serialization is allowed,
         // then verify the trial counter stays at zero (training itself doesn't count).
-        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("traintest01"));
+        Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("traintest01"));
 
         var (x, y) = CreateLinearDataset(samples: 40, features: 3, seed: 42);
         var loader = DataLoaders.FromMatrixVector(x, y);

@@ -86,6 +86,16 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
     private int[,]? _currentEdgeAdjacency;
 
     /// <summary>
+    /// Feature-basis version of this network's <see cref="MeshEdgeConvLayer{T}"/> weights
+    /// (<see cref="MeshEdgeConvLayer{T}.FeatureBasisVersion"/>). Checkpoints written before the convolution moved to
+    /// MeshCNN's order-invariant neighbour features have the same weight shapes but lack this entry, so loading one
+    /// throws <see cref="System.IO.InvalidDataException"/> (required state) instead of running raw-neighbour weights
+    /// on the symmetric features.
+    /// </summary>
+    [RequiredState]
+    private int _edgeConvFeatureBasis = MeshEdgeConvLayer<T>.FeatureBasisVersion;
+
+    /// <summary>
     /// Gets the number of output classes for classification.
     /// </summary>
     public int NumClasses => _options.NumClasses;
@@ -212,8 +222,14 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
             throw new ArgumentException("PoolTargets must not be null.", nameof(options));
         if (options.PoolTargets.Length > options.ConvChannels.Length)
             throw new ArgumentException("PoolTargets must have at most ConvChannels.Length elements.", nameof(options));
-        if (options.NumNeighbors <= 0)
-            throw new ArgumentException("NumNeighbors must be positive.", nameof(options));
+        if (options.NumNeighbors <= 0 || options.NumNeighbors % 2 != 0)
+            throw new ArgumentException(
+                "NumNeighbors must be a positive even number (MeshCNN pairs the two faces' neighbors; 4 for a triangle mesh).",
+                nameof(options));
+        if (options.PoolTargets.Length > 0 && options.NumNeighbors != 4)
+            throw new ArgumentException(
+                "MeshCNN edge-collapse pooling needs the 4-edge one-ring of a triangle mesh: NumNeighbors must be 4 when PoolTargets is set.",
+                nameof(options));
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(options));
     }
@@ -332,6 +348,11 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
         {
             throw new InvalidOperationException(
                 "Edge adjacency must be set via SetEdgeAdjacency before calling Forward.");
+        }
+
+        if (_edgeConvFeatureBasis != MeshEdgeConvLayer<T>.FeatureBasisVersion)
+        {
+            throw new System.IO.InvalidDataException(MeshEdgeConvLayer<T>.LegacyFeatureBasisMessage);
         }
 
         // Guard the empty-mesh case up front: MeshCNN data is [numEdges, channels], and an

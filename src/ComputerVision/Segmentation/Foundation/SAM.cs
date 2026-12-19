@@ -271,8 +271,9 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
     /// <summary>
-    /// One step of SAM's training (Kirillov et al. 2023, Appendix A) on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>,
-    /// at most the encoder size) and its ground-truth mask (<c>H·W</c> values): see <see cref="SamTraining{T}"/>.
+    /// One step of SAM's training (Kirillov et al. 2023, Appendix A) on an image <c>[C,H,W]</c> (at most the encoder
+    /// size) and its ground-truth mask (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and one mask per image, each
+    /// image's objective averaged into one optimizer step: see <see cref="SamTraining{T}"/>.
     /// </summary>
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {

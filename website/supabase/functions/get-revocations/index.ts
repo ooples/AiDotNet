@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { signCrl } from "../_shared/aidn2.ts";
+import { loadRevocationSnapshot } from "../_shared/revocations.ts";
 
 // get-revocations — serves the signed CRL the SDK's LicenseRevocationProvider fetches, verifies (against the
 // embedded public key), caches, and enforces offline. Output shape:
@@ -43,8 +44,8 @@ serve(async (req: Request) => {
     }
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    const { data, error } = await supabase.from("revocations").select("jti, kid");
-    if (error) {
+    const { snapshot, error } = await loadRevocationSnapshot(supabase);
+    if (error || !snapshot) {
       console.error("revocations query error:", error);
       return new Response(JSON.stringify({ error: "server_error" }), {
         status: 500,
@@ -52,13 +53,9 @@ serve(async (req: Request) => {
       });
     }
 
-    // Dedupe and drop nulls; a row may carry a jti, a kid, or both.
-    const rjti = [...new Set((data ?? []).map((r) => r.jti).filter((v): v is string => !!v))];
-    const rkids = [...new Set((data ?? []).map((r) => r.kid).filter((v): v is string => !!v))];
-
     let crl: string;
     try {
-      crl = await signCrl(rjti, rkids, CRL_EXP_DAYS);
+      crl = await signCrl(snapshot.rjti, snapshot.rkids, CRL_EXP_DAYS, snapshot.iat);
     } catch (e) {
       console.error("CRL signing failed:", e);
       return new Response(JSON.stringify({ error: "signing_unavailable" }), {

@@ -55,7 +55,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 [ResearchPaper("SlimSAM: 0.1% Data Frees Slim Segment Anything Model", "https://arxiv.org/abs/2312.05284", Year = 2023, Authors = "Zigeng Chen, Gongfan Fang, Xinyin Ma, Xinchao Wang")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "SlimSAM is SAM ViT-B pruned to narrower widths; its prompt encoder and mask decoder are SAM's, so it runs SAM's network at the pruned sizes.")]
-public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
+public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>,
+    AiDotNet.Pruning.IStructuredSlimmingNetwork<T>
 {
     private readonly SlimSAMOptions _options;
     private SamNetwork<T>? _network;
@@ -75,6 +76,27 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
 
     Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
+
+    /// <summary>SlimSAM's alternate slimming of its ViT (see <see cref="SamViTImageEncoder{T}.PruningGroups"/>), used when
+    /// the builder prunes this model with a <c>PruningCompressionStrategy</c>: start from SAM ViT-B's widths
+    /// (<see cref="SlimSAMOptions.EncoderDim"/> 768, <see cref="SlimSAMOptions.MlpDim"/> 3072) and SAM's weights. Each
+    /// removal records the new widths in the options, so the model rebuilds at its pruned size.</summary>
+    IReadOnlyList<AiDotNet.Pruning.ChannelGroup<T>> AiDotNet.Pruning.IStructuredSlimmingNetwork<T>.PruningGroups(int pruning, int prunings,
+        AiDotNet.Pruning.StructuredPruningOptions options)
+    {
+        if (Network.ImageEncoder is not SamViTImageEncoder<T> encoder)
+            throw new NotSupportedException("SlimSAM slims SAM's ViT encoder.");
+        return encoder.PruningGroups(pruning, prunings, options, () =>
+        {
+            var (embedding, attention, mlp) = encoder.Widths;
+            // The embedding and attention widths differ between the two prunings of the alternate schedule, and for
+            // good when the embedding is not rounded to the head count: the options record both.
+            _options.EncoderDim = embedding;
+            _options.AttentionDim = attention == embedding ? null : attention;
+            _options.MlpDim = mlp;
+            _predictor = null;
+        });
+    }
 
     /// <summary>Creates a trainable SlimSAM.</summary>
     /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by
@@ -118,25 +140,6 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         return 1;
     }
 
-    /// <summary>A model loaded from ONNX runs the exported model's prompt-free forward (<c>Predict</c>) only: it has no
-    /// image encoder whose embedding the prompts could be decoded against.</summary>
-    private void RequireNativePrompting()
-    {
-        if (!_useNativeMode)
-            throw new NotSupportedException(
-                "SlimSAM loaded from ONNX runs the exported model's prompt-free forward (Predict) only; it takes no image "
-                + "to prompt. Use the native constructor (and load its weights) to prompt with points, boxes or masks.");
-    }
-
-    /// <inheritdoc />
-    public override bool SupportsPointPrompts => _useNativeMode;
-
-    /// <inheritdoc />
-    public override bool SupportsBoxPrompts => _useNativeMode;
-
-    /// <inheritdoc />
-    public override bool SupportsMaskPrompts => _useNativeMode;
-
     /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
     private static ILossFunction<T> MaskLoss(SlimSAMOptions options) => new CompositeLossWithLogits<T>(
         (new FocalLoss<T>(gamma: options.FocalGamma, alpha: options.FocalAlpha), options.MaskFocalWeight),
@@ -166,13 +169,23 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
             ImageSize = imageSize,
             Channels = _channels,
             Encoder = SamEncoderKind.ViT,
-            EncoderDim = o.EncoderDim,
+            EncoderDim = BuildWidth(),
             EncoderDepth = o.EncoderDepth,
             EncoderHeads = o.EncoderHeads,
             EncoderMlpDim = o.MlpDim,
             WindowSize = o.WindowSize,
             GlobalAttention = (int[])o.GlobalAttentionBlocks.Clone(),
         };
+    }
+
+    /// <summary>The width the ViT is built at before it is narrowed to its embedding and attention widths: the shared
+    /// width when they are equal, otherwise the narrowest multiple of the head count covering both.</summary>
+    private int BuildWidth()
+    {
+        var o = _options;
+        int attention = o.AttentionDim ?? o.EncoderDim, heads = o.EncoderHeads;
+        if (attention == o.EncoderDim) return o.EncoderDim;
+        return heads * Math.Max((o.EncoderDim + heads - 1) / heads, attention / heads);
     }
 
     /// <inheritdoc/>
@@ -186,6 +199,8 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         _network = new SamNetwork<T>(Engine, layers, Configuration());
         int seed = _options.Seed ?? 42;
         _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        if (_options.AttentionDim is int attention && attention != _options.EncoderDim)
+            ((SamViTImageEncoder<T>)_network.ImageEncoder).NarrowTo(_options.EncoderDim, attention);
         _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
@@ -201,13 +216,18 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     // ------------------------------------------------------------------ image setting and prompts
 
     /// <summary>The embedding of an image (pixel values in 0..255) brought to the encoder square.</summary>
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predictor.Encode(image);
+    /// <remarks>From an ONNX file, the session's output for the image.</remarks>
+    protected override Tensor<T> EncodeImage(Tensor<T> image) => _useNativeMode ? Predictor.Encode(image) : Predict(image);
 
     /// <inheritdoc />
+    /// <remarks>From an ONNX file, the session's feature map is the embedding the prompts gate.</remarks>
     public override void SetImage(Tensor<T> image)
     {
-        RequireNativePrompting();
-        // The model's own EncodeImage encodes the image, so a subclass that overrides it still decides the embedding.
+        if (!_useNativeMode)
+        {
+            base.SetImage(image);
+            return;
+        }
         _imageEmbedding = Predictor.SetImage(image, EncodeImage);
         _imageSet = true;
     }
@@ -216,24 +236,24 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// (1 foreground, 0 background).</summary>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromPoints(RequireImageEmbedding(), points, labels);
         return Predictor.SegmentFromPoints(points, labels);
     }
 
     /// <summary>The mask for a box <c>[4]</c> (x0, y0, x1, y1 in the image): a single unambiguous mask.</summary>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromBox(RequireImageEmbedding(), box);
         return Predictor.SegmentFromBox(box);
     }
 
     /// <summary>The mask for a mask prompt of logits: low-resolution logits <c>[4·g, 4·g]</c> (a previous result's low-resolution plane) or a map of the image's size <c>[H, W]</c>.</summary>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromMask(RequireImageEmbedding(), mask);
         return Predictor.SegmentFromMask(mask);
     }
 
@@ -241,8 +261,8 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// stability at least 0.95, box non-maximum suppression at IoU 0.7).</summary>
     public override List<PromptedSegmentationResult<T>> SegmentEverything()
     {
-        RequireNativePrompting();
         EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.Everything(RequireImageEmbedding());
         return Predictor.SegmentEverything();
     }
 

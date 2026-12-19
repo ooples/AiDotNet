@@ -228,7 +228,8 @@ public partial class StegaStampWatermarker<T> : NeuralNetworkBase<T>, IImageWate
         ConvolutionalLayer<T> Conv(int depth, int stride, int kernel = 3, bool activate = true) =>
             new(depth, kernel, stride, kernel / 2, activate ? relu : none, he);
 
-        _secretDense = new DenseLayer<T>(3 * (s / 8) * (s / 8), relu, he);
+        int m = s / SecretUpsampleFactor;
+        _secretDense = new DenseLayer<T>(3 * m * m, relu, he);
         _down = new[] { Conv(32, 1), Conv(32, 2), Conv(64, 2), Conv(128, 2), Conv(256, 2) };
         // The paper's up-convolutions use 2x2 kernels with TensorFlow's asymmetric 'same' padding; 3x3 keeps the
         // padding symmetric with the same receptive role.
@@ -270,13 +271,36 @@ public partial class StegaStampWatermarker<T> : NeuralNetworkBase<T>, IImageWate
 
     // ---------------------------------------------------------------- networks (tape-tracked)
 
+    /// <summary>
+    /// How far the secret's dense map is upsampled to the image side. The reference maps the secret to a 3 x S/8 x S/8
+    /// ReLU layer (7500 units for 100 bits at 400 x 400), far wider than the payload. At a small side that layer is
+    /// narrower than the payload itself (48 units for 64 bits at 32 x 32), and with about half its ReLUs off for any
+    /// given secret, part of the payload never reaches the encoder: training then stalls near 0.67 bit accuracy for
+    /// whichever initialisation or summation order leaves too few units on. The factor halves from 8 until the layer
+    /// has at least two units per secret bit; the reference's sizes keep 8.
+    /// </summary>
+    internal static int SecretUpsampleFactorFor(int imageSize, int secretBits)
+    {
+        int f = 8;
+        while (f > 1 && 3L * (imageSize / f) * (imageSize / f) < 2L * secretBits) f /= 2;
+        return f;
+    }
+
+    private int SecretUpsampleFactor => SecretUpsampleFactorFor(_options.ImageSize, _options.SecretBits);
+
     /// <summary>The encoder's residual for images [B, 3, S, S] in [0, 1] and secrets [B, bits] in {0, 1}.</summary>
     private protected Tensor<T> EncodeResidual(Tensor<T> images, Tensor<T> secrets)
     {
         int b = images.Shape[0], s = _options.ImageSize;
+        int f = SecretUpsampleFactor;
+        int expectedWidth = 3 * (s / f) * (s / f);
+        if (_secretDense.GetOutputShape()[0] != expectedWidth)
+            throw new InvalidOperationException(
+                $"This model's secret layer has {_secretDense.GetOutputShape()[0]} outputs; {_options.SecretBits} bits at image size " +
+                $"{s} need {expectedWidth}. It was saved before the secret map was widened to two units per bit and must be retrained.");
         var secretMap = Engine.Reshape(_secretDense.Forward(Engine.TensorAddScalar(secrets, NumOps.FromDouble(-0.5))),
-            new[] { b, 3, s / 8, s / 8 });
-        secretMap = Engine.Upsample(secretMap, 8, 8);
+            new[] { b, 3, s / f, s / f });
+        secretMap = Engine.Upsample(secretMap, f, f);
         var centred = Engine.TensorAddScalar(images, NumOps.FromDouble(-0.5));
         var inputs = Engine.TensorConcatenate(new[] { secretMap, centred }, axis: 1);
 

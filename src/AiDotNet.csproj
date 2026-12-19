@@ -282,12 +282,18 @@
 	     The assembly also carries this repository's internal code-quality analyzers (golden patterns,
 	     documentation examples, model-defect and options-fidelity rules); each of those gates itself on
 	     the compilation being AiDotNet, so a consumer's own code is never analyzed by them. -->
-	<ItemGroup>
-	  <None Include="AiDotNet.Generators\bin\$(Configuration)\netstandard2.0\AiDotNet.Generators.dll"
-	        Pack="true"
-	        PackagePath="analyzers/dotnet/cs"
-	        Visible="false" />
-	</ItemGroup>
+	<!-- The generator's output path is asked of its own project (GetTargetPath) rather than hard-coded as
+	     bin\$(Configuration)\netstandard2.0, so packing also works when the build redirects output
+	     (the artifacts-path option, UseArtifactsOutput). The item is added just before NuGet collects the
+	     package files. -->
+	<Target Name="AddGeneratorToPackage" BeforeTargets="_GetPackageFiles">
+	  <MSBuild Projects="AiDotNet.Generators\AiDotNet.Generators.csproj" Targets="GetTargetPath">
+	    <Output TaskParameter="TargetOutputs" ItemName="_AiDotNetGeneratorAssembly" />
+	  </MSBuild>
+	  <ItemGroup>
+	    <None Include="@(_AiDotNetGeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+	  </ItemGroup>
+	</Target>
 
 	<!-- Emit generated source files to disk for inspection/debugging (Debug only) -->
 	<PropertyGroup Condition="'$(Configuration)'=='Debug'">

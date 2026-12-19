@@ -1,4 +1,10 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.FeatureSelection;
@@ -9,6 +15,15 @@ namespace AiDotNet.Preprocessing.FeatureSelection;
 /// </summary>
 internal static class RankTestOps
 {
+    private static bool CanUseDirectCpuReal<T>(IEngine engine)
+        => engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static bool IsDense<T>(Tensor<T> tensor)
+        => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
+
     /// <summary>
     /// Average ranks (1-based; tied values share the mean of their positions, scipy <c>rankdata(method="average")</c>)
     /// of every column of an [n, m] tensor, as [n, m]. <paramref name="tieTerm"/> receives, per column, the tie
@@ -26,6 +41,140 @@ internal static class RankTestOps
         {
             tieTerm = new Tensor<double>(new[] { 0 });
             return new Tensor<T>(new[] { n, 0 });
+        }
+
+        if (n > 0 && CanUseDirectCpuReal<T>(engine) && IsDense(x))
+        {
+            var result = new Tensor<T>(new[] { n, m });
+            var tiesOut = new Tensor<double>(new[] { m });
+            double[] vals = ArrayPool<double>.Shared.Rent(n);
+            int[] idx = ArrayPool<int>.Shared.Rent(n);
+            bool hasNan = false;
+            try
+            {
+                ref double tieRef = ref MemoryMarshal.GetReference(tiesOut.AsWritableSpan());
+                if (typeof(T) == typeof(double))
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int j = 0; j < m; j++)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref sRef, i * m + j);
+                            if (double.IsNaN(v))
+                            {
+                                hasNan = true;
+                                break;
+                            }
+
+                            vals[i] = v;
+                            idx[i] = i;
+                        }
+
+                        if (hasNan)
+                        {
+                            break;
+                        }
+
+                        Array.Sort(vals, idx, 0, n);
+                        double tieSum = 0.0;
+                        int start = 0;
+                        while (start < n)
+                        {
+                            double v = vals[start];
+                            int end = start + 1;
+                            while (end < n && vals[end] == v)
+                            {
+                                end++;
+                            }
+
+                            int t = end - start;
+                            if (t > 1)
+                            {
+                                double td = t;
+                                tieSum += td * (td * td - 1.0);
+                            }
+
+                            double avgRank = (start + end + 1) * 0.5;
+                            for (int k = start; k < end; k++)
+                            {
+                                Unsafe.Add(ref dRef, idx[k] * m + j) = avgRank;
+                            }
+
+                            start = end;
+                        }
+
+                        Unsafe.Add(ref tieRef, j) = tieSum;
+                    }
+                }
+                else
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int j = 0; j < m; j++)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            float vf = Unsafe.Add(ref sRef, i * m + j);
+                            if (float.IsNaN(vf))
+                            {
+                                hasNan = true;
+                                break;
+                            }
+
+                            vals[i] = vf;
+                            idx[i] = i;
+                        }
+
+                        if (hasNan)
+                        {
+                            break;
+                        }
+
+                        Array.Sort(vals, idx, 0, n);
+                        double tieSum = 0.0;
+                        int start = 0;
+                        while (start < n)
+                        {
+                            double v = vals[start];
+                            int end = start + 1;
+                            while (end < n && vals[end] == v)
+                            {
+                                end++;
+                            }
+
+                            int t = end - start;
+                            if (t > 1)
+                            {
+                                double td = t;
+                                tieSum += td * (td * td - 1.0);
+                            }
+
+                            float avgRank = (float)((start + end + 1) * 0.5);
+                            for (int k = start; k < end; k++)
+                            {
+                                Unsafe.Add(ref dRef, idx[k] * m + j) = avgRank;
+                            }
+
+                            start = end;
+                        }
+
+                        Unsafe.Add(ref tieRef, j) = tieSum;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(vals);
+                ArrayPool<int>.Shared.Return(idx);
+            }
+
+            if (!hasNan)
+            {
+                tieTerm = tiesOut;
+                return result;
+            }
         }
 
         var columns = new Tensor<double>[m];

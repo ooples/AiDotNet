@@ -217,6 +217,7 @@ internal sealed class PromptInTheLoopObjective<T> : IDistillationAuxiliaryObject
             // Absent prompts (label -2: an empty mask's first point, refinement points where too few cells disagree) are
             // left out of both decoders' attention, as SAM's training leaves them out; a zero embedding would still attend.
             var (sparse, dense) = studentNetwork.EncodePrompts(pointTensor, labelTensor, box, null);
+            // Ignored refinement slots (label -2) are left out of the decoder's attention; -1 stays SAM's learned token.
             var (studentLogits, _) = studentNetwork.DecodeMasks(studentEmbedding, engine.StopGradient(studentNetwork.DensePositional()),
                 engine.StopGradient(sparse), engine.StopGradient(dense), multimask: outputs == 3,
                 sparseValidity: studentNetwork.SparsePromptValidity(labelTensor, box is not null), allMasks: outputs == 4);

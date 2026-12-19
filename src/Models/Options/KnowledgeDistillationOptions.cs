@@ -328,7 +328,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// features of the teacher (FitNets, Romero et al. 2015). Each step adds the mean squared error of every pair,
     /// averaged over the pairs, to the distillation loss; the student's features come from its own training forward, so
     /// the error trains the layers that produce them. Both models' features must have the same number of values.</para>
-    /// <para>A feature is named either as <c>GetNamedLayerActivations</c> keys a layer's output (<c>"Layer_3_DenseLayer"</c>),
+    /// <para>A feature is named either as <c>GetNamedLayerActivations</c> keys a layer's output (<c>"Layer_3_DenseLayer`1"</c>: the type's CLR name, with its generic arity;
+    /// a layer's later calls in one forward are <c>"#1"</c>, <c>"#2"</c>, ... after it; not under the student's gradient checkpointing),
     /// or by a name the model reports it under: every SAM-family model (SAM, MobileSAM, EdgeSAM, SlimSAM, EfficientSAM,
     /// MedSAM) reports its image embedding as <c>"image_encoder"</c>, so <c>["image_encoder:image_encoder"]</c> with
     /// <see cref="FeatureWeight"/> 1 is MobileSAM's encoder distillation from a SAM teacher.</para>

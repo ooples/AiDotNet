@@ -26,11 +26,42 @@ public class OnlineLicenseServicesTests
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
-        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKeyV2()) { ServerUrl = string.Empty };
+        // A server-validated key: an aidn2 token is verified locally whatever the endpoint (Codex N3), so only
+        // a server key's result can depend on the endpoint. The new endpoint revokes the key.
+        var key = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://first.invalid/check" };
+        using var provider = new SimulatedProvider
+        {
+            ResponseFor = url => url.StartsWith("https://first.invalid", StringComparison.Ordinal)
+                ? """{"valid":true,"capabilities":["model:load"]}"""
+                : """{"valid":false,"error":"license_revoked"}"""
+        };
+        using var http = new System.Net.Http.HttpClient(provider);
+        using var client = LicensingHttp.OverrideClientForTesting(http);
         using var scope = ModelPersistenceGuard.SetActiveLicenseKey(key);
         ModelPersistenceGuard.EnforceBeforeLoad();
-        key.ServerUrl = "http://127.0.0.1:1/check";
+        key.ServerUrl = "https://second.invalid/check";
         Assert.Throws<AiDotNet.Exceptions.LicenseRequiredException>(ModelPersistenceGuard.EnforceBeforeLoad);
+    }
+
+    private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
+    {
+        internal string? Response { get; set; } = """{"valid":true}""";
+        internal Func<string, string?>? ResponseFor { get; set; }
+        internal int Calls { get; private set; }
+        internal Task? HoldResponse { get; set; }
+
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
+            string? response = ResponseFor is null ? Response : ResponseFor(request.RequestUri?.ToString() ?? string.Empty);
+            if (response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(response)
+            };
+        }
     }
 
 #if !NET471
@@ -93,24 +124,6 @@ public class OnlineLicenseServicesTests
         Assert.Equal(3, server.Calls);
     }
 
-    private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
-    {
-        internal string? Response { get; set; } = """{"valid":true}""";
-        internal int Calls { get; private set; }
-        internal Task? HoldResponse { get; set; }
-
-        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
-            System.Threading.CancellationToken cancellationToken)
-        {
-            Calls++;
-            if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
-            if (Response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
-            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
-            {
-                Content = new System.Net.Http.StringContent(Response)
-            };
-        }
-    }
 
     [Theory(Timeout = 60000)]
     [InlineData(false)]
@@ -121,15 +134,19 @@ public class OnlineLicenseServicesTests
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
-        var signed = LicenseTestSupport.SignedKeyV2();
-        var online = new AiDotNetLicenseKey(signed) { ServerUrl = "https://provider.invalid/check" };
-        var offline = new LicenseValidator(new AiDotNetLicenseKey(signed) { ServerUrl = string.Empty });
+        // The server is authoritative for a server-validated key; an aidn2 token is never sent to it (Codex
+        // N3). The "cached offline" grant is the signed token cached for that server key, which a server
+        // revocation must refuse too.
+        var online = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://provider.invalid/check" };
+        OnlineLicenseServices.CacheOfflineTokenForTesting(ServerKey,
+            LicenseTestSupport.SignedKeyV2(mach: LicenseValidator.GetMachineIdHash()));
+        Func<LicenseKeyStatus?> cachedOffline = () => OnlineLicenseServices.TryValidateCachedOfflineToken(ServerKey)?.Status;
         using var fast = new SimulatedProvider();
         using var http = new System.Net.Http.HttpClient(fast);
         var active = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
         var other = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
         Assert.Equal(LicenseKeyStatus.Active, active.Validate().Status);
-        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Active, cachedOffline());
 
         fast.Response = """{"valid":false,"error":"license_revoked"}""";
         if (alreadyRevoked) Assert.Equal(LicenseKeyStatus.Revoked, other.Validate().Status);
@@ -141,16 +158,19 @@ public class OnlineLicenseServicesTests
         {
             Assert.Equal(1, delayed.Calls);
             Assert.Equal(LicenseKeyStatus.Revoked, (await other.ValidateAsync()).Status);
-            Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+            Assert.Equal(LicenseKeyStatus.Revoked, cachedOffline());
             Assert.Equal(LicenseKeyStatus.Revoked, (await active.ValidateAsync()).Status);
         }
         finally { release.SetResult(true); }
         Assert.Equal(LicenseKeyStatus.Revoked, (await outstanding).Status);
-        Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Revoked, cachedOffline());
 
         fast.Response = """{"valid":true}""";
         Assert.Equal(LicenseKeyStatus.Active, (await other.ValidateAsync()).Status);
-        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
+        // Re-activation clears the durable revocation. The revoked cached token was discarded, so there is no
+        // cached grant until the next background refresh mints one; what matters is that nothing stays revoked.
+        Assert.False(OnlineLicenseServices.HasRecordedRevocation(ServerKey));
+        Assert.NotEqual(LicenseKeyStatus.Revoked, cachedOffline());
     }
 
     [Theory(Timeout = 60000)]
@@ -202,7 +222,10 @@ public class OnlineLicenseServicesTests
         try
         {
             Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key, () => now, http).Validate().Status);
-            Assert.True(OnlineValidationAttestation.HasValidWithin(key.Key, TimeSpan.FromDays(30)));
+            // Codex N3: the token is verified locally; the server is never consulted, so it never records an
+            // online success that could outrank the signed denial below.
+            Assert.Equal(0, provider.Calls);
+            Assert.False(OnlineValidationAttestation.HasValidWithin(key.Key, TimeSpan.FromDays(30)));
             if (revoke)
                 Assert.True(LicenseRevocationProvider.TryInstallFetched(LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "restart" }), now));
             else
@@ -513,6 +536,68 @@ public class OnlineLicenseServicesTests
         OnlineLicenseServices.CacheCrlForTesting(crl);
 
         Assert.Equal(crl, OnlineLicenseServices.ReadCachedCrl());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Denial_WhoseReceiptCannotBeDeleted_StillWithdrawsItAcrossARestart()
+    {
+        // A definitive denial must withdraw the earlier online success even when the receipt file cannot be
+        // deleted (here its cross-process lock is held, so the delete times out): a validator started later,
+        // during an outage, must not let that receipt authorise persistence. The next successful online
+        // validation restores it.
+        await Task.Yield();
+        // A key of its own: validation results are cached per key in this process, and other tests here use ServerKey.
+        const string WithdrawnKey = "AIDN-PROD-COMMUNITY-fedcba9876543210fedcba9876543210";
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        string receipt = Path.Combine(dir.Path, "validation.att");
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(receipt);
+        var key = new AiDotNetLicenseKey(WithdrawnKey) { ServerUrl = "https://provider.invalid/check" };
+        using var provider = new SimulatedProvider
+        {
+            Response = """{"valid":true,"tier":"pro","capabilities":["model:save","model:load"]}"""
+        };
+        using var http = new System.Net.Http.HttpClient(provider);
+        using var httpScope = LicensingHttp.OverrideClientForTesting(http);
+        var pending = new LicenseValidationResult(LicenseKeyStatus.ValidationPending);
+
+        Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key).Validate().Status);
+        Assert.True(ModelPersistenceGuard.IsLicensedFor(pending, WithdrawnKey, LicenseCapabilities.ModelSave));
+
+        var locked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new System.Threading.ManualResetEventSlim();
+        var holder = Task.Factory.StartNew(() =>
+        {
+            using (OnlineValidationAttestation.HoldReceiptLockForTesting())
+            {
+                locked.SetResult(true);
+                release.Wait(TimeSpan.FromSeconds(60));
+            }
+        }, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await locked.Task;
+            provider.Response = """{"valid":false,"error":"license_expired"}""";
+            Assert.Equal(LicenseKeyStatus.Expired, new LicenseValidator(key).Validate().Status);
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+
+        // The receipt could not be deleted, yet it no longer grants anything.
+        Assert.True(File.Exists(receipt));
+        provider.Response = null;
+        var restarted = new LicenseValidator(key).Validate();
+        Assert.Equal(LicenseKeyStatus.ValidationPending, restarted.Status);
+        Assert.False(ModelPersistenceGuard.IsLicensedFor(restarted, WithdrawnKey, LicenseCapabilities.ModelSave));
+        Assert.False(ModelPersistenceGuard.IsLicensedFor(restarted, WithdrawnKey, LicenseCapabilities.None));
+
+        // A fresh successful validation clears the withdrawal.
+        provider.Response = """{"valid":true,"tier":"pro","capabilities":["model:save","model:load"]}""";
+        Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key).Validate().Status);
+        Assert.True(ModelPersistenceGuard.IsLicensedFor(pending, WithdrawnKey, LicenseCapabilities.ModelSave));
     }
 
     private sealed class TempCacheDir : IDisposable

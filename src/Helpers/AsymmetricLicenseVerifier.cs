@@ -50,7 +50,8 @@ internal static class AsymmetricLicenseVerifier
     /// due to clock drift between the signing server and the client is not spuriously rejected.
     /// Kept small — expiry is the primary bound on offline use.
     /// </summary>
-    private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
+    // Tokens are accepted until exp + ClockSkew; a recorded denial is kept at least that long.
+    internal static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Returns true if <paramref name="key"/> is in the asymmetric token shape:
@@ -94,6 +95,14 @@ internal static class AsymmetricLicenseVerifier
     /// grants a license — <see cref="Verify"/> remains the sole path that can return
     /// <see cref="LicenseKeyStatus.Active"/>. Returns false on any malformed input or absent kid.
     /// </summary>
+    /// <summary>
+    /// True when <paramref name="key"/> claims to be an aidn2 token: it starts with <c>aidn2.</c> after trimming,
+    /// whether or not the rest is well formed. Such a key is a self-contained credential and is only ever
+    /// verified locally; a malformed one is rejected locally, never sent to a server.
+    /// </summary>
+    internal static bool LooksLikeToken(string? key) =>
+        key is not null && key.Trim().StartsWith(Prefix + ".", StringComparison.Ordinal);
+
     internal static bool TryGetKid(string? key, out string kid)
     {
         kid = string.Empty;
@@ -119,29 +128,21 @@ internal static class AsymmetricLicenseVerifier
     }
 
     /// <summary>
-    /// Verifies an <c>aidn2.</c> token fully offline: checks the Ed25519 signature against the embedded
-    /// public key selected by the token's <c>kid</c>, then enforces expiry. Fails closed on any problem.
+    /// Checks an aidn2 token's structure, algorithm and Ed25519 signature against the embedded public key
+    /// selected by its kid, and returns the signed claims. It does NOT check expiry, revocation, machine or
+    /// scope bindings: callers that grant a license must use <see cref="Verify"/>.
     /// </summary>
-    /// <param name="key">The full <c>aidn2.&lt;claims&gt;.&lt;sig&gt;</c> token.</param>
-    /// <param name="nowUtc">The current UTC time (injectable for tests).</param>
-    /// <returns>
-    /// An <see cref="LicenseValidationResult"/>: <see cref="LicenseKeyStatus.Active"/> when the
-    /// signature verifies and the token is unexpired; <see cref="LicenseKeyStatus.Expired"/> when the
-    /// signature verifies but <c>exp</c> has passed; <see cref="LicenseKeyStatus.Invalid"/> for a bad
-    /// signature, unknown <c>kid</c>, unsupported <c>alg</c>, malformed token, or a build that embeds
-    /// no public key.
-    /// </returns>
-    internal static LicenseValidationResult Verify(string key, DateTimeOffset nowUtc)
+    internal static bool TryVerifySignature(string? key, out LicenseClaims claims, out string error)
     {
-        if (string.IsNullOrWhiteSpace(key))
+        if (key is null || string.IsNullOrWhiteSpace(key))
         {
-            return Invalid("License key is empty or missing.");
+            return Fail(out claims, out error, "License key is empty or missing.");
         }
 
         var parts = key.Split('.');
         if (parts.Length != 3 || parts[0] != Prefix)
         {
-            return Invalid("License token is not a valid aidn2 token.");
+            return Fail(out claims, out error, "License token is not a valid aidn2 token.");
         }
 
         byte[] claimsBytes;
@@ -153,17 +154,26 @@ internal static class AsymmetricLicenseVerifier
         }
         catch (FormatException)
         {
-            return Invalid("License token encoding is malformed.");
+            return Fail(out claims, out error, "License token encoding is malformed.");
+        }
+
+        // Canonical encoding only: unpadded base64url that re-encodes to exactly the same text. Otherwise the
+        // same signed claims would have many spellings (padding, non-zero trailing bits), so anything keyed by
+        // the token text could be sidestepped by re-spelling it.
+        if (!string.Equals(Base64UrlHelper.Encode(claimsBytes), parts[1], StringComparison.Ordinal) ||
+            !string.Equals(Base64UrlHelper.Encode(signature), parts[2], StringComparison.Ordinal))
+        {
+            return Fail(out claims, out error, "License token encoding is not canonical base64url.");
         }
 
         if (claimsBytes.Length == 0 || signature.Length == 0)
         {
-            return Invalid("License token is missing claims or signature.");
+            return Fail(out claims, out error, "License token is missing claims or signature.");
         }
 
         if (signature.Length != Ed25519SignatureSize)
         {
-            return Invalid("License signature is not a valid Ed25519 signature.");
+            return Fail(out claims, out error, "License signature is not a valid Ed25519 signature.");
         }
 
         string claimsJson;
@@ -173,35 +183,35 @@ internal static class AsymmetricLicenseVerifier
         }
         catch (ArgumentException)
         {
-            return Invalid("License token claims are not valid UTF-8.");
+            return Fail(out claims, out error, "License token claims are not valid UTF-8.");
         }
 
-        LicenseClaims? claims = LicenseClaims.TryParse(claimsJson);
-        if (claims is null)
+        LicenseClaims? parsed = LicenseClaims.TryParse(claimsJson);
+        if (parsed is null)
         {
-            return Invalid("License token claims are malformed.");
+            return Fail(out claims, out error, "License token claims are malformed.");
         }
 
         // Reject a token that declares a signature algorithm this verifier does not implement, so a
         // future primitive can never be silently treated as Ed25519. A missing alg is tolerated
         // (implicitly EdDSA for aidn2), but a present, mismatched alg fails closed.
-        if (claims.Alg is not null && claims.Alg.Length > 0 &&
-            !string.Equals(claims.Alg, Algorithm, StringComparison.Ordinal))
+        if (parsed.Alg is not null && parsed.Alg.Length > 0 &&
+            !string.Equals(parsed.Alg, Algorithm, StringComparison.Ordinal))
         {
-            return Invalid("License token declares unsupported signature algorithm '" + claims.Alg + "'.");
+            return Fail(out claims, out error, "License token declares unsupported signature algorithm '" + parsed.Alg + "'.");
         }
 
-        string? kid = claims.Kid;
+        string? kid = parsed.Kid;
         if (kid is null || kid.Length == 0)
         {
-            return Invalid("License token does not name a signing key (kid).");
+            return Fail(out claims, out error, "License token does not name a signing key (kid).");
         }
 
         // A build that embeds no public key CANNOT verify a signature. It must NOT trust the token —
         // fail closed exactly like the HMAC path does when the build key is absent.
         if (!LicensePublicKeyProvider.TryGetPublicKey(kid, out byte[] publicKey))
         {
-            return Invalid(
+            return Fail(out claims, out error,
                 "This build cannot verify the license signature: no embedded public key matches the " +
                 "token's key id (kid='" + kid + "'). Use an official build, or online validation.");
         }
@@ -220,20 +230,54 @@ internal static class AsymmetricLicenseVerifier
             // BouncyCastle can throw on structurally-bad key/signature material — treat as invalid.
             System.Diagnostics.Trace.TraceWarning(
                 "AsymmetricLicenseVerifier: verification error: " + ex.GetType().Name + ": " + ex.Message);
-            return Invalid("License signature verification failed.");
+            return Fail(out claims, out error, "License signature verification failed.");
         }
 
         if (!signatureValid)
         {
-            return Invalid("License signature verification failed.");
+            return Fail(out claims, out error, "License signature verification failed.");
         }
+
+        claims = parsed;
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool Fail(out LicenseClaims claims, out string error, string message)
+    {
+        claims = new LicenseClaims();
+        error = message;
+        return false;
+    }
+
+    /// <summary>
+    /// Verifies an <c>aidn2.</c> token fully offline: checks the Ed25519 signature against the embedded
+    /// public key selected by the token's <c>kid</c>, then enforces expiry. Fails closed on any problem.
+    /// </summary>
+    /// <param name="key">The full <c>aidn2.&lt;claims&gt;.&lt;sig&gt;</c> token.</param>
+    /// <param name="nowUtc">The current UTC time (injectable for tests).</param>
+    /// <returns>
+    /// An <see cref="LicenseValidationResult"/>: <see cref="LicenseKeyStatus.Active"/> when the
+    /// signature verifies and the token is unexpired; <see cref="LicenseKeyStatus.Expired"/> when the
+    /// signature verifies but <c>exp</c> has passed; <see cref="LicenseKeyStatus.Invalid"/> for a bad
+    /// signature, unknown <c>kid</c>, unsupported <c>alg</c>, malformed token, or a build that embeds
+    /// no public key.
+    /// </returns>
+    internal static LicenseValidationResult Verify(string key, DateTimeOffset nowUtc)
+    {
+        if (!TryVerifySignature(key, out LicenseClaims claims, out string signatureError))
+        {
+            return Invalid(signatureError);
+        }
+
+        string kid = claims.Kid ?? string.Empty;
 
         // Signature is authentic. Now enforce the optional bindings and the revocation list — all only
         // AFTER the signature check so an attacker cannot strip/alter them (they are signed claims).
 
         // Revocation (CRL deny-list): a specific leaked token (jti) or a compromised signing key (kid)
         // can be killed before exp. Absent/expired/unsigned CRL => not enforced (token exp still bounds).
-        if (LicenseRevocationProvider.IsRevoked(kid, claims.Jti))
+        if (LicenseRevocationProvider.IsRevoked(kid, claims.Jti, claims.Exp))
         {
             return new LicenseValidationResult(
                 LicenseKeyStatus.Revoked,

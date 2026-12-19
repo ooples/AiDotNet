@@ -2958,20 +2958,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            if (validationResult.Status != LicenseKeyStatus.Active &&
-                validationResult.Status != LicenseKeyStatus.ValidationPending)
+            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.ModelSave))
             {
-                throw new Exceptions.LicenseRequiredException(
-                    validationResult.Status switch
-                    {
-                        LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
-                        LicenseKeyStatus.Revoked => Exceptions.TrialExpirationReason.LicenseInvalid,
-                        LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
-                        _ => Exceptions.TrialExpirationReason.LicenseInvalid
-                    });
+                decryptionToken = validationResult.DecryptionToken;
             }
-
-            decryptionToken = validationResult.DecryptionToken;
+            else
+            {
+                // Active, but the license does not grant saving: the trial allowance applies, exactly as in
+                // ModelPersistenceGuard.
+                isTrialOperation = true;
+                resolvedKey = GenerateTrialEncryptionKey();
+            }
         }
         else
         {
@@ -2979,6 +2976,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             isTrialOperation = true;
             // Use a deterministic trial encryption key derived from the machine fingerprint.
             resolvedKey = GenerateTrialEncryptionKey();
+        }
+
+        // A spent trial must refuse BEFORE anything is written: the operation is only counted after a successful
+        // save, so checking afterwards would leave the file on disk even though the call throws.
+        if (isTrialOperation && new TrialStateManager().GetStatus().IsExpired)
+        {
+            new TrialStateManager().RecordOperationOrThrow();
         }
 
         using (ModelPersistenceGuard.InternalOperation())
@@ -2994,6 +2998,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var trialManager = new TrialStateManager();
             trialManager.RecordOperationOrThrow();
         }
+    }
+
+    /// <summary>
+    /// Applies the persistence licensing rule (<see cref="ModelPersistenceGuard.IsLicensedFor"/>) to a
+    /// builder save or load: true when the license grants <paramref name="capability"/> (or, while the
+    /// server is unreachable, a recent signed online-validation receipt for this key granted it); false when
+    /// the license is Active but does not grant it, so the caller falls back to the trial allowance; and a
+    /// <see cref="Exceptions.LicenseRequiredException"/> for every other outcome.
+    /// </summary>
+    private static bool IsLicensedPersistence(LicenseValidationResult validationResult, string licenseKey, string capability)
+    {
+        if (ModelPersistenceGuard.IsLicensedFor(validationResult, licenseKey, capability))
+        {
+            LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
+            return true;
+        }
+
+        if (validationResult.Status == LicenseKeyStatus.Active)
+        {
+            return false;
+        }
+
+        throw new Exceptions.LicenseRequiredException(
+            validationResult.Status switch
+            {
+                LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
+                LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
+                _ => Exceptions.TrialExpirationReason.LicenseInvalid
+            });
     }
 
     /// <summary>
@@ -3058,20 +3091,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var validator = new LicenseValidator(effectiveLicenseKey);
             var validationResult = validator.Validate();
 
-            if (validationResult.Status != LicenseKeyStatus.Active &&
-                validationResult.Status != LicenseKeyStatus.ValidationPending)
+            // LicenseCapabilities.None, as ModelPersistenceGuard.EnforceBeforeLoad: any valid license may load.
+            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.None))
             {
-                throw new Exceptions.LicenseRequiredException(
-                    validationResult.Status switch
-                    {
-                        LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
-                        LicenseKeyStatus.Revoked => Exceptions.TrialExpirationReason.LicenseInvalid,
-                        LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
-                        _ => Exceptions.TrialExpirationReason.LicenseInvalid
-                    });
+                decryptionToken = validationResult.DecryptionToken;
             }
-
-            decryptionToken = validationResult.DecryptionToken;
+            else
+            {
+                // Unreachable for loads (no capability is required); kept so the rule stays symmetrical.
+                isTrialLoad = true;
+                resolvedKey = GenerateTrialEncryptionKey();
+            }
         }
         else
         {
