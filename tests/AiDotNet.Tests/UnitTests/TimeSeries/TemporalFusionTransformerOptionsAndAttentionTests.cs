@@ -44,7 +44,8 @@ public class TemporalFusionTransformerOptionsAndAttentionTests
                 for (int j = 0; j < d; j++)
                     x[b * seq + s, j] = Math.Cos(0.45 * (b * seq * d + s * d + j)) + 0.1 * j;
 
-        var output = attention.Forward(x, batch, seq).ToVector();
+        // The reference ran with mask=None; the TFT itself passes the causal decoder mask (#3089).
+        var output = attention.Forward(x, batch, seq, causal: false).ToVector();
         Assert.Equal(Reference.Length, output.Length);
         for (int i = 0; i < Reference.Length; i++)
             Assert.True(Math.Abs(output[i] - Reference[i]) <= 1e-12, $"[{i}] = {output[i]:R}, reference {Reference[i]:R}");
@@ -96,8 +97,9 @@ public class TemporalFusionTransformerOptionsAndAttentionTests
     {
         var options = Small();
         options.UseVariableSelection = false;
-        long grn = new GatedResidualNetwork<double>(8, 8, 8).ParameterCount;
-        Assert.Equal(new TemporalFusionTransformer<double>(Small()).ParameterCount - 2 * grn,
+        // The feature GRN (d -> d) and the selection GRN (d -> one logit per input variable; this model reads one).
+        long grns = new GatedResidualNetwork<double>(8, 8, 8).ParameterCount + new GatedResidualNetwork<double>(8, 8, 1).ParameterCount;
+        Assert.Equal(new TemporalFusionTransformer<double>(Small()).ParameterCount - grns,
             new TemporalFusionTransformer<double>(options).ParameterCount);
         Assert.True(MaxDifference(TrainAndForecast(Small()), TrainAndForecast(options)) > 1e-6);
     }
