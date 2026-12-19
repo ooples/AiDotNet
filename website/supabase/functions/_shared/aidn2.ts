@@ -152,25 +152,27 @@ async function signClaims(c: Omit<Aidn2Claims, "expDays">, iat: number, exp: num
 
 /** Signs a revocation list (CRL) envelope the SDK's LicenseRevocationProvider verifies:
  *  { kid, payload:base64url({iat,exp,rkids,rjti}), sig:base64url(ed25519 over payload) }. */
-export async function signCrl(revokedJti: string[], revokedKids: string[], expDays: number): Promise<string> {
+export async function signCrl(revokedJti: string[], revokedKids: string[], expDays: number, iat: number): Promise<string> {
   validateExpDays(expDays);
-  return await signCrlEnvelope(revokedJti, revokedKids, expDays);
+  return await signCrlEnvelope(revokedJti, revokedKids, expDays, iat);
 }
 
 /** Signs a long-lived CRL file (<= OFFLINE_LICENSE_MAX_DAYS) for air-gapped hosts, which load it through
  *  AIDOTNET_LICENSE_CRL_FILE because they never fetch the 1-day online list. Same envelope and key. A long
  *  lifetime is safe: revocation is additive, and the SDK unions every valid list it holds. */
-export async function signOfflineCrl(revokedJti: string[], revokedKids: string[], expDays: number): Promise<string> {
+export async function signOfflineCrl(revokedJti: string[], revokedKids: string[], expDays: number, iat: number): Promise<string> {
   if (!Number.isSafeInteger(expDays) || expDays < 1 || expDays > OFFLINE_LICENSE_MAX_DAYS) {
     throw new Error(`Validity must be an integer number of days in [1, ${OFFLINE_LICENSE_MAX_DAYS}]; got ${expDays}.`);
   }
-  return await signCrlEnvelope(revokedJti, revokedKids, expDays);
+  return await signCrlEnvelope(revokedJti, revokedKids, expDays, iat);
 }
 
-async function signCrlEnvelope(revokedJti: string[], revokedKids: string[], expDays: number): Promise<string> {
+/** iat is the version of the revocation snapshot the list was built from (see _shared/revocations.ts), not the
+ *  time of signing, so lists are ordered by the data they hold. */
+async function signCrlEnvelope(revokedJti: string[], revokedKids: string[], expDays: number, iat: number): Promise<string> {
+  if (!Number.isSafeInteger(iat) || iat <= 0) throw new Error(`CRL iat must be a positive whole number of seconds; got ${iat}.`);
   const kid = getSigningKeyId();
-  const now = Math.floor(Date.now() / 1000);
-  const payload = { iat: now, exp: now + expDays * 86400, rkids: revokedKids, rjti: revokedJti };
+  const payload = { iat, exp: iat + expDays * 86400, rkids: revokedKids, rjti: revokedJti };
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const key = await importSigningKey();
   const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key, payloadBytes));

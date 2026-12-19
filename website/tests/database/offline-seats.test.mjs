@@ -181,3 +181,92 @@ test('issuance and a first-time online activation cannot deadlock', async () => 
     sql(`delete from public.license_keys where id = '${license}';`);
   }
 });
+
+function psql(input) {
+  return new Promise((resolve) => {
+    const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-Atq'],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => resolve({ code, out }));
+    child.stdin.end(input);
+  });
+}
+
+test('an issuance that expires while it waits for the license lock is refused', async () => {
+  // now() is the transaction start, so the expiry check must use the clock read after the locks.
+  const license = '77777777-7777-4777-8777-777777777777';
+  sql(`insert into public.license_keys(id, user_id, license_key, tier, status, product, max_activations)
+       values ('${license}', '${owner}', 'AIDN-LOCKWAIT-TEST', 'enterprise', 'active', 'aidotnet', 5);`);
+  try {
+    const holder = psql(`begin;
+      select pg_advisory_xact_lock(hashtextextended('${license}', 0));
+      select pg_sleep(3);
+      commit;`);
+    await setTimeout(500);
+    const issuer = psql(`select public.record_offline_license_issuance(gen_random_uuid(), '${license}', '${owner}',
+      clock_timestamp() + interval '1 second', '${M.f1}', 'kid', '${SHA}');`);
+    const [h, i] = await Promise.all([holder, issuer]);
+    assert.equal(h.code, 0, h.out);
+    assert.notEqual(i.code, 0, i.out);
+    assert.match(i.out, /offline_expiry_out_of_range/);
+    assert.equal(sql(`select count(*) from public.offline_license_issuances where license_key_id = '${license}';`), '0');
+
+    // A file still valid once the lock is granted is issued, stamped with the post-lock clock.
+    const holder2 = psql(`begin;
+      select pg_advisory_xact_lock(hashtextextended('${license}', 0));
+      select pg_sleep(1.5);
+      commit;`);
+    await setTimeout(300);
+    const issuer2 = psql(`select now(); select public.record_offline_license_issuance(gen_random_uuid(), '${license}', '${owner}',
+      now() + interval '30 days', '${M.f1}', 'kid', '${SHA}');`);
+    const [h2, i2] = await Promise.all([holder2, issuer2]);
+    assert.equal(h2.code, 0, h2.out);
+    assert.equal(i2.code, 0, i2.out);
+    const started = i2.out.trim().split('\n')[0];
+    assert.equal(sql(`select issued_at > '${started}'::timestamptz + interval '1 second'
+      from public.offline_license_issuances where license_key_id = '${license}';`), 't');
+  } finally {
+    sql(`delete from public.license_keys where id = '${license}';`);
+  }
+});
+
+test('revocation_snapshot returns every revocation in one value, versioned after the lock', async () => {
+  const before = Math.floor(Date.now() / 1000) - 5;
+  sql(`insert into public.revocations(jti, kid)
+       select 'snap-jti-' || g, case when g = 7 then 'snap-kid' end from generate_series(1, 2500) g;
+       insert into public.revocations(jti) values ('snap-jti-1');`);
+  try {
+    const snap = JSON.parse(sql('select public.revocation_snapshot();'));
+    assert.ok(Number.isSafeInteger(snap.iat) && snap.iat >= before, String(snap.iat));
+    const mine = snap.rjti.filter((j) => j.startsWith('snap-jti-'));
+    assert.equal(mine.length, 2500); // deduplicated, and not cut at PostgREST's 1000-row page
+    assert.ok(snap.rkids.includes('snap-kid'));
+
+    // Serialised: a build that waits on another's lock reads after it and is versioned no earlier.
+    const first = psql(`begin;
+      select public.revocation_snapshot()->>'iat';
+      select pg_sleep(1.5);
+      commit;`);
+    await setTimeout(300);
+    sql(`insert into public.revocations(jti) values ('snap-late');`);
+    const second = psql(`select public.revocation_snapshot();`);
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.code, 0, a.out);
+    assert.equal(b.code, 0, b.out);
+    const iatA = Number(a.out.trim().split('\n')[0]);
+    const later = JSON.parse(b.out.trim());
+    assert.ok(later.iat > iatA, `${later.iat} > ${iatA}`);
+    assert.ok(later.rjti.includes('snap-late'));
+
+    for (const role of ['anon', 'authenticated']) {
+      const denied = spawnSync('docker', ['exec', '-i', container, 'psql', '-X', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-Atq'],
+        { input: `set role ${role}; select public.revocation_snapshot();`, encoding: 'utf8' });
+      assert.notEqual(denied.status, 0);
+      assert.match(denied.stderr, /permission denied/);
+    }
+  } finally {
+    sql(`delete from public.revocations where jti like 'snap-%' or kid = 'snap-kid';`);
+  }
+});

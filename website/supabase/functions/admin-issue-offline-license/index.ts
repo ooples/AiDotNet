@@ -3,7 +3,7 @@ import { withCors } from "../_shared/cors.ts";
 const serve = (handler: (req: Request) => Response | Promise<Response>) => serveHttp(withCors(handler));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { capsForTier, OFFLINE_LICENSE_MAX_DAYS, signOfflineCrl, signOfflineLicenseToken } from "../_shared/aidn2.ts";
-import { loadAllRevocations } from "../_shared/revocations.ts";
+import { loadRevocationSnapshot } from "../_shared/revocations.ts";
 
 // Admin-only endpoint that issues an enterprise OFFLINE license file: a long-lived (<= 1 year) aidn2
 // token the SDK verifies with no network access (air-gapped hosts). Used by the "offline file" action on
@@ -319,11 +319,14 @@ async function revokeIssuance(serviceClient: any, rawId: unknown, rawReason: unk
   }
   return json({
     success: true,
-    message: "Offline license file revoked. Online hosts refuse it within a day; export a new revocation list for air-gapped hosts.",
+    message: "Offline license file revoked. A connected host refuses it once it has refreshed its revocation list "
+      + "(it tries daily; a failed refresh delays this). For air-gapped hosts, export a new revocation list and deploy it.",
   }, 200);
 }
 
 const DEFAULT_CRL_EXPORT_DAYS = 90;
+// Must equal LicenseRevocationProvider.MaxCrlFileBytes in the SDK.
+const MAX_CRL_FILE_BYTES = 16 * 1024 * 1024;
 
 // deno-lint-ignore no-explicit-any
 async function exportCrl(serviceClient: any, rawDays: unknown): Promise<Response> {
@@ -338,19 +341,28 @@ async function exportCrl(serviceClient: any, rawDays: unknown): Promise<Response
     }
     days = rawDays;
   }
-  const { rows, error } = await loadAllRevocations(serviceClient);
-  if (error) {
+  const { snapshot, error } = await loadRevocationSnapshot(serviceClient);
+  if (error || !snapshot) {
     console.error("admin-issue-offline-license: revocations query failed:", error);
     return json({ success: false, error: "revocations_lookup_failed" }, 500);
   }
-  const rjti = [...new Set(rows.map((r) => r.jti).filter((v): v is string => !!v))];
-  const rkids = [...new Set(rows.map((r) => r.kid).filter((v): v is string => !!v))];
+  const { rjti, rkids } = snapshot;
   let crl: string;
   try {
-    crl = await signOfflineCrl(rjti, rkids, days);
+    crl = await signOfflineCrl(rjti, rkids, days, snapshot.iat);
   } catch (e) {
     console.error("admin-issue-offline-license: CRL signing failed:", e instanceof Error ? e.message : String(e));
     return json({ success: false, error: "signing_unavailable" }, 503);
+  }
+  // The SDK ignores a revocation list file larger than this (LicenseRevocationProvider.MaxCrlFileBytes), so a
+  // larger export would silently apply none of its revocations on the air-gapped host.
+  if (new TextEncoder().encode(crl).length > MAX_CRL_FILE_BYTES) {
+    return json({
+      success: false,
+      error: "crl_too_large",
+      message: "The revocation history is too large for an offline revocation list file (over 16 MiB), "
+        + "which the SDK would ignore. No file was produced.",
+    }, 422);
   }
   const stamp = new Date().toISOString().slice(0, 10);
   return json({

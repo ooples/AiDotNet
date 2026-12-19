@@ -14,7 +14,7 @@ const LICENSE_ID = '11111111-2222-4333-8444-555555555555';
 const MACHINE = 'ab'.repeat(32);
 const DAY = 86400;
 
-function loadHandler(dependencies) {
+function loadHandler(dependencies, entry = '../../supabase/functions/admin-issue-offline-license/index.ts') {
   let handler;
   const cache = new Map();
   function load(path) {
@@ -37,7 +37,7 @@ function loadHandler(dependencies) {
     }, { filename: path });
     return exports;
   }
-  load(fileURLToPath(new URL('../../supabase/functions/admin-issue-offline-license/index.ts', import.meta.url)));
+  load(fileURLToPath(new URL(entry, import.meta.url)));
   return handler;
 }
 
@@ -47,12 +47,16 @@ async function testSigningKey() {
   return { pkcs8, publicKey: pair.publicKey };
 }
 
-function fixture({ license, recordError, revokeError, signingKey, user = 'admin', revocations = [], maxRows = Infinity, modelKeys = new Map() } = {}) {
+const SNAPSHOT_IAT = 1_800_000_000;
+
+function fixture({
+  license, recordError, revokeError, signingKey, user = 'admin', modelKeys = new Map(),
+  snapshot = { iat: SNAPSHOT_IAT, rjti: [], rkids: [] }, snapshotError, entry,
+} = {}) {
   const logs = [];
   const capture = (...args) => logs.push(args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   const recorded = [];
   const revoked = [];
-  const ranges = [];
   const row = license === null ? null : {
     id: LICENSE_ID, product: 'aidotnet', tier: 'enterprise', status: 'active', expires_at: null, ...license,
   };
@@ -74,17 +78,6 @@ function fixture({ license, recordError, revokeError, signingKey, user = 'admin'
     assert.equal(key, 'service');
     return {
       from: (table) => {
-        if (table === 'revocations') {
-          const q = {
-            select: () => q,
-            order: (col) => { assert.equal(col, 'id'); return q; },
-            range: async (from, to) => {
-              ranges.push([from, to]);
-              return { data: revocations.slice(from, Math.min(to + 1, from + maxRows)), error: null };
-            },
-          };
-          return q;
-        }
         assert.equal(table, 'license_keys');
         let selected = row ? [row] : [];
         const q = {
@@ -95,6 +88,9 @@ function fixture({ license, recordError, revokeError, signingKey, user = 'admin'
         return q;
       },
       rpc: async (name, args) => {
+        if (name === 'revocation_snapshot') {
+          return snapshotError ? { data: null, error: snapshotError } : { data: snapshot, error: null };
+        }
         if (name === 'offline_license_model_key') {
           // Mirrors the SQL: keep the first stored secret, else store the candidate.
           if (!modelKeys.has(args.p_license_key_id)) modelKeys.set(args.p_license_key_id, args.p_candidate);
@@ -117,14 +113,14 @@ function fixture({ license, recordError, revokeError, signingKey, user = 'admin'
   if (signingKey) env.AIDOTNET_LICENSE_SIGNING_KEY_PKCS8 = signingKey.pkcs8;
   const handler = loadHandler({
     env, createClient, console: { log: capture, info: capture, warn: capture, error: capture, debug: capture },
-  });
+  }, entry);
   const send = (body, auth = user === 'admin' ? 'Bearer admin-jwt' : user === 'plain' ? 'Bearer user-jwt' : user) =>
     handler(new Request('https://fixture.invalid/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }));
-  return { send, recorded, revoked, ranges, logs };
+  return { send, recorded, revoked, logs, handler };
 }
 
 function b64urlDecode(s) {
@@ -350,30 +346,83 @@ test('revoke puts one issuance on the CRL and is admin-only', async () => {
   assert.equal((await fixture({}).send({ action: 'nuke' })).status, 400);
 });
 
-test('export_crl signs every revocation across pages, with a bounded lifetime', async () => {
+function crlPayload(crl, publicKey) {
+  const env = JSON.parse(crl);
+  const payloadBytes = b64urlDecode(env.payload);
+  return { env, payloadBytes, payload: JSON.parse(payloadBytes.toString('utf8')) };
+}
+
+test('export_crl signs the whole revocation snapshot, versioned by the snapshot, with a bounded lifetime', async () => {
   const key = await testSigningKey();
-  const revocations = Array.from({ length: 2500 }, (_, i) => ({ id: String(i), jti: `jti-${i}`, kid: i === 7 ? 'old-kid' : null }));
-  const f = fixture({ signingKey: key, revocations });
+  const rjti = Array.from({ length: 2500 }, (_, i) => `jti-${i}`);
+  const f = fixture({ signingKey: key, snapshot: { iat: SNAPSHOT_IAT, rjti, rkids: ['old-kid'] } });
   const res = await f.send({ action: 'export_crl', expires_in_days: 180 });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.revoked_tokens, 2500);
-  assert.equal(f.ranges.length, 4); // three full-or-short pages, then the empty page that ends paging
+  assert.equal(body.revoked_keys, 1);
 
-
-  const env = JSON.parse(body.crl_file);
+  const { env, payloadBytes, payload } = crlPayload(body.crl_file);
   assert.equal(env.kid, 'test-kid-offline');
-  const payloadBytes = b64urlDecode(env.payload);
   assert.equal(await webcrypto.subtle.verify({ name: 'Ed25519' }, key.publicKey, b64urlDecode(env.sig), payloadBytes), true);
-  const payload = JSON.parse(payloadBytes.toString('utf8'));
-  assert.equal(payload.rjti.length, 2500);
+  assert.deepEqual(payload.rjti, rjti);
   assert.deepEqual(payload.rkids, ['old-kid']);
+  // The version is the snapshot's, not the time of signing, so lists order by the data they read.
+  assert.equal(payload.iat, SNAPSHOT_IAT);
   assert.equal(payload.exp - payload.iat, 180 * DAY);
+
+  const byDefault = crlPayload((await (await fixture({ signingKey: key }).send({ action: 'export_crl' })).json()).crl_file).payload;
+  assert.equal(byDefault.exp - byDefault.iat, 90 * DAY);
 
   for (const days of [0, 366, 2.5, '30']) {
     assert.equal((await fixture({ signingKey: key }).send({ action: 'export_crl', expires_in_days: days })).status, 400);
   }
   assert.equal((await fixture({ user: 'plain', signingKey: key }).send({ action: 'export_crl' })).status, 403);
+});
+
+test('export_crl fails rather than sign a list from a failed or malformed snapshot', async () => {
+  const key = await testSigningKey();
+  assert.equal((await fixture({ signingKey: key, snapshotError: { message: 'boom' } }).send({ action: 'export_crl' })).status, 500);
+  for (const snapshot of [null, { iat: 0, rjti: [], rkids: [] }, { iat: SNAPSHOT_IAT, rjti: [null], rkids: [] },
+    { iat: SNAPSHOT_IAT, rjti: [], rkids: 'kid' }, { iat: 1.5, rjti: [], rkids: [] }]) {
+    const res = await fixture({ signingKey: key, snapshot }).send({ action: 'export_crl' });
+    assert.equal(res.status, 500, JSON.stringify(snapshot));
+    assert.equal((await res.json()).crl_file, undefined);
+  }
+});
+
+test('export_crl refuses a list larger than the SDK loads from a file', async () => {
+  const key = await testSigningKey();
+  // 16 MiB is the SDK's limit for AIDOTNET_LICENSE_CRL_FILE. The payload is base64url JSON: 450,000 UUID jtis
+  // make a file of about 23 MB, 300,000 about 15.6 MB.
+  const rjti = Array.from({ length: 450_000 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  const res = await fixture({ signingKey: key, snapshot: { iat: SNAPSHOT_IAT, rjti, rkids: [] } }).send({ action: 'export_crl' });
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error, 'crl_too_large');
+  assert.equal(body.crl_file, undefined);
+
+  // Just under the limit still exports.
+  const ok = await fixture({ signingKey: key, snapshot: { iat: SNAPSHOT_IAT, rjti: rjti.slice(0, 300_000), rkids: [] } })
+    .send({ action: 'export_crl' });
+  assert.equal(ok.status, 200);
+  assert.ok(Buffer.byteLength((await ok.json()).crl_file, 'utf8') <= 16 * 1024 * 1024);
+});
+
+test('get-revocations signs the snapshot with its own version and a one-day lifetime', async () => {
+  const key = await testSigningKey();
+  const f = fixture({
+    signingKey: key, entry: '../../supabase/functions/get-revocations/index.ts',
+    snapshot: { iat: SNAPSHOT_IAT, rjti: ['a', 'b'], rkids: ['k'] },
+  });
+  const res = await f.handler(new Request('https://fixture.invalid/', { method: 'GET' }));
+  assert.equal(res.status, 200);
+  const { env, payloadBytes, payload } = crlPayload(await res.text());
+  assert.equal(await webcrypto.subtle.verify({ name: 'Ed25519' }, key.publicKey, b64urlDecode(env.sig), payloadBytes), true);
+  assert.deepEqual(payload, { iat: SNAPSHOT_IAT, exp: SNAPSHOT_IAT + DAY, rkids: ['k'], rjti: ['a', 'b'] });
+
+  const failed = fixture({ signingKey: key, entry: '../../supabase/functions/get-revocations/index.ts', snapshotError: { message: 'x' } });
+  assert.equal((await failed.handler(new Request('https://fixture.invalid/', { method: 'GET' }))).status, 500);
 });
 
 test('the per-license offline seat limit is reported as a conflict', async () => {
@@ -386,15 +435,3 @@ test('the per-license offline seat limit is reported as a conflict', async () =>
   assert.equal(body.license_file, undefined);
 });
 
-test('export_crl pages correctly when the server caps rows below the page size', async () => {
-  const key = await testSigningKey();
-  const revocations = Array.from({ length: 2500 }, (_, i) => ({ id: String(i), jti: `jti-${i}`, kid: null }));
-  const f = fixture({ signingKey: key, revocations, maxRows: 500 });
-  const res = await f.send({ action: 'export_crl' });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.revoked_tokens, 2500);
-  const payload = JSON.parse(b64urlDecode(JSON.parse(body.crl_file).payload).toString('utf8'));
-  assert.equal(new Set(payload.rjti).size, 2500);
-  assert.equal(payload.exp - payload.iat, 90 * DAY);
-});

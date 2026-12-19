@@ -694,6 +694,28 @@ const productsJson = JSON.stringify(PRODUCTS);
       return undefined;
     }
 
+    /**
+     * Whether a failed admin-issue-offline-license call is a confirmed refusal: the function itself answered with
+     * a client error (4xx with its own { success: false } body), so nothing was recorded. Anything else (a lost
+     * connection, a gateway or relay error, a timeout, or a server error, which can happen after the issuance
+     * was recorded) leaves the outcome unknown.
+     */
+    async function isConfirmedIssuanceRefusal(error: unknown): Promise<boolean> {
+      try {
+        const ctx = (error as { context?: Response }).context;
+        if (!ctx || typeof ctx.status !== 'number' || ctx.status < 400 || ctx.status >= 500) return false;
+        const errBody = await ctx.clone().json();
+        return errBody?.success === false && typeof errBody.error === 'string';
+      } catch {
+        return false;
+      }
+    }
+
+    const ISSUANCE_OUTCOME_UNKNOWN =
+      'The offline license may or may not have been issued: the request failed before a definite answer arrived. '
+      + 'Before retrying, look in offline_license_issuances for a row for this license issued just now; if there is '
+      + 'one, revoke it with Revoke offline file (it holds a seat and you never received its file), then try again.';
+
     /** Hands text to the browser as a file download without putting it in the page. */
     function downloadText(text: string, fileName: string): void {
       const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
@@ -807,9 +829,12 @@ const productsJson = JSON.stringify(PRODUCTS);
       try {
         const { data, error } = await supabase.functions.invoke('admin-issue-offline-license', { body });
         if (error) {
+          const confirmed = await isConfirmedIssuanceRefusal(error);
           const serverMsg = await invokeErrorMessage(error);
-          console.error('Offline license issuance failed:', { status: (error as { context?: Response }).context?.status, serverMsg });
-          alert(`Offline license was not issued.${serverMsg ? `\n\n${serverMsg}` : ''}`);
+          console.error('Offline license issuance failed:', { status: (error as { context?: Response }).context?.status, serverMsg, confirmed });
+          alert(confirmed
+            ? `Offline license was not issued.${serverMsg ? `\n\n${serverMsg}` : ''}`
+            : `${ISSUANCE_OUTCOME_UNKNOWN}${serverMsg ? `\n\n${serverMsg}` : ''}`);
           return;
         }
         const result = data as { license_file?: unknown; file_name?: unknown; expires_at?: unknown; clamped_to_license_expiry?: unknown };
@@ -823,7 +848,7 @@ const productsJson = JSON.stringify(PRODUCTS);
           + (result.clamped_to_license_expiry === true ? ' (Shortened to the license\'s own expiry.)' : ''));
       } catch (err) {
         console.error('Offline license issuance threw:', err instanceof Error ? err.name : 'unknown');
-        alert('Offline license was not issued. Check your connection and try again.');
+        alert(ISSUANCE_OUTCOME_UNKNOWN);
       }
     }
 

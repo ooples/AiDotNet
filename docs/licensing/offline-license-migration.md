@@ -24,10 +24,11 @@ change** for anyone who relied on legacy `aidn.{id}.{signature}` keys offline.
    active license without `model:save` / `model:load` falls back to the trial allowance. While the license
    server is unreachable, a server key keeps working for up to 30 days only for the capabilities its last
    successful online validation granted (the receipt now records them; a receipt from an earlier version
-   grants none until the next successful online validation).
+   is not read, so it grants nothing until the next successful online validation writes a new one).
 
-The build key itself is unchanged and still protects model files (AIMF), so existing model files keep opening.
-It is no longer used for licensing.
+The build key itself is unchanged and still protects model files (AIMF), but it is no longer used for licensing.
+Model files saved under an `aidn2` token by an earlier SDK version do **not** open with this one: they were keyed
+by the whole token, and only the current key derivation is read. See [Renewal](#renewal) before upgrading.
 
 ## What to do
 

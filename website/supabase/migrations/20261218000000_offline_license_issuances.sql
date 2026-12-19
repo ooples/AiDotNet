@@ -198,6 +198,10 @@ begin
     if not found then
         raise exception 'license_not_found' using errcode = 'P0002';
     end if;
+    -- The clock is read once, AFTER both locks: now() is the transaction start, so a long lock wait would let
+    -- a file that expired while waiting pass the expiry check. This value bounds the expiry, cuts off the seat
+    -- leases and stamps issued_at.
+    v_now := clock_timestamp();
     if v_license.product <> 'aidotnet' then
         raise exception 'license_not_aidotnet' using errcode = 'P0001';
     end if;
@@ -208,7 +212,7 @@ begin
         raise exception 'license_not_active' using errcode = 'P0001';
     end if;
     -- The 5-minute allowance absorbs clock skew between the edge function, which signs exp, and the database.
-    if p_expires_at <= now() or p_expires_at > now() + interval '365 days 5 minutes' then
+    if p_expires_at <= v_now or p_expires_at > v_now + interval '365 days 5 minutes' then
         raise exception 'offline_expiry_out_of_range' using errcode = 'P0001';
     end if;
     if v_license.expires_at is not null and p_expires_at > v_license.expires_at then
@@ -217,7 +221,6 @@ begin
     -- Offline files and online activations share max_activations. A bound file takes its machine's seat (no
     -- extra seat when that machine already holds an activation lease or another live file); an unbound file
     -- always takes a seat of its own. An admin frees a seat by revoking a file or deactivating a machine.
-    v_now := clock_timestamp();
     v_cutoff := v_now - v_license.activation_lease;
     v_ephemeral_cutoff := v_now - least(v_license.ephemeral_activation_lease, v_license.activation_lease);
     v_seats := public.license_seats_in_use(p_license_key_id, v_cutoff, v_ephemeral_cutoff, v_now, p_machine_id_hash);
@@ -233,9 +236,9 @@ begin
     end if;
 
     insert into public.offline_license_issuances
-        (id, license_key_id, issued_by, expires_at, machine_id_hash, unbound, kid, token_sha256)
+        (id, license_key_id, issued_by, issued_at, expires_at, machine_id_hash, unbound, kid, token_sha256)
     values
-        (p_id, p_license_key_id, p_issued_by, p_expires_at, p_machine_id_hash,
+        (p_id, p_license_key_id, p_issued_by, v_now, p_expires_at, p_machine_id_hash,
          p_machine_id_hash is null, p_kid, p_token_sha256);
 end;
 $$;
