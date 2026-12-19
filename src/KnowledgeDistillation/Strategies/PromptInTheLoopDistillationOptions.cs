@@ -65,8 +65,12 @@ public sealed class PromptInTheLoopDistillationOptions
         if (PointsPerRefinement < 1) throw new ArgumentException("PointsPerRefinement must be at least 1.", nameof(PointsPerRefinement));
         if (MaskOutputs != 1 && MaskOutputs != 3 && MaskOutputs != 4)
             throw new ArgumentException("MaskOutputs must be 1, 3 or 4.", nameof(MaskOutputs));
-        if (double.IsNaN(BceWeight) || BceWeight < 0 || double.IsNaN(DiceWeight) || DiceWeight < 0 || BceWeight + DiceWeight <= 0)
-            throw new ArgumentException("BceWeight and DiceWeight must be non-negative and not both zero.");
+        if (double.IsNaN(BceWeight) || double.IsInfinity(BceWeight) || BceWeight < 0)
+            throw new ArgumentException("BceWeight must be finite and non-negative.", nameof(BceWeight));
+        if (double.IsNaN(DiceWeight) || double.IsInfinity(DiceWeight) || DiceWeight < 0)
+            throw new ArgumentException("DiceWeight must be finite and non-negative.", nameof(DiceWeight));
+        if (BceWeight + DiceWeight <= 0)
+            throw new ArgumentException("BceWeight and DiceWeight must not both be zero.");
         if (double.IsNaN(Temperature) || double.IsInfinity(Temperature) || Temperature <= 0)
             throw new ArgumentException("Temperature must be positive.", nameof(Temperature));
     }

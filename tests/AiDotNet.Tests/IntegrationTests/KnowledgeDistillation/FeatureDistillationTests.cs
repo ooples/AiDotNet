@@ -187,6 +187,161 @@ public class FeatureDistillationTests
             Build(Classifier(2), Kd(Classifier(1), "no separator", 1.0, 4), x, y, false, 0.02));
     });
 
+    [Fact(Timeout = 120000)]
+    public Task Hidden_layer_still_distills_when_the_student_is_gradient_checkpointed() => WithCpuEngine(async () =>
+    {
+        // A checkpointed segment runs its inner layers without recording them; the named layer's output must still be
+        // the training forward's, on the tape, or the feature term (here the whole loss) trains nothing.
+        var teacher = Classifier(1);
+        var student = Classifier(2);
+        student.EnableGradientCheckpointing(1);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var teacherHidden = teacher.GetNamedLayerActivations(x)[HiddenLayer];
+        double before = Mse(student.GetNamedLayerActivations(x)[HiddenLayer], teacherHidden);
+
+        await Build(student, Kd(teacher, $"{HiddenLayer}:{HiddenLayer}", 1.0, 4), x, y, streaming: false, 0.02);
+
+        double after = Mse(student.GetNamedLayerActivations(x)[HiddenLayer], teacherHidden);
+        Assert.True(after < 0.8 * before, $"The hidden-layer error went from {before} to {after}.");
+        Assert.True(student.IsGradientCheckpointingEnabled, "The student's checkpointing setting was changed.");
+    });
+
+    [Fact(Timeout = 120000)]
+    public Task Feature_teacher_is_the_response_losss_teacher_when_several_are_set() => WithCpuEngine(async () =>
+    {
+        // TeacherForward takes precedence over TeacherModel for the response loss; the features must come from it too.
+        var forwardTeacher = Classifier(5);
+        var modelTeacher = Classifier(1);
+        var student = Classifier(2);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = Tensor(4, 1.0, Rows, Classes);
+        var forwardHidden = forwardTeacher.GetNamedLayerActivations(x)[HiddenLayer];
+        double before = Mse(student.GetNamedLayerActivations(x)[HiddenLayer], forwardHidden);
+        var kd = Kd(modelTeacher, $"{HiddenLayer}:{HiddenLayer}", 1.0, 4);
+        kd.TeacherForward = input => forwardTeacher.Predict(input);
+
+        await Build(student, kd, x, y, streaming: false, 0.02);
+
+        double after = Mse(student.GetNamedLayerActivations(x)[HiddenLayer], forwardHidden);
+        Assert.True(after < 0.8 * before, $"The error to the TeacherForward teacher's hidden layer went from {before} to {after}.");
+    });
+
+    [Fact]
+    public void Layer_calls_are_keyed_from_the_training_forward_with_suffixes_for_repeated_calls()
+    {
+        // A warm-up forward that sized lazy layers precedes the training forward: its calls are left out, and a layer
+        // the training forward calls twice keeps both calls, as GetNamedLayerActivations and the teacher key them.
+        var network = Classifier(2);
+        var first = (ILayer<float>)network.Layers[0];
+        var second = (ILayer<float>)network.Layers[1];
+        var input = new Tensor<float>(new[] { 1, InputDim });
+        Tensor<float> Output(float v) => new(new[] { 1, Hidden }, new Vector<float>(Enumerable.Repeat(v, Hidden).ToArray()));
+        var calls = new List<(ILayer<float> Layer, Tensor<float> Input, Tensor<float> Output)>
+        {
+            (first, input, Output(1)), (second, input, Output(2)),                           // warm-up
+            (first, input, Output(3)), (first, input, Output(4)), (second, input, Output(5)), // training forward
+        };
+        var keyed = network.KeyLayerCalls(calls, wanted: null, copy: false, firstCall: 2);
+        Assert.Equal(3f, keyed["Layer_0_DenseLayer`1"][0]);
+        Assert.Equal(4f, keyed["Layer_0_DenseLayer`1#1"][0]);
+        Assert.Equal(5f, keyed["Layer_1_DenseLayer`1"][0]);
+        Assert.Equal(3, keyed.Count);
+    }
+
+    [Fact]
+    public void Feature_taps_nest_isolate_teachers_and_close_innermost_first()
+    {
+        var a = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 1f }));
+        var b = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 2f }));
+        using var outer = new DistillationFeatureTap<float>(copy: false);
+        using (DistillationFeatureTap<float>.Isolated())
+            DistillationFeatureTap<float>.Record("image_encoder", a);   // a teacher's forward
+        Assert.Empty(outer.Features);
+
+        var inner = new DistillationFeatureTap<float>(copy: false);
+        DistillationFeatureTap<float>.Record("image_encoder", b);       // the student's forward
+        Assert.Same(b, inner.Features["image_encoder"]);
+        Assert.Same(b, outer.Features["image_encoder"]);
+        inner.Dispose();
+
+        // After the inner tap closes, recordings reach the outer one again.
+        DistillationFeatureTap<float>.Record("other", a);
+        Assert.Same(a, outer.Features["other"]);
+        Assert.False(inner.Features.ContainsKey("other"));
+    }
+
+    private sealed class OrderedObjective : IDistillationAuxiliaryObjective<float>
+    {
+        private readonly List<string> _log;
+        private readonly string _name;
+        internal OrderedObjective(List<string> log, string name) { _log = log; _name = name; }
+        public double MainLossWeight => 1.0;
+        public void BeginStep(Tensor<float> input, Tensor<float>? labels) => _log.Add("begin " + _name);
+        public void CaptureMainForward() => _log.Add("capture " + _name);
+        public Tensor<float>? ComputeTapeLoss(Tensor<float> mainPrediction) { _log.Add("loss " + _name); return null; }
+        public void EndStep() => _log.Add("end " + _name);
+    }
+
+    [Fact]
+    public void Combined_objectives_capture_the_main_forward_first_and_end_in_reverse()
+    {
+        var log = new List<string>();
+        var combined = CompositeDistillationObjective<float>.Combine(
+            new OrderedObjective(log, "mtp"), new OrderedObjective(log, "feature"), new OrderedObjective(log, "prompt"))!;
+        var x = new Tensor<float>(new[] { 1 });
+        combined.BeginStep(x, null);
+        _ = combined.ComputeTapeLoss(x);
+        combined.EndStep();
+        Assert.Equal(new[]
+        {
+            "begin mtp", "begin feature", "begin prompt",
+            "capture mtp", "capture feature", "capture prompt",
+            "loss mtp", "loss feature", "loss prompt",
+            "end prompt", "end feature", "end mtp",
+        }, log);
+    }
+
+    [Fact(Timeout = 120000)]
+    public Task Prompt_in_the_loop_encodes_with_the_teacher_in_evaluation_mode() => WithCpuEngine(async () =>
+    {
+        // A frozen MobileSAM teacher in its default training mode: its batch norms must neither use the step's batch
+        // statistics nor move their running statistics, and its mode is left as it was.
+        await Task.Yield();
+        var teacher = new MobileSAM<float>(ImageArchitecture(), options: new MobileSAMOptions { NumClasses = 1 });
+        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
+        var (x, y) = Masks(2);
+        _ = teacher.Predict(x);
+        teacher.SetTrainingMode(true);
+        var buffers = teacher.CollectRegisteredBuffers();
+        Assert.NotEmpty(buffers);
+        var before = buffers.Select(t => t.ToArray()).ToList();
+
+        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 3 });
+        objective.BeginStep(x, y);
+        try
+        {
+            _ = student.Predict(x);
+            Assert.NotNull(objective.ComputeTapeLoss(x));
+        }
+        finally
+        {
+            objective.EndStep();
+        }
+
+        Assert.True(teacher.IsTrainingMode);
+        for (int i = 0; i < buffers.Count; i++) Assert.Equal(before[i], buffers[i].ToArray());
+    });
+
+    [Fact]
+    public void Prompt_in_the_loop_rejects_infinite_loss_weights()
+    {
+        Assert.Throws<ArgumentException>(() => new PromptInTheLoopDistillationOptions { BceWeight = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new PromptInTheLoopDistillationOptions { DiceWeight = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new PromptInTheLoopDistillationOptions { BceWeight = double.NaN }.Validate());
+        new PromptInTheLoopDistillationOptions { BceWeight = 0 }.Validate();
+    }
+
     private static NeuralNetworkArchitecture<float> ImageArchitecture()
         => new(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 32, 32, 3, 0);
 

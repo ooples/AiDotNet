@@ -36,8 +36,17 @@ internal sealed class CompositeDistillationObjective<T> : IDistillationAuxiliary
     }
 
     /// <inheritdoc />
+    public void CaptureMainForward()
+    {
+        foreach (var part in _parts) part.CaptureMainForward();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every part captures the main forward's features first: a part's term can run further forwards of the
+    /// student (multi-token prediction's heads), which must not be read as the main forward by a later part.</remarks>
     public Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction)
     {
+        CaptureMainForward();
         var engine = AiDotNetEngine.Current;
         Tensor<T>? total = null;
         foreach (var part in _parts)
@@ -49,11 +58,14 @@ internal sealed class CompositeDistillationObjective<T> : IDistillationAuxiliary
     }
 
     /// <inheritdoc />
+    /// <remarks>The parts end in the reverse of the order they began: each may have opened a feature capture scope
+    /// inside the previous part's, and nested scopes close innermost first.</remarks>
     public void EndStep()
     {
         List<Exception>? errors = null;
-        foreach (var part in _parts)
+        for (int i = _parts.Length - 1; i >= 0; i--)
         {
+            var part = _parts[i];
             try { part.EndStep(); }
             catch (Exception e) { (errors ??= new List<Exception>()).Add(e); }
         }

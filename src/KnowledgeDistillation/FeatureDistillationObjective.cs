@@ -42,6 +42,12 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     private Dictionary<string, Tensor<T>>? _teacherFeatures;
     private DistillationFeatureTap<T>? _studentTap;
     private LayerForwardObserver<T>? _studentObserver;
+    // The student's features of the step's main training forward, taken before any other objective runs a forward.
+    private Dictionary<string, Tensor<T>>? _studentFeatures;
+    // Where the training forward's calls begin in the observer: after a warm-up forward that sized lazy layers.
+    private int _trainingCallsStart;
+    private readonly Action _markTrainingForward;
+    private IDisposable? _checkpointingSuspension;
 
     /// <summary>Creates the objective.</summary>
     /// <param name="student">The student network.</param>
@@ -65,6 +71,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
             throw new ArgumentException("FeatureLayerPairs needs at least one \"teacher:student\" pair.", nameof(layerPairs));
         _studentNeedsObserver = _pairs.Any(p => p.Student.StartsWith(LayerPrefix, StringComparison.Ordinal));
         _teacherNeedsObserver = _pairs.Any(p => p.Teacher.StartsWith(LayerPrefix, StringComparison.Ordinal));
+        _markTrainingForward = () => _trainingCallsStart = _studentObserver?.Calls.Count ?? 0;
     }
 
     private static (string Teacher, string Student) Parse(string pair)
@@ -85,7 +92,15 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
         EndStep();
         _teacherFeatures = TeacherFeatures(input);
         _studentTap = new DistillationFeatureTap<T>(copy: false);
-        if (_studentNeedsObserver) _studentObserver = new LayerForwardObserver<T>();
+        if (_studentNeedsObserver)
+        {
+            // A named layer's output must be the one the training forward computed on the tape: a checkpointed segment
+            // runs its inner layers without recording, so the feature term would reach no student parameter.
+            _checkpointingSuspension = _student.SuspendGradientCheckpointing();
+            _trainingCallsStart = 0;
+            _student.AfterShapeWarmupForward += _markTrainingForward;
+            _studentObserver = new LayerForwardObserver<T>();
+        }
     }
 
     private Dictionary<string, Tensor<T>> TeacherFeatures(Tensor<T> input)
@@ -138,22 +153,36 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     }
 
     /// <inheritdoc />
-    public Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction)
+    /// <remarks>
+    /// Layer outputs are keyed as <see cref="NeuralNetworkBase{T}.GetNamedLayerActivations"/> and the teacher side key
+    /// them, <c>#n</c> suffixes on a layer's later calls included, counting from the training forward: a warm-up forward
+    /// that sized lazily shaped layers before it is left out. The observer stops here, so a forward another objective
+    /// runs afterwards (multi-token prediction's heads call the output head again) is not taken for this one.
+    /// </remarks>
+    public void CaptureMainForward()
     {
-        var teacher = _teacherFeatures;
-        var tap = _studentTap;
-        if (teacher is null || tap is null) return null;
-
+        if (_studentFeatures is not null || _studentTap is not { } tap) return;
         var student = new Dictionary<string, Tensor<T>>(StringComparer.Ordinal);
         if (_studentObserver is { } observer)
         {
             var wanted = new HashSet<string>(_pairs.Select(p => p.Student), StringComparer.Ordinal);
-            // The latest call of each layer is this step's forward on the tape (a first step may warm up lazily sized
-            // layers with an earlier forward off it).
-            foreach (var feature in _student.KeyLayerCalls(observer.Calls, wanted.Contains, copy: false, latestCall: true))
+            foreach (var feature in _student.KeyLayerCalls(observer.Calls, wanted.Contains, copy: false, _trainingCallsStart))
                 student[feature.Key] = feature.Value;
+            observer.Dispose();
+            _studentObserver = null;
+            _student.AfterShapeWarmupForward -= _markTrainingForward;
         }
         foreach (var feature in tap.Features) student[feature.Key] = feature.Value;
+        _studentFeatures = student;
+    }
+
+    /// <inheritdoc />
+    public Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction)
+    {
+        var teacher = _teacherFeatures;
+        if (teacher is null || _studentTap is null) return null;
+        CaptureMainForward();
+        var student = _studentFeatures ?? throw new InvalidOperationException("The student's features were not captured.");
 
         var engine = AiDotNetEngine.Current;
         Tensor<T>? total = null;
@@ -182,10 +211,15 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     /// <inheritdoc />
     public void EndStep()
     {
+        _student.AfterShapeWarmupForward -= _markTrainingForward;
         _studentObserver?.Dispose();
         _studentObserver = null;
         _studentTap?.Dispose();
         _studentTap = null;
+        _checkpointingSuspension?.Dispose();
+        _checkpointingSuspension = null;
+        _studentFeatures = null;
         _teacherFeatures = null;
+        _trainingCallsStart = 0;
     }
 }

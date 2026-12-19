@@ -17,6 +17,14 @@ internal interface IDistillationAuxiliaryObjective<T>
     /// them, before the student's forward.</summary>
     void BeginStep(Tensor<T> input, Tensor<T>? labels);
 
+    /// <summary>
+    /// Called once the student's main training forward has finished, before any objective's
+    /// <see cref="ComputeTapeLoss"/>: an objective that reads that forward's intermediate features takes them here, so
+    /// the forwards another objective runs while computing its term (multi-token prediction's heads call the student's
+    /// output head again) are not taken for the main forward's.
+    /// </summary>
+    void CaptureMainForward();
+
     /// <summary>The term for the forward since <see cref="BeginStep"/>, on the tape, or null when it adds nothing.</summary>
     Tensor<T>? ComputeTapeLoss(Tensor<T> mainPrediction);
 

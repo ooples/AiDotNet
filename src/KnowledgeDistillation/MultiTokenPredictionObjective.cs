@@ -122,6 +122,12 @@ internal sealed class MultiTokenPredictionObjective<T> : IDistillationAuxiliaryO
     /// <summary>Steps that recomputed the trunk (a gradient-checkpointed forward, whose activations are off the tape).</summary>
     internal int TrunkRecomputeCount { get; private set; }
 
+    /// <inheritdoc />
+    public void CaptureMainForward()
+    {
+        // The heads read the trunk and embedding taps of the main forward, which the forward taps already hold.
+    }
+
     /// <summary>
     /// The weighted MTP loss <c>weight * (1 / D) * sum_k CE_k</c> for the current step as a tape-connected scalar, or
     /// <c>null</c> when no step input is set.
