@@ -25,6 +25,8 @@ public class AiModelBuilderModelMetadataTests : IDisposable
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", _originalEnvVar);
     }
 
+#if !NET471
+    // AIMF payload encryption needs .NET Core 3.0+ (AesGcm); the net471 build throws PlatformNotSupported.
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task SaveModel_WritesConfiguredMetadata_AndTheFileLoadsBack()
     {
@@ -77,6 +79,8 @@ public class AiModelBuilderModelMetadataTests : IDisposable
             if (File.Exists(path)) File.Delete(path);
         }
     }
+
+#endif
 
     [Fact(Timeout = 30000)]
     public async System.Threading.Tasks.Task ConfigureExport_RejectsAnInvalidSpdxLicense()
