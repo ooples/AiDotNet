@@ -268,38 +268,44 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>
     /// Builds the pooled features: row r is the mean of the input rows in group r (zero for padding rows).
     /// </summary>
+    /// <remarks>
+    /// The members of all groups are gathered as one packed list and summed into their output rows with a
+    /// scatter-add, so the work is proportional to the total membership rather than rows times the largest
+    /// group (a boundary fan with one group of n + 1 edges beside n singletons needed (n + 1)^2 padded slots).
+    /// Both ops are on the gradient tape; the per-row counts are constants.
+    /// </remarks>
     private Tensor<T> AverageGroups(Tensor<T> input, IReadOnlyList<int[]> groups, int numRows)
     {
-        int width = 1;
-        foreach (var g in groups)
+        int total = 0;
+        for (int r = 0; r < numRows && r < groups.Count; r++) total += groups[r].Length;
+
+        if (total == 0)
         {
-            width = Math.Max(width, g.Length);
+            return new Tensor<T>([numRows, InputChannels]);
         }
 
-        var indices = new int[numRows * width];
-        var maskData = new T[numRows * width];
-        var paddingData = new T[numRows];
+        var members = new int[total];
+        var rowOfMember = new int[total];
+        var denominator = new double[numRows];
+        int k = 0;
         for (int r = 0; r < numRows; r++)
         {
-            int[] members = r < groups.Count ? groups[r] : Array.Empty<int>();
-            paddingData[r] = members.Length == 0 ? NumOps.One : NumOps.Zero;
-            for (int k = 0; k < width; k++)
+            int[] group = r < groups.Count ? groups[r] : Array.Empty<int>();
+            for (int i = 0; i < group.Length; i++)
             {
-                bool used = k < members.Length;
-                indices[r * width + k] = used ? members[k] : 0;
-                maskData[r * width + k] = used ? NumOps.One : NumOps.Zero;
+                members[k] = group[i];
+                rowOfMember[k] = r;
+                k++;
             }
+
+            // Empty groups (padding rows) divide a zero sum by one.
+            denominator[r] = Math.Max(1, group.Length);
         }
 
-        var gathered = Engine.TensorGather(input, new Tensor<int>(indices, [numRows * width]), 0);   // [R*K, C]
-        var mask = new Tensor<T>(maskData, [numRows * width, 1]);
-        var masked = Engine.TensorMultiply(gathered, Engine.TensorTile(mask, [1, InputChannels]));
-        var sums = Engine.ReduceSum(Engine.Reshape(masked, [numRows, width, InputChannels]), [1], keepDims: false); // [R, C]
-
-        // Divide by the group size; padding rows (empty groups) divide a zero sum by one.
-        var counts = Engine.ReduceSum(new Tensor<T>(maskData, [numRows, width]), [1], keepDims: true);          // [R, 1]
-        var denominator = Engine.TensorAdd(counts, new Tensor<T>(paddingData, [numRows, 1]));
-        return Engine.TensorDivide(sums, Engine.TensorTile(denominator, [1, InputChannels]));
+        var gathered = Engine.TensorGather(input, new Tensor<int>(members, [total]), 0);                 // [M, C]
+        var sums = Engine.ScatterAdd(gathered, new Tensor<int>(rowOfMember, [total]), 0, numRows);      // [R, C]
+        var counts = new Tensor<double>(denominator, [numRows, 1]).Cast<T>();
+        return Engine.TensorDivide(sums, Engine.TensorTile(counts, [1, InputChannels]));
     }
 
     /// <summary>
@@ -516,14 +522,27 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             {
                 if (surviving <= _target) break;
                 if (!_mask[edgeId]) continue;
-                AbsorbEdge(edgeId);
-                surviving--;
+                if (AbsorbEdge(edgeId)) surviving--;
+            }
+
+            // Absorption only removes faces, so an edge skipped for lack of a recipient never gains one later:
+            // one pass decides. Dropping such an edge would silently discard its whole collapse group.
+            if (surviving > _target)
+            {
+                throw new InvalidOperationException(
+                    $"MeshPoolLayer cannot pool this mesh to {_target} edges: {surviving} edges remain and the " +
+                    "rest have no adjacent surviving edge to merge into. Use a larger target edge count or a " +
+                    "mesh whose edges stay connected.");
             }
 
             Finish();
         }
 
-        private void AbsorbEdge(int edgeId)
+        /// <summary>
+        /// Merges <paramref name="edgeId"/>'s group into an adjacent surviving edge and deletes its faces.
+        /// Returns false, changing nothing, when no adjacent edge survives to receive the group.
+        /// </summary>
+        private bool AbsorbEdge(int edgeId)
         {
             // Prefer a neighbor that keeps a face after the deletion (it shares only one face with edgeId).
             int into = -1;
@@ -543,7 +562,24 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             }
 
             if (into < 0) into = fallback;
-            if (into >= 0) _groups[into].UnionWith(_groups[edgeId]);
+            if (into < 0) return false;
+
+            // The dead edge's group is never read again (only surviving groups reach Finish), so its storage is
+            // transferred: the smaller set is merged into the larger, which the recipient keeps. Copying the
+            // growing group into each next recipient was quadratic along a fan of absorptions.
+            var recipient = _groups[into];
+            var absorbed = _groups[edgeId];
+            if (absorbed.Count > recipient.Count)
+            {
+                absorbed.UnionWith(recipient);
+                _groups[into] = absorbed;
+            }
+            else
+            {
+                recipient.UnionWith(absorbed);
+            }
+
+            _groups[edgeId] = new HashSet<int>();
             _mask[edgeId] = false;
             for (int p = 0; p < 4; p++)
             {
@@ -554,6 +590,8 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
                     if (_gemm[nb, q] == edgeId) ClearFace(nb, q - (q % 2));
                 }
             }
+
+            return true;
         }
 
         /// <summary>Removes the face stored at positions (pair, pair + 1) of <paramref name="edgeId"/>.</summary>
@@ -594,8 +632,9 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
                 {
                     int e = remaining[r];
                     remainingEdges[r] = e;
-                    var members = new int[_groups[e].Count];
-                    _groups[e].CopyTo(members);
+                    var group = _groups[e];
+                    var members = new int[group.Count];
+                    group.CopyTo(members);
                     Array.Sort(members);
                     groups[r] = members;
                     for (int p = 0; p < 4; p += 2)
@@ -809,6 +848,9 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             foreach (int e in invalid)
             {
                 _mask[e] = false;
+                // Detach the dead edge from its vertices, as PoolSide does, so the removed triplet's vertex does
+                // not count as a common neighbor in later one-ring checks.
+                RemoveEdge(e);
             }
 
             _edgesCount -= 3;
@@ -831,9 +873,9 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
             if (va == vb) return;
 
             // Relabel only the edges incident to vb instead of scanning the whole edge array. Every edge whose
-            // endpoint is ever read again is in _vertexEdges[vb]: only the collapsed edge and the pooled-side
-            // edges leave the lists (RemoveEdge), and their endpoints are never read afterwards. The lists are
-            // concatenated as the reference's ve[a].extend(ve[b]) (no de-duplication, for reference parity).
+            // endpoint is ever read again is in _vertexEdges[vb]: only the collapsed edge, the pooled-side edges
+            // and removed triplets leave the lists (RemoveEdge), and their endpoints are never read afterwards.
+            // The lists are concatenated as the reference's ve[a].extend(ve[b]) (no de-duplication, for reference parity).
             var listB = _vertexEdges[vb];
             foreach (int e in listB)
             {

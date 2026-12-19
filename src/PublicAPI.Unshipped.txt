@@ -29411,3 +29411,5 @@ AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.set -> void
 AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void
+override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Deserialize(System.IO.BinaryReader! reader) -> void
+override AiDotNet.NeuralNetworks.Layers.MeshEdgeConvLayer<T>.Serialize(System.IO.BinaryWriter! writer) -> void

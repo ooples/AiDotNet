@@ -272,4 +272,121 @@ public class MeshCnnReferenceTests
         double maxChange = firstConvBefore.Zip(firstConvAfter, (a, b) => Math.Abs(a - b)).Max();
         Assert.True(maxChange > 1e-6, $"The convolution before the MeshPool did not train (max change {maxChange}).");
     }
+
+    /// <summary>
+    /// MeshCNN's build_gemm for consistently oriented faces: edges are numbered by first appearance, and for edge
+    /// (v_i, v_i+1) of a face the next two face edges in cyclic order fill the first free neighbor pair.
+    /// </summary>
+    private static int[,] BuildGemm(int[][] faces, out System.Collections.Generic.Dictionary<(int, int), int> edgeIds)
+    {
+        edgeIds = new System.Collections.Generic.Dictionary<(int, int), int>();
+        var faceEdges = new int[faces.Length][];
+        for (int f = 0; f < faces.Length; f++)
+        {
+            faceEdges[f] = new int[3];
+            for (int i = 0; i < 3; i++)
+            {
+                int a = faces[f][i], b = faces[f][(i + 1) % 3];
+                var key = (Math.Min(a, b), Math.Max(a, b));
+                if (!edgeIds.TryGetValue(key, out int id))
+                {
+                    id = edgeIds.Count;
+                    edgeIds[key] = id;
+                }
+
+                faceEdges[f][i] = id;
+            }
+        }
+
+        var gemm = new int[edgeIds.Count, 4];
+        var used = new int[edgeIds.Count];
+        for (int e = 0; e < edgeIds.Count; e++)
+            for (int j = 0; j < 4; j++) gemm[e, j] = -1;
+        foreach (var edges in faceEdges)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                int e = edges[i];
+                gemm[e, used[e]] = edges[(i + 1) % 3];
+                gemm[e, used[e] + 1] = edges[(i + 2) % 3];
+                used[e] += 2;
+            }
+        }
+
+        return gemm;
+    }
+
+    [Fact]
+    public void MeshPool_RemovedTripletVertexIsNotACommonNeighbor()
+    {
+        // Octahedron (equator 0..3, poles 4 and 5) with face (0, 1, 4) split at vertex 6. Collapsing (0, 1) first
+        // removes the valence-3 triplet (0,6), (1,6), (4,6); vertex 6 is then detached and the live common
+        // neighbors of 0 and 1 are 4 and 5, so (0, 1) collapses and the mesh reaches 9 edges, still closed.
+        // The stale incidence lists counted 6 as a third common neighbor and skipped the collapse.
+        int[][] faces =
+        {
+            new[] { 0, 1, 6 }, new[] { 1, 4, 6 }, new[] { 4, 0, 6 },
+            new[] { 1, 2, 4 }, new[] { 2, 3, 4 }, new[] { 3, 0, 4 },
+            new[] { 1, 0, 5 }, new[] { 2, 1, 5 }, new[] { 3, 2, 5 }, new[] { 0, 3, 5 },
+        };
+        var gemm = BuildGemm(faces, out var edgeIds);
+        int edges = edgeIds.Count;
+        Assert.Equal(15, edges);
+        int target = edgeIds[(0, 1)];
+        var features = new double[edges];
+        for (int e = 0; e < edges; e++) features[e] = e == target ? 0.1 : 1.0 + e;
+
+        var pool = new MeshPoolLayer<double>(1, 9);
+        pool.SetEdgeAdjacency(gemm);
+        var y = pool.Forward(new Tensor<double>(features, new[] { edges, 1 }));
+
+        Assert.Equal(new[] { 9, 1 }, y.Shape.ToArray());
+        Assert.DoesNotContain(target, pool.RemainingEdgeIndices!);
+        var adjacency = pool.UpdatedAdjacency!;
+        for (int r = 0; r < 9; r++)
+            for (int j = 0; j < 4; j++)
+                Assert.True(adjacency[r, j] >= 0, $"row {r} lost a face: the collapse fell back to absorption.");
+    }
+
+    [Fact]
+    public void MeshPool_EdgeWithNoSurvivingNeighbor_IsNotSilentlyDropped()
+    {
+        // One boundary triangle, target 1. Edge 0 merges into edge 1 and their face is deleted, leaving edges 1 and
+        // 2 with no neighbor. Removing either anyway returned [3], discarding edges 0 and 1; the topology cannot
+        // reach one edge, so the layer must say so.
+        var adjacency = new int[,] { { 1, 2, -1, -1 }, { 2, 0, -1, -1 }, { 0, 1, -1, -1 } };
+        var pool = new MeshPoolLayer<double>(1, 1);
+        pool.SetEdgeAdjacency(adjacency);
+
+        Assert.Throws<InvalidOperationException>(
+            () => pool.Forward(new Tensor<double>(new[] { 1.0, 2.0, 3.0 }, new[] { 3, 1 })));
+    }
+
+    [Fact]
+    public void MeshEdgeConv_RejectsCheckpointsOfTheLegacyFeatureBasis()
+    {
+        var conv = CreateReferenceConv();
+        conv.SetEdgeAdjacency(ToAdjacency(IcosahedronGemm, Edges));
+        conv.Forward(new Tensor<double>((double[])Features.Clone(), new[] { Edges, Channels }));
+
+        byte[] payload;
+        using (var stream = new System.IO.MemoryStream())
+        {
+            using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                conv.Serialize(writer);
+            payload = stream.ToArray();
+        }
+
+        // The current payload round-trips.
+        var restored = CreateReferenceConv();
+        using (var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(payload)))
+            restored.Deserialize(reader);
+        Assert.Equal(conv.GetParameters().ToArray(), restored.GetParameters().ToArray());
+
+        // A legacy payload is the bare layer payload without the feature-basis header: same shapes, raw-neighbor
+        // weights. It must be rejected rather than run on the symmetric features.
+        var legacy = payload.Skip(8).ToArray();
+        using (var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(legacy)))
+            Assert.Throws<System.IO.InvalidDataException>(() => CreateReferenceConv().Deserialize(reader));
+    }
 }

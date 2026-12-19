@@ -1289,9 +1289,185 @@ namespace AiDotNet.NeuralNetworks
             if (!System.IO.File.Exists(fullPath))
                 throw new System.IO.FileNotFoundException($"Model file not found: {filePath}");
 
-            // Reads only the current Serialize() format; Deserialize restores the declared state (edge mask included)
-            // and reconciles the weights with the restored plan.
-            Deserialize(System.IO.File.ReadAllBytes(fullPath));
+            // Current files are the Serialize() payload; Deserialize restores the declared state (edge mask included)
+            // and the state setters validate it against this cell's structure. Files written by the earlier
+            // hand-written SaveModel start with the node count instead of the model-state magic and are read by
+            // the legacy reader, so their trained weights still load.
+            byte[] data = System.IO.File.ReadAllBytes(fullPath);
+            if (data.Length >= sizeof(int) && BitConverter.ToInt32(data, 0) == ModelSerializationMagic)
+            {
+                Deserialize(data);
+            }
+            else
+            {
+                LoadLegacyModel(data);
+            }
+        }
+
+        /// <summary>
+        /// Reads a file written by the earlier hand-written <see cref="SaveModel"/>: node and operation counts,
+        /// input and output sizes, the architecture matrices and the weight table, all values as doubles. The
+        /// whole file is parsed and validated against this cell before any state is replaced.
+        /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("Decodes a legacy file one stored double at a time; the reader is the per-element source.")]
+        private void LoadLegacyModel(byte[] data)
+        {
+            List<Matrix<T>> alphas;
+            Dictionary<string, Vector<T>> weights;
+            int inputSize, outputSize;
+            try
+            {
+                using var stream = new System.IO.MemoryStream(data, writable: false);
+                using var reader = new System.IO.BinaryReader(stream);
+
+                int numNodes = reader.ReadInt32();
+                int numOperations = reader.ReadInt32();
+                if (numNodes != _numNodes || numOperations != _numOperations)
+                {
+                    throw new InvalidOperationException(
+                        $"Model file structure mismatch: file has numNodes={numNodes}, numOperations={numOperations}, " +
+                        $"but this instance has numNodes={_numNodes}, numOperations={_numOperations}.");
+                }
+
+                inputSize = reader.ReadInt32();
+                outputSize = reader.ReadInt32();
+
+                int alphaCount = reader.ReadInt32();
+                if (alphaCount != _numNodes)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"Legacy SuperNet file has {alphaCount} architecture matrices for {_numNodes} nodes.");
+                }
+
+                alphas = new List<Matrix<T>>(alphaCount);
+                for (int idx = 0; idx < alphaCount; idx++)
+                {
+                    int rows = reader.ReadInt32();
+                    int cols = reader.ReadInt32();
+                    if (rows != idx + 1 || cols != _numOperations)
+                    {
+                        throw new System.IO.InvalidDataException(
+                            $"Legacy SuperNet file has a [{rows}, {cols}] architecture matrix for node {idx}; " +
+                            $"expected [{idx + 1}, {_numOperations}].");
+                    }
+
+                    var alpha = new Matrix<T>(rows, cols);
+                    for (int i = 0; i < rows; i++)
+                    {
+                        for (int j = 0; j < cols; j++)
+                        {
+                            alpha[i, j] = NumOps.FromDouble(reader.ReadDouble());
+                        }
+                    }
+
+                    alphas.Add(alpha);
+                }
+
+                int weightCount = reader.ReadInt32();
+                if (weightCount < 0)
+                    throw new System.IO.InvalidDataException($"Legacy SuperNet file has a negative weight count {weightCount}.");
+                weights = new Dictionary<string, Vector<T>>(weightCount);
+                for (int idx = 0; idx < weightCount; idx++)
+                {
+                    string key = reader.ReadString();
+                    int length = reader.ReadInt32();
+                    if (length < 0)
+                        throw new System.IO.InvalidDataException($"Legacy SuperNet weight '{key}' has negative length {length}.");
+                    var weight = new Vector<T>(length);
+                    for (int i = 0; i < length; i++)
+                    {
+                        weight[i] = NumOps.FromDouble(reader.ReadDouble());
+                    }
+
+                    weights[key] = weight;
+                }
+
+                if (stream.Position != stream.Length)
+                    throw new System.IO.InvalidDataException("Legacy SuperNet file has trailing data.");
+            }
+            catch (System.IO.EndOfStreamException ex)
+            {
+                throw new System.IO.InvalidDataException(
+                    "SuperNet model file is neither a current model-state payload nor a complete legacy SuperNet file.", ex);
+            }
+
+            ValidateWeightTable(weights);
+
+            _inputSize = inputSize;
+            _outputSize = outputSize;
+            _architectureParams.Clear();
+            _architectureGradients.Clear();
+            foreach (var alpha in alphas)
+            {
+                _architectureParams.Add(alpha);
+                _architectureGradients.Add(new Matrix<T>(alpha.Rows, alpha.Columns));
+            }
+
+            _weights.Clear();
+            foreach (var pair in weights) _weights[pair.Key] = pair.Value;
+            ReconcileWeightsWithPlan();
+        }
+
+        /// <summary>
+        /// Rejects architecture matrices that do not fit this cell: one matrix per node, node j with j + 1 rows
+        /// (one per earlier node, the input included) and one column per operation. A checkpoint of a smaller cell
+        /// would otherwise load and the next prediction would index a missing matrix.
+        /// </summary>
+        private void ValidateArchitectureShape(IList<Matrix<T>> alphas)
+        {
+            if (alphas.Count != _numNodes)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"SuperNet state has {alphas.Count} architecture matrices, but this cell has {_numNodes} nodes.");
+            }
+
+            for (int node = 0; node < alphas.Count; node++)
+            {
+                var alpha = alphas[node];
+                if (alpha is null || alpha.Rows != node + 1 || alpha.Columns != _numOperations)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"SuperNet state has a [{alpha?.Rows}, {alpha?.Columns}] architecture matrix for node {node}; " +
+                        $"this cell expects [{node + 1}, {_numOperations}].");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Rejects a weight table that does not match this cell's operation plan: a planned weight that is present
+        /// must have the planned length, and no weight may belong to a node, edge or operation the cell does not have.
+        /// </summary>
+        private void ValidateWeightTable(IDictionary<string, Vector<T>> weights)
+        {
+            var planned = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int node = 0; node < _numNodes; node++)
+            {
+                for (int from = 0; from <= node; from++)
+                {
+                    for (int op = 0; op < _numOperations; op++)
+                    {
+                        foreach (var (part, shape, _) in WeightParts(_operations[op]))
+                        {
+                            planned[WeightKey(node, from, op, part)] = shape.Aggregate(1, (a, b) => a * b);
+                        }
+                    }
+                }
+            }
+
+            foreach (var pair in weights)
+            {
+                if (!planned.TryGetValue(pair.Key, out int length))
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"SuperNet state has weight '{pair.Key}', which this cell's operation plan does not contain.");
+                }
+
+                if (pair.Value is null || pair.Value.Length != length)
+                {
+                    throw new System.IO.InvalidDataException(
+                        $"SuperNet weight '{pair.Key}' has length {pair.Value?.Length}; this cell expects {length}.");
+                }
+            }
         }
         /// <summary>
         /// Declares the two collections the generator cannot place: the per-node architecture
@@ -1318,6 +1494,8 @@ namespace AiDotNet.NeuralNetworks
                 () => _architectureParams,
                 v =>
                 {
+                    // Validate before replacing anything: a checkpoint of a different cell must not load.
+                    if (v is not null) ValidateArchitectureShape(v);
                     _architectureParams.Clear();
                     _architectureGradients.Clear();
                     if (v is null) return;
@@ -1333,6 +1511,7 @@ namespace AiDotNet.NeuralNetworks
                 () => _weights,
                 v =>
                 {
+                    if (v is not null) ValidateWeightTable(v);
                     _weights.Clear();
                     if (v is not null)
                     {

@@ -705,5 +705,38 @@ public class BaseClassWave19HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void SSMQuantization_ExactMidpoint_RoundsToEvenLevel()
+    {
+        // 2-bit min-max over [0, 474]: 237 / 474 * 3 = 1.5 rounds to even level 2, dequantized to 316.
+        // Multiplying by precomputed reciprocals gave 1.4999999999999998, level 1 and 158.
+        var block = new AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<double>(4, 32, 8);
+        var values = new double[block.GetParameters().Length];
+        for (int i = 0; i < values.Length; i++) values[i] = 474.0;
+        values[0] = 0.0;
+        values[1] = 237.0;
+        block.SetParameters(new Vector<double>(values));
+
+        AiDotNet.NeuralNetworks.Layers.SSM.SSMQuantizationHelper<double>.QuantizeSSMLayer(
+            block, new QuantizationConfiguration { TargetBitWidth = 2 }, protectDParameter: false);
+
+        Assert.Equal(316.0, block.GetParameters()[1], 9);
+    }
+
+    [Fact]
+    public void SSMQuantization_ComputeQuantizationError_32bit_NonfiniteWeight_IsNaN()
+    {
+        // The 32-bit no-op leaves the weights unchanged; |inf - inf| is NaN, as on the tape path, not zero.
+        var block = new AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<double>(4, 32, 8);
+        var values = block.GetParameters().Clone();
+        values[0] = double.PositiveInfinity;
+        block.SetParameters(values);
+
+        Assert.True(double.IsNaN(AiDotNet.NeuralNetworks.Layers.SSM.SSMQuantizationHelper<double>.ComputeQuantizationError(block, 32)));
+
+        var finite = new AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<double>(4, 32, 8);
+        Assert.Equal(0.0, AiDotNet.NeuralNetworks.Layers.SSM.SSMQuantizationHelper<double>.ComputeQuantizationError(finite, 32));
+    }
 }
 #endif

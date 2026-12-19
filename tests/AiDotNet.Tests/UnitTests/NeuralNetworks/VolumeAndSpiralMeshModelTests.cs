@@ -126,4 +126,114 @@ public class VolumeAndSpiralMeshModelTests
         Assert.Throws<ArgumentException>(() => CreateSpiralNet(new[] { 0.0 }));
         Assert.Throws<ArgumentException>(() => CreateSpiralNet(new[] { 1.5 }));
     }
+
+    private static int[][] SpiralConvShapes(SpiralNet<double> net, Tensor<double> x) => net.GetNamedLayerActivations(x)
+        .Where(kv => kv.Key.EndsWith("SpiralConvLayer`1", StringComparison.Ordinal))
+        .OrderBy(kv => int.Parse(kv.Key.Split('_')[1]))
+        .Select(kv => kv.Value.Shape.ToArray())
+        .ToArray();
+
+    private static int[,] RingSpirals(int vertices, int length)
+    {
+        var table = new int[vertices, length];
+        for (int v = 0; v < vertices; v++)
+        {
+            for (int s = 0; s < length; s++) table[v, s] = (v + s) % vertices;
+        }
+
+        return table;
+    }
+
+    [Fact]
+    public void SpiralNet_DefaultPoolSchedule_FitsASingleSpiralBlock()
+    {
+        // The default PoolRatios has two entries; a one-block network that never set it must still construct.
+        var net = new SpiralNet<double>(new SpiralNetOptions
+        {
+            NumClasses = 3,
+            NumVertices = 10,
+            SpiralLength = 4,
+            ConvChannels = new[] { 8 },
+            FullyConnectedSizes = new[] { 4 },
+            DropoutRate = 0,
+            Seed = 1,
+        });
+        var x = Ramp(new[] { 10, 3 }, 0.5);
+        net.SetSpiralIndices(RingSpirals(10, 4));
+        var output = net.Predict(x);
+        Assert.Equal(3, output.Shape[output.Shape.Length - 1]);
+        Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v)));
+
+        // An explicit schedule longer than the block list is still rejected.
+        Assert.Throws<ArgumentException>(() => new SpiralNet<double>(new SpiralNetOptions
+        {
+            NumClasses = 3,
+            ConvChannels = new[] { 8 },
+            PoolRatios = new[] { 0.5, 0.75 },
+        }));
+    }
+
+    [Fact]
+    public void SpiralNet_PoolRatios_AreSnapshottedAtConstruction()
+    {
+        // Mutating the caller's ratio array afterwards changed the next level's vertex count only when the
+        // hierarchy happened to be rebuilt (same table re-set: 9 vertices; cache hit: 5).
+        var ratios = new[] { 0.5, 0.5 };
+        var net = CreateSpiralNet(ratios);
+        var table = RingSpirals(10, 4);
+        var x = Ramp(new[] { 10, 3 }, 0.5);
+        net.SetSpiralIndices(table);
+        Assert.Equal(new[] { 5, 4 }, SpiralConvShapes(net, x)[1]);
+
+        ratios[0] = 0.9;
+        Assert.Equal(new[] { 5, 4 }, SpiralConvShapes(net, x)[1]);
+        net.SetSpiralIndices(table);
+        Assert.Equal(new[] { 5, 4 }, SpiralConvShapes(net, x)[1]);
+        Assert.Equal(new[] { 0.5, 0.5 }, (double[])net.GetModelMetadata().AdditionalInfo["PoolRatios"]);
+    }
+
+    [Fact]
+    public void SpiralNet_PoolKeepingEveryVertex_PreservesTheSpiralTable()
+    {
+        // Two vertices, spiral length 3: row [0, 1, 0] repeats vertex 0. A ratio-1 pool keeps the mesh, so the next
+        // block must read the same table (coarsening rewrote it to [0, 1, -1], a zero neighbor). Same seed and
+        // weights: the ratio-1 network must match the network with no pool at all.
+        SpiralNet<double> Create(double[] poolRatios) => new(new SpiralNetOptions
+        {
+            NumClasses = 3,
+            NumVertices = 2,
+            SpiralLength = 3,
+            ConvChannels = new[] { 4, 4 },
+            PoolRatios = poolRatios,
+            FullyConnectedSizes = new[] { 4 },
+            DropoutRate = 0,
+            Seed = 1,
+        });
+
+        var table = new int[,] { { 0, 1, 0 }, { 1, 0, 1 } };
+        var x = Ramp(new[] { 2, 3 }, 0.5);
+        var pooled = Create(new[] { 1.0 });
+        var unpooled = Create(Array.Empty<double>());
+        pooled.SetSpiralIndices(table);
+        unpooled.SetSpiralIndices(table);
+
+        var a = pooled.Predict(x).ToArray();
+        var b = unpooled.Predict(x).ToArray();
+        for (int i = 0; i < a.Length; i++) Assert.Equal(b[i], a[i], 12);
+    }
+
+    [Fact]
+    public void SpiralNet_SettingSpiralIndices_AdvancesTheLayerStructureVersion()
+    {
+        // The accelerated-inference memo and compiled plans are keyed on the layer-structure version; a new
+        // topology that left it unchanged replayed the previous topology's output for identical input values.
+        var net = CreateSpiralNet(new[] { 0.5, 0.5 });
+        int before = net.LayerStructureVersion;
+        net.SetSpiralIndices(RingSpirals(10, 4));
+        int afterSingle = net.LayerStructureVersion;
+        Assert.True(afterSingle > before);
+
+        net.SetMultiResolutionSpiralIndices(new System.Collections.Generic.List<int[,]> { RingSpirals(10, 4) });
+        Assert.True(net.LayerStructureVersion > afterSingle);
+    }
 }

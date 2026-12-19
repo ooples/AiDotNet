@@ -81,6 +81,15 @@ public static class PatchEmbedHelper
         }
 
         var patched = patchEmbed.Forward(input);
+        // The patch convolution keeps the input rank; a subclass overriding Forward must still return NCHW or CHW.
+        // Checked before the direct copy, which reads the four leading dims and would silently drop any others.
+        if (patched.Rank != 3 && patched.Rank != 4)
+        {
+            throw new System.InvalidOperationException(
+                $"Patch embedding must return a rank-3 [C, H, W] or rank-4 [B, C, H, W] tensor; got rank {patched.Rank} " +
+                $"[{string.Join(",", patched._shape)}].");
+        }
+
         int b, ch, h, w;
         bool isRank4 = patched.Rank == 4;
         if (isRank4)

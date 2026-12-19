@@ -700,6 +700,37 @@ public class BaseClassWave18HotpathTests
     }
 
     [Fact]
+    public void PatchEmbedHelper_RejectsPatchEmbeddingOutputOfUnsupportedRank()
+    {
+        // A rank-5 patch output passed the direct-copy guard, which read only its first four dims and returned a
+        // wrong [B, H*W, C] tensor; the reshape path it bypassed threw for the size mismatch.
+        var previous = AiDotNetEngine.Current;
+        var engine = new CpuEngine();
+        AiDotNetEngine.Current = engine;
+        try
+        {
+            ConvolutionalLayer<float>? conv = new RankFivePatchEmbed();
+            var img = new Tensor<float>(MakeRandomFloats(3 * 32 * 32, 504), new[] { 3, 32, 32 });
+            Assert.Throws<InvalidOperationException>(
+                () => PatchEmbedHelper.TokenizeImageNCHWToBSC(img, 16, 32, ref conv, engine));
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    private sealed class RankFivePatchEmbed : ConvolutionalLayer<float>
+    {
+        public RankFivePatchEmbed() : base(outputDepth: 2, kernelSize: 2, stride: 2)
+        {
+        }
+
+        protected override Tensor<float> ForwardTraced(Tensor<float> input)
+            => new Tensor<float>(new float[12], new[] { 1, 2, 1, 2, 3 });
+    }
+
+    [Fact]
     public void PatchEmbedHelper_And_OverflowSafeReductions_MatchFallback()
     {
         var previous = AiDotNetEngine.Current;

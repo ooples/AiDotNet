@@ -199,8 +199,10 @@ public static class SSMQuantizationHelper<T>
 
         if (CanUseDirectCpuReal())
         {
-            if (bitWidth >= 32) return NumOps.Zero;
-            if (bitWidth > 0 && TryComputeQuantizationErrorDirect(original, bitWidth, out double mae))
+            // 32-bit is a no-op, so finite weights have zero error. A nonfinite weight falls through to the
+            // subtraction below (inf - inf = NaN), as on the tape path, instead of reporting zero error.
+            if (bitWidth >= 32 && TryFindMinMax(original.AsSpan(), out _, out _)) return NumOps.Zero;
+            if (bitWidth > 0 && bitWidth < 32 && TryComputeQuantizationErrorDirect(original, bitWidth, out double mae))
             {
                 return NumOps.FromDouble(mae);
             }
@@ -338,9 +340,9 @@ public static class SSMQuantizationHelper<T>
             return true;
         }
 
+        // level = round((x - min) / range * L), x' = level / L * range + min, in the fallback's operation order:
+        // multiplying by precomputed reciprocals moves exact midpoints (237 / 474 * 3 = 1.5) off the tie.
         double levels = (1L << bitWidth) - 1;
-        double invRange = 1.0 / range;
-        double invLevels = 1.0 / levels;
         double sumAbs = 0.0;
         if (typeof(T) == typeof(double))
         {
@@ -348,8 +350,8 @@ public static class SSMQuantizationHelper<T>
             for (int i = 0; i < n; i++)
             {
                 double x = Unsafe.Add(ref sRef, i);
-                double level = Math.Round((x - minVal) * invRange * levels);
-                double deq = level * invLevels * range + minVal;
+                double level = Math.Round((x - minVal) / range * levels);
+                double deq = level / levels * range + minVal;
                 sumAbs += Math.Abs(x - deq);
             }
         }
@@ -359,8 +361,8 @@ public static class SSMQuantizationHelper<T>
             for (int i = 0; i < n; i++)
             {
                 double x = Unsafe.Add(ref sRef, i);
-                double level = Math.Round((x - minVal) * invRange * levels);
-                float deqF = (float)(level * invLevels * range + minVal);
+                double level = Math.Round((x - minVal) / range * levels);
+                float deqF = (float)(level / levels * range + minVal);
                 sumAbs += Math.Abs(x - deqF);
             }
         }
@@ -387,8 +389,6 @@ public static class SSMQuantizationHelper<T>
         }
 
         double levels = (1L << bitWidth) - 1;
-        double invRange = 1.0 / range;
-        double invLevels = 1.0 / levels;
         result = new Vector<T>(n);
         if (typeof(T) == typeof(double))
         {
@@ -397,8 +397,8 @@ public static class SSMQuantizationHelper<T>
             for (int i = 0; i < n; i++)
             {
                 double x = Unsafe.Add(ref sRef, i);
-                double level = Math.Round((x - minVal) * invRange * levels);
-                Unsafe.Add(ref dRef, i) = level * invLevels * range + minVal;
+                double level = Math.Round((x - minVal) / range * levels);
+                Unsafe.Add(ref dRef, i) = level / levels * range + minVal;
             }
         }
         else
@@ -408,8 +408,8 @@ public static class SSMQuantizationHelper<T>
             for (int i = 0; i < n; i++)
             {
                 double x = Unsafe.Add(ref sRef, i);
-                double level = Math.Round((x - minVal) * invRange * levels);
-                Unsafe.Add(ref dRef, i) = (float)(level * invLevels * range + minVal);
+                double level = Math.Round((x - minVal) / range * levels);
+                Unsafe.Add(ref dRef, i) = (float)(level / levels * range + minVal);
             }
         }
 

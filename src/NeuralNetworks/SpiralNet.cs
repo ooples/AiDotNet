@@ -102,6 +102,12 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
     private int[,]? _hierarchySource;
 
     /// <summary>
+    /// The pool schedule this network was built with, snapshotted at construction so later writes to the caller's
+    /// <see cref="SpiralNetOptions.PoolRatios"/> array cannot desynchronize the cached hierarchy from the layers.
+    /// </summary>
+    private double[] _poolRatios = [];
+
+    /// <summary>
     /// Gets the number of output classes for classification.
     /// </summary>
     public int NumClasses => _options.NumClasses;
@@ -153,9 +159,11 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
         if (options == null)
             throw new ArgumentNullException(nameof(options));
 
-        ValidateOptions(options);
+        var poolRatios = ResolvePoolRatios(options);
+        ValidateOptions(options, poolRatios);
 
         _options = options;
+        _poolRatios = poolRatios;
         Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification);
         // Default Adam at learning rate 5e-3 (vs the 1e-3 library default). The
@@ -245,7 +253,7 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
     /// </summary>
     /// <param name="options">Options to validate.</param>
     /// <exception cref="ArgumentException">Thrown when options are invalid.</exception>
-    private static void ValidateOptions(SpiralNetOptions options)
+    private static void ValidateOptions(SpiralNetOptions options, double[] poolRatios)
     {
         if (options.NumClasses <= 0)
             throw new ArgumentException("NumClasses must be positive.", nameof(options));
@@ -255,19 +263,38 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
             throw new ArgumentException("SpiralLength must be positive.", nameof(options));
         if (options.ConvChannels == null || options.ConvChannels.Length == 0)
             throw new ArgumentException("ConvChannels must not be empty.", nameof(options));
-        if (options.PoolRatios == null)
-            throw new ArgumentException("PoolRatios must not be null.", nameof(options));
-        if (options.PoolRatios.Length > options.ConvChannels.Length)
+        if (poolRatios.Length > options.ConvChannels.Length)
             throw new ArgumentException(
                 "PoolRatios must have at most ConvChannels.Length elements: pool p follows spiral block p.",
                 nameof(options));
-        foreach (double ratio in options.PoolRatios)
+        foreach (double ratio in poolRatios)
         {
             if (!(ratio > 0.0 && ratio <= 1.0))
                 throw new ArgumentException("Every PoolRatios entry must be in (0, 1].", nameof(options));
         }
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(options));
+    }
+
+    /// <summary>
+    /// Copies the pool schedule. The unchanged default schedule (<c>[0.5, 0.5]</c>, two pools) is cut to the number
+    /// of spiral blocks, so a network with fewer blocks than the default pool count does not have to restate it;
+    /// any other schedule with more entries than blocks is still rejected by validation.
+    /// </summary>
+    private static double[] ResolvePoolRatios(SpiralNetOptions options)
+    {
+        if (options.PoolRatios == null)
+            throw new ArgumentException("PoolRatios must not be null.", nameof(options));
+
+        var ratios = (double[])options.PoolRatios.Clone();
+        int blocks = options.ConvChannels?.Length ?? 0;
+        if (blocks > 0 && ratios.Length > blocks
+            && System.Linq.Enumerable.SequenceEqual(ratios, new SpiralNetOptions().PoolRatios))
+        {
+            Array.Resize(ref ratios, blocks);
+        }
+
+        return ratios;
     }
 
     /// <summary>
@@ -293,7 +320,7 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
                 _options.InputFeatures,
                 _options.SpiralLength,
                 _options.ConvChannels,
-                _options.PoolRatios,
+                _poolRatios,
                 _options.FullyConnectedSizes,
                 _options.UseBatchNorm,
                 _options.DropoutRate,
@@ -340,6 +367,9 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
         _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
+        // The gather indices are host-side state the accelerated-inference memo and compiled plans do not see;
+        // advancing the layer-structure version makes them miss instead of replaying the previous topology.
+        InvalidateParameterCountCache();
     }
 
     /// <summary>
@@ -361,6 +391,9 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
         _hierarchySource = null;
 
         PropagateSpiralIndicesToLayers();
+        // The gather indices are host-side state the accelerated-inference memo and compiled plans do not see;
+        // advancing the layer-structure version makes them miss instead of replaying the previous topology.
+        InvalidateParameterCountCache();
     }
 
     /// <summary>
@@ -405,7 +438,7 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
     private void EnsureMeshHierarchy()
     {
         var level0 = _spiralIndicesPerLevel[0];
-        int numPools = Math.Min(_options.PoolRatios.Length, CountSpiralConvLayers());
+        int numPools = Math.Min(_poolRatios.Length, CountSpiralConvLayers());
         if (ReferenceEquals(level0, _hierarchySource) && _poolKeptVertices.Count == numPools
             && _levelSpirals.Count == numPools + 1)
         {
@@ -419,11 +452,14 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
         for (int p = 0; p < numPools; p++)
         {
             int numVertices = current.GetLength(0);
-            int keep = Math.Max(1, Math.Min(numVertices, (int)Math.Ceiling(_options.PoolRatios[p] * numVertices)));
+            int keep = Math.Max(1, Math.Min(numVertices, (int)Math.Ceiling(_poolRatios[p] * numVertices)));
             var kept = SelectKeptVertices(current, keep);
+            // A supplied next-level table with the kept vertex count wins. Otherwise a pool that keeps every vertex
+            // (kept is then 0..V-1 in order) leaves the mesh unchanged, so the table is reused as is: coarsening
+            // would drop repeated entries such as the wrap-around in [0, 1, 0] and pad them with -1 (a zero).
             var coarse = p + 1 < _spiralIndicesPerLevel.Count && _spiralIndicesPerLevel[p + 1].GetLength(0) == kept.Length
                 ? _spiralIndicesPerLevel[p + 1]
-                : CoarsenSpirals(current, kept);
+                : kept.Length == numVertices ? current : CoarsenSpirals(current, kept);
             _poolKeptVertices.Add(kept);
             _levelSpirals.Add(coarse);
             current = coarse;
@@ -820,7 +856,7 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
                 { "InputFeatures", _options.InputFeatures },
                 { "SpiralLength", _options.SpiralLength },
                 { "ConvChannels", _options.ConvChannels },
-                { "PoolRatios", _options.PoolRatios },
+                { "PoolRatios", (double[])_poolRatios.Clone() },
                 { "UseBatchNorm", _options.UseBatchNorm },
                 { "DropoutRate", _options.DropoutRate },
                 { "LayerCount", Layers.Count }

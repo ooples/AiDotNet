@@ -29,19 +29,27 @@ namespace AiDotNet.AutoML.NAS
         private static bool IsDense<T>(Tensor<T> tensor)
             => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
-        private static void SoftmaxRowDouble(ref double sRef, ref double dRef, int len, double invTemp)
+        // Scales a logit by 1 / temperature. For a subnormal temperature the reciprocal overflows to infinity and
+        // 0 * inf is NaN, so the logit is divided instead (0 / temperature stays 0, as on the engine path).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static double ScaleByTemperature(double x, double temp, double invTemp, bool divide)
+            => divide ? x / temp : x * invTemp;
+
+        private static void SoftmaxRowDouble(ref double sRef, ref double dRef, int len, double temp)
         {
-            double max = Unsafe.Add(ref sRef, 0) * invTemp;
+            double invTemp = 1.0 / temp;
+            bool divide = double.IsInfinity(invTemp);
+            double max = ScaleByTemperature(Unsafe.Add(ref sRef, 0), temp, invTemp, divide);
             for (int i = 1; i < len; i++)
             {
-                double v = Unsafe.Add(ref sRef, i) * invTemp;
+                double v = ScaleByTemperature(Unsafe.Add(ref sRef, i), temp, invTemp, divide);
                 if (v > max) max = v;
             }
 
             double sum = 0.0;
             for (int i = 0; i < len; i++)
             {
-                double e = Math.Exp(Unsafe.Add(ref sRef, i) * invTemp - max);
+                double e = Math.Exp(ScaleByTemperature(Unsafe.Add(ref sRef, i), temp, invTemp, divide) - max);
                 Unsafe.Add(ref dRef, i) = e;
                 sum += e;
             }
@@ -53,19 +61,21 @@ namespace AiDotNet.AutoML.NAS
             }
         }
 
-        private static void SoftmaxRowFloat(ref float sRef, ref float dRef, int len, double invTemp)
+        private static void SoftmaxRowFloat(ref float sRef, ref float dRef, int len, double temp)
         {
-            double max = Unsafe.Add(ref sRef, 0) * invTemp;
+            double invTemp = 1.0 / temp;
+            bool divide = double.IsInfinity(invTemp);
+            double max = ScaleByTemperature(Unsafe.Add(ref sRef, 0), temp, invTemp, divide);
             for (int i = 1; i < len; i++)
             {
-                double v = Unsafe.Add(ref sRef, i) * invTemp;
+                double v = ScaleByTemperature(Unsafe.Add(ref sRef, i), temp, invTemp, divide);
                 if (v > max) max = v;
             }
 
             double sum = 0.0;
             for (int i = 0; i < len; i++)
             {
-                float e = (float)Math.Exp(Unsafe.Add(ref sRef, i) * invTemp - max);
+                float e = (float)Math.Exp(ScaleByTemperature(Unsafe.Add(ref sRef, i), temp, invTemp, divide) - max);
                 Unsafe.Add(ref dRef, i) = e;
                 sum += e;
             }
@@ -108,7 +118,7 @@ namespace AiDotNet.AutoML.NAS
 
             if (CanUseDirectCpuReal<T>())
             {
-                double invTemp = 1.0 / (typeof(T) == typeof(double) ? Unsafe.As<T, double>(ref temperature) : Unsafe.As<T, float>(ref temperature));
+                double temp = typeof(T) == typeof(double) ? Unsafe.As<T, double>(ref temperature) : Unsafe.As<T, float>(ref temperature);
                 int rows = logits.Rows;
                 int cols = logits.Columns;
                 var result = new Matrix<T>(rows, cols);
@@ -119,7 +129,7 @@ namespace AiDotNet.AutoML.NAS
                     for (int r = 0; r < rows; r++)
                     {
                         int off = r * cols;
-                        SoftmaxRowDouble(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, invTemp);
+                        SoftmaxRowDouble(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, temp);
                     }
                 }
                 else
@@ -129,7 +139,7 @@ namespace AiDotNet.AutoML.NAS
                     for (int r = 0; r < rows; r++)
                     {
                         int off = r * cols;
-                        SoftmaxRowFloat(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, invTemp);
+                        SoftmaxRowFloat(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, temp);
                     }
                 }
 
@@ -363,33 +373,13 @@ namespace AiDotNet.AutoML.NAS
 
         private static void GumbelSoftmaxRowDouble(ref double sRef, ref double dRef, int len, double temp, Random random, bool hard)
         {
-            double invTemp = 1.0 / temp;
-            if (hard)
-            {
-                int maxIdx = 0;
-                double u0 = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                double maxVal = (Unsafe.Add(ref sRef, 0) - Math.Log(-Math.Log(u0))) * invTemp;
-                for (int i = 1; i < len; i++)
-                {
-                    double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                    double z = (Unsafe.Add(ref sRef, i) - Math.Log(-Math.Log(u))) * invTemp;
-                    if (z > maxVal)
-                    {
-                        maxVal = z;
-                        maxIdx = i;
-                    }
-                }
-
-                for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = 0.0;
-                Unsafe.Add(ref dRef, maxIdx) = 1.0;
-                return;
-            }
-
+            // Same arithmetic as the engine fallback: (logit + gumbel) / temperature, then softmax. Dividing (rather
+            // than multiplying by 1 / temperature) keeps a subnormal temperature from producing 0 * inf = NaN.
             double max = double.NegativeInfinity;
             for (int i = 0; i < len; i++)
             {
                 double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                double z = (Unsafe.Add(ref sRef, i) - Math.Log(-Math.Log(u))) * invTemp;
+                double z = (Unsafe.Add(ref sRef, i) + (-Math.Log(-Math.Log(u)))) / temp;
                 Unsafe.Add(ref dRef, i) = z;
                 if (i == 0 || z > max) max = z;
             }
@@ -404,37 +394,32 @@ namespace AiDotNet.AutoML.NAS
 
             double invSum = 1.0 / sum;
             for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) *= invSum;
-        }
 
-        private static void GumbelSoftmaxRowFloat(ref float sRef, ref float dRef, int len, double temp, Random random, bool hard)
-        {
-            double invTemp = 1.0 / temp;
             if (hard)
             {
+                // Hard samples are the first argmax of the probabilities, as on the fallback, so ties introduced by
+                // rounding the perturbed logits or the softmax resolve to the same index on both paths.
                 int maxIdx = 0;
-                double u0 = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                double maxVal = (Unsafe.Add(ref sRef, 0) - Math.Log(-Math.Log(u0))) * invTemp;
+                double maxVal = Unsafe.Add(ref dRef, 0);
                 for (int i = 1; i < len; i++)
                 {
-                    double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                    double z = (Unsafe.Add(ref sRef, i) - Math.Log(-Math.Log(u))) * invTemp;
-                    if (z > maxVal)
-                    {
-                        maxVal = z;
-                        maxIdx = i;
-                    }
+                    double p = Unsafe.Add(ref dRef, i);
+                    if (p > maxVal) { maxVal = p; maxIdx = i; }
                 }
 
-                for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = 0.0f;
-                Unsafe.Add(ref dRef, maxIdx) = 1.0f;
-                return;
+                for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = 0.0;
+                Unsafe.Add(ref dRef, maxIdx) = 1.0;
             }
+        }
 
+        private static void GumbelSoftmaxRowFloat(ref float sRef, ref float dRef, int len, float temp, Random random, bool hard)
+        {
+            // The perturbation and scaling are float operations, matching the fallback's ops.Add and ops.Divide.
             double max = double.NegativeInfinity;
             for (int i = 0; i < len; i++)
             {
                 double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                float z = (float)((Unsafe.Add(ref sRef, i) + (float)(-Math.Log(-Math.Log(u)))) * invTemp);
+                float z = (Unsafe.Add(ref sRef, i) + (float)(-Math.Log(-Math.Log(u)))) / temp;
                 Unsafe.Add(ref dRef, i) = z;
                 if (i == 0 || z > max) max = z;
             }
@@ -449,6 +434,20 @@ namespace AiDotNet.AutoML.NAS
 
             float invSum = (float)(1.0 / sum);
             for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) *= invSum;
+
+            if (hard)
+            {
+                int maxIdx = 0;
+                float maxVal = Unsafe.Add(ref dRef, 0);
+                for (int i = 1; i < len; i++)
+                {
+                    float p = Unsafe.Add(ref dRef, i);
+                    if (p > maxVal) { maxVal = p; maxIdx = i; }
+                }
+
+                for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = 0.0f;
+                Unsafe.Add(ref dRef, maxIdx) = 1.0f;
+            }
         }
 
         internal static Vector<T> GumbelSoftmax<T>(Vector<T> logits, T temperature, INumericOperations<T> ops, Random random, bool hard = false)
@@ -472,7 +471,7 @@ namespace AiDotNet.AutoML.NAS
                 {
                     ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logits.AsSpan()));
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-                    GumbelSoftmaxRowFloat(ref sRef, ref dRef, logits.Length, temp, random, hard);
+                    GumbelSoftmaxRowFloat(ref sRef, ref dRef, logits.Length, (float)temp, random, hard);
                 }
 
                 return result;
@@ -544,7 +543,7 @@ namespace AiDotNet.AutoML.NAS
                     for (int r = 0; r < rows; r++)
                     {
                         int off = r * cols;
-                        GumbelSoftmaxRowFloat(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, temp, random, hard);
+                        GumbelSoftmaxRowFloat(ref Unsafe.Add(ref sRef, off), ref Unsafe.Add(ref dRef, off), cols, (float)temp, random, hard);
                     }
                 }
 

@@ -35,8 +35,11 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <para>
 /// <b>Breaking change:</b> the convolution now acts on MeshCNN's order-invariant neighbour features
 /// (<c>e, a + c, b + d, |a - c|, |b - d|</c>). The weight shape is unchanged, so a checkpoint saved by the earlier
-/// layer (which convolved the raw neighbour features) still loads but computes a different operation. Such
-/// checkpoints are not supported and must be retrained.
+/// layer (which convolved the raw neighbour features) would load into the same shapes but compute a different
+/// operation. Checkpoints therefore record the feature-basis version (at the head of the layer payload, and as
+/// required state of <see cref="AiDotNet.NeuralNetworks.MeshCNN{T}"/>), and loading one without it throws
+/// <see cref="System.IO.InvalidDataException"/> asking for the model to be retrained instead of silently running the
+/// old weights on the new features.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -54,6 +57,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Leading axis is the mesh edge count; edges are an unordered set, so it takes no sequence role.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
+[CustomSerializationFormat]
 public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
@@ -103,6 +107,22 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
         metadata["NumNeighbors"] = NumNeighbors.ToString();
         return metadata;
     }
+
+    /// <summary>
+    /// Version of the neighbour-feature basis the weights act on: 1 is the order-invariant basis
+    /// <c>e, a + c, b + d, |a - c|, |b - d|</c>. Written at the head of the layer payload; checkpoints from before it
+    /// (raw-neighbour basis) carry no version.
+    /// </summary>
+    internal const int FeatureBasisVersion = 1;
+
+    // Prefix of the layer payload. A legacy payload (raw-neighbour basis) starts directly with the base
+    // layer-parameter magic, so the two formats are told apart by their first word.
+    private const int FeatureBasisPayloadMagic = unchecked((int)0x4D454331); // "MEC1"
+
+    internal const string LegacyFeatureBasisMessage =
+        "This MeshEdgeConvLayer checkpoint was saved before the convolution switched to MeshCNN's order-invariant " +
+        "neighbour features (e, a + c, b + d, |a - c|, |b - d|). Its weights were trained on the raw neighbour " +
+        "features and would compute a different operation, so it cannot be loaded: retrain the model.";
 
     /// <summary>
     /// Gets the number of output feature channels per edge.
@@ -504,6 +524,40 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
     #endregion
 
     #region Serialization
+
+    /// <summary>
+    /// Writes the feature-basis header, then the standard layer payload.
+    /// </summary>
+    public override void Serialize(BinaryWriter writer)
+    {
+        if (writer is null) throw new ArgumentNullException(nameof(writer));
+        writer.Write(FeatureBasisPayloadMagic);
+        writer.Write(FeatureBasisVersion);
+        base.Serialize(writer);
+    }
+
+    /// <summary>
+    /// Validates the feature-basis header before restoring weights; a legacy (raw-neighbour basis) payload is
+    /// rejected with a message asking for retraining.
+    /// </summary>
+    public override void Deserialize(BinaryReader reader)
+    {
+        if (reader is null) throw new ArgumentNullException(nameof(reader));
+        int magic = reader.ReadInt32();
+        if (magic != FeatureBasisPayloadMagic)
+        {
+            throw new System.IO.InvalidDataException(LegacyFeatureBasisMessage);
+        }
+
+        int version = reader.ReadInt32();
+        if (version != FeatureBasisVersion)
+        {
+            throw new System.IO.InvalidDataException(
+                $"Unsupported MeshEdgeConvLayer payload version {version}; expected {FeatureBasisVersion}.");
+        }
+
+        base.Deserialize(reader);
+    }
 
     #endregion
 
