@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -67,6 +73,17 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         int n = data.Rows;
         int p = data.Columns;
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
 
         // Group samples by class (rounded target values)
@@ -89,6 +106,178 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
 
         IsFitted = true;
     }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double invN = 1.0 / n;
+
+        int[] yLabels = ArrayPool<int>.Shared.Rent(n);
+        int[] ySorted = ArrayPool<int>.Shared.Rent(n);
+        int[] classIdx = ArrayPool<int>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        int[]? classCounts = null;
+        double[]? classSums = null;
+        double[]? classMeans = null;
+
+        try
+        {
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int lbl = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    yLabels[i] = lbl;
+                    ySorted[i] = lbl;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int lbl = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    yLabels[i] = lbl;
+                    ySorted[i] = lbl;
+                }
+            }
+
+            Array.Sort(ySorted, 0, n);
+            int k = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == 0 || ySorted[i] != ySorted[i - 1])
+                    ySorted[k++] = ySorted[i];
+            }
+
+            classCounts = ArrayPool<int>.Shared.Rent(k);
+            classSums = ArrayPool<double>.Shared.Rent(k);
+            classMeans = ArrayPool<double>.Shared.Rent(k);
+            Array.Clear(classCounts, 0, k);
+            for (int i = 0; i < n; i++)
+            {
+                int c = Array.BinarySearch(ySorted, 0, k, yLabels[i]);
+                classIdx[i] = c;
+                classCounts[c]++;
+            }
+
+            ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
+            for (int j = 0; j < p; j++)
+            {
+                double totalSum = 0.0;
+                Array.Clear(classSums, 0, k);
+                if (isDouble)
+                {
+                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        totalSum += v;
+                        classSums[classIdx[i]] += v;
+                    }
+                }
+                else
+                {
+                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        totalSum += v;
+                        classSums[classIdx[i]] += v;
+                    }
+                }
+
+                double overallMean = totalSum * invN;
+                double ssBetween = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    int cnt = classCounts[c];
+                    double cm = cnt > 0 ? classSums[c] / cnt : 0.0;
+                    classMeans[c] = cm;
+                    double diff = cm - overallMean;
+                    ssBetween += cnt * diff * diff;
+                }
+
+                double ssWithin = 0.0;
+                if (isDouble)
+                {
+                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = Unsafe.Add(ref xRef, i * p + j) - classMeans[classIdx[i]];
+                        ssWithin += d * d;
+                    }
+                }
+                else
+                {
+                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = Unsafe.Add(ref xRef, i * p + j) - classMeans[classIdx[i]];
+                        ssWithin += d * d;
+                    }
+                }
+
+                scores[j] = ssWithin > 1e-10 ? (ssBetween / ssWithin) : 0.0;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreVec.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scores[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreVec.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scores[j];
+            }
+            _fisherScores = scoreVec;
+
+            int topK = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++)
+                order[j] = j;
+            for (int a = 1; a < p; a++)
+            {
+                int key = order[a];
+                double keyVal = isDouble ? scores[key] : (float)scores[key];
+                int b = a - 1;
+                while (b >= 0)
+                {
+                    int cur = order[b];
+                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
+                    bool move = double.IsNaN(curVal)
+                        ? !double.IsNaN(keyVal)
+                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
+                    if (!move) break;
+                    order[b + 1] = cur;
+                    b--;
+                }
+                order[b + 1] = key;
+            }
+
+            var selected = new int[topK];
+            Array.Copy(order, 0, selected, 0, topK);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            if (classMeans is not null) ArrayPool<double>.Shared.Return(classMeans);
+            if (classSums is not null) ArrayPool<double>.Shared.Return(classSums);
+            if (classCounts is not null) ArrayPool<int>.Shared.Return(classCounts);
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(classIdx);
+            ArrayPool<int>.Shared.Return(ySorted);
+            ArrayPool<int>.Shared.Return(yLabels);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -101,6 +290,45 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FisherScore has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int cols = data.Columns;
+            int outCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, outCols);
+            if (rows > 0 && outCols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
