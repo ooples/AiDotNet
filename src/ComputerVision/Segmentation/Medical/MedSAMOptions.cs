@@ -32,42 +32,33 @@ public class MedSAMOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
-        ChannelDims = other.ChannelDims is null ? null : (int[])other.ChannelDims.Clone();
-        Depths = other.Depths is null ? null : (int[])other.Depths.Clone();
-        DecoderDim = other.DecoderDim;
+        EncoderDim = other.EncoderDim;
+        EncoderDepth = other.EncoderDepth;
+        EncoderHeads = other.EncoderHeads;
+        GlobalAttentionBlocks = (int[])other.GlobalAttentionBlocks.Clone();
+        BoxShift = other.BoxShift;
     }
 
-    /// <summary>
-    /// Per-stage channel widths of the hierarchical image encoder. Null (the default) uses the
-    /// paper configuration for the selected <c>MedSAMModelSize</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// These were previously unreachable: <c>GetModelConfig</c> hard-codes
-    /// <c>([64, 128, 320, 768], [2, 2, 4, 12], 256)</c> and <c>MedSAMModelSize</c> declares only
-    /// <c>ViTBase</c>, so no caller could build MedSAM at any size other than the full paper encoder —
-    /// which is a ~90M-parameter ViT-Base. Exposing them keeps the paper defaults exactly as they were
-    /// (null means "use GetModelConfig") while letting callers configure the encoder, which is what
-    /// makes a bounded CI fixture or a memory-constrained deployment possible.
-    /// </para>
-    /// <para><b>For Beginners:</b> this controls how wide each stage of the image encoder is. Bigger
-    /// numbers mean a more capable but slower and more memory-hungry model. Leave it unset to get the
-    /// published configuration.</para>
-    /// </remarks>
-    public int[]? ChannelDims { get; set; }
+    /// <summary>Gets or sets the ViT's width. Default: 768 (SAM ViT-B, which MedSAM fine-tunes).</summary>
+    public int EncoderDim { get; set; } = 768;
+
+    /// <summary>Gets or sets the ViT's blocks. Default: 12 (ViT-B).</summary>
+    public int EncoderDepth { get; set; } = 12;
+
+    /// <summary>Gets or sets the ViT's attention heads. Default: 12 (ViT-B).</summary>
+    public int EncoderHeads { get; set; } = 12;
+
+    /// <summary>Gets or sets the blocks that attend globally; the others attend within windows. Default: 2, 5, 8, 11
+    /// (ViT-B).</summary>
+    public int[] GlobalAttentionBlocks { get; set; } = { 2, 5, 8, 11 };
 
     /// <summary>
-    /// Number of transformer blocks in each encoder stage. Null (the default) uses the paper
-    /// configuration for the selected <c>MedSAMModelSize</c>. Must be the same length as
-    /// <see cref="ChannelDims"/> when both are supplied.
+    /// Gets or sets the largest random shift, in pixels, by which training moves each side of the ground-truth box
+    /// outwards. Default: 20 (<c>bbox_shift</c> in MedSAM's <c>train_one_gpu.py</c>).
     /// </summary>
-    public int[]? Depths { get; set; }
-
-    /// <summary>
-    /// Width of the mask decoder. Null (the default) uses the paper configuration (256).
-    /// </summary>
-    public int? DecoderDim { get; set; }
+    public int BoxShift { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets which published size variant of the model to build.
@@ -92,8 +83,23 @@ public class MedSAMOptions : SegmentationModelOptions
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 1 (MedSAM predicts the one mask inside its
+    /// box), when <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when an encoder size
+    /// or <see cref="BoxShift"/> is out of range.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        if (NumClasses != 1)
+            throw new ArgumentException("MedSAM predicts the one mask inside its box: NumClasses must be 1.", nameof(NumClasses));
+        ValidateSegmentationCore();
+        // The SAM encoders have no dropout (nor do the official ones), so a dropout rate would silently do nothing.
+        if (DropRate != 0) throw new ArgumentException("MedSAM's encoder has no dropout: DropRate must be 0.", nameof(DropRate));
+        if (EncoderDim <= 0 || EncoderDepth <= 0 || EncoderHeads <= 0)
+            throw new ArgumentException("The encoder width, depth and heads must be positive.");
+        if (EncoderDim % EncoderHeads != 0)
+            throw new ArgumentException($"EncoderDim {EncoderDim} must divide by EncoderHeads {EncoderHeads}.", nameof(EncoderDim));
+        if (GlobalAttentionBlocks is null || GlobalAttentionBlocks.Any(b => b < 0 || b >= EncoderDepth))
+            throw new ArgumentException("Every global attention block must be one of the encoder's blocks.", nameof(GlobalAttentionBlocks));
+        if (BoxShift < 0) throw new ArgumentException("BoxShift must be non-negative.", nameof(BoxShift));
+    }
 }

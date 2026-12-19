@@ -218,7 +218,7 @@ public partial class InstantStyleModel<T> : LatentDiffusionModelBase<T>
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: new[] { 4, 2 }, contextDim: 2048, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8,
             transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
-            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320));
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },

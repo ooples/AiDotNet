@@ -53,9 +53,7 @@ public partial class PruningMask<T> : IPruningMask<T>
         _mask = new Matrix<T>(rows, cols);
 
         // Initialize to all ones (no pruning)
-        for (int i = 0; i < rows; i++)
-            for (int j = 0; j < cols; j++)
-                _mask[i, j] = _numOps.One;
+        _mask.AsWritableSpan().Fill(_numOps.One);
     }
 
     /// <summary>
@@ -85,11 +83,7 @@ public partial class PruningMask<T> : IPruningMask<T>
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _mask = new Matrix<T>(1, keepIndices.Length);
-
-        for (int i = 0; i < keepIndices.Length; i++)
-        {
-            _mask[0, i] = keepIndices[i] ? _numOps.One : _numOps.Zero;
-        }
+        WriteKeep(keepIndices);
     }
 
     /// <summary>
@@ -107,14 +101,7 @@ public partial class PruningMask<T> : IPruningMask<T>
         int rows = keepIndices.GetLength(0);
         int cols = keepIndices.GetLength(1);
         _mask = new Matrix<T>(rows, cols);
-
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < cols; j++)
-            {
-                _mask[i, j] = keepIndices[i, j] ? _numOps.One : _numOps.Zero;
-            }
-        }
+        WriteKeep(keepIndices);
     }
 
     /// <summary>
@@ -131,13 +118,10 @@ public partial class PruningMask<T> : IPruningMask<T>
         int totalElements = _mask.Rows * _mask.Columns;
         int zeroCount = 0;
 
-        for (int i = 0; i < _mask.Rows; i++)
+        foreach (double value in MaskValues())
         {
-            for (int j = 0; j < _mask.Columns; j++)
-            {
-                if (_numOps.Equals(_mask[i, j], _numOps.Zero))
-                    zeroCount++;
-            }
+            if (value == 0.0)
+                zeroCount++;
         }
 
         return (double)zeroCount / totalElements;
@@ -215,18 +199,11 @@ public partial class PruningMask<T> : IPruningMask<T>
                 var maskData = new T[totalElements];
 
                 // Fill mask data by broadcasting each mask value across spatial dimensions
-                int idx = 0;
-                for (int f = 0; f < filters; f++)
+                var maskEntries = _mask.AsSpan();
+                for (int entry = 0; entry < filters * channels; entry++)
                 {
-                    for (int c = 0; c < channels; c++)
-                    {
-                        T maskValue = _mask[f, c];
-                        // Fill spatial elements with the same mask value
-                        for (int s = 0; s < spatialSize; s++)
-                        {
-                            maskData[idx++] = maskValue;
-                        }
-                    }
+                    // Fill spatial elements with the same mask value
+                    maskData.AsSpan(entry * spatialSize, spatialSize).Fill(maskEntries[entry]);
                 }
 
                 var maskTensor = Tensor<T>.FromVector(new Vector<T>(maskData), new int[] { filters, channels, height, width });
@@ -248,15 +225,7 @@ public partial class PruningMask<T> : IPruningMask<T>
                 }
 
                 // Convert mask to flat vector and use vectorized PointwiseMultiply
-                var flatMask = new T[totalElements];
-                int idx = 0;
-                for (int i = 0; i < _mask.Rows; i++)
-                {
-                    for (int j = 0; j < _mask.Columns; j++)
-                    {
-                        flatMask[idx++] = _mask[i, j];
-                    }
-                }
+                var flatMask = GetMaskData();
 
                 var flatMaskVector = new Vector<T>(flatMask);
                 var flatResult = flatWeights.PointwiseMultiply(flatMaskVector);
@@ -305,13 +274,7 @@ public partial class PruningMask<T> : IPruningMask<T>
         if (keepIndices.GetLength(0) != _mask.Rows || keepIndices.GetLength(1) != _mask.Columns)
             throw new ArgumentException("keepIndices shape must match mask shape");
 
-        for (int i = 0; i < _mask.Rows; i++)
-        {
-            for (int j = 0; j < _mask.Columns; j++)
-            {
-                _mask[i, j] = keepIndices[i, j] ? _numOps.One : _numOps.Zero;
-            }
-        }
+        WriteKeep(keepIndices);
     }
 
     /// <summary>
@@ -329,10 +292,7 @@ public partial class PruningMask<T> : IPruningMask<T>
         if (keepIndices.Length != _mask.Columns)
             throw new ArgumentException("keepIndices length must match mask columns");
 
-        for (int i = 0; i < keepIndices.Length; i++)
-        {
-            _mask[0, i] = keepIndices[i] ? _numOps.One : _numOps.Zero;
-        }
+        WriteKeep(keepIndices);
     }
 
     /// <summary>
@@ -371,10 +331,10 @@ public partial class PruningMask<T> : IPruningMask<T>
         if (otherMask.Shape[0] != Shape[0] || otherMask.Shape[1] != Shape[1])
             throw new ArgumentException("Masks must have same shape to combine");
 
-        var combined = new Matrix<T>(_mask.Rows, _mask.Columns);
-
         // Use interface method to get mask data instead of unsafe casting
-        var otherData = otherMask.GetMaskData();
+        var mine = MaskValues();
+        var other = ConversionsHelper.ToDoubles<T>(otherMask.GetMaskData());
+        var keep = new bool[_mask.Rows, _mask.Columns];
 
         int idx = 0;
         for (int i = 0; i < _mask.Rows; i++)
@@ -382,14 +342,12 @@ public partial class PruningMask<T> : IPruningMask<T>
             for (int j = 0; j < _mask.Columns; j++)
             {
                 // Logical AND: both must be non-zero to keep
-                bool keep = !_numOps.Equals(_mask[i, j], _numOps.Zero) &&
-                            !_numOps.Equals(otherData[idx], _numOps.Zero);
-                combined[i, j] = keep ? _numOps.One : _numOps.Zero;
+                keep[i, j] = mine[idx] != 0.0 && other[idx] != 0.0;
                 idx++;
             }
         }
 
-        return new PruningMask<T>(combined);
+        return new PruningMask<T>(keep);
     }
 
     /// <summary>
@@ -403,16 +361,7 @@ public partial class PruningMask<T> : IPruningMask<T>
     /// <returns>Flattened mask values.</returns>
     public T[] GetMaskData()
     {
-        var data = new T[_mask.Rows * _mask.Columns];
-        int idx = 0;
-        for (int i = 0; i < _mask.Rows; i++)
-        {
-            for (int j = 0; j < _mask.Columns; j++)
-            {
-                data[idx++] = _mask[i, j];
-            }
-        }
-        return data;
+        return _mask.AsSpan().Slice(0, _mask.Rows * _mask.Columns).ToArray();
     }
 
     /// <summary>
@@ -422,16 +371,12 @@ public partial class PruningMask<T> : IPruningMask<T>
     public int[] GetKeptIndices()
     {
         var indices = new List<int>();
-        int idx = 0;
-        for (int i = 0; i < _mask.Rows; i++)
+        var values = MaskValues();
+        for (int idx = 0; idx < values.Length; idx++)
         {
-            for (int j = 0; j < _mask.Columns; j++)
+            if (values[idx] != 0.0)
             {
-                if (!_numOps.Equals(_mask[i, j], _numOps.Zero))
-                {
-                    indices.Add(idx);
-                }
-                idx++;
+                indices.Add(idx);
             }
         }
         return indices.ToArray();
@@ -444,16 +389,12 @@ public partial class PruningMask<T> : IPruningMask<T>
     public int[] GetPrunedIndices()
     {
         var indices = new List<int>();
-        int idx = 0;
-        for (int i = 0; i < _mask.Rows; i++)
+        var values = MaskValues();
+        for (int idx = 0; idx < values.Length; idx++)
         {
-            for (int j = 0; j < _mask.Columns; j++)
+            if (values[idx] == 0.0)
             {
-                if (_numOps.Equals(_mask[i, j], _numOps.Zero))
-                {
-                    indices.Add(idx);
-                }
-                idx++;
+                indices.Add(idx);
             }
         }
         return indices.ToArray();
@@ -465,9 +406,7 @@ public partial class PruningMask<T> : IPruningMask<T>
     private Matrix<T> TensorToMatrix(Tensor<T> tensor)
     {
         var matrix = new Matrix<T>(tensor.Shape[0], tensor.Shape[1]);
-        for (int i = 0; i < tensor.Shape[0]; i++)
-            for (int j = 0; j < tensor.Shape[1]; j++)
-                matrix[i, j] = tensor[i, j];
+        tensor.ToArray().AsSpan().CopyTo(matrix.AsWritableSpan());
         return matrix;
     }
 
@@ -476,10 +415,33 @@ public partial class PruningMask<T> : IPruningMask<T>
     /// </summary>
     private Tensor<T> MatrixToTensor(Matrix<T> matrix)
     {
-        var tensor = new Tensor<T>(new int[] { matrix.Rows, matrix.Columns });
-        for (int i = 0; i < matrix.Rows; i++)
-            for (int j = 0; j < matrix.Columns; j++)
-                tensor[i, j] = matrix[i, j];
-        return tensor;
+        return new Tensor<T>(matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns).ToArray(), new int[] { matrix.Rows, matrix.Columns });
+    }
+
+    // The mask's entries in row-major order, as doubles: a kept entry is non-zero.
+    private double[] MaskValues() => ConversionsHelper.ToDoubles<T>(_mask.AsSpan().Slice(0, _mask.Rows * _mask.Columns));
+
+    private void WriteKeep(bool[] keepIndices)
+    {
+        var values = _mask.AsWritableSpan();
+        T one = _numOps.One, zero = _numOps.Zero;
+        for (int i = 0; i < keepIndices.Length; i++)
+        {
+            values[i] = keepIndices[i] ? one : zero;
+        }
+    }
+
+    private void WriteKeep(bool[,] keepIndices)
+    {
+        var values = _mask.AsWritableSpan();
+        T one = _numOps.One, zero = _numOps.Zero;
+        int cols = keepIndices.GetLength(1);
+        for (int i = 0; i < keepIndices.GetLength(0); i++)
+        {
+            for (int j = 0; j < cols; j++)
+            {
+                values[i * cols + j] = keepIndices[i, j] ? one : zero;
+            }
+        }
     }
 }

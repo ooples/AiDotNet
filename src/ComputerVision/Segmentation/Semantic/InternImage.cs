@@ -123,7 +123,7 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         InternImageOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new InternImageOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction, Validated(options ??= new InternImageOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -175,7 +175,7 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     public InternImage(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         InternImageOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new InternImageOptions()).NumClasses)
+        : base(architecture, onnxModelPath, Validated(options ??= new InternImageOptions()).NumClasses)
     {
         _options = options;
         Options = _options;
@@ -185,6 +185,14 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
 
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static InternImageOptions Validated(InternImageOptions options)
+    {
+        options.Validate();
+        return options;
     }
 
     #endregion

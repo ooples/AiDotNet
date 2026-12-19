@@ -24,15 +24,58 @@ internal sealed class SamTraining<T>
     private readonly IEngine _engine;
     private readonly SamNetwork<T> _network;
     private readonly double _focalWeight, _diceWeight, _gamma, _alpha;
+    private readonly SamPredictor<T>? _predictor;
 
-    public SamTraining(IEngine engine, SamNetwork<T> network, double focalWeight, double diceWeight, double gamma, double alpha)
+    /// <summary>The objective for <paramref name="network"/>; <paramref name="predictor"/>, when given, brings images to the
+    /// encoder and masks back the model's way (SAM's preprocessing and postprocessing otherwise). A prompt encoder without
+    /// mask prompts (EfficientSAM's) does not receive the previous round's logits.</summary>
+    public SamTraining(IEngine engine, SamNetwork<T> network, double focalWeight, double diceWeight, double gamma, double alpha,
+        SamPredictor<T>? predictor = null)
     {
         _engine = engine;
         _network = network;
+        _predictor = predictor;
         _focalWeight = focalWeight;
         _diceWeight = diceWeight;
         _gamma = gamma;
         _alpha = alpha;
+    }
+
+    /// <summary>
+    /// The training objective of one training call of a SAM-family model: <paramref name="input"/> is one image
+    /// <c>[C, H, W]</c> (or <c>[1, C, H, W]</c>) or a batch <c>[B, C, H, W]</c>, and <paramref name="expectedOutput"/>
+    /// holds each image's ground-truth mask (<c>B·H·W</c> values, image-major). Each image gets its own per-image
+    /// objective (<paramref name="perImage"/>, which draws that image's prompts when called), and the step minimizes their
+    /// mean, so a batch takes one optimizer step.
+    /// </summary>
+    /// <remarks>Declared through <c>DefineTrainingObjectives</c>, the objective runs on both training entry points: a
+    /// direct <c>Train</c> call and an optimizer-driven step with the caller's optimizer.</remarks>
+    internal static Training.TrainingObjective<T> Declare(IEngine engine, Tensor<T> input, Tensor<T> expectedOutput,
+        Func<Tensor<T>, Tensor<T>, Func<Tensor<T>>> perImage)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
+        var images = input.Rank == 3 ? engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] }) : input;
+        if (images.Rank != 4)
+            throw new ArgumentException("The model trains on images [C,H,W] or a batch [B,C,H,W].", nameof(input));
+        int batch = images.Shape[0], channels = images.Shape[1], h = images.Shape[2], w = images.Shape[3];
+        if (expectedOutput.Length != batch * h * w)
+            throw new ArgumentException($"The ground truth is one {h}x{w} mask per image ({batch} x {h} x {w} values); "
+                + $"got {expectedOutput.Length} values.", nameof(expectedOutput));
+        var masks = engine.Reshape(expectedOutput.Contiguous(), new[] { batch, h * w });
+        var objectives = new Func<Tensor<T>>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var image = batch == 1 ? images : engine.TensorSlice(images, new[] { b, 0, 0, 0 }, new[] { 1, channels, h, w });
+            var mask = engine.TensorSlice(masks, new[] { b, 0 }, new[] { 1, h * w });
+            objectives[b] = perImage(image, mask);
+        }
+        return new Training.TrainingObjective<T>(new[] { images }, _ =>
+        {
+            Tensor<T> total = objectives[0]();
+            for (int b = 1; b < batch; b++) total = engine.TensorAdd(total, objectives[b]());
+            return batch == 1 ? total : engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / batch));
+        });
     }
 
     /// <summary>
@@ -73,15 +116,31 @@ internal sealed class SamTraining<T>
         Tensor<T>? box, int noPromptRound, Tensor<T>[] draws, int h, int w)
     {
         var net = _network;
-        var embedding = net.EncodeImage(net.Preprocess(image));
+        var embedding = net.EncodeImage(_predictor is null ? net.Preprocess(image) : _predictor.PrepareTraining(image));
         var positional = net.DensePositional();
+        // The prompts are sampled in the image's frame (as the error maps are); a predictor that resizes the image to the
+        // encoder square (EfficientSAM, MedSAM) maps them into that square before they are encoded, as inference does.
+        // The longest-side path only pads a training image, so its frame is the encoder's.
+        Tensor<T>? scale = null;
+        if (_predictor is { Square: true })
+        {
+            double size = net.Configuration.ImageSize;
+            scale = new Tensor<double>(new[] { size / w, size / h }, new[] { 1, 1, 2 }).Cast<T>();
+        }
+        Tensor<T>? ToEncoder(Tensor<T>? coordinates)
+        {
+            if (coordinates is null || scale is null) return coordinates;
+            var pairs = _engine.Reshape(coordinates, new[] { 1, coordinates.Length / 2, 2 });
+            var scaled = _engine.TensorMultiply(pairs, _engine.TensorBroadcastTo(scale, pairs.Shape.ToArray()));
+            return _engine.Reshape(scaled, coordinates.Shape.ToArray());
+        }
         Tensor<T>? previous = null;
         Tensor<T>? total = null;
         for (int round = 0; round < 11; round++)
         {
             if (round > 0 && round != noPromptRound && round != 10)
             {
-                var predicted = _engine.TensorGreaterThan(net.Postprocess(previous!, h, w, h, w), NumOps.Zero);
+                var predicted = _engine.TensorGreaterThan(Postprocess(previous ?? throw new InvalidOperationException("The previous round has no prediction."), h, w), NumOps.Zero);
                 var error = _engine.Reshape(_engine.TensorSubtract(truth, predicted), new[] { h * w });
                 var sampled = SampleErrorPoint(_engine, error, draws[round], w);
                 var point = _engine.TensorSlice(sampled, new[] { 0, 0, 0 }, new[] { 1, 1, 2 });
@@ -89,11 +148,11 @@ internal sealed class SamTraining<T>
                 points = points is null ? point : _engine.TensorConcatenate(new[] { points, point }, 1);
                 labels = labels is null ? label : _engine.TensorConcatenate(new[] { labels, label }, 1);
             }
-            var (sparse, dense) = net.EncodePrompts(points, labels, box, previous);
+            var (sparse, dense) = net.EncodePrompts(ToEncoder(points), labels, ToEncoder(box), net.AcceptsMaskPrompts ? previous : null);
             bool ambiguous = round == 0 && box is null;
             var (low, iou) = net.DecodeMasks(embedding, positional, sparse, dense, multimask: ambiguous,
                 sparseValidity: net.SparsePromptValidity(labels, box is not null));
-            var full = net.Postprocess(low, h, w, h, w);
+            var full = Postprocess(low, h, w);
             Tensor<T>? best = null, chosen = null;
             for (int m = 0; m < low.Shape[1]; m++)
             {
@@ -118,6 +177,9 @@ internal sealed class SamTraining<T>
         return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / 11));
     }
 
+
+    private Tensor<T> Postprocess(Tensor<T> logits, int h, int w)
+        => _predictor is null ? _network.Postprocess(logits, h, w, h, w) : _predictor.PostprocessTraining(logits, h, w);
 
     /// <summary>focalWeight·focal + diceWeight·dice on mask logits <c>[1, 1, H, W]</c>, the focal loss averaged over
     /// pixels and the dice loss smoothed by 1.</summary>

@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -174,6 +181,17 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
+        if (GetType() == typeof(GELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
         // Same full-precision form as the scalar Derivative(T).
         var engine = Engine;
         var x3 = engine.TensorMultiply(engine.TensorMultiply(input, input), input);
@@ -195,6 +213,52 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 engine.TensorMultiplyScalar(tanhTerm, NumOps.FromDouble(0.5)),
                 engine.TensorMultiply(term2, sech2Term)),
             NumOps.FromDouble(0.5));
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double x3 = x * x * x;
+                double term1 = InnerCubicCoefficient * x3 + SqrtTwoOverPi * x;
+                double term2 = SlopeCubicCoefficient * x3 + HalfSqrtTwoOverPi * x;
+                double tanhTerm = Math.Tanh(term1);
+                double sech2 = 1.0 - tanhTerm * tanhTerm;
+                Unsafe.Add(ref outRef, i) = 0.5 * tanhTerm + term2 * sech2 + 0.5;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            // In float, as the scalar Derivative(T) evaluates it: x^3 overflows past |x| ~ 7e12, and the
+            // resulting infinity times a zero sech^2 is NaN there too.
+            float innerCubic = (float)InnerCubicCoefficient;
+            float sqrtTwoOverPi = (float)SqrtTwoOverPi;
+            float slopeCubic = (float)SlopeCubicCoefficient;
+            float halfSqrtTwoOverPi = (float)HalfSqrtTwoOverPi;
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                float x3 = x * x * x;
+                float term1 = innerCubic * x3 + sqrtTwoOverPi * x;
+                float term2 = slopeCubic * x3 + halfSqrtTwoOverPi * x;
+                float tanhTerm = (float)Math.Tanh(term1);
+                float sech2 = 1f - tanhTerm * tanhTerm;
+                Unsafe.Add(ref outRef, i) = 0.5f * tanhTerm + term2 * sech2 + 0.5f;
+            }
+        }
+
+        return output;
     }
 
     #region GPU Training Support

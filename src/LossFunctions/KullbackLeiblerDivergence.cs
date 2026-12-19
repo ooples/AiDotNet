@@ -1,7 +1,14 @@
 
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -61,6 +68,11 @@ public class KullbackLeiblerDivergence<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
+
         // KL(P||Q) = sum(P(i) * log(P(i)/Q(i))
         var p = actual.AsTensor();
         var ratio = SafeDivideTensor(p, predicted.AsTensor(), NumericalStabilityHelper.SmallEpsilon);
@@ -72,6 +84,20 @@ public class KullbackLeiblerDivergence<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            return ComputeTapeLossDirectCpu(predicted.AsSpan(), target.AsSpan());
+        }
+
         // KL = sum(target * log(target / predicted))
         var eps = NumOps.FromDouble(1e-7);
         var safePred = Engine.TensorAddScalar(predicted, eps);
@@ -81,5 +107,88 @@ public class KullbackLeiblerDivergence<T> : LossFunctionBase<T>
         var product = Engine.TensorMultiply(safeTarget, logRatio);
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
         return Engine.ReduceSum(product, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T CalculateLossDirectCpu(ReadOnlySpan<T> qSpan, ReadOnlySpan<T> pSpan)
+    {
+        int n = pSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(qSpan));
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double q = Unsafe.Add(ref qRef, i);
+                double safeQ = Math.Abs(q) < eps ? (q < 0.0 ? -eps : eps) : q;
+                double ratio = p / safeQ;
+                sum += p * Math.Log(ratio > eps ? ratio : eps);
+            }
+
+            return Unsafe.As<double, T>(ref sum);
+        }
+        else
+        {
+            ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(qSpan));
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double q = Unsafe.Add(ref qRef, i);
+                double safeQ = Math.Abs(q) < eps ? (q < 0.0 ? -eps : eps) : q;
+                double ratio = p / safeQ;
+                sum += p * Math.Log(ratio > eps ? ratio : eps);
+            }
+
+            float res = (float)sum;
+            return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private static Tensor<T> ComputeTapeLossDirectCpu(ReadOnlySpan<T> qSpan, ReadOnlySpan<T> pSpan)
+    {
+        int n = pSpan.Length;
+        const double eps = 1e-7;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(qSpan));
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double sp = Unsafe.Add(ref pRef, i) + eps;
+                double sq = Unsafe.Add(ref qRef, i) + eps;
+                sum += sp * Math.Log(sp / sq);
+            }
+
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = sum;
+            return scalar;
+        }
+        else
+        {
+            ref float qRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(qSpan));
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double sp = Unsafe.Add(ref pRef, i) + eps;
+                double sq = Unsafe.Add(ref qRef, i) + eps;
+                sum += sp * Math.Log(sp / sq);
+            }
+
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = (float)sum;
+            return scalar;
+        }
     }
 }

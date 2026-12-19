@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -83,6 +90,18 @@ public class HardTanhActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (GetType() == typeof(HardTanhActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpu(input);
+        }
+
         var one = NumOps.One;
         var shiftedUp = Engine.TensorAddScalar(input, one);
         var shiftedDown = Engine.TensorSubtractScalar(input, one);
@@ -90,6 +109,36 @@ public class HardTanhActivation<T> : ActivationFunctionBase<T>
         var rightPiece = Engine.ReLU(shiftedDown);
         var diff = Engine.TensorSubtract(leftPiece, rightPiece);
         return Engine.TensorSubtractScalar(diff, one);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x < -1.0 ? -1.0 : (x > 1.0 ? 1.0 : x);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

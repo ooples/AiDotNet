@@ -21,19 +21,22 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// Without a context (an unconditional call) the cross-attention is skipped, as the U-Net skipped its separate
 /// cross-attention block before.
 /// </para>
+/// <para>
+/// A site can stack several such transformers, one per context (AudioLDM 2's <c>cross_attention_dim</c> list
+/// [None, 768, 1024]), each with its own residual. A context width of 0 is diffusers' <c>None</c>: the
+/// cross-attention has the site's own width and attends to the site's tokens, as diffusers' <c>Attention</c> does
+/// without <c>encoder_hidden_states</c> (AudioLDM's transformers). The contexts reach the site concatenated along the
+/// feature axis in slot order.
+/// </para>
 /// </remarks>
 [ElementWiseShape(Note = "The spatial transformer is a residual block; it preserves [B, C, H, W].")]
 internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
 {
     private readonly int _channels;
-    private readonly int _contextDimension;
+    private readonly int[] _contextWidths;
     private readonly int _headCount;
     private readonly int _depth;
-
-    private readonly GroupNormalizationLayer<T> _norm;
-    private readonly DenseLayer<T> _projectionIn;
-    private readonly List<TransformerBlock> _blocks;
-    private readonly DenseLayer<T> _projectionOut;
+    private readonly List<Tower> _towers;
 
     private sealed class TransformerBlock
     {
@@ -59,6 +62,27 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
         }
     }
 
+    /// <summary>One Transformer2DModel: GroupNorm, proj_in, the blocks, proj_out, around its own residual.</summary>
+    private sealed class Tower
+    {
+        public required int ContextWidth { get; init; }
+        public required GroupNormalizationLayer<T> Norm { get; init; }
+        public required DenseLayer<T> ProjectionIn { get; init; }
+        public required List<TransformerBlock> Blocks { get; init; }
+        public required DenseLayer<T> ProjectionOut { get; init; }
+
+        public IEnumerable<ILayer<T>> Layers()
+        {
+            yield return Norm;
+            yield return ProjectionIn;
+            foreach (var block in Blocks)
+            {
+                foreach (var layer in block.Layers()) yield return layer;
+            }
+            yield return ProjectionOut;
+        }
+    }
+
     /// <summary>The number of transformer blocks (diffusers' <c>transformer_layers_per_block</c>).</summary>
     internal int Depth => _depth;
 
@@ -71,50 +95,74 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     /// <param name="headCount">The attention heads; must divide <paramref name="channels"/>.</param>
     /// <param name="depth">The number of transformer blocks.</param>
     internal UNetTransformer2DLayer(int channels, int contextDimension, int headCount, int depth = 1)
+        : this(channels, new[] { contextDimension }, headCount, depth)
+    {
+        if (contextDimension <= 0) throw new ArgumentOutOfRangeException(nameof(contextDimension));
+    }
+
+    /// <summary>Builds a stack of spatial transformers, one per context, without allocating their weights.</summary>
+    /// <param name="channels">The feature width C.</param>
+    /// <param name="contextWidths">Each transformer's context width; 0 attends to the site's own tokens.</param>
+    /// <param name="headCount">The attention heads; must divide <paramref name="channels"/>.</param>
+    /// <param name="depth">The number of blocks in each transformer.</param>
+    internal UNetTransformer2DLayer(int channels, int[] contextWidths, int headCount, int depth = 1)
         : base([channels, -1, -1], [channels, -1, -1])
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
-        if (contextDimension <= 0) throw new ArgumentOutOfRangeException(nameof(contextDimension));
+        if (contextWidths is null || contextWidths.Length == 0) throw new ArgumentException("Give at least one context width.", nameof(contextWidths));
+        if (contextWidths.Any(width => width < 0)) throw new ArgumentOutOfRangeException(nameof(contextWidths));
         if (headCount <= 0 || channels % headCount != 0)
             throw new ArgumentException($"The head count {headCount} must divide the {channels} channels.", nameof(headCount));
         if (depth <= 0) throw new ArgumentOutOfRangeException(nameof(depth));
 
         _channels = channels;
-        _contextDimension = contextDimension;
+        _contextWidths = (int[])contextWidths.Clone();
         _headCount = headCount;
         _depth = depth;
 
-        // Transformer2DModel's GroupNorm: 32 groups, eps 1e-6.
-        _norm = new GroupNormalizationLayer<T>(DiffusionResBlock<T>.ComputeNumGroups(channels, 32), channels, 1e-6);
-        _projectionIn = Linear(channels, channels, new IdentityActivation<T>());
-        _blocks = new List<TransformerBlock>(depth);
         int feedForwardWidth = checked(channels * 4);
-        for (int i = 0; i < depth; i++)
+        _towers = new List<Tower>(_contextWidths.Length);
+        foreach (int contextWidth in _contextWidths)
         {
-            _blocks.Add(new TransformerBlock
+            var blocks = new List<TransformerBlock>(depth);
+            for (int i = 0; i < depth; i++)
             {
-                Norm1 = new LayerNormalizationLayer<T>(channels),
-                SelfAttention = new DiffusionAttentionLayer<T>(channels, channels, headCount),
-                Norm2 = new LayerNormalizationLayer<T>(channels),
-                CrossAttention = new DiffusionAttentionLayer<T>(channels, contextDimension, headCount),
-                Norm3 = new LayerNormalizationLayer<T>(channels),
-                // GEGLU: proj(x) splits into a value half and a gate half, value * GELU(gate).
-                FeedForwardValue = Linear(channels, feedForwardWidth, new IdentityActivation<T>()),
-                FeedForwardGate = Linear(channels, feedForwardWidth, new GELUActivation<T>()),
-                FeedForwardDown = Linear(feedForwardWidth, channels, new IdentityActivation<T>()),
+                blocks.Add(new TransformerBlock
+                {
+                    Norm1 = new LayerNormalizationLayer<T>(channels),
+                    SelfAttention = new DiffusionAttentionLayer<T>(channels, channels, headCount),
+                    Norm2 = new LayerNormalizationLayer<T>(channels),
+                    CrossAttention = new DiffusionAttentionLayer<T>(channels, contextWidth == 0 ? channels : contextWidth, headCount),
+                    Norm3 = new LayerNormalizationLayer<T>(channels),
+                    // GEGLU: proj(x) splits into a value half and a gate half, value * GELU(gate).
+                    FeedForwardValue = Linear(channels, feedForwardWidth, new IdentityActivation<T>()),
+                    FeedForwardGate = Linear(channels, feedForwardWidth, new GELUActivation<T>()),
+                    FeedForwardDown = Linear(feedForwardWidth, channels, new IdentityActivation<T>()),
+                });
+            }
+            _towers.Add(new Tower
+            {
+                ContextWidth = contextWidth,
+                // Transformer2DModel's GroupNorm: 32 groups, eps 1e-6.
+                Norm = new GroupNormalizationLayer<T>(DiffusionResBlock<T>.ComputeNumGroups(channels, 32), channels, 1e-6),
+                ProjectionIn = Linear(channels, channels, new IdentityActivation<T>()),
+                Blocks = blocks,
+                ProjectionOut = Linear(channels, channels, new IdentityActivation<T>()),
             });
         }
-        _projectionOut = Linear(channels, channels, new IdentityActivation<T>());
 
         foreach (var layer in ParameterLayers()) RegisterSubLayer(layer);
     }
 
     /// <inheritdoc />
-    protected override Tensor<T> ForwardTraced(Tensor<T> input) => Forward(input, null);
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => Forward(input, (Tensor<T>?)null);
 
-    /// <summary>Runs the transformer over <paramref name="input"/> [B, C, H, W], attending to <paramref name="context"/>.</summary>
+    /// <summary>Runs the transformer(s) over <paramref name="input"/> [B, C, H, W], attending to <paramref name="context"/>.</summary>
     /// <param name="input">The feature map.</param>
-    /// <param name="context">The text context [B, N, D] or [N, D] (shared by the batch), or null to skip cross-attention.</param>
+    /// <param name="context">
+    /// The text context [B, N, D] or [N, D] (shared by the batch), or null to skip cross-attention. With several
+    /// context slots, D is the sum of their widths (the contexts concatenated in slot order) or one slot's width.
+    /// </param>
     /// <returns>The feature map, same shape.</returns>
     public Tensor<T> Forward(Tensor<T> input, Tensor<T>? context)
     {
@@ -125,20 +173,86 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             throw new ArgumentException($"Expected {_channels} channels; got {input.Shape[1]}.", nameof(input));
 
         int batch = input.Shape[0];
+        var contextBatch = context is null ? null : NormalizeContext(context, batch);
+        int total = _contextWidths.Sum();
+        int offset = 0;
+        var x = input;
+        foreach (var tower in _towers)
+        {
+            Tensor<T>? towerContext = null;
+            if (tower.ContextWidth > 0 && contextBatch is not null)
+            {
+                int width = contextBatch.Shape[2];
+                if (width == total)
+                    towerContext = width == tower.ContextWidth ? contextBatch : Engine.TensorNarrow(contextBatch, 2, offset, tower.ContextWidth);
+                else if (width == tower.ContextWidth)
+                    towerContext = contextBatch;
+            }
+            x = ForwardTower(tower, x, towerContext);
+            offset += tower.ContextWidth;
+        }
+
+        ResolveShapes([_channels, input.Shape[2], input.Shape[3]], [_channels, input.Shape[2], input.Shape[3]]);
+        return x;
+    }
+
+    /// <summary>Runs the stacked transformers, each attending to its own entry of <paramref name="contexts"/>.</summary>
+    /// <param name="input">The feature map [B, C, H, W].</param>
+    /// <param name="contexts">One context per transformer ([B, N, D] or [N, D], or null to skip its cross-attention).</param>
+    public Tensor<T> Forward(Tensor<T> input, IReadOnlyList<Tensor<T>?> contexts)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (contexts is null) throw new ArgumentNullException(nameof(contexts));
+        if (contexts.Count != _towers.Count)
+            throw new ArgumentException($"Expected {_towers.Count} contexts; got {contexts.Count}.", nameof(contexts));
+        if (input.Rank != 4 || input.Shape[1] != _channels)
+            throw new ArgumentException($"Expected [batch, {_channels}, height, width].", nameof(input));
+
+        int batch = input.Shape[0];
+        var x = input;
+        for (int i = 0; i < _towers.Count; i++)
+        {
+            var tower = _towers[i];
+            var context = contexts[i];
+            Tensor<T>? towerContext = null;
+            if (tower.ContextWidth > 0 && context is not null)
+            {
+                towerContext = NormalizeContext(context, batch);
+                if (towerContext.Shape[2] != tower.ContextWidth)
+                    throw new ArgumentException(
+                        $"Context {i} must be {tower.ContextWidth} wide; got {towerContext.Shape[2]}.", nameof(contexts));
+            }
+            x = ForwardTower(tower, x, towerContext);
+        }
+
+        ResolveShapes([_channels, input.Shape[2], input.Shape[3]], [_channels, input.Shape[2], input.Shape[3]]);
+        return x;
+    }
+
+    private Tensor<T> ForwardTower(Tower tower, Tensor<T> input, Tensor<T>? context)
+    {
+        int batch = input.Shape[0];
         int height = input.Shape[2];
         int width = input.Shape[3];
         int tokenCount = height * width;
-        var contextBatch = context is null ? null : NormalizeContext(context, batch);
 
-        var hidden = _norm.Forward(input);
+        var hidden = tower.Norm.Forward(input);
         var tokens = Engine.Reshape(Engine.TensorPermute(hidden, [0, 2, 3, 1]).Contiguous(), [batch, tokenCount, _channels]);
-        tokens = _projectionIn.Forward(tokens);
+        tokens = tower.ProjectionIn.Forward(tokens);
 
-        foreach (var block in _blocks)
+        foreach (var block in tower.Blocks)
         {
             tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens)));
-            if (contextBatch is not null)
-                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(block.Norm2.Forward(tokens), contextBatch));
+            if (tower.ContextWidth == 0)
+            {
+                // diffusers' attn2 without encoder_hidden_states attends to its own (normalized) input.
+                var normed2 = block.Norm2.Forward(tokens);
+                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(normed2, normed2));
+            }
+            else if (context is not null)
+            {
+                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(block.Norm2.Forward(tokens), context));
+            }
 
             var normed = Engine.Reshape(block.Norm3.Forward(tokens), [batch * tokenCount, _channels]);
             var value = block.FeedForwardValue.Forward(normed);
@@ -147,11 +261,9 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             tokens = Engine.TensorAdd(tokens, Engine.Reshape(feedForward, [batch, tokenCount, _channels]));
         }
 
-        tokens = _projectionOut.Forward(tokens);
+        tokens = tower.ProjectionOut.Forward(tokens);
         var bhwc = Engine.Reshape(tokens, [batch, height, width, _channels]);
-        var output = Engine.TensorAdd(input, Engine.TensorPermute(bhwc, [0, 3, 1, 2]).Contiguous());
-        ResolveShapes([_channels, height, width], [_channels, height, width]);
-        return output;
+        return Engine.TensorAdd(input, Engine.TensorPermute(bhwc, [0, 3, 1, 2]).Contiguous());
     }
 
     /// <inheritdoc />
@@ -177,7 +289,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     {
         var metadata = base.GetMetadata();
         metadata["Channels"] = _channels.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["ContextDimension"] = _contextDimension.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["ContextDimension"] = string.Join(",", _contextWidths.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         metadata["HeadCount"] = _headCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["Depth"] = _depth.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
@@ -198,24 +310,24 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             3 => context,
             _ => throw new ArgumentException("The text context must be [N, D] or [B, N, D].", nameof(context))
         };
-        if (contextBatch.Shape[2] != _contextDimension)
+        int width = contextBatch.Shape[2];
+        if (width != _contextWidths.Sum() && !_contextWidths.Contains(width))
             throw new ArgumentException(
-                $"Expected a context width of {_contextDimension}; got {contextBatch.Shape[2]}.", nameof(context));
+                $"Expected a context width of {string.Join(" or ", _contextWidths.Where(w => w > 0).Distinct())}" +
+                $"{(_contextWidths.Count(w => w > 0) > 1 ? $" (or {_contextWidths.Sum()} for all of them)" : string.Empty)}; got {width}.",
+                nameof(context));
         if (contextBatch.Shape[0] == batch) return contextBatch;
         if (contextBatch.Shape[0] != 1)
             throw new ArgumentException(
                 $"Expected one shared context or a batch of {batch}; got {contextBatch.Shape[0]}.", nameof(context));
-        return Engine.TensorBroadcastTo(contextBatch, [batch, contextBatch.Shape[1], _contextDimension]);
+        return Engine.TensorBroadcastTo(contextBatch, [batch, contextBatch.Shape[1], width]);
     }
 
     private IEnumerable<ILayer<T>> ParameterLayers()
     {
-        yield return _norm;
-        yield return _projectionIn;
-        foreach (var block in _blocks)
+        foreach (var tower in _towers)
         {
-            foreach (var layer in block.Layers()) yield return layer;
+            foreach (var layer in tower.Layers()) yield return layer;
         }
-        yield return _projectionOut;
     }
 }

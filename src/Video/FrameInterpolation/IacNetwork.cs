@@ -196,13 +196,16 @@ internal sealed class IacNetwork<T> : LazyWeightModule<T>
                 AmtOps.Warp(Engine, img1, Engine.TensorNarrow(flowTeacher, 1, 2, 2)), Engine.Sigmoid(Engine.TensorAdd(mask, maskD)));
             var teacherError = Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(teacher, gt)), new[] { 1 }, true).ToArray();
             var fixedTeacher = Engine.StopGradient(flowTeacher);
+            var teacherErrorValues = ConversionsHelper.ToDoubles<T>(teacherError);
+            T one = NumOps.One, zero = NumOps.Zero;
             for (int i = 0; i < 3; i++)
             {
                 // Where the student's blend is worse than the teacher's by more than 0.01, pull its flows to the teacher's.
-                var studentError = Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(merged[i], gt)), new[] { 1 }, true).ToArray();
-                var where = new Tensor<T>(new[] { img0.Shape[0], 1, img0.Shape[2], img0.Shape[3] });
-                for (int p = 0; p < where.Length; p++)
-                    where[p] = NumOps.ToDouble(studentError[p]) > NumOps.ToDouble(teacherError[p]) + 0.01 ? NumOps.One : NumOps.Zero;
+                var studentError = ConversionsHelper.ToDoubles<T>(Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(merged[i], gt)), new[] { 1 }, true).ToArray());
+                var whereValues = new T[img0.Shape[0] * img0.Shape[2] * img0.Shape[3]];
+                for (int p = 0; p < whereValues.Length; p++)
+                    whereValues[p] = studentError[p] > teacherErrorValues[p] + 0.01 ? one : zero;
+                var where = new Tensor<T>(whereValues, new[] { img0.Shape[0], 1, img0.Shape[2], img0.Shape[3] });
                 var distance = Engine.TensorSqrt(Engine.ReduceMean(Engine.TensorSquare(Engine.TensorSubtract(fixedTeacher, flows[i])), new[] { 1 }, true));
                 var term = Engine.ReduceMean(Engine.TensorMultiply(distance, where), new[] { 0, 1, 2, 3 }, false);
                 distill = distill is null ? term : Engine.TensorAdd(distill, term);

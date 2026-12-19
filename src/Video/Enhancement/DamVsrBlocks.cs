@@ -136,9 +136,11 @@ internal sealed class SvdImageEncoder<T>
         x = engine.TensorMultiplyScalar(engine.TensorAddScalar(x, ops.One), ops.FromDouble(0.5));
         var mean = new[] { 0.48145466, 0.4578275, 0.40821073 };
         var std = new[] { 0.26862954, 0.26130258, 0.27577711 };
-        var scale = new Tensor<T>(new[] { 1, 3, 1, 1 });
-        var shift = new Tensor<T>(new[] { 1, 3, 1, 1 });
-        for (int c = 0; c < 3; c++) { scale[c] = ops.FromDouble(1.0 / std[c]); shift[c] = ops.FromDouble(-mean[c] / std[c]); }
+        var scales = new double[3];
+        var shifts = new double[3];
+        for (int c = 0; c < 3; c++) { scales[c] = 1.0 / std[c]; shifts[c] = -mean[c] / std[c]; }
+        var scale = new Tensor<T>(ConversionsHelper.FromDoubles<T>(scales), new[] { 1, 3, 1, 1 });
+        var shift = new Tensor<T>(ConversionsHelper.FromDoubles<T>(shifts), new[] { 1, 3, 1, 1 });
         var shape = x.Shape.ToArray();
         x = engine.TensorAdd(engine.TensorMultiply(x, engine.TensorBroadcastTo(scale, shape)), engine.TensorBroadcastTo(shift, shape));
 

@@ -123,7 +123,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         OMGLLaVAOptions? options = null)
         // The base resolves height/width/channels/numClasses/native-mode from the architecture and
         // defaults `optimizer` lazily via CreateDefaultOptimizer(), so null is passed straight through.
-        : base(architecture, optimizer, lossFunction, textEncoder, options ??= new OMGLLaVAOptions())
+        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new OMGLLaVAOptions()))
     {
         _options = options; Options = _options;
         // OMGLLaVA's own fallback input geometry is 1024x1024, not the base's 512.
@@ -157,7 +157,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         OMGLLaVAOptions? options)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession.
-        : base(architecture, onnxModelPath, textEncoder, options ??= new OMGLLaVAOptions(), maxTextLength: 512)
+        : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new OMGLLaVAOptions()), maxTextLength: 512)
     {
         _options = options; Options = _options;
         // OMGLLaVA's own fallback input geometry is 1024x1024, not the base's 512.
@@ -168,6 +168,14 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         _depths = [2, 2, 6, 2];
         _decoderDim = 256;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static OMGLLaVAOptions Validated(OMGLLaVAOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 

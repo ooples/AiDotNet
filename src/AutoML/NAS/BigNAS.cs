@@ -442,7 +442,7 @@ namespace AiDotNet.AutoML.NAS
 
             double distillation = _ops.ToDouble(_distillationWeight);
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
+            var run = supernet.Train(trainRows, trainTargets, SupernetEpochs, SupernetBatchSize, _random,
                 (step, batchRows, batchTargets) =>
                 {
                     var sample = SandwichSample();
@@ -450,6 +450,7 @@ namespace AiDotNet.AutoML.NAS
                     return (sample.Select(ToSubnet).ToList(), teacher);
                 },
                 distillation, stopwatch, timeLimit, cancellationToken, recipe);
+            run.EnsureTrainingStarted("BigNAS");
 
             var candidates = new List<BigNASConfig>();
             var seen = new HashSet<ElasticSubnet>();
@@ -513,6 +514,7 @@ namespace AiDotNet.AutoML.NAS
 
             FineRanking = fine;
             SelectedSubnet = best;
+            SearchedModel = supernet.Extract(best, targets);
             return SubnetToArchitecture(best);
         }
 
