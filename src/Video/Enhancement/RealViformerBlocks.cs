@@ -91,10 +91,11 @@ internal static class RealViformerBlocks
         var g = new double[size];
         for (int i = 0; i < size; i++) g[i] = Math.Exp(-Math.Pow(i - (size - 1) / 2.0, 2) / (2 * sigma * sigma));
         double total = g.Sum();
-        var kernel = new Tensor<T>(new[] { c, 1, size, size });
+        var taps = new double[c * size * size];
         for (int ch = 0; ch < c; ch++)
             for (int i = 0; i < size; i++)
-                for (int j = 0; j < size; j++) kernel[(ch * size + i) * size + j] = ops.FromDouble(g[i] * g[j] / (total * total));
+                for (int j = 0; j < size; j++) taps[(ch * size + i) * size + j] = g[i] * g[j] / (total * total);
+        var kernel = new Tensor<T>(ConversionsHelper.FromDoubles<T>(taps), new[] { c, 1, size, size });
         Tensor<T> Blur(Tensor<T> t) => engine.DepthwiseConv2D(t, kernel, new[] { 1, 1 }, new[] { size / 2, size / 2 });
 
         var muX = Blur(x);

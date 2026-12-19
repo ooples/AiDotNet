@@ -48,12 +48,14 @@ public class RotatEEmbedding<T> : KGEmbeddingBase<T>
         // Entity embeddings are already allocated at 2*dim by base via GetEntityEmbeddingSize().
         // Relation embeddings need reinitialization: phase angles in [−π, π] instead of base's uniform scale.
         int dim = options.GetEffectiveEmbeddingDimension();
+        var phases = new double[dim];
         for (int i = 0; i < _relationEmbeddings.Length; i++)
         {
             for (int d = 0; d < dim; d++)
             {
-                _relationEmbeddings[i][d] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * Math.PI);
+                phases[d] = (rng.NextDouble() * 2.0 - 1.0) * Math.PI;
             }
+            ConversionsHelper.FromDoubles<T>(phases, _relationEmbeddings[i].AsSpan(0, dim));
         }
     }
 

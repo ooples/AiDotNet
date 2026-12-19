@@ -16,18 +16,19 @@ internal static class StreamDiffVsrOps
     /// </summary>
     internal static Tensor<T> FlowWarp<T>(IEngine engine, Tensor<T> image, Tensor<T> flow)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], h = image.Shape[2], w = image.Shape[3];
-        var grid = new Tensor<T>(new[] { n, h, w, 2 });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());               // [n, 2, h, w]
+        var grid = new double[n * h * w * 2];
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    double px = x + ops.ToDouble(flow[b, 0, y, x]), py = y + ops.ToDouble(flow[b, 1, y, x]);
-                    grid[b, y, x, 0] = ops.FromDouble(2.0 * px / Math.Max(w - 1, 1) - 1.0);
-                    grid[b, y, x, 1] = ops.FromDouble(2.0 * py / Math.Max(h - 1, 1) - 1.0);
+                    double px = x + flowValues[((b * 2) * h + y) * w + x], py = y + flowValues[((b * 2 + 1) * h + y) * w + x];
+                    int at = ((b * h + y) * w + x) * 2;
+                    grid[at] = 2.0 * px / Math.Max(w - 1, 1) - 1.0;
+                    grid[at + 1] = 2.0 * py / Math.Max(h - 1, 1) - 1.0;
                 }
-        return engine.GridSample(image, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
+        return engine.GridSample(image, new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { n, h, w, 2 }), GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
     }
 }
 
@@ -401,10 +402,14 @@ internal sealed class StreamDiffVsrAlexLpips<T> : LazyWeightModule<T>
 
     private List<Tensor<T>> Features(Tensor<T> images)
     {
+        var normalization = ConversionsHelper.FromDoubles<T>(new[]
+        {
+            -Shift[0], -Shift[1], -Shift[2], 1.0 / Scale[0], 1.0 / Scale[1], 1.0 / Scale[2],
+        });
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
-            channels[c] = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(Engine.TensorNarrow(images, 1, c, 1), NumOps.FromDouble(-Shift[c])),
-                NumOps.FromDouble(1.0 / Scale[c]));
+            channels[c] = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(Engine.TensorNarrow(images, 1, c, 1), normalization[c]),
+                normalization[3 + c]);
         var x = Engine.TensorConcatenate(channels, 1);
         var features = new List<Tensor<T>>();
         for (int i = 0; i < _convs.Length; i++)

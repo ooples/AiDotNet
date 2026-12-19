@@ -63,9 +63,11 @@ internal static class M2mOps
             OneDirection(images1[b], flows1[b], time1, metrics1[b]);
         }
         if (output is null || normalize is null) throw new InvalidOperationException("Many-to-many splatting needs at least one branch.");
-        var sums = normalize.ToArray();
-        var holes = new Tensor<T>(normalize._shape);
-        for (int i = 0; i < sums.Length; i++) holes[i] = ops.ToDouble(sums[i]) < 1e-5 ? ops.One : ops.Zero;
+        var sums = ConversionsHelper.ToDoubles<T>(normalize.ToArray());
+        var holeValues = new T[sums.Length];
+        T one = ops.One, zero = ops.Zero;
+        for (int i = 0; i < sums.Length; i++) holeValues[i] = sums[i] < 1e-5 ? one : zero;
+        var holes = new Tensor<T>(holeValues, normalize._shape);
         return (engine.TensorDivide(output, engine.TensorBroadcastTo(normalize, output.Shape.ToArray())), holes);
     }
 
@@ -79,8 +81,10 @@ internal static class M2mOps
         weights[1] = ops.FromDouble(0.5870);
         weights[2] = ops.FromDouble(0.1140);
         var gray = engine.Conv2D(image, weights, new[] { 1, 1 }, new[] { 0, 0 }, new[] { 1, 1 });
-        var identity = new Tensor<T>(new[] { 49, 1, 7, 7 });
-        for (int k = 0; k < 49; k++) identity[k * 49 + k] = ops.One;
+        var identityValues = new T[49 * 49];
+        T one = ops.One;
+        for (int k = 0; k < 49; k++) identityValues[k * 49 + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { 49, 1, 7, 7 });
         var difference = engine.TensorSubtract(engine.Conv2D(gray, identity, new[] { 1, 1 }, new[] { 3, 3 }, new[] { 1, 1 }),
             engine.TensorBroadcastTo(gray, new[] { gray.Shape[0], 49, gray.Shape[2], gray.Shape[3] }));
         return engine.TensorDivide(difference, engine.TensorSqrt(engine.TensorAddScalar(engine.TensorSquare(difference), ops.FromDouble(0.81))));
@@ -96,11 +100,12 @@ internal static class M2mOps
         var squared = engine.TensorSquare(engine.TensorSubtract(Census(engine, prediction), Census(engine, target)));
         var dist = engine.ReduceMean(engine.TensorDivide(squared, engine.TensorAddScalar(squared, ops.FromDouble(0.1))), new[] { 1 }, true);
         int n = dist.Shape[0], h = dist.Shape[2], w = dist.Shape[3];
-        var mask = new Tensor<T>(dist._shape);
+        var maskValues = new T[dist.Length];
+        T one = ops.One;
         for (int b = 0; b < n; b++)
             for (int y = 1; y < h - 1; y++)
-                for (int x = 1; x < w - 1; x++)
-                    mask[(b * h + y) * w + x] = ops.One;
+                if (w > 2) maskValues.AsSpan((b * h + y) * w + 1, w - 2).Fill(one);
+        var mask = new Tensor<T>(maskValues, dist._shape);
         return engine.ReduceMean(engine.TensorMultiply(dist, mask), new[] { 0, 1, 2, 3 }, false);
     }
 }
@@ -434,13 +439,22 @@ internal sealed class M2mNetwork<T> : LazyWeightModule<T>
         var metrics1 = flows1.Select(f => Metric(b, a, f, weight1)).ToArray();
         var images0 = Enumerable.Repeat(a, _branch).ToArray();
         var images1 = Enumerable.Repeat(b, _branch).ToArray();
-        return times.Select(t =>
+        // Every time's t and 1 − t, in T.
+        var timeWeights = new double[2 * times.Count];
+        for (int k = 0; k < times.Count; k++)
         {
-            var scaled0 = flows0.Select(f => Engine.TensorMultiplyScalar(f, NumOps.FromDouble(t))).ToArray();
-            var scaled1 = flows1.Select(f => Engine.TensorMultiplyScalar(f, NumOps.FromDouble(1.0 - t))).ToArray();
+            timeWeights[2 * k] = times[k];
+            timeWeights[2 * k + 1] = 1.0 - times[k];
+        }
+        var timeValues = ConversionsHelper.FromDoubles<T>(timeWeights);
+        return times.Select((t, k) =>
+        {
+            T forwardWeight = timeValues[2 * k], backwardWeight = timeValues[2 * k + 1];
+            var scaled0 = flows0.Select(f => Engine.TensorMultiplyScalar(f, forwardWeight)).ToArray();
+            var scaled1 = flows1.Select(f => Engine.TensorMultiplyScalar(f, backwardWeight)).ToArray();
             var (output, holes) = M2mOps.ForwardWarpFrames(Engine, images0, scaled0, 1.0 - t, images1, scaled1, t, metrics0, metrics1);
             // Holes no pixel reached take the time-weighted blend of the two frames.
-            var blend = Engine.TensorAdd(Engine.TensorMultiplyScalar(a, NumOps.FromDouble(1.0 - t)), Engine.TensorMultiplyScalar(b, NumOps.FromDouble(t)));
+            var blend = Engine.TensorAdd(Engine.TensorMultiplyScalar(a, backwardWeight), Engine.TensorMultiplyScalar(b, forwardWeight));
             var filled = Engine.TensorAdd(output, Engine.TensorMultiply(Engine.TensorBroadcastTo(holes, blend.Shape.ToArray()), blend));
             return Engine.TensorAdd(Engine.TensorMultiply(filled, scale), mean);
         }).ToArray();

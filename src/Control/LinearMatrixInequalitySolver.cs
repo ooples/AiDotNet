@@ -161,11 +161,9 @@ public sealed class LinearMatrixInequalitySolver<T>
                 $"{initialGuess.Length}.", nameof(initialGuess));
         }
 
-        var current = new Vector<T>(variableCount);
-        if (initialGuess is not null)
-        {
-            for (int i = 0; i < variableCount; i++) current[i] = initialGuess[i];
-        }
+        var current = initialGuess is not null
+            ? new Vector<T>(initialGuess.AsSpan().Slice(0, variableCount).ToArray())
+            : new Vector<T>(variableCount);
 
         var best = current;
         double bestSmallest = double.NegativeInfinity;
@@ -224,14 +222,13 @@ public sealed class LinearMatrixInequalitySolver<T>
 
             double step = _options.InitialStepSize / Math.Sqrt(iteration);
 
-            var next = new Vector<T>(variableCount);
+            var moves = new double[variableCount];
             for (int i = 0; i < variableCount; i++)
             {
-                next[i] = NumOps.Subtract(
-                    current[i], NumOps.FromDouble(step * subgradient[i] / norm));
+                moves[i] = step * subgradient[i] / norm;
             }
 
-            current = next;
+            current = ControlMath<T>.Subtract(current, new Vector<T>(ConversionsHelper.FromDoubles<T>(moves)));
         }
 
         if (bestMatrix is null)
@@ -255,12 +252,15 @@ public sealed class LinearMatrixInequalitySolver<T>
 
     private static void ValidateSymmetric(Matrix<T> matrix, string parameterName, string displayName)
     {
+        // Callers check the shape first, so the matrix is square here.
+        var entries = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
+        int stride = matrix.Columns;
         for (int row = 0; row < matrix.Rows; row++)
         {
             for (int column = row; column < matrix.Columns; column++)
             {
-                double upper = NumOps.ToDouble(matrix[row, column]);
-                double lower = NumOps.ToDouble(matrix[column, row]);
+                double upper = entries[row * stride + column];
+                double lower = entries[column * stride + row];
                 if (double.IsNaN(upper) || double.IsInfinity(upper) ||
                     double.IsNaN(lower) || double.IsInfinity(lower))
                 {
@@ -281,11 +281,12 @@ public sealed class LinearMatrixInequalitySolver<T>
         }
     }
 
+    private static Matrix<T> ScaleBy(Matrix<T> matrix, T weight)
+        => AiDotNetEngine.Current.MatrixMultiplyScalar(matrix, weight);
+
     private static Vector<T> Copy(Vector<T> source)
     {
-        var result = new Vector<T>(source.Length);
-        for (int i = 0; i < source.Length; i++) result[i] = source[i];
-        return result;
+        return new Vector<T>(source.AsSpan().ToArray());
     }
 
     /// <summary>
@@ -295,25 +296,13 @@ public sealed class LinearMatrixInequalitySolver<T>
         Matrix<T> constantTerm, IReadOnlyList<Matrix<T>> basis, Vector<T> coefficients)
     {
         int size = constantTerm.Rows;
-        var result = new Matrix<T>(size, size);
+        var result = ControlMath<T>.Block(constantTerm, 0, 0, size);
+        var weights = coefficients.AsSpan();
 
-        for (int r = 0; r < size; r++)
-        {
-            for (int c = 0; c < size; c++) result[r, c] = constantTerm[r, c];
-        }
-
+        // Each term is added in turn, so every entry accumulates F₀ + x₁F₁ + x₂F₂ + … in the original order.
         for (int i = 0; i < basis.Count; i++)
         {
-            var term = basis[i];
-            T weight = coefficients[i];
-
-            for (int r = 0; r < size; r++)
-            {
-                for (int c = 0; c < size; c++)
-                {
-                    result[r, c] = NumOps.Add(result[r, c], NumOps.Multiply(weight, term[r, c]));
-                }
-            }
+            result = ControlMath<T>.Add(result, ControlMath<T>.Block(ScaleBy(basis[i], weights[i]), 0, 0, size));
         }
 
         return result;
@@ -340,11 +329,13 @@ public sealed class LinearMatrixInequalitySolver<T>
 
         // Gershgorin: every eigenvalue lies within sum of |row| of the diagonal, so shifting by that
         // bound makes the matrix positive definite.
+        var entries = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
+        int stride = matrix.Columns;
         double shift = 0.0;
         for (int r = 0; r < size; r++)
         {
             double rowTotal = 0.0;
-            for (int c = 0; c < size; c++) rowTotal += Math.Abs(NumOps.ToDouble(matrix[r, c]));
+            for (int c = 0; c < size; c++) rowTotal += Math.Abs(entries[r * stride + c]);
             shift = Math.Max(shift, rowTotal);
         }
 
@@ -362,7 +353,7 @@ public sealed class LinearMatrixInequalitySolver<T>
                 double total = shift * vector[r];
                 for (int c = 0; c < size; c++)
                 {
-                    total += NumOps.ToDouble(matrix[r, c]) * vector[c];
+                    total += entries[r * stride + c] * vector[c];
                 }
 
                 next[r] = total;
@@ -384,14 +375,13 @@ public sealed class LinearMatrixInequalitySolver<T>
             double total = 0.0;
             for (int c = 0; c < size; c++)
             {
-                total += NumOps.ToDouble(matrix[r, c]) * vector[c];
+                total += entries[r * stride + c] * vector[c];
             }
 
             eigenvalue += vector[r] * total;
         }
 
-        var eigenvector = new Vector<T>(size);
-        for (int i = 0; i < size; i++) eigenvector[i] = NumOps.FromDouble(vector[i]);
+        var eigenvector = new Vector<T>(ConversionsHelper.FromDoubles<T>(vector));
 
         return (eigenvalue, eigenvector);
     }
@@ -401,16 +391,18 @@ public sealed class LinearMatrixInequalitySolver<T>
     /// </summary>
     private static double Quadratic(Matrix<T> matrix, Vector<T> vector)
     {
+        var entries = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
+        var values = ConversionsHelper.ToDoubles<T>(vector.AsSpan());
         double total = 0.0;
         for (int r = 0; r < matrix.Rows; r++)
         {
             double inner = 0.0;
             for (int c = 0; c < matrix.Columns; c++)
             {
-                inner += NumOps.ToDouble(matrix[r, c]) * NumOps.ToDouble(vector[c]);
+                inner += entries[r * matrix.Columns + c] * values[c];
             }
 
-            total += NumOps.ToDouble(vector[r]) * inner;
+            total += values[r] * inner;
         }
 
         return total;
@@ -432,12 +424,13 @@ public sealed class LinearMatrixInequalitySolver<T>
     {
         int size = matrix.Rows;
         var factor = new double[size, size];
+        var entries = ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
 
         for (int r = 0; r < size; r++)
         {
             for (int c = 0; c <= r; c++)
             {
-                double total = NumOps.ToDouble(matrix[r, c]);
+                double total = entries[r * matrix.Columns + c];
                 for (int k = 0; k < c; k++) total -= factor[r, k] * factor[c, k];
 
                 if (r == c)

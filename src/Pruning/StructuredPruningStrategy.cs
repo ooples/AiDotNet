@@ -61,7 +61,6 @@ namespace AiDotNet.Pruning;
 /// </remarks>
 public class StructuredPruningStrategy<T> : IPruningStrategy<T>
 {
-    private readonly INumericOperations<T> _numOps;
     private readonly StructurePruningType _pruningType;
 
     /// <summary>
@@ -129,7 +128,6 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// <param name="pruningType">Type of structural pruning to perform</param>
     public StructuredPruningStrategy(StructurePruningType pruningType = StructurePruningType.Neuron)
     {
-        _numOps = MathHelper.GetNumericOperations<T>();
         _pruningType = pruningType;
 
         // Initialize supported patterns based on pruning type
@@ -172,73 +170,69 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     public Matrix<T> ComputeImportanceScores(Matrix<T> weights, Matrix<T>? gradients = null)
     {
         var scores = new Matrix<T>(weights.Rows, weights.Columns);
+        var weightValues = ConversionsHelper.ToDoubles<T>(weights.AsSpan().Slice(0, weights.Rows * weights.Columns));
+        double[]? values = null;
 
         switch (_pruningType)
         {
             case StructurePruningType.Neuron:
                 // Score for each neuron (column) = L2 norm of its weights
-                for (int col = 0; col < weights.Columns; col++)
-                {
-                    double columnNorm = 0;
-                    for (int row = 0; row < weights.Rows; row++)
-                    {
-                        double val = _numOps.ToDouble(weights[row, col]);
-                        columnNorm += val * val;
-                    }
-                    columnNorm = Math.Sqrt(columnNorm);
-
-                    // Assign same score to all weights in column
-                    for (int row = 0; row < weights.Rows; row++)
-                    {
-                        scores[row, col] = _numOps.FromDouble(columnNorm);
-                    }
-                }
+                values = ColumnNorms(weightValues, weights.Rows, weights.Columns);
                 break;
 
             case StructurePruningType.Filter:
                 // For 2D matrix, Filter pruning treats rows as filters
                 // Score for each filter (row) = L2 norm of its weights
+                values = new double[weights.Rows * weights.Columns];
                 for (int row = 0; row < weights.Rows; row++)
                 {
                     double rowNorm = 0;
                     for (int col = 0; col < weights.Columns; col++)
                     {
-                        double val = _numOps.ToDouble(weights[row, col]);
+                        double val = weightValues[row * weights.Columns + col];
                         rowNorm += val * val;
                     }
                     rowNorm = Math.Sqrt(rowNorm);
 
                     // Assign same score to all weights in row
-                    for (int col = 0; col < weights.Columns; col++)
-                    {
-                        scores[row, col] = _numOps.FromDouble(rowNorm);
-                    }
+                    values.AsSpan(row * weights.Columns, weights.Columns).Fill(rowNorm);
                 }
                 break;
 
             case StructurePruningType.Channel:
                 // For 2D matrix, Channel pruning treats columns as channels (same as Neuron)
                 // Score for each channel (column) = L2 norm of its weights
-                for (int col = 0; col < weights.Columns; col++)
-                {
-                    double columnNorm = 0;
-                    for (int row = 0; row < weights.Rows; row++)
-                    {
-                        double val = _numOps.ToDouble(weights[row, col]);
-                        columnNorm += val * val;
-                    }
-                    columnNorm = Math.Sqrt(columnNorm);
-
-                    // Assign same score to all weights in column
-                    for (int row = 0; row < weights.Rows; row++)
-                    {
-                        scores[row, col] = _numOps.FromDouble(columnNorm);
-                    }
-                }
+                values = ColumnNorms(weightValues, weights.Rows, weights.Columns);
                 break;
         }
 
+        if (values is not null)
+            ConversionsHelper.FromDoubles<T>(values, scores.AsWritableSpan());
+
         return scores;
+    }
+
+    // Every entry of column c holds that column's L2 norm, summed down the rows in order.
+    private static double[] ColumnNorms(double[] weights, int rows, int columns)
+    {
+        var result = new double[rows * columns];
+        for (int col = 0; col < columns; col++)
+        {
+            double columnNorm = 0;
+            for (int row = 0; row < rows; row++)
+            {
+                double val = weights[row * columns + col];
+                columnNorm += val * val;
+            }
+            columnNorm = Math.Sqrt(columnNorm);
+
+            for (int row = 0; row < rows; row++)
+            {
+                result[row * columns + col] = columnNorm;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -282,11 +276,11 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 int columnsToPrune = PruningCounts.ToPrune(totalColumns, targetSparsity);
 
                 // Get score for each column (all rows in column have same score)
+                var firstRow = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan().Slice(0, importanceScores.Columns));
                 var columnScores = new List<(int col, double score)>();
                 for (int col = 0; col < importanceScores.Columns; col++)
                 {
-                    double score = _numOps.ToDouble(importanceScores[0, col]);
-                    columnScores.Add((col, score));
+                    columnScores.Add((col, firstRow[col]));
                 }
 
                 // Sort by score (ascending - lowest scores get pruned first)
@@ -318,11 +312,11 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 int rowsToPrune = PruningCounts.ToPrune(totalRows, targetSparsity);
 
                 // Get score for each row (all columns in row have same score)
+                var allScores = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan().Slice(0, importanceScores.Rows * importanceScores.Columns));
                 var rowScores = new List<(int row, double score)>();
                 for (int row = 0; row < importanceScores.Rows; row++)
                 {
-                    double score = _numOps.ToDouble(importanceScores[row, 0]);
-                    rowScores.Add((row, score));
+                    rowScores.Add((row, allScores[row * importanceScores.Columns]));
                 }
 
                 // Sort by score (ascending - lowest scores get pruned first)
@@ -364,12 +358,12 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     public Vector<T> ComputeImportanceScores(Vector<T> weights, Vector<T>? gradients = null)
     {
         // For vectors, importance is just the absolute value
-        var scores = new T[weights.Length];
-        for (int i = 0; i < weights.Length; i++)
+        var scores = ConversionsHelper.ToDoubles<T>(weights.AsSpan());
+        for (int i = 0; i < scores.Length; i++)
         {
-            scores[i] = _numOps.FromDouble(Math.Abs(_numOps.ToDouble(weights[i])));
+            scores[i] = Math.Abs(scores[i]);
         }
-        return new Vector<T>(scores);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(scores));
     }
 
     /// <summary>
@@ -424,8 +418,8 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         int width = dims[3];
         int elementsPerFilter = channels * height * width;
 
-        var flatData = weights.ToVector();
-        var scores = new T[flatData.Length];
+        var flatData = ConversionsHelper.ToDoubles<T>(weights.ToArray());
+        var scores = new double[flatData.Length];
 
         // Compute L2 norm for each filter
         for (int f = 0; f < filters; f++)
@@ -434,19 +428,16 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             int baseIdx = f * elementsPerFilter;
             for (int i = 0; i < elementsPerFilter; i++)
             {
-                double val = _numOps.ToDouble(flatData[baseIdx + i]);
+                double val = flatData[baseIdx + i];
                 norm += val * val;
             }
             norm = Math.Sqrt(norm);
 
             // Assign same score to all weights in filter
-            for (int i = 0; i < elementsPerFilter; i++)
-            {
-                scores[baseIdx + i] = _numOps.FromDouble(norm);
-            }
+            scores.AsSpan(baseIdx, elementsPerFilter).Fill(norm);
         }
 
-        return Tensor<T>.FromVector(new Vector<T>(scores), (int[])dims.Clone());
+        return Tensor<T>.FromVector(new Vector<T>(ConversionsHelper.FromDoubles<T>(scores)), (int[])dims.Clone());
     }
 
     private Tensor<T> ComputeChannelImportanceScores(Tensor<T> weights)
@@ -462,8 +453,8 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         int elementsPerChannel = height * width;
         int elementsPerFilter = channels * elementsPerChannel;
 
-        var flatData = weights.ToVector();
-        var scores = new T[flatData.Length];
+        var flatData = ConversionsHelper.ToDoubles<T>(weights.ToArray());
+        var scores = new double[flatData.Length];
 
         // Compute L2 norm for each channel across all filters
         for (int c = 0; c < channels; c++)
@@ -474,7 +465,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 int baseIdx = f * elementsPerFilter + c * elementsPerChannel;
                 for (int i = 0; i < elementsPerChannel; i++)
                 {
-                    double val = _numOps.ToDouble(flatData[baseIdx + i]);
+                    double val = flatData[baseIdx + i];
                     norm += val * val;
                 }
             }
@@ -484,14 +475,11 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             for (int f = 0; f < filters; f++)
             {
                 int baseIdx = f * elementsPerFilter + c * elementsPerChannel;
-                for (int i = 0; i < elementsPerChannel; i++)
-                {
-                    scores[baseIdx + i] = _numOps.FromDouble(norm);
-                }
+                scores.AsSpan(baseIdx, elementsPerChannel).Fill(norm);
             }
         }
 
-        return Tensor<T>.FromVector(new Vector<T>(scores), (int[])dims.Clone());
+        return Tensor<T>.FromVector(new Vector<T>(ConversionsHelper.FromDoubles<T>(scores)), (int[])dims.Clone());
     }
 
     /// <summary>
@@ -512,7 +500,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         int elementsToPrune = PruningCounts.ToPrune(totalElements, targetSparsity);
 
         // Sort by importance
-        var indexed = importanceScores.Select((score, idx) => (idx, score: _numOps.ToDouble(score))).ToArray();
+        var indexed = ConversionsHelper.ToDoubles<T>(importanceScores.AsSpan()).Select((score, idx) => (idx, score)).ToArray();
         Array.Sort(indexed, (a, b) => a.score.CompareTo(b.score));
 
         // Create mask
@@ -542,7 +530,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         if (targetSparsity < 0 || targetSparsity > 1)
             throw new ArgumentException("targetSparsity must be between 0 and 1", nameof(targetSparsity));
 
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         var keepIndices = new bool[totalElements];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -566,7 +554,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 for (int f = 0; f < filters; f++)
                 {
                     // All elements in a filter have the same score from ComputeFilterImportanceScores
-                    double score = _numOps.ToDouble(flatScores[f * elementsPerFilter]);
+                    double score = flatScores[f * elementsPerFilter];
                     filterScores.Add((f, score));
                 }
 
@@ -592,7 +580,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
                 for (int c = 0; c < channels; c++)
                 {
                     // All elements in a channel have the same score from ComputeChannelImportanceScores
-                    double score = _numOps.ToDouble(flatScores[c * elementsPerChannel]);
+                    double score = flatScores[c * elementsPerChannel];
                     channelScores.Add((c, score));
                 }
 
@@ -622,14 +610,8 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
             // Apply matrix mask once and transfer pattern to flat keepIndices
             var matrixResult = matrixMask.Apply(matrix);
             int cols = importanceScores.Shape[1];
-            for (int i = 0; i < importanceScores.Shape[0]; i++)
-            {
-                for (int j = 0; j < cols; j++)
-                {
-                    int flatIdx = i * cols + j;
-                    keepIndices[flatIdx] = !_numOps.Equals(matrixResult[i, j], _numOps.Zero);
-                }
-            }
+            var kept = PruningValues.NonZero<T>(matrixResult.AsSpan().Slice(0, importanceScores.Shape[0] * cols));
+            Array.Copy(kept, keepIndices, kept.Length);
         }
         else
         {
@@ -669,7 +651,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         if (n > m)
             throw new ArgumentException($"n ({n}) cannot be greater than m ({m}).", nameof(n));
 
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         var keepIndices = new bool[totalElements];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -682,7 +664,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
 
             var groupScores = new List<(int idx, double score)>();
             for (int i = groupStart; i < groupEnd; i++)
-                groupScores.Add((i, _numOps.ToDouble(flatScores[i])));
+                groupScores.Add((i, flatScores[i]));
 
             groupScores.Sort((a, b) => a.score.CompareTo(b.score));
 
@@ -738,7 +720,8 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
     /// <returns>Sparse representation</returns>
     public SparseCompressionResult<T> ToSparseFormat(Tensor<T> weights, SparseFormat format)
     {
-        var flatWeights = weights.ToVector();
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var rowIndices = new List<int>();
         var columnIndices = new List<int>();
@@ -746,7 +729,7 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         // Extract non-zero values and their positions
         for (int i = 0; i < flatWeights.Length; i++)
         {
-            if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+            if (nonZero[i])
             {
                 nonZeroValues.Add(flatWeights[i]);
 
@@ -832,13 +815,14 @@ public class StructuredPruningStrategy<T> : IPruningStrategy<T>
         if (format != SparseFormat.Structured2to4 && format != SparseFormat.StructuredNtoM)
             return ToSparseFormat(weights, format);
 
-        var flatWeights = weights.ToVector();
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var mask = new List<byte>();
 
         for (int i = 0; i < flatWeights.Length; i++)
         {
-            if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+            if (nonZero[i])
             {
                 nonZeroValues.Add(flatWeights[i]);
                 mask.Add(1);

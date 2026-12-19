@@ -323,8 +323,11 @@ public partial class BiMVFI<T> : FrameInterpolationBase<T>, ITrainingObjectivePr
             Tensor<T> Distill(Tensor<T> student, Tensor<T> tea)
             {
                 var magnitude = Engine.ReduceSum(Engine.TensorSquare(tea), new[] { 1 }, true);
-                var mask = new Tensor<T>(magnitude._shape);
-                for (int i = 0; i < mask.Length; i++) mask[i] = NumOps.ToDouble(magnitude[i]) < 32 * 32 ? NumOps.One : NumOps.Zero;
+                var magnitudes = ConversionsHelper.ToDoubles<T>(magnitude.ToArray());
+                var maskValues = new T[magnitudes.Length];
+                T one = NumOps.One, zero = NumOps.Zero;
+                for (int i = 0; i < maskValues.Length; i++) maskValues[i] = magnitudes[i] < 32 * 32 ? one : zero;
+                var mask = new Tensor<T>(maskValues, magnitude._shape);
                 var cb = BimOps.FlowCharbonnier(Engine, Engine.TensorSubtract(student, tea));
                 return BimOps.MeanAll(Engine, Engine.TensorMultiply(cb, Engine.TensorBroadcastTo(mask, cb.Shape.ToArray())));
             }
