@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -106,13 +112,28 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
-        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         if (data.Rows == 0 || numColumns == 0)
         {
             _dataMin = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
             _dataMax = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
             return;
         }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+        }
+
+        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
 
         // scikit-learn: data_min_ / data_max_ are nanmin / nanmax (NaN is treated as missing).
         var x = Tensor<T>.FromMatrix(data);
@@ -149,6 +170,18 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _dataMin, _dataMax, GetColumnsToProcess(data.Columns), inverse: false);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _dataMin, _dataMax, GetColumnsToProcess(data.Columns), inverse: false);
+            }
+        }
+
         // X_scaled = X * scale_ + min_ on the processed columns; the other columns pass through.
         var (scale, offset) = ComputeAffine(_dataMin, _dataMax);
         var scaled = ScalerTensorOps.ScaleThenShift(data, scale, offset);
@@ -168,11 +201,249 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _dataMin, _dataMax, GetColumnsToProcess(data.Columns), inverse: true);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _dataMin, _dataMax, GetColumnsToProcess(data.Columns), inverse: true);
+            }
+        }
+
         // X = (X_scaled - min_) / scale_ on the processed columns; the other columns pass through.
         var (scale, offset) = ComputeAffine(_dataMin, _dataMax);
         var restored = ScalerTensorOps.ShiftThenScale(data, offset, scale);
         var mask = ScalerTensorOps.ColumnMask<T>(data.Columns, GetColumnsToProcess(data.Columns));
         return ScalerTensorOps.MergeColumns(mask, Tensor<T>.FromMatrix(restored), data);
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var minVec = new Vector<T>(cols);
+        var maxVec = new Vector<T>(cols);
+        ref double minDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(minVec.AsWritableSpan()));
+        ref double maxDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(maxVec.AsWritableSpan()));
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref minDst, c) = 0.0;
+                Unsafe.Add(ref maxDst, c) = 1.0;
+            }
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                selected[col] = true;
+                Unsafe.Add(ref minDst, col) = double.MaxValue;
+                Unsafe.Add(ref maxDst, col) = double.MinValue;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (!double.IsNaN(v))
+                    {
+                        if (v < Unsafe.Add(ref minDst, c)) Unsafe.Add(ref minDst, c) = v;
+                        if (v > Unsafe.Add(ref maxDst, c)) Unsafe.Add(ref maxDst, c) = v;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+        }
+
+        _dataMin = minVec;
+        _dataMax = maxVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var minVec = new Vector<T>(cols);
+        var maxVec = new Vector<T>(cols);
+        ref float minDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(minVec.AsWritableSpan()));
+        ref float maxDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(maxVec.AsWritableSpan()));
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref minDst, c) = 0f;
+                Unsafe.Add(ref maxDst, c) = 1f;
+            }
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                selected[col] = true;
+                Unsafe.Add(ref minDst, col) = float.MaxValue;
+                Unsafe.Add(ref maxDst, col) = float.MinValue;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (!float.IsNaN(v))
+                    {
+                        if (v < Unsafe.Add(ref minDst, c)) Unsafe.Add(ref minDst, c) = v;
+                        if (v > Unsafe.Add(ref maxDst, c)) Unsafe.Add(ref maxDst, c) = v;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+        }
+
+        _dataMin = minVec;
+        _dataMax = maxVec;
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> dataMin, Vector<T> dataMax, int[] selectedCols, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, dataMin.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        double fMin = NumOps.ToDouble(_featureRangeMin);
+        double fRange = NumOps.ToDouble(_featureRangeMax) - fMin;
+        double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[] scales = ArrayPool<double>.Shared.Rent(cols);
+        double[] offsets = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
+
+            ref double minRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataMin.AsSpan()));
+            ref double maxRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataMax.AsSpan()));
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                double low = Unsafe.Add(ref minRef, c);
+                double range = Unsafe.Add(ref maxRef, c) - low;
+                if (range < thresh) range = 1.0;
+                double sc = fRange / range;
+                scales[c] = sc;
+                offsets[c] = fMin - low * sc;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected[c])
+                    {
+                        v = inverse ? (v - offsets[c]) / scales[c] : v * scales[c] + offsets[c];
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<double>.Shared.Return(scales);
+            ArrayPool<double>.Shared.Return(offsets);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> dataMin, Vector<T> dataMax, int[] selectedCols, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, dataMin.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        float fMin = (float)NumOps.ToDouble(_featureRangeMin);
+        float fRange = (float)NumOps.ToDouble(_featureRangeMax) - fMin;
+        float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        float[] scales = ArrayPool<float>.Shared.Rent(cols);
+        float[] offsets = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
+
+            ref float minRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataMin.AsSpan()));
+            ref float maxRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataMax.AsSpan()));
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                float low = Unsafe.Add(ref minRef, c);
+                float range = Unsafe.Add(ref maxRef, c) - low;
+                if (range < thresh) range = 1f;
+                float sc = fRange / range;
+                scales[c] = sc;
+                offsets[c] = fMin - low * sc;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected[c])
+                    {
+                        v = inverse ? (v - offsets[c]) / scales[c] : v * scales[c] + offsets[c];
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<float>.Shared.Return(scales);
+            ArrayPool<float>.Shared.Return(offsets);
+        }
+
+        return result;
     }
 
     /// <summary>

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -64,14 +70,32 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        if (data.Rows == 0 || numColumns == 0)
+        {
+            _shift = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
+            _logMin = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
+            _logRange = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
+            return;
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+        }
+
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         _shift = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
         _logMin = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
         _logRange = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
-        if (data.Rows == 0 || numColumns == 0)
-        {
-            return;
-        }
 
         // Column min / max (NaN is treated as missing), shifted so the minimum is at least 1 when it is not
         // already positive.
@@ -114,6 +138,18 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _shift, _logMin, _logRange, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _shift, _logMin, _logRange, GetColumnsToProcess(numColumns));
+            }
+        }
+
         // (log(x + shift) - logMin) / logRange, and 0 where x + shift is not positive (log undefined) or NaN.
         var shifted = Engine.TensorAdd(Tensor<T>.FromMatrix(data), ScalerTensorOps.BroadcastRow(_shift, numRows));
         var scaled = Engine.TensorDivide(
@@ -147,6 +183,18 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return InverseTransformCoreDouble(data, _shift, _logMin, _logRange, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return InverseTransformCoreFloat(data, _shift, _logMin, _logRange, GetColumnsToProcess(numColumns));
+            }
+        }
+
         // Reverse: exp(value * logRange + logMin) - shift
         var logValue = Engine.TensorAdd(
             Engine.TensorMultiply(Tensor<T>.FromMatrix(data), ScalerTensorOps.BroadcastRow(_logRange, numRows)),
@@ -155,6 +203,340 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         return ScalerTensorOps.MergeColumns(mask, restored, data);
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var shiftVec = new Vector<T>(cols);
+        var logMinVec = new Vector<T>(cols);
+        var logRangeVec = new Vector<T>(cols);
+        ref double shDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shiftVec.AsWritableSpan()));
+        ref double lmDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logMinVec.AsWritableSpan()));
+        ref double lrDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logRangeVec.AsWritableSpan()));
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[] mins = ArrayPool<double>.Shared.Rent(cols);
+        double[] maxs = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref shDst, c) = 0.0;
+                Unsafe.Add(ref lmDst, c) = 0.0;
+                Unsafe.Add(ref lrDst, c) = 1.0;
+            }
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                selected[col] = true;
+                mins[col] = double.MaxValue;
+                maxs[col] = double.MinValue;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (!double.IsNaN(v))
+                    {
+                        if (v < mins[c]) mins[c] = v;
+                        if (v > maxs[c]) maxs[c] = v;
+                    }
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                double min = mins[c];
+                double max = maxs[c];
+                double sh = min > 0.0 ? 0.0 : -min + 1.0;
+                double lm = Math.Log(min + sh);
+                double lr = Math.Log(max + sh) - lm;
+                if (lr == 0.0) lr = 1.0;
+                Unsafe.Add(ref shDst, c) = sh;
+                Unsafe.Add(ref lmDst, c) = lm;
+                Unsafe.Add(ref lrDst, c) = lr;
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<double>.Shared.Return(mins);
+            ArrayPool<double>.Shared.Return(maxs);
+        }
+
+        _shift = shiftVec;
+        _logMin = logMinVec;
+        _logRange = logRangeVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var shiftVec = new Vector<T>(cols);
+        var logMinVec = new Vector<T>(cols);
+        var logRangeVec = new Vector<T>(cols);
+        ref float shDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shiftVec.AsWritableSpan()));
+        ref float lmDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logMinVec.AsWritableSpan()));
+        ref float lrDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logRangeVec.AsWritableSpan()));
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        float[] mins = ArrayPool<float>.Shared.Rent(cols);
+        float[] maxs = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref shDst, c) = 0f;
+                Unsafe.Add(ref lmDst, c) = 0f;
+                Unsafe.Add(ref lrDst, c) = 1f;
+            }
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                selected[col] = true;
+                mins[col] = float.MaxValue;
+                maxs[col] = float.MinValue;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (!float.IsNaN(v))
+                    {
+                        if (v < mins[c]) mins[c] = v;
+                        if (v > maxs[c]) maxs[c] = v;
+                    }
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                float min = mins[c];
+                float max = maxs[c];
+                float sh = min > 0f ? 0f : -min + 1f;
+                float lm = (float)Math.Log(min + sh);
+                float lr = (float)Math.Log(max + sh) - lm;
+                if (lr == 0f) lr = 1f;
+                Unsafe.Add(ref shDst, c) = sh;
+                Unsafe.Add(ref lmDst, c) = lm;
+                Unsafe.Add(ref lrDst, c) = lr;
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<float>.Shared.Return(mins);
+            ArrayPool<float>.Shared.Return(maxs);
+        }
+
+        _shift = shiftVec;
+        _logMin = logMinVec;
+        _logRange = logRangeVec;
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double shRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shiftVec.AsSpan()));
+            ref double lmRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logMinVec.AsSpan()));
+            ref double lrRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logRangeVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is not null && !selected[c])
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = x;
+                        continue;
+                    }
+                    double shifted = x + Unsafe.Add(ref shRef, c);
+                    if (double.IsNaN(shifted) || shifted <= 0.0)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = 0.0;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = (Math.Log(shifted) - Unsafe.Add(ref lmRef, c)) / Unsafe.Add(ref lrRef, c);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float shRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shiftVec.AsSpan()));
+            ref float lmRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logMinVec.AsSpan()));
+            ref float lrRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logRangeVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float x = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is not null && !selected[c])
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = x;
+                        continue;
+                    }
+                    float shifted = x + Unsafe.Add(ref shRef, c);
+                    if (float.IsNaN(shifted) || shifted <= 0f)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = 0f;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = ((float)Math.Log(shifted) - Unsafe.Add(ref lmRef, c)) / Unsafe.Add(ref lrRef, c);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double shRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shiftVec.AsSpan()));
+            ref double lmRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logMinVec.AsSpan()));
+            ref double lrRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logRangeVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is not null && !selected[c])
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = x;
+                        continue;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = Math.Exp(x * Unsafe.Add(ref lrRef, c) + Unsafe.Add(ref lmRef, c)) - Unsafe.Add(ref shRef, c);
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float shRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shiftVec.AsSpan()));
+            ref float lmRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logMinVec.AsSpan()));
+            ref float lrRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logRangeVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float x = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is not null && !selected[c])
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = x;
+                        continue;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = (float)Math.Exp(x * Unsafe.Add(ref lrRef, c) + Unsafe.Add(ref lmRef, c)) - Unsafe.Add(ref shRef, c);
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
     }
 
     /// <summary>

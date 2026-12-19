@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -99,11 +105,24 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         int numRows = data.Rows;
         int numColumns = data.Columns;
-        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         if (numRows == 0 || numColumns == 0)
         {
             return new Matrix<T>(numRows, numColumns);
         }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, GetColumnsToProcess(numColumns), _normType);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, GetColumnsToProcess(numColumns), _normType);
+            }
+        }
+
+        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
 
         // Row norms over the selected columns; like scikit-learn's normalize, a norm below 10 * eps is treated
         // as 1 so an all-zero row stays zero.
@@ -147,6 +166,174 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             default:
                 throw new ArgumentException($"Unknown norm type: {_normType}");
         }
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[] selectedCols, NormType normType)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
+        bool allCols = selectedCols.Length == cols;
+
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    selected[selectedCols[i]] = true;
+                }
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                double norm = 0.0;
+                if (normType == NormType.L2)
+                {
+                    double sumSq = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        sumSq += v * v;
+                    }
+                    norm = Math.Sqrt(sumSq);
+                }
+                else if (normType == NormType.L1)
+                {
+                    double sumAbs = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                    norm = sumAbs;
+                }
+                else if (normType == NormType.Max)
+                {
+                    double maxAbs = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        double a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (double.IsNaN(a) || a > maxAbs) maxAbs = a;
+                    }
+                    norm = maxAbs;
+                }
+                else
+                {
+                    throw new ArgumentException($"Unknown norm type: {normType}");
+                }
+
+                if (norm < thresh) norm = 1.0;
+
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? v / norm : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null)
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[] selectedCols, NormType normType)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
+        bool allCols = selectedCols.Length == cols;
+
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    selected[selectedCols[i]] = true;
+                }
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                float norm = 0f;
+                if (normType == NormType.L2)
+                {
+                    float sumSq = 0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        sumSq += v * v;
+                    }
+                    norm = (float)Math.Sqrt(sumSq);
+                }
+                else if (normType == NormType.L1)
+                {
+                    float sumAbs = 0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                    norm = sumAbs;
+                }
+                else if (normType == NormType.Max)
+                {
+                    float maxAbs = 0f;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (selected is not null && !selected[c]) continue;
+                        float a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (float.IsNaN(a) || a > maxAbs) maxAbs = a;
+                    }
+                    norm = maxAbs;
+                }
+                else
+                {
+                    throw new ArgumentException($"Unknown norm type: {normType}");
+                }
+
+                if (norm < thresh) norm = 1f;
+
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? v / norm : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null)
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

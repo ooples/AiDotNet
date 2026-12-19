@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -88,13 +94,28 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
-        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         if (data.Rows == 0 || numColumns == 0)
         {
             _mean = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
             _stdDev = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
             return;
         }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+        }
+
+        var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
 
         // scikit-learn semantics: NaN is missing (ignored by the statistics), the variance is the biased
         // (ddof = 0) estimator, and a column whose variance is within floating-point error of zero is constant.
@@ -123,6 +144,18 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _mean, _stdDev, _withMean, _withStd);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _mean, _stdDev, _withMean, _withStd);
+            }
+        }
+
         // Unprocessed columns have mean 0 and scale 1, so (x - 0) / 1 leaves them exactly unchanged.
         var shift = _withMean ? _mean : ScalerTensorOps.FilledVector(_mean.Length, NumOps.Zero);
         var scale = _withStd ? _stdDev : ScalerTensorOps.FilledVector(_stdDev.Length, NumOps.One);
@@ -141,10 +174,348 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return InverseTransformCoreDouble(data, _mean, _stdDev, _withMean, _withStd);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return InverseTransformCoreFloat(data, _mean, _stdDev, _withMean, _withStd);
+            }
+        }
+
         // Reverse standardization: x = z * std + mean
         var shift = _withMean ? _mean : ScalerTensorOps.FilledVector(_mean.Length, NumOps.Zero);
         var scale = _withStd ? _stdDev : ScalerTensorOps.FilledVector(_stdDev.Length, NumOps.One);
         return ScalerTensorOps.ScaleThenShift(data, scale, shift);
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var meanVec = new Vector<T>(cols);
+        var stdVec = new Vector<T>(cols);
+        ref double mDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
+        ref double sDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref mDst, c) = 0.0;
+            Unsafe.Add(ref sDst, c) = 1.0;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[] sums = ArrayPool<double>.Shared.Rent(cols);
+        double[] sqSums = ArrayPool<double>.Shared.Rent(cols);
+        int[] counts = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            Array.Clear(sums, 0, cols);
+            Array.Clear(sqSums, 0, cols);
+            Array.Clear(counts, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (!double.IsNaN(v))
+                    {
+                        sums[c] += v;
+                        counts[c]++;
+                    }
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                int n = counts[c];
+                Unsafe.Add(ref mDst, c) = n > 0 ? sums[c] / n : double.NaN;
+            }
+
+            if (_withStd)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c] || counts[c] == 0) continue;
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        if (!double.IsNaN(v))
+                        {
+                            double diff = v - Unsafe.Add(ref mDst, c);
+                            sqSums[c] += diff * diff;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    int n = counts[c];
+                    if (n == 0)
+                    {
+                        Unsafe.Add(ref sDst, c) = double.NaN;
+                        continue;
+                    }
+                    double mean = Unsafe.Add(ref mDst, c);
+                    double variance = sqSums[c] / n;
+                    double nEps = n * ScalerTensorOps.Float64Epsilon;
+                    double bound = nEps * variance + (nEps * mean) * (nEps * mean);
+                    if (variance <= bound)
+                    {
+                        Unsafe.Add(ref sDst, c) = 1.0;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref sDst, c) = Math.Sqrt(variance > 0.0 ? variance : 0.0);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<double>.Shared.Return(sums);
+            ArrayPool<double>.Shared.Return(sqSums);
+            ArrayPool<int>.Shared.Return(counts);
+        }
+
+        _mean = meanVec;
+        _stdDev = stdVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var meanVec = new Vector<T>(cols);
+        var stdVec = new Vector<T>(cols);
+        ref float mDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
+        ref float sDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref mDst, c) = 0f;
+            Unsafe.Add(ref sDst, c) = 1f;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[] sums = ArrayPool<double>.Shared.Rent(cols);
+        double[] means = ArrayPool<double>.Shared.Rent(cols);
+        double[] sqSums = ArrayPool<double>.Shared.Rent(cols);
+        int[] counts = ArrayPool<int>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            Array.Clear(sums, 0, cols);
+            Array.Clear(sqSums, 0, cols);
+            Array.Clear(counts, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (!float.IsNaN(v))
+                    {
+                        sums[c] += v;
+                        counts[c]++;
+                    }
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                int n = counts[c];
+                double m = n > 0 ? sums[c] / n : double.NaN;
+                means[c] = m;
+                Unsafe.Add(ref mDst, c) = (float)m;
+            }
+
+            if (_withStd)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c] || counts[c] == 0) continue;
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        if (!float.IsNaN(v))
+                        {
+                            double diff = v - means[c];
+                            sqSums[c] += diff * diff;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    int n = counts[c];
+                    if (n == 0)
+                    {
+                        Unsafe.Add(ref sDst, c) = float.NaN;
+                        continue;
+                    }
+                    double mean = means[c];
+                    double variance = sqSums[c] / n;
+                    double nEps = n * ScalerTensorOps.Float64Epsilon;
+                    double bound = nEps * variance + (nEps * mean) * (nEps * mean);
+                    if (variance <= bound)
+                    {
+                        Unsafe.Add(ref sDst, c) = 1f;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref sDst, c) = (float)Math.Sqrt(variance > 0.0 ? variance : 0.0);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<double>.Shared.Return(sums);
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(sqSums);
+            ArrayPool<int>.Shared.Return(counts);
+        }
+
+        _mean = meanVec;
+        _stdDev = stdVec;
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, bool withMean, bool withStd)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
+        ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, rowOff + c);
+                if (withMean) v -= Unsafe.Add(ref mRef, c);
+                if (withStd) v /= Unsafe.Add(ref sRef, c);
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, bool withMean, bool withStd)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
+        ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, rowOff + c);
+                if (withMean) v -= Unsafe.Add(ref mRef, c);
+                if (withStd) v /= Unsafe.Add(ref sRef, c);
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, bool withMean, bool withStd)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
+        ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, rowOff + c);
+                if (withStd) v *= Unsafe.Add(ref sRef, c);
+                if (withMean) v += Unsafe.Add(ref mRef, c);
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, bool withMean, bool withStd)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
+        ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, rowOff + c);
+                if (withStd) v *= Unsafe.Add(ref sRef, c);
+                if (withMean) v += Unsafe.Add(ref mRef, c);
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
