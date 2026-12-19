@@ -319,7 +319,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Returns the denoised sample unchanged: it is not an image latent, so the image VAE cannot decode it.
+    /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
     /// </summary>
     /// <remarks>
     /// Shap-E (Jun &amp; Nichol, 2023) diffuses the parameters of an implicit function, which the implicit decoder turns
@@ -330,6 +330,11 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
         if (latent is null) throw new ArgumentNullException(nameof(latent));
+        // An image latent from EncodeToLatent ([B, VAE channels, h, w]) still decodes through the image VAE, so the
+        // ILatentDiffusionModel encode/decode round trip holds; only the model's own samples pass through.
+        int imageLatentChannels = VAE.LatentChannels;
+        if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
+            return base.DecodeFromLatent(latent);
         return latent;
     }
 
