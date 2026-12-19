@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -8,6 +8,7 @@ using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Schedulers;
@@ -77,6 +78,116 @@ public class SchedulerCloneSettingsTests
         Assert.Equal(source.Scheduler.GetType(), clone.Scheduler.GetType());
         foreach (var (name, sourceValue, cloneValue) in ScalarSettings(source.Scheduler, clone.Scheduler))
             Assert.True(Equals(sourceValue, cloneValue), $"{description}: {name} is {cloneValue} on the clone, {sourceValue} on the source.");
+    }
+
+    /// <summary>Every concrete scheduler with a (config, optional...) constructor, seeded where it takes a seed.</summary>
+    public static IEnumerable<object[]> AllSchedulers()
+    {
+        foreach (var type in typeof(NoiseSchedulerBase<float>).Assembly.GetTypes()
+                     .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition
+                                 && t.GetGenericArguments().Length == 1)
+                     .OrderBy(t => t.FullName, StringComparer.Ordinal))
+        {
+            Type closed;
+            try { closed = type.MakeGenericType(typeof(float)); }
+            catch (ArgumentException) { continue; }
+            if (!typeof(INoiseScheduler<float>).IsAssignableFrom(closed)) continue;
+            if (closed.GetConstructors().Any(c => IsConfigConstructor(c)))
+                yield return new object[] { closed.Name.Split('`')[0] };
+        }
+    }
+
+    private static bool IsConfigConstructor(ConstructorInfo constructor)
+    {
+        var parameters = constructor.GetParameters();
+        return parameters.Length > 0 && parameters[0].ParameterType == typeof(SchedulerConfig<float>)
+            && parameters.Skip(1).All(p => p.HasDefaultValue);
+    }
+
+    private static INoiseScheduler<float> CreateScheduler(string name)
+    {
+        var type = typeof(NoiseSchedulerBase<float>).Assembly.GetTypes()
+            .Single(t => t.IsGenericTypeDefinition && t.Name == name + "`1")
+            .MakeGenericType(typeof(float));
+        var constructor = type.GetConstructors().Where(IsConfigConstructor).OrderBy(c => c.GetParameters().Length).First();
+        var parameters = constructor.GetParameters();
+        var arguments = new object?[parameters.Length];
+        for (int i = 1; i < parameters.Length; i++)
+            arguments[i] = parameters[i].Name == "seed" ? 7 : parameters[i].DefaultValue;
+        foreach (var config in new[] { SchedulerConfig<float>.CreateStableDiffusion(), SchedulerConfig<float>.CreateRectifiedFlow() })
+        {
+            arguments[0] = config;
+            try { return (INoiseScheduler<float>)constructor.Invoke(arguments); }
+            catch (TargetInvocationException) { }
+        }
+        throw new InvalidOperationException($"{name} accepts neither the Stable Diffusion nor the rectified-flow config.");
+    }
+
+    private static CogView4Model<float> HostModel(INoiseScheduler<float> scheduler) => new(
+        scheduler: scheduler,
+        predictor: new SiTPredictor<float>(inputChannels: 16, numHeads: 2, hiddenSize: 64, numLayers: 2, seed: 42),
+        vae: new StandardVAE<float>(inputChannels: 3, latentChannels: 16, baseChannels: 16,
+            channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: 42),
+        seed: 42);
+
+    private static Vector<float> Ramp(int length, double frequency)
+    {
+        var v = new Vector<float>(length);
+        for (int i = 0; i < length; i++) v[i] = (float)Math.Sin(frequency * (i + 1));
+        return v;
+    }
+
+    /// <summary>
+    /// A model cloned after its scheduler's timesteps were set gets a scheduler that steps exactly like the source's
+    /// without setting them again: everything the timesteps derive (log-SNR, alpha and sigma tables, sigma grids) is
+    /// restored with them, not only the timestep array.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(AllSchedulers))]
+    public void Clone_AfterSetTimesteps_StepsLikeTheSource(string name)
+    {
+        using var source = HostModel(CreateScheduler(name));
+        source.Scheduler.SetTimesteps(10);
+        using var clone = (CogView4Model<float>)source.Clone();
+
+        var sample = Ramp(48, 0.37);
+        var cloneSample = sample.Clone();
+        var timesteps = source.Scheduler.Timesteps.ToArray();
+        Assert.Equal(timesteps, clone.Scheduler.Timesteps.ToArray());
+        for (int step = 0; step < Math.Min(3, timesteps.Length); step++)
+        {
+            var modelOutput = Ramp(48, 0.11 * (step + 1));
+            sample = source.Scheduler.Step(modelOutput, timesteps[step], sample, 0f);
+            cloneSample = clone.Scheduler.Step(modelOutput, timesteps[step], cloneSample, 0f);
+            Assert.Equal(sample.ToArray(), cloneSample.ToArray());
+        }
+    }
+
+    /// <summary>
+    /// A seeded stochastic sampler's clone draws the same noise as its source when neither is given noise, whether
+    /// it is cloned before or after the source's first draw, and the two streams stay independent.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Clone_OfASeededStochasticSampler_DrawsTheSourcesNoise(bool drawBeforeCloning)
+    {
+        using var source = HostModel(new ConsistencyModelScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion(), seed: 7));
+        source.Scheduler.SetTimesteps(4);
+        var timesteps = source.Scheduler.Timesteps.ToArray();
+        int first = 0;
+        if (drawBeforeCloning)
+            _ = source.Scheduler.Step(Ramp(48, 0.2), timesteps[first++], Ramp(48, 0.3), 0f);
+        using var clone = (CogView4Model<float>)source.Clone();
+
+        for (int step = first; step < timesteps.Length - 1; step++)
+        {
+            var modelOutput = Ramp(48, 0.05 * (step + 1));
+            var sample = Ramp(48, 0.4);
+            var fromSource = source.Scheduler.Step(modelOutput, timesteps[step], sample, 0f);
+            var fromClone = clone.Scheduler.Step(modelOutput, timesteps[step], sample.Clone(), 0f);
+            Assert.Equal(fromSource.ToArray(), fromClone.ToArray());
+        }
     }
 
     /// <summary>Every primitive, enum and string field and property of the two schedulers, paired by member.</summary>

@@ -146,6 +146,12 @@ public sealed class UniPCScheduler<T> : NoiseSchedulerBase<T>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         ComputeScheduleValues();
         ResetState();
     }

@@ -960,6 +960,7 @@ public static partial class CloneEngine
         if (copy is null) return null;
 
         CopyInitOnlyProperties(source, copy, sourceType);
+        CopyRandomStreams(source, copy, sourceType);
         if (schedulerInterface.GetMethod("GetState", Type.EmptyTypes)?.Invoke(source, null)
             is Dictionary<string, object> sourceState)
         {
@@ -1040,6 +1041,27 @@ public static partial class CloneEngine
                 bool initOnly = setter.ReturnParameter.GetRequiredCustomModifiers()
                     .Any(modifier => modifier.FullName == "System.Runtime.CompilerServices.IsExternalInit");
                 if (initOnly) property.SetValue(copy, property.GetValue(source));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives the copy an independent duplicate of each of the source's random streams, at the source's position.
+    /// </summary>
+    /// <remarks>
+    /// A stochastic sampler's seed is consumed by its constructor and kept nowhere, so the copy is built with the
+    /// parameter's default (unseeded) and its stream has to come from the source: a configured seed's reproducibility
+    /// then survives the clone, and source and clone draw the same noise next without sharing one mutable stream.
+    /// </remarks>
+    private static void CopyRandomStreams(object source, object copy, Type sourceType)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        for (var type = sourceType; type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(flags))
+            {
+                if (typeof(Random).IsAssignableFrom(field.FieldType) && field.GetValue(source) is Random stream)
+                    field.SetValue(copy, AiDotNet.NeuralNetworks.Layers.LayerCloning.CloneRandom(stream));
             }
         }
     }
