@@ -285,13 +285,28 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         return heads;
     }
 
-    /// <summary>The layer stack's raw output: the VaR and expected-shortfall heads.</summary>
+    /// <summary>
+    /// The VaR and expected-shortfall heads: [v, sg(v) + softplus(e)] from the layer stack's two raw outputs [v, e].
+    /// </summary>
+    /// <remarks>
+    /// Expected shortfall is the mean loss beyond the VaR, so it is never below it (Rockafellar and Uryasev 2000). The
+    /// raw stack did not say so: an untrained network could put the ES head under the VaR head, and there, for any
+    /// loss target below the VaR, the joint objective's gradient does not depend on the target at all (the pinball
+    /// gradient is the constant 1 - alpha and the shortfall target collapses to the VaR), so training could not tell
+    /// one target from another. The ES head is therefore the VaR plus a non-negative excess. The VaR enters it without
+    /// a gradient, as in the two-step estimator the joint loss already uses (the shortfall regression holds v fixed),
+    /// so the excess alone regresses the scaled tail excess (L - v)+ / (1 - alpha) and the VaR head stays the pure
+    /// quantile regression.
+    /// </remarks>
     private Tensor<T> ForwardHeads(Tensor<T> input)
     {
         var current = input;
         foreach (var layer in Layers) current = layer.Forward(current);
         RequireTwoHeads(current);
-        return current;
+        var valueAtRisk = RiskHead(current, 0);
+        var excess = Engine.Softplus(RiskHead(current, 1));
+        var shortfall = Engine.TensorAdd(Engine.StopGradient(valueAtRisk), excess);
+        return Engine.Concat(new[] { valueAtRisk, shortfall }, current.Rank - 1);
     }
 
     private static void RequireTwoHeads(Tensor<T> heads)
