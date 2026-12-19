@@ -171,6 +171,24 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly bool _concatenateClassEmbedding;
 
     /// <summary>
+    /// diffusers' <c>class_embedding</c> with <c>num_class_embeds</c>: a learned table of time-embedding-wide rows, one
+    /// per class label (the Stable Diffusion x4 upscaler's noise level, 1000 rows). Null unless numClassEmbeds is set.
+    /// </summary>
+    private EmbeddingLayer<T>? _classEmbeddingTable;
+
+    /// <summary>The number of class labels the table holds (diffusers' <c>num_class_embeds</c>), 0 for none.</summary>
+    private readonly int _numClassEmbeds;
+
+    /// <summary>The class label every prediction looks up (diffusers' <c>class_labels</c>; the upscaler's noise level).</summary>
+    private readonly int _classLabel;
+
+    /// <summary>
+    /// Per level, whether its transformers' first attention also attends to the text context (diffusers'
+    /// <c>only_cross_attention</c>); null when no level does. The middle block never does, as in diffusers.
+    /// </summary>
+    private readonly bool[]? _onlyCrossAttention;
+
+    /// <summary>
     /// Cached input for backward pass.
     /// </summary>
     [Scratch]
@@ -333,6 +351,19 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// so the residual blocks read twice the time-embedding width, instead of added to it. Default false; AudioLDM is
     /// true.
     /// </param>
+    /// <param name="numClassEmbeds">
+    /// The rows of a learned class-embedding table added to the time embedding (diffusers' <c>num_class_embeds</c>).
+    /// Default 0: none. The Stable Diffusion x4 upscaler is 1000, one row per noise level.
+    /// </param>
+    /// <param name="classLabel">
+    /// The row every prediction adds (diffusers' <c>class_labels</c>), in [0, <paramref name="numClassEmbeds"/>).
+    /// The x4 upscaler's pipeline uses noise level 20.
+    /// </param>
+    /// <param name="onlyCrossAttention">
+    /// Per level, whether its transformers' first attention also attends to the text context instead of to the
+    /// level's own tokens (diffusers' <c>only_cross_attention</c>). Default null: no level. The x4 upscaler is
+    /// [true, true, true, false].
+    /// </param>
     /// <param name="encoderBlocks">
     /// Optional custom encoder blocks. If provided, these blocks are used instead of creating
     /// default blocks. This allows full customization of the encoder path.
@@ -388,7 +419,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         int encoderHidDim = 0,
         int[]? attentionContextDims = null,
         int classEmbeddingInputDim = 0,
-        bool concatenateClassEmbedding = false)
+        bool concatenateClassEmbedding = false,
+        int numClassEmbeds = 0,
+        int classLabel = 0,
+        bool[]? onlyCrossAttention = null)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -434,6 +468,24 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             throw new ArgumentException("Concatenating the class embedding needs a class embedding.", nameof(concatenateClassEmbedding));
         _classEmbeddingInputDim = classEmbeddingInputDim;
         _concatenateClassEmbedding = concatenateClassEmbedding;
+        if (numClassEmbeds < 0)
+            throw new ArgumentOutOfRangeException(nameof(numClassEmbeds), "The class-embedding table cannot have a negative size.");
+        if (numClassEmbeds > 0 && classEmbeddingInputDim > 0)
+            throw new ArgumentException("Give a class-embedding table or a class projection, not both.", nameof(numClassEmbeds));
+        if (classLabel < 0 || (numClassEmbeds > 0 ? classLabel >= numClassEmbeds : classLabel != 0))
+            throw new ArgumentOutOfRangeException(nameof(classLabel), classLabel,
+                "The class label must index the class-embedding table (and be 0 without one).");
+        _numClassEmbeds = numClassEmbeds;
+        _classLabel = classLabel;
+        if (onlyCrossAttention is not null)
+        {
+            if (onlyCrossAttention.Length != _channelMultipliers.Length)
+                throw new ArgumentException(
+                    $"Give one only-cross-attention flag per level ({_channelMultipliers.Length}).", nameof(onlyCrossAttention));
+            if (_contextDim <= 0 || attentionContextDims is not null)
+                throw new ArgumentException("Only-cross-attention needs a single text context (contextDim).", nameof(onlyCrossAttention));
+            _onlyCrossAttention = (bool[])onlyCrossAttention.Clone();
+        }
 
         _encoderBlocks = new List<UNetBlock>();
         _middleBlocks = new List<UNetBlock>();
@@ -513,6 +565,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             _encoderHidProjection = LazyDense(_encoderHidDim, _contextDim, new IdentityActivation<T>());
         if (_classEmbeddingInputDim > 0)
             _classEmbedding = LazyDense(_classEmbeddingInputDim, _timeEmbeddingDim, new IdentityActivation<T>());
+        if (_numClassEmbeds > 0)
+            _classEmbeddingTable = new EmbeddingLayer<T>(_numClassEmbeds, _timeEmbeddingDim);
         int outputNormChannels = _baseChannels * _channelMultipliers[0];
         _outputNorm = new GroupNormalizationLayer<T>(
             DiffusionResBlock<T>.ComputeNumGroups(outputNormChannels, 32), outputNormChannels, 1e-5);
@@ -630,7 +684,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level]) : null,
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level], OnlyCrossAttentionAt(level)) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
@@ -711,7 +765,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 _decoderBlocks.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels + skip, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level]) : null,
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level], OnlyCrossAttentionAt(level)) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
@@ -1454,6 +1508,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             }
         }
 
+        if (_classEmbeddingTable is not null)
+        {
+            var label = new Tensor<T>([1], new Vector<T>(new[] { NumOps.FromDouble(_classLabel) }));
+            timeEmbed = AddToTimeEmbedding(timeEmbed, _classEmbeddingTable.Forward(label));
+        }
+
         if (_encoderHidProjection is not null && conditioning is not null)
             conditioning = _encoderHidProjection.Forward(conditioning);
 
@@ -1942,12 +2002,14 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// GEGLU feed-forward between token projections; diffusers' <c>Transformer2DModel</c>); without one, the residual
     /// GroupNorm self-attention of the unconditional U-Net (diffusers' <c>UNet2DModel</c> <c>Attention</c>).
     /// </summary>
-    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize, int depth)
+    private bool OnlyCrossAttentionAt(int level) => _onlyCrossAttention is not null && _onlyCrossAttention[level];
+
+    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize, int depth, bool onlyCrossAttention = false)
     {
         if (_attentionContextDims is not null)
             return new UNetTransformer2DLayer<T>(channels, _attentionContextDims, _numHeads, depth);
         if (_contextDim > 0)
-            return new UNetTransformer2DLayer<T>(channels, _contextDim, _numHeads, depth);
+            return new UNetTransformer2DLayer<T>(channels, _contextDim, _numHeads, depth, onlyCrossAttention);
 
         return new DiffusionAttention<T>(
             channels: channels,
@@ -2032,6 +2094,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
     private IEnumerable<ILayer<T>?> EnumerateAllLayers()
     {
+        // The class-embedding table reads integer labels, not the previous layer's output; it leads so no
+        // continuous-valued layer precedes it in this flat order.
+        yield return _classEmbeddingTable;
         yield return _inputConv;
         yield return _timeEmbedMlp1;
         yield return _timeEmbedMlp2;
@@ -2331,6 +2396,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var layerGrads = new List<Vector<T>>();
         int totalCount = 0;
 
+        CollectLayerGradients(layerGrads, ref totalCount, _classEmbeddingTable);
         CollectLayerGradients(layerGrads, ref totalCount, _inputConv);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp1);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp2);
