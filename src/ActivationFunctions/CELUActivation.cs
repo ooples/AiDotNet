@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -104,6 +111,20 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        double alpha = NumOps.ToDouble(_alpha);
+        if (alpha > 0.0
+            && GetType() == typeof(CELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpu(input, alpha);
+        }
+
         var invAlpha = NumOps.Divide(NumOps.One, _alpha);
         var scaled = Engine.TensorMultiplyScalar(input, invAlpha);            // x / α
         var expScaled = Engine.TensorExp(scaled);                             // exp(x/α)
@@ -113,6 +134,37 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
         var negAlphaTerm = Engine.TensorMultiplyScalar(reluOneMinus, _alpha); // α * ReLU(1 - exp(x/α))
         var reluX = Engine.ReLU(input);
         return Engine.TensorSubtract(reluX, negAlphaTerm);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double alpha)
+    {
+        int n = input.Length;
+        double invAlpha = 1.0 / alpha;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? x : alpha * (Math.Exp(x * invAlpha) - 1.0);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? x : (float)(alpha * (Math.Exp(x * invAlpha) - 1.0));
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

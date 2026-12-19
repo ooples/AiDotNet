@@ -49,6 +49,29 @@ public class SamPromptReplayTests : IDisposable
     }
 
     [Fact]
+    public void EfficientPromptsCutAbsentSlotsBeforeABoxCorner()
+    {
+        // Four prompt slots: three absent corrections and a box make five entries. Both corners must survive the cut,
+        // so the decoder sees what it sees for the box with two absent corrections (the same tokens, reordered).
+        using var fixture = new TinySam(efficient: true, maxPromptPoints: 4);
+        var net = fixture.Network;
+        var embedding = net.EncodeImage(net.Preprocess(Image(0.3)));
+        var positional = net.DensePositional();
+        var box = new Tensor<double>(new[] { 1.0, 1.0, 6.0, 6.0 }, [1, 4]);
+        Tensor<double> Absent(int count) => new(Enumerable.Range(0, 2 * count).Select(i => 0.5 + i).ToArray(), [1, count, 2]);
+        Tensor<double> AbsentLabels(int count) => new(Enumerable.Repeat(-2.0, count).ToArray(), [1, count]);
+        var (crowdedSparse, crowdedDense) = net.EncodePrompts(Absent(3), AbsentLabels(3), box, null);
+        var (fittingSparse, fittingDense) = net.EncodePrompts(Absent(2), AbsentLabels(2), box, null);
+        var crowdedValidity = net.SparsePromptValidity(AbsentLabels(3), hasBox: true)!;
+        Assert.Equal(new[] { 1.0, 1.0, 0.0, 0.0 }, crowdedValidity.ToArray());
+        var expected = net.DecodeMasks(embedding, positional, fittingSparse, fittingDense, false,
+            net.SparsePromptValidity(AbsentLabels(2), hasBox: true));
+        var actual = net.DecodeMasks(embedding, positional, crowdedSparse, crowdedDense, false, crowdedValidity);
+        Close(expected.Logits.ToArray(), actual.Logits.ToArray());
+        Close(expected.Iou.ToArray(), actual.Iou.ToArray());
+    }
+
+    [Fact]
     public void ErrorPointPlanRebindsErrorsAndDrawsAndRepresentsAnEmptyRegion()
     {
         var engine = AiDotNetEngine.Current;
@@ -125,7 +148,7 @@ public class SamPromptReplayTests : IDisposable
         var objective = training.Objective(Image(0.3), Mask(false), random);
         int drawsAfterConstruction = random.Draws;
         var parameters = TapeTrainingStep<double>.CollectParameters(fixture.Layers).ToArray();
-        var encoderWeight = fixture.Network.PatchProjection.GetTrainableParameters().Single(p => p.Rank == 4);
+        var encoderWeight = ((SamViTImageEncoder<double>)fixture.Network.ImageEncoder).PatchProjection.GetTrainableParameters().Single(p => p.Rank == 4);
         int encoderIndex = Array.IndexOf(parameters, encoderWeight);
         Assert.True(encoderIndex >= 0);
         CompiledTrainingPlan<double> plan;
@@ -158,6 +181,77 @@ public class SamPromptReplayTests : IDisposable
         }
     }
 
+    [Fact]
+    public void BatchObjectiveIsTheMeanOfEachImagesObjectiveAndABatchOfOneIsTheObjective()
+    {
+        using var fixture = new TinySam();
+        var engine = AiDotNetEngine.Current;
+        var training = new SamTraining<double>(engine, fixture.Network, 20.0, 1.0, 2.0, 0.25);
+        var images = engine.TensorConcatenate(new[] { Image(0.3), Image(0.7) }, 0);
+        var masks = new Tensor<double>(Mask(false).ToArray().Concat(Mask(true).ToArray()).ToArray(), [2, 1, 8, 8]);
+        double batch = training.BatchObjective(images, masks, new Random(7))()[0];
+        var random = new Random(7);
+        var first = training.Objective(Image(0.3), Mask(false), random);
+        var second = training.Objective(Image(0.7), Mask(true), random);
+        Close(new[] { (first()[0] + second()[0]) / 2 }, new[] { batch });
+
+        double single = training.Objective(Image(0.3), Mask(false), new Random(7))()[0];
+        Assert.Equal(single, training.BatchObjective(Image(0.3), Mask(false), new Random(7))()[0]);
+    }
+
+    [Fact]
+    public void TrainingPromptsMoveIntoTheSquareTheImageIsResizedTo()
+    {
+        using var fixture = new TinySam();
+        var engine = AiDotNetEngine.Current;
+        var point = new Tensor<double>(new[] { 2.0, 3.0 }, [1, 1, 2]);
+        var box = new Tensor<double>(new[] { 1.0, 1.0, 6.0, 3.0 }, [1, 4]);
+        // A 4x8 image resized to the 8x8 square: y doubles, x stays.
+        var square = new SamTraining<double>(engine, fixture.Network, 20.0, 1.0, 2.0, 0.25,
+            new SamPredictor<double>(engine, fixture.Network, SamImageTransform.SquareBilinear));
+        Assert.Equal(new[] { 2.0, 6.0 }, square.EncoderFramePrompt(point, 4, 8)!.ToArray());
+        Assert.Equal(new[] { 1.0, 2.0, 6.0, 6.0 }, square.EncoderFramePrompt(box, 4, 8)!.ToArray());
+        Assert.Equal(new[] { 2.0, 3.0 }, point.ToArray());
+        // SAM's training pads without resizing: the prompts stay in the image's pixels.
+        var padded = new SamTraining<double>(engine, fixture.Network, 20.0, 1.0, 2.0, 0.25,
+            new SamPredictor<double>(engine, fixture.Network, SamImageTransform.LongestSide));
+        Assert.Same(box, padded.EncoderFramePrompt(box, 4, 8));
+    }
+
+    [Fact]
+    public void AFailedSetImageKeepsThePreviousImageAndItsGeometry()
+    {
+        using var fixture = new TinySam();
+        var predictor = new SamPredictor<double>(AiDotNetEngine.Current, fixture.Network, SamImageTransform.LongestSide);
+        var points = new Tensor<double>(new[] { 5.0, 2.0 }, [1, 2]);
+        var labels = new Tensor<double>(new[] { 1.0 }, [1]);
+        predictor.SetImage(Image(0.3));
+        var before = predictor.SegmentFromPoints(points, labels);
+        var embedding = predictor.Embedding;
+        // A differently sized image with the wrong channel count: the encoder rejects it.
+        Assert.ThrowsAny<Exception>(() => predictor.SetImage(new Tensor<double>([1, 2, 4, 16])));
+        Assert.Same(embedding, predictor.Embedding);
+        var after = predictor.SegmentFromPoints(points, labels);
+        Assert.Equal(before.Masks.Shape.ToArray(), after.Masks.Shape.ToArray());
+        Close(before.Masks.ToArray(), after.Masks.ToArray());
+        Close(before.Scores, after.Scores);
+    }
+
+    [Fact]
+    public void AMaskPromptIsToldApartFromLowResolutionLogitsByItsShape()
+    {
+        using var fixture = new TinySam();
+        var predictor = new SamPredictor<double>(AiDotNetEngine.Current, fixture.Network, SamImageTransform.LongestSide);
+        // A 4x16 image holds as many pixels as the 8x8 low-resolution logits plane.
+        predictor.SetImage(new Tensor<double>(Enumerable.Range(0, 3 * 4 * 16).Select(i => 0.4 * Math.Sin(i * 0.11)).ToArray(), [1, 3, 4, 16]));
+        var values = Enumerable.Range(0, 64).Select(i => i % 16 < 5 ? 3.0 : -3.0).ToArray();
+        Assert.Equal(new[] { 1, 4, 16 }, predictor.SegmentFromMask(new Tensor<double>(values, [4, 16])).Masks.Shape.ToArray());
+        Assert.Equal(new[] { 1, 4, 16 }, predictor.SegmentFromMask(new Tensor<double>(values, [8, 8])).Masks.Shape.ToArray());
+        // As many values as both, in neither shape: not taken for either by its count.
+        Assert.Throws<ArgumentException>(() => predictor.SegmentFromMask(new Tensor<double>(values, [2, 32])));
+        Assert.Throws<ArgumentException>(() => predictor.SegmentFromMask(new Tensor<double>(values, [64])));
+    }
+
     private static Tensor<double> Image(double scale) => new(
         Enumerable.Range(0, 3 * 8 * 8).Select(i => scale * Math.Sin(i * 0.13)).ToArray(), [1, 3, 8, 8]);
 
@@ -183,13 +277,15 @@ public class SamPromptReplayTests : IDisposable
     {
         public List<LayerBase<double>> Layers { get; } = new();
         public SamNetwork<double> Network { get; }
-        public TinySam()
+        public TinySam(bool efficient = false, int maxPromptPoints = 6)
         {
             Network = new SamNetwork<double>(AiDotNetEngine.Current, Layers, new SamConfiguration
             {
                 ImageSize = 8, PatchSize = 4, EncoderDim = 8, EncoderDepth = 1, EncoderHeads = 2,
                 WindowSize = 2, GlobalAttention = new[] { 0 }, OutChannels = 8, MaskInChannels = 4,
                 DecoderDepth = 2, DecoderHeads = 2, DecoderMlp = 16, IouHidden = 8,
+                DecoderStyle = efficient ? SamDecoderStyle.EfficientSam : SamDecoderStyle.Sam,
+                MaxPromptPoints = maxPromptPoints,
             });
             Network.InitializeLikeReference(new Random(17));
         }

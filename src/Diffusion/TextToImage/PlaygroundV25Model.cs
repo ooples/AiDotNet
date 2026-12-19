@@ -248,7 +248,7 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8,
             transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
-            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320));
 
         // SDXL VAE (slightly different scale factor: 0.13025)
         _vae = vae ?? new StandardVAE<T>(

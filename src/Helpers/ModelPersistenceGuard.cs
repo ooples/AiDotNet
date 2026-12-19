@@ -269,6 +269,28 @@ internal static class ModelPersistenceGuard
     }
 
     /// <summary>
+    /// The single licensing rule for persistence, shared by the guard and <c>AiModelBuilder.SaveModel/LoadModel</c>:
+    /// an <see cref="LicenseKeyStatus.Active"/> result licenses an operation only when it grants
+    /// <paramref name="requiredCapability"/>; a <see cref="LicenseKeyStatus.ValidationPending"/> result (server
+    /// unreachable) only when a recent signed online-validation receipt for this key granted it. A signed aidn2
+    /// token is never pending (it is always verified locally), so only its own Active result counts.
+    /// </summary>
+    internal static bool IsLicensedFor(LicenseValidationResult result, string licenseKey, string requiredCapability)
+    {
+        switch (result.Status)
+        {
+            case LicenseKeyStatus.Active:
+                return string.IsNullOrEmpty(requiredCapability) || result.HasCapability(requiredCapability);
+            case LicenseKeyStatus.ValidationPending:
+                return !AsymmetricLicenseVerifier.LooksLikeToken(licenseKey)
+                    && OnlineValidationAttestation.HasCapabilityWithin(
+                        licenseKey, OnlineValidationAttestation.AttestationValidity, requiredCapability);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
     /// Shared enforcement logic: checks for a license key first (with server validation),
     /// then falls back to trial operation counting. Emits anonymous telemetry events if enabled.
     /// </summary>
@@ -277,7 +299,7 @@ internal static class ModelPersistenceGuard
         // Check if a license key is available:
         // 1. Builder's configured key (thread-static, set during BuildAsync)
         // 2. Environment variable (AIDOTNET_LICENSE_KEY)
-        // 3. File (~/.aidotnet-license)
+        // 3. File (AIDOTNET_LICENSE_FILE, else ~/.aidotnet/license.key)
         var builderKey = _activeBuilderLicenseKey.Value;
         string? resolvedKey = LicenseKeyResolver.Resolve(builderKey);
         if (resolvedKey is not null && resolvedKey.Trim().Length > 0)
@@ -288,16 +310,14 @@ internal static class ModelPersistenceGuard
             switch (result.Status)
             {
                 case LicenseKeyStatus.Active:
-                    // Capability-authoritative gating (v2): an Active license lifts the cap for THIS
-                    // operation only when it actually grants the required capability. A token that carries
-                    // NO capabilities is treated as legacy grant-all — the migration bridge for existing
-                    // HMAC/community keys until every key is re-issued with explicit `caps`. An Active
-                    // license that lacks the capability falls THROUGH to trial counting (community
-                    // behaviour) rather than throwing: e.g. a community key still gets its free-trial saves,
-                    // but only a save-capable (pro/enterprise) license gets unlimited saves.
-                    if (string.IsNullOrEmpty(requiredCapability)
-                        || result.Capabilities.Count == 0
-                        || result.HasCapability(requiredCapability))
+                    // Capability-authoritative gating: an Active license lifts the cap for THIS operation
+                    // only when it actually grants the required capability. A result that carries NO
+                    // capabilities grants nothing (it used to grant everything, which let a forged legacy
+                    // HMAC key unlock every operation). An Active license that lacks the capability falls
+                    // THROUGH to trial counting (community behaviour) rather than throwing: e.g. a community
+                    // key still gets its free-trial saves, but only a save-capable (pro/enterprise) license
+                    // gets unlimited saves.
+                    if (IsLicensedFor(result, licenseKey, requiredCapability))
                     {
                         LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
                         return;
@@ -306,11 +326,10 @@ internal static class ModelPersistenceGuard
 
                 case LicenseKeyStatus.ValidationPending:
                     // Server unreachable and not validated in-process. Honour it ONLY when this key has a
-                    // machine-bound attestation of a recent SUCCESSFUL online validation — otherwise blocking the
-                    // license server would grant unbounded unlicensed persistence. A key that has validated online
-                    // (e.g. a community/open-source key) keeps working offline for AttestationValidity.
-                    if (OnlineValidationAttestation.HasValidWithin(
-                            licenseKey, OnlineValidationAttestation.AttestationValidity))
+                    // machine-bound attestation of a recent SUCCESSFUL online validation that granted the
+                    // capability this operation needs — otherwise blocking the license server would grant
+                    // unlicensed persistence, or let a community key's receipt unlock saving.
+                    if (IsLicensedFor(result, licenseKey, requiredCapability))
                     {
                         LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
                         return;
@@ -405,9 +424,11 @@ internal static class ModelPersistenceGuard
                     // NOT auto-detect: ServerUrl=null always means "use the
                     // default server URL" regardless of key format. We have to
                     // choose explicitly here:
-                    //   - HMAC-signed `aidn.{id}.{sig}` keys → ServerUrl="" so
-                    //     the validator's offline-only branch verifies the key
-                    //     locally against the build key (no network needed).
+                    //   - Signed `aidn2.{claims}.{sig}` tokens → ServerUrl="" so
+                    //     the validator's offline-only branch verifies the token
+                    //     locally against the embedded public key (no network).
+                    //     Legacy `aidn.{id}.{sig}` HMAC keys are no longer
+                    //     offline-verifiable and go to the server like any key.
                     //   - Server-validated `AIDN-PROD-*`/`AIDN-DEV-*` keys →
                     //     ServerUrl=null so the validator hits the default
                     //     license-server endpoint. These carry no signature
@@ -420,11 +441,10 @@ internal static class ModelPersistenceGuard
                     //
                     // Construct first so AiDotNetLicenseKey's Guard.NotNullOrWhiteSpace
                     // runs on the raw string before anything else inspects it.
+                    // A signed aidn2 token keeps the default ServerUrl: the validator still verifies it locally
+                    // (never online) and only refreshes the anonymous revocation list in the background.
+                    // AIDOTNET_LICENSE_OFFLINE=1 makes that silent too.
                     keyConfig = new AiDotNetLicenseKey(licenseKey);
-                    if (LicenseValidator.IsOfflineVerifiableKeyFormat(licenseKey))
-                    {
-                        keyConfig.ServerUrl = string.Empty;
-                    }
                 }
 
                 _validator = new LicenseValidator(keyConfig);

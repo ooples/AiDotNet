@@ -198,6 +198,12 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <summary>Per-head embedding dimension (headCount × headDimension = embeddingDimension).</summary>
     public int HeadDimension => _headDimension;
 
+    /// <summary>The per-head width of the query, key and value projections: <see cref="HeadDimension"/>, or fewer once
+    /// structured pruning has narrowed the attention width (read from the projections, so a restored or cloned layer
+    /// follows its saved tensors).</summary>
+    private int InnerHeadDimension
+        => _queryWeights.Rank == 2 && _queryWeights.Shape[1] > 0 && _headCount > 0 ? _queryWeights.Shape[1] / _headCount : _headDimension;
+
     /// <summary>RoPE base frequency (theta) last passed to <see cref="ConfigurePositionalEncoding"/>.</summary>
     public double RopeTheta => _ropeTheta;
 
@@ -261,28 +267,28 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// Tensor of weights for transforming input into query representations.
     /// Shape: [embeddingDimension, embeddingDimension]
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, _embeddingDimension")]
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, *(_embeddingDimension)")]
     private Tensor<T> _queryWeights;
 
     /// <summary>
     /// Tensor of weights for transforming input into key representations.
     /// Shape: [embeddingDimension, embeddingDimension]
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, _embeddingDimension")]
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, *(_embeddingDimension)")]
     private Tensor<T> _keyWeights;
 
     /// <summary>
     /// Tensor of weights for transforming input into value representations.
     /// Shape: [embeddingDimension, embeddingDimension]
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, _embeddingDimension")]
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, *(_embeddingDimension)")]
     private Tensor<T> _valueWeights;
 
     /// <summary>
     /// Tensor of weights for the final output projection.
     /// Shape: [embeddingDimension, embeddingDimension]
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_embeddingDimension, _embeddingDimension")]
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "*(_embeddingDimension), _embeddingDimension")]
     private Tensor<T> _outputWeights;
 
     /// <summary>
@@ -296,11 +302,11 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// The query projection's bias, or null when the projection has none (the default). Whisper's attention has one
     /// on the query and value projections and none on the key (Radford et al. 2022).
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "_embeddingDimension", Condition = nameof(_useQueryBias))]
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "*(_embeddingDimension)", Condition = nameof(_useQueryBias))]
     private Tensor<T>? _queryBias;
 
     /// <summary>The value projection's bias, or null when the projection has none (the default).</summary>
-    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "_embeddingDimension", Condition = nameof(_useValueBias))]
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "*(_embeddingDimension)", Condition = nameof(_useValueBias))]
     private Tensor<T>? _valueBias;
 
     private bool _useQueryBias;
@@ -838,13 +844,15 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             // cloned or deserialized model's first forward, silently dropping the training (the #1221
             // Clone_AfterTraining failure class for lazy attention stacks). Those install paths already
             // register the tensors as trainable, so we only flip the initialized flag here.
-            if (WeightsAlreadyAllocated(_queryWeights, _embeddingDimension, _embeddingDimension)
-                && WeightsAlreadyAllocated(_keyWeights, _embeddingDimension, _embeddingDimension)
-                && WeightsAlreadyAllocated(_valueWeights, _embeddingDimension, _embeddingDimension)
-                && WeightsAlreadyAllocated(_outputWeights, _embeddingDimension, _embeddingDimension)
+            // A structurally pruned layer's projections are narrower inside (embedding -> heads x pruned head width).
+            int inner = _headCount * InnerHeadDimension;
+            if (WeightsAlreadyAllocated(_queryWeights, _embeddingDimension, inner)
+                && WeightsAlreadyAllocated(_keyWeights, _embeddingDimension, inner)
+                && WeightsAlreadyAllocated(_valueWeights, _embeddingDimension, inner)
+                && WeightsAlreadyAllocated(_outputWeights, inner, _embeddingDimension)
                 && WeightsAlreadyAllocated(_outputBias, _embeddingDimension)
-                && (!_useQueryBias || (_queryBias is not null && WeightsAlreadyAllocated(_queryBias, _embeddingDimension)))
-                && (!_useValueBias || (_valueBias is not null && WeightsAlreadyAllocated(_valueBias, _embeddingDimension))))
+                && (!_useQueryBias || (_queryBias is not null && WeightsAlreadyAllocated(_queryBias, inner)))
+                && (!_useValueBias || (_valueBias is not null && WeightsAlreadyAllocated(_valueBias, inner))))
             {
                 _isInitialized = true;
                 return;
@@ -1088,6 +1096,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         metadata[prefix + "AttentionDropoutRate"] = _attentionDropoutRate.ToString("R", ci);
         metadata[prefix + "QueryBias"] = _useQueryBias.ToString();
         metadata[prefix + "ValueBias"] = _useValueBias.ToString();
+        // Structured pruning removes rotation pairs; the restored rotary table must keep the same pairs' frequencies.
+        if (RotaryKeptPairsText.Length > 0) metadata[prefix + "RotaryKeptPairs"] = RotaryKeptPairsText;
     }
 
     /// <summary>
@@ -1560,6 +1570,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         int dModel = query.Shape[^1];
         // dModel mismatch is a real error the decomposed path reports with full context.
         if (dModel != _embeddingDimension) return false;
+        // The fused kernel assumes square projections; a pruned attention width takes the decomposed path.
+        if (InnerHeadDimension != _headDimension) return false;
         // numHeads must divide dModel (always true by construction, but the kernel asserts it).
         if (_headCount <= 0 || dModel % _headCount != 0) return false;
 
@@ -1772,13 +1784,16 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             && !(IsTrainingMode && _attentionDropout is not null)
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss;
 
+        // The per-head width the projections produce: the constructed head dimension, or fewer after structured
+        // pruning narrowed the attention width.
+        int headDim = InnerHeadDimension, innerWidth = _headCount * headDim;
         Tensor<T> Q_flat;
         Tensor<T> K_flat;
         Tensor<T> V_flat;
         if (canPackGpuSelfAttention)
         {
             int qkvRows = batchSize * seqLengthQ;
-            int headsWidth = _headCount * _headDimension;
+            int headsWidth = _headCount * headDim;
             var packedWeights = Engine.TensorConcatenate(new[] { _queryWeights, _keyWeights, _valueWeights }, axis: 1);
             var packedQkv = Engine.TensorMatMul(q2D, packedWeights);
             Q_flat = Engine.TensorSlice(packedQkv, new[] { 0, 0 }, new[] { qkvRows, headsWidth });
@@ -1792,9 +1807,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             V_flat = Engine.TensorMatMul(v2D, _valueWeights);
         }
         if (_queryBias is not null)
-            Q_flat = Engine.TensorAdd(Q_flat, Engine.TensorBroadcastTo(Engine.Reshape(_queryBias, [1, _embeddingDimension]), Q_flat._shape));
+            Q_flat = Engine.TensorAdd(Q_flat, Engine.TensorBroadcastTo(Engine.Reshape(_queryBias, [1, innerWidth]), Q_flat._shape));
         if (_valueBias is not null)
-            V_flat = Engine.TensorAdd(V_flat, Engine.TensorBroadcastTo(Engine.Reshape(_valueBias, [1, _embeddingDimension]), V_flat._shape));
+            V_flat = Engine.TensorAdd(V_flat, Engine.TensorBroadcastTo(Engine.Reshape(_valueBias, [1, innerWidth]), V_flat._shape));
 
         // Q/K/V steering hook (see IQkvTransform). Applied HERE — after projection, before the head
         // split — because methods that rewrite Q/K/V need the projected tensors, and the only other
@@ -1821,12 +1836,12 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
 
         // Reshape and Transpose to [Batch, HeadCount, Seq, HeadDim]
-        int targetQElems = batchSize * seqLengthQ * _headCount * _headDimension;
+        int targetQElems = batchSize * seqLengthQ * _headCount * headDim;
         if (Q_flat.Length != targetQElems)
         {
             throw new ArgumentException(
                 $"Q_flat reshape mismatch: Q_flat has {Q_flat.Length} elements, " +
-                $"but target shape [{batchSize}, {seqLengthQ}, {_headCount}, {_headDimension}] needs {targetQElems}. " +
+                $"but target shape [{batchSize}, {seqLengthQ}, {_headCount}, {headDim}] needs {targetQElems}. " +
                 $"Q_flat shape: [{string.Join(", ", Q_flat._shape)}], " +
                 $"q2D shape: [{string.Join(", ", q2D._shape)}], " +
                 $"_queryWeights shape: [{string.Join(", ", _queryWeights._shape)}]");
@@ -1873,26 +1888,26 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss
             && (!cacheForManualBackward || !IsTrainingMode || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
         {
-            int headsWidth = _headCount * _headDimension;
+            int headsWidth = _headCount * headDim;
             var fusedContext = Engine.MultiHeadAttentionCore(
                 Engine.Reshape(Q_flat, [batchSize, seqLengthQ, headsWidth]),
                 Engine.Reshape(K_flat, [batchSize, seqLengthKV, headsWidth]),
                 Engine.Reshape(V_flat, [batchSize, seqLengthKV, headsWidth]),
-                _headCount, 1.0 / Math.Sqrt(_headDimension), UseCausalMask);
+                _headCount, 1.0 / Math.Sqrt(headDim), UseCausalMask);
             _lastAttentionScores = null;
             _lastHeadOutputs = null;
             LastAttentionKernelPath = AttentionKernelPath.FusedMultiHeadCore;
             return ProjectAttentionContext(
-                Engine.Reshape(fusedContext, [batchSize * seqLengthQ, embeddingDimension]),
+                Engine.Reshape(fusedContext, [batchSize * seqLengthQ, innerWidth]),
                 batchSize, seqLengthQ, embeddingDimension, cacheForManualBackward);
         }
 
         // Every shape op must go through Engine so the gradient tape records the
         // transformation — direct Tensor<T>.Transpose bypasses the tape and breaks
         // gradient flow through Q/K/V projections and back to the weight tensors.
-        var queriesReshaped = Engine.Reshape(Q_flat, [batchSize, seqLengthQ, _headCount, _headDimension]);
-        var keysReshaped = Engine.Reshape(K_flat, [batchSize, seqLengthKV, _headCount, _headDimension]);
-        var valuesReshaped = Engine.Reshape(V_flat, [batchSize, seqLengthKV, _headCount, _headDimension]);
+        var queriesReshaped = Engine.Reshape(Q_flat, [batchSize, seqLengthQ, _headCount, headDim]);
+        var keysReshaped = Engine.Reshape(K_flat, [batchSize, seqLengthKV, _headCount, headDim]);
+        var valuesReshaped = Engine.Reshape(V_flat, [batchSize, seqLengthKV, _headCount, headDim]);
         var queries = Engine.TensorPermute(queriesReshaped, new[] { 0, 2, 1, 3 });
         var keys = Engine.TensorPermute(keysReshaped, new[] { 0, 2, 1, 3 });
         var values = Engine.TensorPermute(valuesReshaped, new[] { 0, 2, 1, 3 });
@@ -1905,7 +1920,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
         int attentionSeqLengthQ = seqLengthQ;
         int attentionSeqLengthKV = seqLengthKV;
-        int attentionHeadDimension = _headDimension;
+        int attentionHeadDimension = headDim;
         int groupedPadding = 0;
 
         if (_attentionGroupSize > 1)
@@ -1923,7 +1938,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             if (groupedPadding > 0)
             {
                 var padding = new Tensor<T>(
-                    [batchSize, _headCount, groupedPadding, _headDimension]);
+                    [batchSize, _headCount, groupedPadding, headDim]);
                 padding.Fill(NumOps.Zero);
                 queries = Engine.TensorConcatenate([queries, padding], axis: 2);
                 keys = Engine.TensorConcatenate([keys, padding], axis: 2);
@@ -1932,7 +1947,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
             attentionSeqLengthQ = paddedSequenceLength / _attentionGroupSize;
             attentionSeqLengthKV = attentionSeqLengthQ;
-            attentionHeadDimension = _headDimension * _attentionGroupSize;
+            attentionHeadDimension = headDim * _attentionGroupSize;
             queries = Engine.Reshape(
                 queries, [batchSize, _headCount, attentionSeqLengthQ, attentionHeadDimension]);
             keys = Engine.Reshape(
@@ -2098,7 +2113,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         {
             int paddedSequenceLength = seqLengthQ + groupedPadding;
             context_4D = Engine.Reshape(
-                context_4D, [batchSize, _headCount, paddedSequenceLength, _headDimension]);
+                context_4D, [batchSize, _headCount, paddedSequenceLength, headDim]);
             if (groupedPadding > 0)
                 context_4D = Engine.TensorNarrow(context_4D, 2, 0, seqLengthQ);
         }
@@ -2134,7 +2149,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // 5. Concatenate and Project Output
         // [B, H, S, D] -> [B, S, H, D] -> [B, S, E] (Engine op keeps tape connected)
         var context_transposed = Engine.TensorPermute(context_4D, new[] { 0, 2, 1, 3 });
-        var context_flat = Engine.Reshape(context_transposed, [batchSize * seqLengthQ, embeddingDimension]);
+        var context_flat = Engine.Reshape(context_transposed, [batchSize * seqLengthQ, innerWidth]);
         return ProjectAttentionContext(context_flat, batchSize, seqLengthQ, embeddingDimension, cacheForManualBackward);
     }
 
@@ -2150,7 +2165,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // output projection's specialized backward into the generic accumulating one (measured: 2.1 ms of a 19 ms
         // CPU Transformer step).
         if (cacheForManualBackward && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
-            _lastAttentionContext = Engine.Reshape(context_flat, [batchSize, seqLengthQ, embeddingDimension]);
+            _lastAttentionContext = Engine.Reshape(context_flat, [batchSize, seqLengthQ, context_flat.Shape[1]]);
 
         // Fused matmul+bias: collapses MatMul + Reshape + Reshape + BroadcastAdd
         // (4 engine dispatches) into FusedLinear + Reshape (2 dispatches). Same fused

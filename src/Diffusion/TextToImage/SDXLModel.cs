@@ -1098,7 +1098,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// SDXL's addition_time_embed_dim for a time embedding of <paramref name="timeEmbeddingDim"/> values: the
     /// paper's 256 per condition for 1280, i.e. one fifth, rounded down to an even count (at least 2).
     /// </summary>
-    internal static int AdditionTimeEmbedDim(int timeEmbeddingDim) => Math.Max(2, timeEmbeddingDim / 10 * 2);
+    internal static int AdditionTimeEmbedDim(int timeEmbeddingDim) => SdxlAddConditions<T>.FourierWidth(timeEmbeddingDim);
 
     /// <summary>
     /// The SDXL added conditions for a text embedding and its micro-conditions, <c>[pooled_text, fourier(time_ids)]</c>
@@ -1110,11 +1110,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     internal Tensor<T> ComputeAddConditions(Tensor<T> textEmbedding, Tensor<T> microCond)
     {
         var pooled = PoolTextEmbedding(textEmbedding);
-        int batch = pooled._shape[0];
-        var timeIds = FourierEmbedConditions(microCond, _additionTimeEmbedDim);
-        if (batch > 1)
-            timeIds = Engine.TensorBroadcastTo(timeIds, new[] { batch, timeIds._shape[1] });
-        return Engine.TensorConcatenate(new[] { pooled, timeIds }, 1);
+        return SdxlAddConditions<T>.Concatenate(pooled, microCond, _additionTimeEmbedDim);
     }
 
     /// <summary>
@@ -1152,30 +1148,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         return Engine.ReduceMean(trailing, new[] { 1 }, false);
     }
 
-    /// <summary>
-    /// Sinusoidal features of each condition value, as diffusers' <c>Timesteps(dim, flip_sin_to_cos=True,
-    /// downscale_freq_shift=0)</c>: <c>[cos(v f_i), sin(v f_i)]</c> with <c>f_i = exp(-ln(10000) i / (dim / 2))</c>,
-    /// flattened condition by condition into [1, count * dim].
-    /// </summary>
-    /// <remarks>
-    /// The phases v * f_i reach the image sizes (1024 and more), so they are formed and reduced in double and only
-    /// the features are converted to T, as diffusers computes this projection in float32 whatever the model dtype:
-    /// in Half a phase near 1024 is only resolved to 0.5 rad and the features would be noise.
-    /// </remarks>
-    internal static Tensor<T> FourierEmbedConditions(Tensor<T> conditions, int dim)
-    {
-        var engine = AiDotNetEngine.Current;
-        int half = dim / 2;
-        int count = conditions.Length;
-        var grid = new[] { count, half };
-        var frequencies = engine.TensorExp(engine.TensorArange<double>(0.0, (half - 0.5) * (-Math.Log(10000.0) / half),
-            -Math.Log(10000.0) / half));
-        var arguments = engine.TensorMultiply(
-            engine.TensorBroadcastTo(conditions.Cast<double>().Reshape(new[] { count, 1 }), grid),
-            engine.TensorBroadcastTo(frequencies.Reshape(new[] { 1, half }), grid));
-        var features = engine.TensorConcatenate(new[] { engine.TensorCos(arguments), engine.TensorSin(arguments) }, 1);
-        return features.Reshape(new[] { 1, count * 2 * half }).Cast<T>();
-    }
+    /// <summary>Sinusoidal features of each condition value (see <see cref="SdxlAddConditions{T}.FourierEmbed"/>).</summary>
+    internal static Tensor<T> FourierEmbedConditions(Tensor<T> conditions, int dim) =>
+        SdxlAddConditions<T>.FourierEmbed(conditions, dim);
 
     #endregion
 

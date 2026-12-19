@@ -642,15 +642,10 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
                 alignCorners: false);
         }
 
-        var normalized = new Tensor<T>(processed._shape);
+        var values = ConversionsHelper.ToDoubles<T>(processed.Data.Span);
+        for (int i = 0; i < values.Length; i++) values[i] = (values[i] / 255.0 - 0.5) / 0.5;
 
-        for (int i = 0; i < processed.Data.Length; i++)
-        {
-            double val = NumOps.ToDouble(processed.Data.Span[i]);
-            normalized.Data.Span[i] = NumOps.FromDouble((val / 255.0 - 0.5) / 0.5);
-        }
-
-        return normalized;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), processed._shape);
     }
 
     #endregion

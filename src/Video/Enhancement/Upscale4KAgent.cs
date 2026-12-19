@@ -237,10 +237,12 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
         int frames = clip.Shape[0], h = clip.Shape[2], w = clip.Shape[3], size = 3 * h * w;
         double sum = 0;
         int counted = 0;
+        // One frame is staged as doubles at a time, so a high-resolution clip never holds a full-clip double copy.
+        var values = ContiguousValues(clip);
         for (int f = 0; f < frames; f++)
         {
             var rgb = new double[size];
-            for (int i = 0; i < size; i++) rgb[i] = NumOps.ToDouble(clip[f * size + i]);
+            ConversionsHelper.ToDoubles<T>(values.Slice(f * size, size), rgb);
             double niqe = Niqe.Score(rgb, h, w);
             if (double.IsNaN(niqe)) continue;
             sum += 1 - niqe / 10;
@@ -295,17 +297,23 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
     {
         int f = frames.Shape[0], c = frames.Shape[1], h = frames.Shape[2], w = frames.Shape[3];
         int oh = (h + 1) / 2, ow = (w + 1) / 2;
-        var result = new Tensor<T>(new[] { f, c, oh, ow });
+        // Planes are converted one at a time and written straight into the result's storage.
+        var values = ContiguousValues(frames);
+        var result = new T[f * c * oh * ow];
+        var input = new double[h * w];
+        var output = new double[oh * ow];
         for (int p = 0; p < f * c; p++)
         {
+            ConversionsHelper.ToDoubles<T>(values.Slice(p * h * w, h * w), input);
             var plane = new double[h, w];
             for (int r = 0; r < h; r++)
-                for (int x = 0; x < w; x++) plane[r, x] = NumOps.ToDouble(frames[(p * h + r) * w + x]);
+                for (int x = 0; x < w; x++) plane[r, x] = input[r * w + x];
             var half = Niqe.Halve(plane);
             for (int r = 0; r < oh; r++)
-                for (int x = 0; x < ow; x++) result[(p * oh + r) * ow + x] = NumOps.FromDouble(half[r, x]);
+                for (int x = 0; x < ow; x++) output[r * ow + x] = half[r, x];
+            ConversionsHelper.FromDoubles<T>(output, result.AsSpan(p * oh * ow, oh * ow));
         }
-        return result;
+        return new Tensor<T>(result, new[] { f, c, oh, ow });
     }
 
     /// <summary>adain_color_fix: each frame and channel of <paramref name="target"/> takes the mean and standard deviation
@@ -314,32 +322,45 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
     {
         int f = target.Shape[0], c = target.Shape[1];
         int targetPlane = target.Shape[2] * target.Shape[3], sourcePlane = source.Shape[2] * source.Shape[3];
-        (double Mean, double Std) Stats(Tensor<T> x, int offset, int count)
+        (double Mean, double Std) Stats(double[] x, int offset, int count)
         {
             double mean = 0;
-            for (int i = 0; i < count; i++) mean += NumOps.ToDouble(x[offset + i]);
+            for (int i = 0; i < count; i++) mean += x[offset + i];
             mean /= count;
             double variance = 0;
             for (int i = 0; i < count; i++)
             {
-                double d = NumOps.ToDouble(x[offset + i]) - mean;
+                double d = x[offset + i] - mean;
                 variance += d * d;
             }
             return (mean, Math.Sqrt(variance / Math.Max(1, count - 1) + ColorFixEpsilon));
         }
-        var result = new Tensor<T>(target._shape);
+        // Each frame-channel plane is staged as doubles on its own and written straight into the result's storage.
+        var targetValues = ContiguousValues(target);
+        var sourceValues = ContiguousValues(source);
+        var result = new T[f * c * targetPlane];
+        var targetBuffer = new double[targetPlane];
+        var sourceBuffer = new double[sourcePlane];
+        var output = new double[targetPlane];
         for (int p = 0; p < f * c; p++)
         {
-            var (tm, ts) = Stats(target, p * targetPlane, targetPlane);
-            var (sm, ss) = Stats(source, p * sourcePlane, sourcePlane);
+            ConversionsHelper.ToDoubles<T>(targetValues.Slice(p * targetPlane, targetPlane), targetBuffer);
+            ConversionsHelper.ToDoubles<T>(sourceValues.Slice(p * sourcePlane, sourcePlane), sourceBuffer);
+            var (tm, ts) = Stats(targetBuffer, 0, targetPlane);
+            var (sm, ss) = Stats(sourceBuffer, 0, sourcePlane);
             for (int i = 0; i < targetPlane; i++)
             {
-                double v = (NumOps.ToDouble(target[p * targetPlane + i]) - tm) / ts * ss + sm;
-                result[p * targetPlane + i] = NumOps.FromDouble(Math.Min(Math.Max(v, 0.0), 1.0));
+                double v = (targetBuffer[i] - tm) / ts * ss + sm;
+                output[i] = Math.Min(Math.Max(v, 0.0), 1.0);
             }
+            ConversionsHelper.FromDoubles<T>(output, result.AsSpan(p * targetPlane, targetPlane));
         }
-        return result;
+        return new Tensor<T>(result, target._shape);
     }
+
+    // The tensor's elements in logical order without a copy when it is already dense; a strided view is materialized once.
+    private static ReadOnlySpan<T> ContiguousValues(Tensor<T> tensor)
+        => tensor.IsContiguous ? tensor.AsSpan() : tensor.Contiguous().AsSpan();
 
     // [F, 3, h, w] or [B, F, 3, h, w] in [0, 1] to the same layout at the planned size.
     private Tensor<T> RunVideo(Tensor<T> frames)
@@ -481,9 +502,10 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
         if (_usingCustomLayers || !_useNativeMode) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
         var clips = AsClips(PreprocessFrames(input));
         var truth = AsClips(ExpertTarget(input, NormalizeFrames(target)));
-        T total = NumOps.Zero;
-        foreach (var expert in _experts) total = NumOps.Add(total, expert.Loss(Engine, Layers, clips, truth)[0]);
-        return total;
+        // One scalar loss per expert, summed by the engine.
+        var losses = new T[_experts.Count];
+        for (int i = 0; i < losses.Length; i++) losses[i] = _experts[i].Loss(Engine, Layers, clips, truth).AsSpan()[0];
+        return losses.Length == 0 ? NumOps.Zero : Engine.Sum(new Vector<T>(losses));
     }
 
     #endregion

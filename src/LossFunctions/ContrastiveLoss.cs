@@ -1,7 +1,14 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -141,6 +148,27 @@ public class ContrastiveLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        bool isSingletonTrailing = target._shape.Length == predicted._shape.Length - 1
+            && predicted._shape.Length > 0
+            && predicted._shape[predicted._shape.Length - 1] == 1;
+
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && (isSingletonTrailing || predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan())))
+        {
+            T val = ComputeContrastiveDirectCpu(predicted.AsSpan(), target.AsSpan(), NumOps.ToDouble(_margin));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Contrastive targets are binary similarity labels (0/1), not class indices.
         // Only align when predicted has a trailing singleton dim (e.g., [B] → [B,1]).
         if (target.Shape.Length == predicted.Shape.Length - 1
@@ -160,6 +188,52 @@ public class ContrastiveLoss<T> : LossFunctionBase<T>
         var result = Engine.TensorAdd(positivePart, negativePart);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeContrastiveDirectCpu(ReadOnlySpan<T> dSpan, ReadOnlySpan<T> ySpan, double margin)
+    {
+        int n = dSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double d = Unsafe.Add(ref dRef, i);
+                double y = Unsafe.Add(ref yRef, i);
+                double m = margin - d;
+                double neg = m > 0.0 ? m * m : 0.0;
+                sum += y * d * d + (1.0 - y) * neg;
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double d = Unsafe.Add(ref dRef, i);
+                double y = Unsafe.Add(ref yRef, i);
+                double m = margin - d;
+                double neg = m > 0.0 ? m * m : 0.0;
+                sum += y * d * d + (1.0 - y) * neg;
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 
     /// <summary>

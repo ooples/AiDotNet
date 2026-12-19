@@ -331,10 +331,11 @@ public partial class SeedVR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
         if (rescale == 0.0) return guided;
         double Std(Tensor<T> x)
         {
+            var values = ConversionsHelper.ToDoubles<T>(x.ToArray());
             double mean = 0, square = 0;
-            for (int i = 0; i < x.Length; i++) mean += NumOps.ToDouble(x[i]);
+            for (int i = 0; i < values.Length; i++) mean += values[i];
             mean /= x.Length;
-            for (int i = 0; i < x.Length; i++) square += Math.Pow(NumOps.ToDouble(x[i]) - mean, 2);
+            for (int i = 0; i < values.Length; i++) square += Math.Pow(values[i] - mean, 2);
             return Math.Sqrt(square / Math.Max(1, x.Length - 1));
         }
         double factor = rescale * Std(positive) / Math.Max(Std(guided), 1e-12) + (1.0 - rescale);
@@ -349,11 +350,15 @@ public partial class SeedVR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
         int b = shape[0];
         var x = Gaussian(shape, random);
         var timesteps = SamplingTimesteps(_options.SamplingSteps);
+        // Every Euler step's (s − t) / schedule length, in T.
+        var stepSizes = new double[timesteps.Length];
+        for (int i = 0; i < timesteps.Length; i++)
+            stepSizes[i] = ((i + 1 < timesteps.Length ? timesteps[i + 1] : 0.0) - timesteps[i]) / ScheduleLength;
+        var stepValues = ConversionsHelper.FromDoubles<T>(stepSizes);
         for (int i = 0; i < timesteps.Length; i++)
         {
-            double t = timesteps[i], s = i + 1 < timesteps.Length ? timesteps[i + 1] : 0.0;
-            var v = Guided(x, condition, Enumerable.Repeat(t, b).ToArray());
-            x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(v, NumOps.FromDouble((s - t) / ScheduleLength)));
+            var v = Guided(x, condition, Enumerable.Repeat(timesteps[i], b).ToArray());
+            x = Engine.TensorAdd(x, Engine.TensorMultiplyScalar(v, stepValues[i]));
         }
         return x;
     }
@@ -445,8 +450,8 @@ public partial class SeedVR<T> : VideoSuperResolutionBase<T>, ITrainingObjective
         var latents = batch.Latents;
         var shape = latents.Shape.ToArray();
         var timesteps = fractions.Select(u => ShiftTimestep(ScheduleLength * u, shape[2], shape[3], shape[4])).ToArray();
-        var column = new Tensor<T>(new[] { timesteps.Length, 1, 1, 1, 1 },
-            new Vector<T>(timesteps.Select(t => NumOps.FromDouble(t / ScheduleLength)).ToArray()));
+        var column = new Tensor<T>(ConversionsHelper.FromDoubles<T>(timesteps.Select(t => t / ScheduleLength).ToArray()),
+            new[] { timesteps.Length, 1, 1, 1, 1 });
         var sigma = Engine.TensorBroadcastTo(column, shape);
         var noisy = Engine.TensorAdd(Engine.TensorMultiply(latents, Engine.TensorAddScalar(Engine.TensorNegate(sigma), NumOps.One)),
             Engine.TensorMultiply(noise, sigma));

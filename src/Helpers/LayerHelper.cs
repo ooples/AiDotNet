@@ -4851,11 +4851,13 @@ public static partial class LayerHelper<T>
         // collapse DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs reports as an
         // L2 distance of exactly 0. Identity leaves the regression head unbounded, so the
         // gradient keeps depending on the input.
-        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
-            ? new SoftmaxActivation<T>()
-            : architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
-                ? new SigmoidActivation<T>()
-                : new IdentityActivation<T>();
+        //
+        // Multi-class is left as raw logits here: a layer activation normalizes the LAST axis, which on
+        // the [B, C, D, H, W] output is W, not the class channels. UNet3D.Forward applies the softmax
+        // over the class axis (axis 1, torch.softmax(logits, dim=1) as in Cicek et al. 2016).
+        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
+            ? new SigmoidActivation<T>()
+            : new IdentityActivation<T>();
 
         yield return new Conv3DLayer<T>(
             outputChannels: numClasses,
@@ -5047,6 +5049,14 @@ public static partial class LayerHelper<T>
         convChannels ??= [32, 64, 128, 256];
         poolRatios ??= [0.5, 0.5];
         fcSizes ??= [256, 128];
+
+        // The mesh pooling between spiral blocks is not a layer: it needs the mesh hierarchy, which depends on
+        // the spiral indices of the mesh being processed. SpiralNet builds that hierarchy from poolRatios and
+        // applies Pool(x, down_transform) after spiral block p for every p < poolRatios.Length.
+        if (poolRatios.Length > convChannels.Length)
+        {
+            throw new ArgumentException("poolRatios must have at most convChannels.Length elements.", nameof(poolRatios));
+        }
 
         if (inputFeatures <= 0)
         {
@@ -17256,6 +17266,42 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
     }
 
+    /// <summary>
+    /// Creates TabNet's layers from its options: the encoder with every architecture setting the options carry, and the
+    /// linear head.
+    /// </summary>
+    /// <remarks>
+    /// n_d (the decision width the head reads) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.OutputDimension"/> and n_a (the attention
+    /// width) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.FeatureDimension"/>; both default to 64, the width the encoder always had.
+    /// The public overload above passes only the widths and step count, so the shared and step-specific depth, the
+    /// relaxation factor and the ghost batch-norm settings never reached the encoder.
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTabNetLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int numFeatures,
+        int numClasses,
+        AiDotNet.Models.Options.TabNetOptions<T> options)
+    {
+        yield return new TabNetEncoderLayer<T>(
+            numFeatures: numFeatures,
+            decisionDim: options.OutputDimension,
+            attentionDim: options.FeatureDimension,
+            numSteps: options.NumDecisionSteps,
+            numSharedLayers: options.NumSharedLayers,
+            numStepSpecificLayers: options.NumStepSpecificLayers,
+            relaxationFactor: options.RelaxationFactor,
+            virtualBatchSize: options.VirtualBatchSize,
+            momentum: options.BatchNormalizationMomentum,
+            epsilon: options.Epsilon);
+
+        // The paper has no dropout, which the default of 0 keeps (no layer). A positive rate drops units of the
+        // aggregated decision representation before the head.
+        if (options.DropoutRate > 0.0)
+            yield return new DropoutLayer<T>(options.DropoutRate);
+
+        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+    }
+
 
     /// <summary>
     /// Builds a hidden dense layer, honouring a caller-supplied vector activation when one is given.
@@ -27740,55 +27786,6 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
-    #region MedSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the MedSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMedSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the MedSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMedSAMDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
     #region BiomedParse Layers
 
     /// <summary>
@@ -28124,202 +28121,6 @@ public static partial class LayerHelper<T>
     /// Creates decoder layers for the PIDNet model.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreatePIDNetDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region MobileSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the MobileSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMobileSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the MobileSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMobileSAMDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region EdgeSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the EdgeSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEdgeSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the EdgeSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEdgeSAMDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region SlimSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the SlimSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSlimSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the SlimSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSlimSAMDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region EfficientSAM Layers
-
-    /// <summary>
-    /// Creates encoder layers for the EfficientSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEfficientSAMEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the EfficientSAM model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEfficientSAMDecoderLayers(
         int encoderOutputChannels, int decoderDim, int numClasses,
         int featureHeight, int featureWidth)
     {
@@ -28710,6 +28511,7 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
+
     #region Diffusion Models (Golden Pattern Refactoring)
 
     /// <summary>

@@ -1,7 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Interpretability
 {
@@ -25,6 +30,14 @@ namespace AiDotNet.Interpretability
     public static class InterpretabilityMetricsHelper<T>
     {
         private static readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+
+        private static bool CanUseDirectCpu()
+            => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+                && !GraphMode.IsActive
+                && GradientTape<T>.Current is null;
+
+        private static bool CanUseDirectCpuReal()
+            => CanUseDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
 
         /// <summary>
         /// Identifies all unique groups in the sensitive feature.
@@ -73,6 +86,33 @@ namespace AiDotNet.Interpretability
             if (sensitiveFeature == null)
                 throw new ArgumentNullException(nameof(sensitiveFeature));
 
+            if (CanUseDirectCpuReal())
+            {
+                int n = sensitiveFeature.Length;
+                var result = new List<int>();
+                if (n == 0) return result;
+                if (typeof(T) == typeof(double))
+                {
+                    double target = Unsafe.As<T, double>(ref groupValue);
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sensitiveFeature.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) == target) result.Add(i);
+                    }
+                }
+                else
+                {
+                    float target = Unsafe.As<T, float>(ref groupValue);
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sensitiveFeature.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) == target) result.Add(i);
+                    }
+                }
+
+                return result;
+            }
+
             var engine = AiDotNetEngine.Current;
             var values = sensitiveFeature.AsTensor();
             var differs = engine.TensorNotEquals(values, groupValue);
@@ -107,6 +147,20 @@ namespace AiDotNet.Interpretability
             if (indices.Count == 0)
                 return new Vector<T>(0);
 
+            if (CanUseDirectCpu())
+            {
+                int count = indices.Count;
+                var result = new Vector<T>(count);
+                var src = vector.AsSpan();
+                var dst = result.AsWritableSpan();
+                for (int i = 0; i < count; i++)
+                {
+                    dst[i] = src[indices[i]];
+                }
+
+                return result;
+            }
+
             var positions = new Tensor<int>(indices.ToArray(), new[] { indices.Count });
             return AiDotNetEngine.Current.TensorIndexSelect(vector.AsTensor(), positions, 0).ToVector();
         }
@@ -134,6 +188,30 @@ namespace AiDotNet.Interpretability
 
             if (predictions.Length == 0)
                 return _numOps.Zero;
+
+            if (CanUseDirectCpuReal())
+            {
+                int n = predictions.Length;
+                int count = 0;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) >= 0.5) count++;
+                    }
+                }
+                else
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref sRef, i) >= 0.5f) count++;
+                    }
+                }
+
+                return CountRatio(count, n);
+            }
 
             var engine = AiDotNetEngine.Current;
             var values = predictions.AsTensor();
@@ -169,6 +247,9 @@ namespace AiDotNet.Interpretability
 
             if (predictions.Length == 0 || actualLabels.Length == 0)
                 return _numOps.Zero;
+
+            if (CanUseDirectCpuReal())
+                return ComputeRateDirect(predictions, actualLabels, mode: 0);
 
             var (actualPositive, _, predictedPositive) = ClassifyAtThreshold(predictions, actualLabels);
             var engine = AiDotNetEngine.Current;
@@ -208,6 +289,9 @@ namespace AiDotNet.Interpretability
             if (predictions.Length == 0 || actualLabels.Length == 0)
                 return _numOps.Zero;
 
+            if (CanUseDirectCpuReal())
+                return ComputeRateDirect(predictions, actualLabels, mode: 1);
+
             var (_, actualNegative, predictedPositive) = ClassifyAtThreshold(predictions, actualLabels);
             var engine = AiDotNetEngine.Current;
             // FPR = false positives / actual negatives.
@@ -246,6 +330,9 @@ namespace AiDotNet.Interpretability
             if (predictions.Length == 0 || actualLabels.Length == 0)
                 return _numOps.Zero;
 
+            if (CanUseDirectCpuReal())
+                return ComputeRateDirect(predictions, actualLabels, mode: 2);
+
             var (actualPositive, _, predictedPositive) = ClassifyAtThreshold(predictions, actualLabels);
             var engine = AiDotNetEngine.Current;
             // Precision = true positives / predicted positives.
@@ -253,6 +340,97 @@ namespace AiDotNet.Interpretability
             int denominator = engine.TensorCountNonzero(predictedPositive);
 
             return CountRatio(numerator, denominator);
+        }
+
+        // mode: 0 = TPR, 1 = FPR, 2 = Precision
+        private static T ComputeRateDirect(Vector<T> predictions, Vector<T> actualLabels, int mode)
+        {
+            int n = predictions.Length;
+            if (actualLabels.Length < n)
+                throw new ArgumentException(
+                    $"Expected at least {n} labels, one per prediction, but got {actualLabels.Length}.",
+                    nameof(actualLabels));
+
+            int num = 0;
+            int den = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actualLabels.AsSpan()));
+                if (mode == 0)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref lRef, i) >= 0.5)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref pRef, i) >= 0.5) num++;
+                        }
+                    }
+                }
+                else if (mode == 1)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref lRef, i) < 0.5)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref pRef, i) >= 0.5) num++;
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref pRef, i) >= 0.5)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref lRef, i) >= 0.5) num++;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(predictions.AsSpan()));
+                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actualLabels.AsSpan()));
+                if (mode == 0)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref lRef, i) >= 0.5f)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref pRef, i) >= 0.5f) num++;
+                        }
+                    }
+                }
+                else if (mode == 1)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref lRef, i) < 0.5f)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref pRef, i) >= 0.5f) num++;
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (Unsafe.Add(ref pRef, i) >= 0.5f)
+                        {
+                            den++;
+                            if (Unsafe.Add(ref lRef, i) >= 0.5f) num++;
+                        }
+                    }
+                }
+            }
+
+            return CountRatio(num, den);
         }
 
         /// <summary>
