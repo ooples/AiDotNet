@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 
 namespace AiDotNet.ActivationFunctions;
@@ -68,6 +75,13 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(input.Length);
+            WriteLogSoftminDirectCpu(input.AsSpan(), result.AsWritableSpan(), rows: 1, cols: input.Length);
+            return result;
+        }
+
         T minInput = input.Min();
         Vector<T> shiftedExp = input.Transform(x => NumOps.Exp(NumOps.Subtract(minInput, x)));
         T sumExp = shiftedExp.Sum();
@@ -81,8 +95,27 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
     /// every step. LogSoftmin(x) = LogSoftmax(-x), which is a single negate followed by
     /// Engine.TensorLogSoftmax.
     /// </summary>
-    public override Tensor<T> Activate(Tensor<T> input) =>
-        Engine.TensorLogSoftmax(Engine.TensorNegate(input), axis: -1);
+    public override Tensor<T> Activate(Tensor<T> input)
+    {
+        if (CanUseDirectCpu()
+            && input.Length > 0
+            && input._shape.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            int cols = input._shape[input._shape.Length - 1];
+            if (cols > 0)
+            {
+                int rows = input.Length / cols;
+                var output = TensorAllocator.Rent<T>(input._shape);
+                WriteLogSoftminDirectCpu(input.AsSpan(), output.AsWritableSpan(), rows, cols);
+                return output;
+            }
+        }
+
+        return Engine.TensorLogSoftmax(Engine.TensorNegate(input), axis: -1);
+    }
 
     /// <summary>
     /// Calculates the derivative (Jacobian matrix) of the LogSoftmin function for a vector input.
@@ -129,6 +162,74 @@ public class LogSoftminActivation<T> : ActivationFunctionBase<T>
         // Every row is softmin: ones (x) softmin, with softmin - 1 on the diagonal
         return OuterWithDiagonal(
             engine.TensorOnesLike(probabilities), probabilities, engine.TensorSubtractScalar(probabilities, NumOps.One));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void WriteLogSoftminDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan, int rows, int cols)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double minVal = Unsafe.Add(ref inRef, off);
+                for (int c = 1; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    if (v < minVal) minVal = v;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    sumExp += Math.Exp(minVal - Unsafe.Add(ref inRef, off + c));
+                }
+
+                double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
+                double logSumExp = Math.Log(safeSum) - minVal;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) = -Unsafe.Add(ref inRef, off + c) - logSumExp;
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double minVal = Unsafe.Add(ref inRef, off);
+                for (int c = 1; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    if (v < minVal) minVal = v;
+                }
+
+                double sumExp = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    sumExp += Math.Exp(minVal - Unsafe.Add(ref inRef, off + c));
+                }
+
+                double safeSum = sumExp < NumericalStabilityHelper.SmallEpsilon ? NumericalStabilityHelper.SmallEpsilon : sumExp;
+                double logSumExp = Math.Log(safeSum) - minVal;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) = (float)(-Unsafe.Add(ref inRef, off + c) - logSumExp);
+                }
+            }
+        }
     }
 
 }

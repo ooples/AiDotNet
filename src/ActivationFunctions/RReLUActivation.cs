@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -135,11 +142,54 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
             alpha = NumOps.Divide(NumOps.Add(_lowerBound, _upperBound), NumOps.FromDouble(2.0));
         }
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpu(input, NumOps.ToDouble(alpha));
+        }
+
         var positivePart = Engine.ReLU(input);
         var negated = Engine.TensorNegate(input);
         var negativePart = Engine.ReLU(negated);
         var scaledNegative = Engine.TensorMultiplyScalar(negativePart, alpha);
         return Engine.TensorSubtract(positivePart, scaledNegative);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double alpha)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.Rent<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? x : alpha * x;
+            }
+        }
+        else
+        {
+            float alphaF = (float)alpha;
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? x : alphaF * x;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -69,6 +76,13 @@ public class SoftminActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Vector<T> Activate(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            var result = new Vector<T>(input.Length);
+            WriteSoftminDirectCpu(input.AsSpan(), result.AsWritableSpan(), rows: 1, cols: input.Length);
+            return result;
+        }
+
         Vector<T> negInput = input.Transform(NumOps.Negate);
         Vector<T> expValues = negInput.Transform(NumOps.Exp);
         T sum = expValues.Sum();
@@ -81,8 +95,27 @@ public class SoftminActivation<T> : ActivationFunctionBase<T>
     /// every step. Softmin(x) is mathematically equivalent to Softmax(-x), so this
     /// decomposes as <c>Engine.Softmax(Engine.TensorNegate(input))</c>.
     /// </summary>
-    public override Tensor<T> Activate(Tensor<T> input) =>
-        Engine.Softmax(Engine.TensorNegate(input), axis: -1);
+    public override Tensor<T> Activate(Tensor<T> input)
+    {
+        if (CanUseDirectCpu()
+            && input.Length > 0
+            && input._shape.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            int cols = input._shape[input._shape.Length - 1];
+            if (cols > 0)
+            {
+                int rows = input.Length / cols;
+                var output = TensorAllocator.Rent<T>(input._shape);
+                WriteSoftminDirectCpu(input.AsSpan(), output.AsWritableSpan(), rows, cols);
+                return output;
+            }
+        }
+
+        return Engine.Softmax(Engine.TensorNegate(input), axis: -1);
+    }
 
     /// <summary>
     /// Calculates the Jacobian matrix of the Softmin function for a vector input.
@@ -125,6 +158,76 @@ public class SoftminActivation<T> : ActivationFunctionBase<T>
         var softmin = Tensor<T>.FromVector(Activate(input));
         var oneMinus = engine.TensorAddScalar(engine.TensorNegate(softmin), NumOps.One);
         return OuterWithDiagonal(softmin, softmin, engine.TensorNegate(engine.TensorMultiply(softmin, oneMinus)));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void WriteSoftminDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan, int rows, int cols)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double minVal = Unsafe.Add(ref inRef, off);
+                for (int c = 1; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    if (v < minVal) minVal = v;
+                }
+
+                double sum = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double e = Math.Exp(minVal - Unsafe.Add(ref inRef, off + c));
+                    Unsafe.Add(ref outRef, off + c) = e;
+                    sum += e;
+                }
+
+                double invSum = 1.0 / sum;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) *= invSum;
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int off = r * cols;
+                double minVal = Unsafe.Add(ref inRef, off);
+                for (int c = 1; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref inRef, off + c);
+                    if (v < minVal) minVal = v;
+                }
+
+                double sum = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double e = Math.Exp(minVal - Unsafe.Add(ref inRef, off + c));
+                    Unsafe.Add(ref outRef, off + c) = (float)e;
+                    sum += e;
+                }
+
+                double invSum = 1.0 / sum;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref outRef, off + c) = (float)(Unsafe.Add(ref outRef, off + c) * invSum);
+                }
+            }
+        }
     }
 
 }
