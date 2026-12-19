@@ -245,6 +245,22 @@ internal static class FinanceModelTestFactory
                         RandomHelper.CreateSeededRandom(42));
                 }
 
+                // A portfolio optimizer that reads a [lookback, assets] return window (its architecture says so)
+                // allocates from that window and trains on the returns realised over the holding period after it,
+                // [horizon, assets] (GraphAttentionPortfolio's Sharpe objective, the signature transformer's CVaR).
+                // A one-row cross-sectional input has no volatility or path increments to read, and the allocation it
+                // predicts is not a training target for either.
+                Tensor<T>? trainingTarget = null;
+                if (model is IPortfolioOptimizer<T> && model is NeuralNetworkBase<T> windowed
+                    && windowed.Architecture.InputType == AiDotNet.Enums.InputType.TwoDimensional
+                    && windowed.Architecture.InputHeight > 1 && windowed.Architecture.InputWidth > 0)
+                {
+                    int lookback = windowed.Architecture.InputHeight;
+                    int windowAssets = windowed.Architecture.InputWidth;
+                    input = FinanceTestHelpers.CreateReturnsMatrix<T>(lookback, windowAssets);
+                    trainingTarget = FinanceTestHelpers.CreateReturnsMatrix<T>(Math.Max(2, financialModel.PredictionHorizon), windowAssets, seed: 43);
+                }
+
                 var output = financialModel.Predict(input);
                 Assert.NotNull(output);
 
@@ -391,7 +407,7 @@ internal static class FinanceModelTestFactory
 
                 if (financialModel.SupportsTraining)
                 {
-                    financialModel.Train(input, output);
+                    financialModel.Train(input, trainingTarget ?? output);
                 }
 
                 var serialized = financialModel.Serialize();

@@ -351,7 +351,12 @@ public sealed class FinanceRoundTwoRegressionTests
             {
                 Seed = 42, Dropout = 0.0, UseDeStationaryAttention = deStationary,
             });
+            // The paper's statistics are sigma = sqrt(Var[x] + 1e-5) (thuml Non-stationary Transformer), so the
+            // identity holds up to that stabiliser: sigma(a x + b) = a sqrt(Var[x] + 1e-5 / a^2). On the unit-scale
+            // series the stabiliser alone moves the forecast by 3e-5; at 100x the variance it is 1e4 times smaller
+            // relative to the series and the identity is checked well inside 1e-6.
             var x = Variables(1, 1.0);
+            for (int k = 0; k < x.Length; k++) x[k] = 100.0 * x.GetFlat(k);
             var shifted = new Tensor<double>(x.Shape.ToArray());
             for (int i = 0; i < x.Length; i++) shifted[i] = 3.0 * x.GetFlat(i) + 20.0;
             var plain = model.Forecast(x);
