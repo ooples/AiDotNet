@@ -441,7 +441,7 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
             ? _randomEffectVariance
             : new Matrix<T>(q, q);
         return LinearMixedModelEm<T>.LogLikelihood(blocks, _numFeatures + 1, q,
-            _options.OptimizationMethod == MixedEffectsOptimization.REML, _residualVariance, d);
+            _options.OptimizationMethod == MixedEffectsOptimization.REML, _residualVariance, d, _fixedEffects);
     }
 
     /// <summary>
