@@ -29392,3 +29392,5 @@ override AiDotNet.Finance.Risk.NeuralCVaR<T>.TryApplyLearningRule(AiDotNet.Tenso
 AiDotNet.Models.Options.NeuralCVaROptions<T>.Validate() -> void
 AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.get -> double
 AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.set -> void
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void

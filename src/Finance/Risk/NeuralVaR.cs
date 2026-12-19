@@ -306,70 +306,42 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         if (!UseNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        // The paper's reference training restores the iterate with the best
-        // validation quantile loss. Preserve that property at the incremental
-        // Train API boundary: a single-observation pinball gradient is constant
-        // on either side of its kink, so Adam can otherwise step across the
-        // optimum and finish a short training budget worse than its best iterate.
-        // This is parameter selection, not a replacement objective: the candidate
-        // step is still computed by the configured optimizer and quantile loss.
-        // With a shortfall head the step descends the joint objective, so the iterate is judged on that objective: judged
-        // on the quantile loss alone, every step that improved the shortfall head at a small cost to the VaR head was
-        // rolled back, and the shortfall head froze wherever the VaR head stopped improving.
-        var parametersBefore = GetParameters();
+        // Barrera et al. score their learners on an independent sample. At the incremental Train API boundary the
+        // model holds out NeuralVaROptions.ValidationFraction of each call's rows and exposes the iterate with the lowest
+        // held-out loss (RiskModelBase.TrainWithHeldOutSelection), while the optimizer continues along its own
+        // trajectory. The previous rule rolled the optimizer's step back whenever it raised the training loss; Adam's
+        // step is not a descent direction for every call, so with some initializations most steps were refused and the
+        // shortfall head stopped short of the expected shortfall.
         bool joint = HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
-        double lossBefore = NumOps.ToDouble(SelectionLoss(input, target, joint));
-
-        if (joint)
-        {
-            // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
-            // Rockafellar-Uryasev regression of the expected-shortfall head (RiskModelBase.JointQuantileShortfallLoss).
-            SetTrainingMode(true);
-            TrainDeclaredObjective(new Training.TrainingObjective<T>(
-                new[] { input, target },
-                data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
-            { Optimizer = _optimizer });
-        }
-        else
-        {
-            TrainStandardStep(input, target);
-        }
-
-        double lossAfter = NumOps.ToDouble(SelectionLoss(input, target, joint));
-        if (double.IsNaN(lossAfter) || double.IsInfinity(lossAfter) || lossAfter > lossBefore)
-        {
-            var candidateParameters = GetParameters();
-            bool accepted = false;
-
-            // Backtrack along the optimizer's proposed direction. Pinball loss is
-            // locally affine away from its kink, so a sufficiently small step in
-            // the computed descent direction must improve the objective; retaining
-            // a smaller improving update is preferable to turning the call into a
-            // no-op by restoring the old iterate outright.
-            var direction = Engine.Subtract(candidateParameters, parametersBefore);
-            var half = NumOps.FromDouble(0.5);
-            var step = direction;
-            for (double scale = 0.5; scale >= 1.0 / 65536.0; scale *= 0.5)
+        TrainWithHeldOutSelection(
+            input,
+            target,
+            _options.ValidationFraction,
+            (rows, rowTargets) =>
             {
-                // before + direction * scale, with the step halved each round.
-                step = Engine.Multiply(step, half);
-                UpdateParameters(Engine.Add(parametersBefore, step));
-                if (ImprovesOn(SelectionLoss(input, target, joint), lossBefore))
+                if (joint)
                 {
-                    accepted = true;
-                    break;
+                    // One optimizer step on the joint objective: the configured quantile loss on the VaR head plus the
+                    // Rockafellar-Uryasev regression of the expected-shortfall head
+                    // (RiskModelBase.JointQuantileShortfallLoss).
+                    SetTrainingMode(true);
+                    TrainDeclaredObjective(new Training.TrainingObjective<T>(
+                        new[] { rows, rowTargets },
+                        data => JointQuantileShortfallLoss(ForwardHeads(data[0]), data[1], _lossFunction, _shortfallLoss))
+                    { Optimizer = _optimizer });
                 }
-            }
-
-            if (!accepted)
-                UpdateParameters(parametersBefore);
-        }
+                else
+                {
+                    TrainStandardStep(rows, rowTargets);
+                }
+            },
+            (rows, rowTargets) => NumOps.ToDouble(SelectionLoss(rows, rowTargets, joint)));
 
         return true;
     }
 
     /// <summary>
-    /// The loss a step is accepted on: the joint quantile and expected-shortfall objective the step descended when the
+    /// The held-out loss an iterate is selected on: the joint quantile and expected-shortfall objective the step descended when the
     /// network has a shortfall head, otherwise the quantile loss of the VaR prediction.
     /// </summary>
     private T SelectionLoss(Tensor<T> input, Tensor<T> target, bool joint)
@@ -382,13 +354,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
             var heads = InInferenceMode(() => ForwardHeads(input));
             return JointQuantileShortfallLoss(heads, target, _lossFunction, _shortfallLoss).GetFlat(0);
         }
-    }
-
-    /// <summary>True when a trial loss is finite and strictly below the loss before the step.</summary>
-    private bool ImprovesOn(T trialLoss, double lossBefore)
-    {
-        double trial = NumOps.ToDouble(trialLoss);
-        return !double.IsNaN(trial) && !double.IsInfinity(trial) && trial < lossBefore;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

@@ -336,56 +336,9 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         if (!UseNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        int rows = input.Rank > 0 ? input.Shape[0] : 0;
-        int heldOut = (int)Math.Floor(rows * _options.ValidationFraction);
-        if (heldOut < 1 || heldOut >= rows || target.Length != rows)
-        {
-            // Too few rows to hold any out: one plain step on the joint objective, and no selection.
-            _trajectoryParameters = null;
-            _bestParameters = null;
-            StepOnJointObjective(input, target);
-            return true;
-        }
-
-        var (trainRows, validationRows) = SplitRows(rows, heldOut);
-        var trainInput = Engine.TensorIndexSelect(input, trainRows, 0);
-        var trainTarget = Engine.TensorIndexSelect(target, trainRows, 0);
-        var validationInput = Engine.TensorIndexSelect(input, validationRows, 0);
-        var validationTarget = Engine.TensorIndexSelect(target, validationRows, 0);
-
-        // The optimizer steps from its own iterate, not from the best one the model currently exposes.
-        var current = GetParameters();
-        var trajectory = _trajectoryParameters is { } kept && kept.Length == current.Length ? kept : current;
-        var best = _bestParameters is { } saved && saved.Length == current.Length ? saved : current;
-        UpdateParameters(trajectory);
-        StepOnJointObjective(trainInput, trainTarget);
-        var stepped = GetParameters();
-        _trajectoryParameters = stepped;
-
-        // Both candidates are scored on this call's held-out rows, so the comparison never spans different data.
-        double steppedLoss = ValidationLoss(validationInput, validationTarget);
-        UpdateParameters(best);
-        double bestLoss = ValidationLoss(validationInput, validationTarget);
-        if (IsFinite(steppedLoss) && (!IsFinite(bestLoss) || steppedLoss <= bestLoss))
-        {
-            _bestParameters = stepped;
-            UpdateParameters(stepped);
-        }
-        else
-        {
-            _bestParameters = best;
-        }
-
+        TrainWithHeldOutSelection(input, target, _options.ValidationFraction, StepOnJointObjective, ValidationLoss);
         return true;
     }
-
-    /// <summary>The optimizer's own iterate, which may differ from the best one the model exposes.</summary>
-    [Scratch]
-    private Vector<T>? _trajectoryParameters;
-
-    /// <summary>The iterate with the lowest held-out joint loss so far.</summary>
-    [Scratch]
-    private Vector<T>? _bestParameters;
 
     private void StepOnJointObjective(Tensor<T> input, Tensor<T> target)
     {
@@ -396,25 +349,6 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         { Optimizer = _optimizer });
     }
 
-    /// <summary>
-    /// Splits rows 0..n-1 into training rows and <paramref name="heldOut"/> evenly spaced validation rows: row i is held
-    /// out when floor((i + 1) * heldOut / n) exceeds floor(i * heldOut / n).
-    /// </summary>
-    private static (Tensor<int> Train, Tensor<int> Validation) SplitRows(int rows, int heldOut)
-    {
-        var train = new int[rows - heldOut];
-        var validation = new int[heldOut];
-        int t = 0, v = 0;
-        for (int i = 0; i < rows; i++)
-        {
-            bool held = (long)(i + 1) * heldOut / rows > (long)i * heldOut / rows;
-            if (held) validation[v++] = i;
-            else train[t++] = i;
-        }
-
-        return (new Tensor<int>(train, new[] { train.Length }), new Tensor<int>(validation, new[] { validation.Length }));
-    }
-
     private double ValidationLoss(Tensor<T> input, Tensor<T> target)
     {
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -423,8 +357,6 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
             return NumOps.ToDouble(JointQuantileShortfallLoss(heads, target, _quantileLoss, _lossFunction).GetFlat(0));
         }
     }
-
-    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
     /// <summary>Supervised: the heads train on the observed losses.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;

@@ -410,6 +410,98 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
         return Engine.TensorSlice(heads, start, length);
     }
 
+    /// <summary>The optimizer's own iterate, which may differ from the best one the model exposes.</summary>
+    [Scratch]
+    private Vector<T>? _trajectoryParameters;
+
+    /// <summary>The iterate with the lowest held-out loss so far.</summary>
+    [Scratch]
+    private Vector<T>? _bestParameters;
+
+    /// <summary>
+    /// One training step with held-out best-iterate selection: holds out <paramref name="validationFraction"/> of the
+    /// rows (evenly spaced), runs <paramref name="step"/> on the rest from the optimizer's own iterate, and exposes
+    /// whichever of the best iterate so far and the new one has the lower <paramref name="heldOutLoss"/> on the held-out
+    /// rows.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is early stopping with the best weights restored, evaluated at every call, so the incremental Train API
+    /// always exposes the best iterate while the optimizer continues along its own trajectory. A trained risk network
+    /// otherwise starts fitting individual rows: the quantile head raises its value on the few tail rows, which also
+    /// shrinks the Rockafellar-Uryasev target of an expected-shortfall head. Both candidates are scored on the same
+    /// call's held-out rows, so the comparison never spans different data.
+    /// </para>
+    /// <para>
+    /// With fewer rows than one held-out row needs, the step runs on every row and nothing is selected.
+    /// </para>
+    /// </remarks>
+    private protected void TrainWithHeldOutSelection(
+        Tensor<T> input,
+        Tensor<T> target,
+        double validationFraction,
+        Action<Tensor<T>, Tensor<T>> step,
+        Func<Tensor<T>, Tensor<T>, double> heldOutLoss)
+    {
+        int rows = input.Rank > 0 ? input.Shape[0] : 0;
+        int heldOut = (int)Math.Floor(rows * validationFraction);
+        if (heldOut < 1 || heldOut >= rows || target.Rank == 0 || target.Shape[0] != rows)
+        {
+            _trajectoryParameters = null;
+            _bestParameters = null;
+            step(input, target);
+            return;
+        }
+
+        var (trainRows, validationRows) = SplitHeldOutRows(rows, heldOut);
+        var trainInput = Engine.TensorIndexSelect(input, trainRows, 0);
+        var trainTarget = Engine.TensorIndexSelect(target, trainRows, 0);
+        var validationInput = Engine.TensorIndexSelect(input, validationRows, 0);
+        var validationTarget = Engine.TensorIndexSelect(target, validationRows, 0);
+
+        var current = GetParameters();
+        var trajectory = _trajectoryParameters is { } kept && kept.Length == current.Length ? kept : current;
+        var best = _bestParameters is { } saved && saved.Length == current.Length ? saved : current;
+        UpdateParameters(trajectory);
+        step(trainInput, trainTarget);
+        var stepped = GetParameters();
+        _trajectoryParameters = stepped;
+
+        double steppedLoss = heldOutLoss(validationInput, validationTarget);
+        UpdateParameters(best);
+        double bestLoss = heldOutLoss(validationInput, validationTarget);
+        if (IsFiniteLoss(steppedLoss) && (!IsFiniteLoss(bestLoss) || steppedLoss <= bestLoss))
+        {
+            _bestParameters = stepped;
+            UpdateParameters(stepped);
+        }
+        else
+        {
+            _bestParameters = best;
+        }
+    }
+
+    /// <summary>
+    /// Rows 0..n-1 split into training rows and <paramref name="heldOut"/> evenly spaced validation rows: row i is held
+    /// out when floor((i + 1) * heldOut / n) exceeds floor(i * heldOut / n).
+    /// </summary>
+    private static (Tensor<int> Train, Tensor<int> Validation) SplitHeldOutRows(int rows, int heldOut)
+    {
+        var train = new int[rows - heldOut];
+        var validation = new int[heldOut];
+        int t = 0, v = 0;
+        for (int i = 0; i < rows; i++)
+        {
+            bool held = (long)(i + 1) * heldOut / rows > (long)i * heldOut / rows;
+            if (held) validation[v++] = i;
+            else train[t++] = i;
+        }
+
+        return (new Tensor<int>(train, new[] { train.Length }), new Tensor<int>(validation, new[] { validation.Length }));
+    }
+
+    private static bool IsFiniteLoss(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
     /// <summary>
     /// The joint VaR / expected-shortfall training loss for a two-head network output [rows, 2]:
     /// <c>quantileLoss(v, L) + shortfallLoss(e, sg[v] + (L − sg[v])⁺ / (1 − α))</c>.
