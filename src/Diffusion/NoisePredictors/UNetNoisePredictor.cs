@@ -1200,16 +1200,30 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
-    /// Adds <paramref name="added"/> ([dim], [1, dim] or [batch, dim], validated by the caller) to the projected
-    /// time embedding.
+    /// Adds <paramref name="added"/> ([dim], [1, dim] or [batch, dim]) to the projected time embedding ([dim], [1, dim]
+    /// or [batch, dim]); a single row on either side is broadcast across the other's batch.
     /// </summary>
+    /// <remarks>
+    /// The width is the time embedding's last dimension, not its length: a batched time embedding (the fused training
+    /// step's per-element timesteps) plus one shared row, such as the class-label row, used to be read as a single row
+    /// of the whole batch's width and fail its reshape.
+    /// </remarks>
     private Tensor<T> AddToTimeEmbedding(Tensor<T> timeEmbed, Tensor<T> added)
     {
-        int dim = timeEmbed.Length;
-        if (added.Length == dim)
+        if (added.Length == timeEmbed.Length)
             return Engine.TensorAdd(timeEmbed, added.Reshape(timeEmbed._shape));
-        var batched = new[] { added.Length / dim, dim };
-        return Engine.TensorAdd(Engine.TensorBroadcastTo(timeEmbed.Reshape(new[] { 1, dim }), batched), added.Reshape(batched));
+        int dim = timeEmbed.Shape[timeEmbed.Shape.Length - 1];
+        int timeRows = timeEmbed.Length / dim;
+        int addedRows = added.Length / dim;
+        if (added.Length % dim != 0 || (timeRows != 1 && addedRows != 1))
+            throw new ArgumentException(
+                $"Cannot add an embedding of {added.Length} values to a time embedding of shape " +
+                $"[{string.Join(", ", timeEmbed._shape)}]: one side must be a single row of width {dim}.",
+                nameof(added));
+        var batched = new[] { Math.Max(timeRows, addedRows), dim };
+        return Engine.TensorAdd(
+            Engine.TensorBroadcastTo(timeEmbed.Reshape(new[] { timeRows, dim }), batched),
+            Engine.TensorBroadcastTo(added.Reshape(new[] { addedRows, dim }), batched));
     }
 
     private Tensor<T> PredictNoiseCore(Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T>? addedTimeEmbedding)
@@ -2185,6 +2199,53 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     #endregion
 
     #region ICloneable Implementation
+
+    /// <summary>
+    /// Re-applies the source's attention-block decorations (<see cref="DecorateAttentionBlocks"/>) to this
+    /// configuration copy, slot by slot, so the clone carries the same adapters as the source.
+    /// </summary>
+    /// <remarks>
+    /// The configuration copy is built from constructor arguments, and a decoration is applied after construction,
+    /// so a default U-Net's clone came back undecorated and predicted without the source's adapters. A slot the copy
+    /// already holds decorated is left alone, so nothing is wrapped twice.
+    /// </remarks>
+    private protected override void ReplayPostConstructionStructureFrom(NoisePredictorBase<T> source)
+    {
+        if (source is not UNetNoisePredictor<T> unet) return;
+        var sourceBlocks = unet.DecoratableBlocks().ToList();
+        if (!sourceBlocks.Any(b => b.AttentionBlock is IAttentionBlockDecorator<T>
+                                   || b.CrossAttentionBlock is IAttentionBlockDecorator<T>))
+            return;
+
+        var blocks = DecoratableBlocks().ToList();
+        if (blocks.Count != sourceBlocks.Count)
+            throw new InvalidOperationException(
+                $"The clone has {blocks.Count} U-Net blocks and its source {sourceBlocks.Count}; the decorated " +
+                "attention blocks cannot be replayed.");
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            blocks[i].AttentionBlock = ReplayDecoration(sourceBlocks[i].AttentionBlock, blocks[i].AttentionBlock);
+            blocks[i].CrossAttentionBlock = ReplayDecoration(sourceBlocks[i].CrossAttentionBlock, blocks[i].CrossAttentionBlock);
+        }
+    }
+
+    private IEnumerable<UNetBlock> DecoratableBlocks()
+    {
+        EnsureLayersInitialized();
+        return _encoderStack.Concat(_middleStack).Concat(_decoderStack);
+    }
+
+    private static ILayer<T>? ReplayDecoration(ILayer<T>? sourceSlot, ILayer<T>? cloneSlot)
+    {
+        if (sourceSlot is not IAttentionBlockDecorator<T> decorator || cloneSlot is null
+            || cloneSlot is IAttentionBlockDecorator<T>)
+            return cloneSlot;
+        if (decorator is IReplayableAttentionBlockDecorator<T> replayable)
+            return replayable.WrapLike(cloneSlot);
+        throw new NotSupportedException(
+            $"The attention-block decorator {decorator.GetType().Name} cannot be replayed onto a clone; a clone " +
+            "without it would not have the source's parameters.");
+    }
 
     private void CopyMaterializedParametersTo(UNetNoisePredictor<T> clone)
         => CopyMaterializedParametersTo(clone, this);
