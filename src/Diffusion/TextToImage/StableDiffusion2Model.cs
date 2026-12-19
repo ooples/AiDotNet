@@ -239,7 +239,8 @@ public partial class StableDiffusion2Model<T> : LatentDiffusionModelBase<T>
             attentionResolutions: [4, 2, 1],
             contextDim: SD2_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusion2(headCount: PredictorSize.NumHeads));
 
         // Use custom VAE from user, or create industry-standard SD 2.x VAE
         // VAE architecture is the same as SD 1.5

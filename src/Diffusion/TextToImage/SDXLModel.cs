@@ -166,6 +166,12 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// </remarks>
     private const int SDXL_CROSS_ATTENTION_DIM = 2048;
 
+    /// <summary>
+    /// Width of SDXL's second text encoder (OpenCLIP ViT-bigG/14), whose pooled projection feeds the add-embedding
+    /// (diffusers <c>text_embeds</c>, 1280) and whose hidden states are the last 1280 of the 2048 context channels.
+    /// </summary>
+    private const int SDXL_POOLED_TEXT_DIM = 1280;
+
     #endregion
 
     #region Fields
@@ -369,7 +375,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         // sized from the U-Net's configured time-embedding width rather than the paper's fixed 1280.
         var pooledCandidate = _useDualEncoder && _conditioner2 is not null ? _conditioner2 : _conditioner1;
         _pooledTextSource = pooledCandidate is not null && pooledCandidate.ProducesPooledOutput ? pooledCandidate : null;
-        _pooledSequenceDim = _pooledTextSource?.EmbeddingDimension ?? _crossAttentionDim;
+        // Without a pooling encoder the add-embedding mean-pools text_encoder_2's part of the context (its last 1280
+        // channels with the dual encoder), so its input stays the paper's 1280 + 6 x 256 = 2816 wide.
+        _pooledSequenceDim = _pooledTextSource?.EmbeddingDimension
+            ?? (_useDualEncoder && _crossAttentionDim > SDXL_POOLED_TEXT_DIM ? SDXL_POOLED_TEXT_DIM : _crossAttentionDim);
         _pooledTextDim = _pooledTextSource is AiDotNet.Diffusion.Conditioning.TextConditioningBase<T> textSource
             ? textSource.PooledEmbeddingDimension
             : _pooledSequenceDim;
@@ -432,13 +441,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             contextDim: _crossAttentionDim,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8,
-            architectureOptions: new UNetArchitectureOptions
-            {
-                TransformerDepth = new[] { 1, 2, 10 },
-                LinearProjection = true,
-                HeadDim = PredictorSize.NumHeads is null ? 64 : null,
-                AdditionEmbeddingInputDim = pooledTextDim + (MicroConditionCount * AdditionTimeEmbedDim(4 * baseChannels))
-            });
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(
+                additionEmbeddingInputDim: pooledTextDim + (MicroConditionCount * AdditionTimeEmbedDim(4 * baseChannels)),
+                headCount: PredictorSize.NumHeads));
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
@@ -1159,7 +1164,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int width = shape[shape.Length - 1];
         int batch = shape.Length >= 2 ? shape[0] : 1;
         int tokens = textEmbedding.Length / (batch * width);
-        if (width < _pooledSequenceDim || (_pooledTextSource is null && width != _pooledSequenceDim))
+        if (width < _pooledSequenceDim || (_pooledTextSource is null && width != _pooledSequenceDim && width != _crossAttentionDim))
             throw new ArgumentException(
                 $"The text embedding is {width} wide but the SDXL add-embedding expects {_pooledSequenceDim}.",
                 nameof(textEmbedding));
@@ -1178,7 +1183,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             return pooled.Reshape(new[] { batch, _pooledTextDim });
         }
 
-        return Engine.ReduceMean(sequence, new[] { 1 }, false);
+        var pooledPart = width == _pooledSequenceDim
+            ? sequence
+            : Engine.TensorNarrow(sequence, 2, width - _pooledSequenceDim, _pooledSequenceDim);
+        return Engine.ReduceMean(pooledPart, new[] { 1 }, false);
     }
 
     /// <summary>

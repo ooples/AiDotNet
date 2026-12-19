@@ -128,7 +128,8 @@ public partial class SDXLLightningModel<T> : LatentDiffusionModelBase<T>
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2],
             contextDim: 2048, architecture: Architecture, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,

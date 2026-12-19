@@ -1718,12 +1718,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 LazyLayerNorm(channels),
                 new CrossAttentionLayer<T>(queryDim: channels, contextDim: channels, headCount: heads, sequenceLength: sequence),
                 LazyLayerNorm(channels),
-                _contextDim > 0
-                    ? new CrossAttentionLayer<T>(queryDim: channels, contextDim: _contextDim, headCount: heads, sequenceLength: sequence)
-                    : null,
                 LazyLayerNorm(channels),
                 LazyDense(channels, geglu ? 2 * hidden : hidden),
-                LazyDense(hidden, channels)));
+                LazyDense(hidden, channels),
+                _contextDim > 0
+                    ? new CrossAttentionLayer<T>(queryDim: channels, contextDim: _contextDim, headCount: heads, sequenceLength: sequence)
+                    : null));
         }
 
         ILayer<T> projIn, projOut;

@@ -103,7 +103,8 @@ public partial class BrushNetXModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture, inputChannels: 9, outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2], contextDim: SDXL_CONTEXT_DIM, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],

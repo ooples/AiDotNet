@@ -179,7 +179,8 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>
             outputChannels: LATENT_CHANNELS, baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
             channelMultipliers: new[] { 1, 2, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2 }, contextDim: CROSS_ATTENTION_DIM, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
 
         _controlNet = controlNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS,

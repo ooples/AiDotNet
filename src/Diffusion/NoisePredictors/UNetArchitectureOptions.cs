@@ -28,6 +28,40 @@ public enum UNetAttentionKind
 /// </summary>
 public sealed class UNetArchitectureOptions
 {
+    /// <summary>
+    /// SDXL base's U-Net attention (diffusers stable-diffusion-xl-base-1.0 unet/config.json): transformer depth
+    /// [1, 2, 10] over channel multipliers [1, 2, 4] (level 0 has no attention), linear projections and 64-wide heads.
+    /// </summary>
+    /// <param name="additionEmbeddingInputDim">
+    /// The added-condition embedding's input width (2816 for SDXL base: pooled 1280 + 6 x 256), or null for a model
+    /// that does not feed SDXL's size and crop conditions.
+    /// </param>
+    /// <param name="headCount">
+    /// A head count the caller chose, which then applies at every level; null (default) for SDXL's 64-wide heads.
+    /// </param>
+    /// <returns>A new options object.</returns>
+    public static UNetArchitectureOptions StableDiffusionXL(int? additionEmbeddingInputDim = null, int? headCount = null) => new()
+    {
+        TransformerDepth = new[] { 1, 2, 10 },
+        LinearProjection = true,
+        HeadDim = headCount is null ? 64 : null,
+        AdditionEmbeddingInputDim = additionEmbeddingInputDim
+    };
+
+    /// <summary>
+    /// Stable Diffusion 2.x's U-Net attention (diffusers stable-diffusion-2-1 unet/config.json): depth 1, linear
+    /// projections and 64-wide heads (attention_head_dim [5, 10, 20, 20]).
+    /// </summary>
+    /// <param name="headCount">
+    /// A head count the caller chose, which then applies at every level; null (default) for SD 2's 64-wide heads.
+    /// </param>
+    /// <returns>A new options object.</returns>
+    public static UNetArchitectureOptions StableDiffusion2(int? headCount = null) => new()
+    {
+        LinearProjection = true,
+        HeadDim = headCount is null ? 64 : null
+    };
+
     /// <summary>The attention module at each attending level. Default: the LDM spatial transformer.</summary>
     public UNetAttentionKind Kind { get; set; } = UNetAttentionKind.SpatialTransformer;
 

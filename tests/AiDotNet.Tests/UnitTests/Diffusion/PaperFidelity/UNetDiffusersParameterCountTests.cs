@@ -57,6 +57,42 @@ public class UNetDiffusersParameterCountTests
     }
 
     [Fact]
+    public void StableDiffusion2_MatchesDiffusers()
+    {
+        // sd2-community/stable-diffusion-2-1 (and stabilityai/sd-turbo) unet: 865,910,724.
+        var unet = new UNetNoisePredictor<float>(
+            inputChannels: 4, baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 1024, numHeads: 8, inputHeight: 96, seed: 1,
+            architectureOptions: UNetArchitectureOptions.StableDiffusion2());
+
+        Assert.Equal(865_910_724L, unet.ParameterCount);
+    }
+
+    [Fact]
+    public void StableDiffusion15Inpainting_MatchesDiffusers()
+    {
+        // sd-legacy/stable-diffusion-inpainting unet (9 input channels): 859,535,364.
+        var unet = new UNetNoisePredictor<float>(
+            inputChannels: 9, outputChannels: 4, baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 },
+            numResBlocks: 2, attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, numHeads: 8, inputHeight: 64,
+            seed: 1);
+
+        Assert.Equal(859_535_364L, unet.ParameterCount);
+    }
+
+    [Fact]
+    public void StableDiffusionXLInpainting_MatchesDiffusers()
+    {
+        // diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet (9 input channels): 2,567,478,084.
+        var unet = new UNetNoisePredictor<float>(
+            inputChannels: 9, outputChannels: 4, baseChannels: 320, channelMultipliers: new[] { 1, 2, 4 },
+            numResBlocks: 2, attentionResolutions: new[] { 4, 2 }, contextDim: 2048, numHeads: 8, inputHeight: 128,
+            seed: 1, architectureOptions: UNetArchitectureOptions.StableDiffusionXL(additionEmbeddingInputDim: 2816));
+
+        Assert.Equal(2_567_478_084L, unet.ParameterCount);
+    }
+
+    [Fact]
     public void SmallSpatialTransformerUNet_PredictsTheInputShape_WithAndWithoutConditioning()
     {
         var unet = new UNetNoisePredictor<float>(

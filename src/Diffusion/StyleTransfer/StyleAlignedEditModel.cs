@@ -95,7 +95,8 @@ public partial class StyleAlignedEditModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture, inputChannels: 4, outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: new[] { 4, 2 }, contextDim: 2048, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },

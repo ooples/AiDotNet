@@ -242,7 +242,8 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
             attentionResolutions: [4, 2],
             contextDim: PG_CROSS_ATTENTION_DIM,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
 
         // SDXL VAE (slightly different scale factor: 0.13025)
         _vae = vae ?? new StandardVAE<T>(

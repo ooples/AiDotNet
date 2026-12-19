@@ -33,7 +33,7 @@ public enum LdmFeedForwardType
 public partial class LdmTransformerBlock<T> : LayerBase<T>
 {
     private readonly int _channels;
-    private readonly int _hidden;
+    private readonly int _feedForwardHidden;
     private readonly LdmFeedForwardType _feedForward;
     private readonly LayerNormalizationLayer<T> _norm1;
     private readonly CrossAttentionLayer<T> _attn1;
@@ -52,10 +52,10 @@ public partial class LdmTransformerBlock<T> : LayerBase<T>
     /// <param name="norm1">LayerNorm before self-attention.</param>
     /// <param name="attn1">Self-attention (context width C).</param>
     /// <param name="norm2">LayerNorm before cross-attention.</param>
-    /// <param name="attn2">Cross-attention to the conditioning, or null for an unconditional block.</param>
     /// <param name="norm3">LayerNorm before the feed-forward.</param>
     /// <param name="ffIn">The feed-forward input projection.</param>
     /// <param name="ffOut">The feed-forward output projection.</param>
+    /// <param name="attn2">Cross-attention to the conditioning, or null (default) for an unconditional block.</param>
     public LdmTransformerBlock(
         int channels,
         int feedForwardHidden,
@@ -63,17 +63,17 @@ public partial class LdmTransformerBlock<T> : LayerBase<T>
         LayerNormalizationLayer<T> norm1,
         CrossAttentionLayer<T> attn1,
         LayerNormalizationLayer<T> norm2,
-        CrossAttentionLayer<T>? attn2,
         LayerNormalizationLayer<T> norm3,
         DenseLayer<T> ffIn,
-        DenseLayer<T> ffOut)
+        DenseLayer<T> ffOut,
+        CrossAttentionLayer<T>? attn2 = null)
         : base(new[] { 1, -1, channels }, new[] { 1, -1, channels })
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels), "Channels must be positive.");
         if (feedForwardHidden <= 0)
             throw new ArgumentOutOfRangeException(nameof(feedForwardHidden), "The feed-forward width must be positive.");
         _channels = channels;
-        _hidden = feedForwardHidden;
+        _feedForwardHidden = feedForwardHidden;
         _feedForward = feedForward;
         _norm1 = norm1 ?? throw new ArgumentNullException(nameof(norm1));
         _attn1 = attn1 ?? throw new ArgumentNullException(nameof(attn1));
@@ -110,8 +110,8 @@ public partial class LdmTransformerBlock<T> : LayerBase<T>
         if (_feedForward == LdmFeedForwardType.Geglu)
         {
             int axis = projected.Rank - 1;
-            var value = Engine.TensorNarrow(projected, axis, 0, _hidden);
-            var gate = Engine.GELU(Engine.TensorNarrow(projected, axis, _hidden, _hidden));
+            var value = Engine.TensorNarrow(projected, axis, 0, _feedForwardHidden);
+            var gate = Engine.GELU(Engine.TensorNarrow(projected, axis, _feedForwardHidden, _feedForwardHidden));
             hidden = Engine.TensorMultiply(value, gate);
         }
         else

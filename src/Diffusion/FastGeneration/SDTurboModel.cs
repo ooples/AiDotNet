@@ -240,7 +240,8 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
                 contextDim: 2048,
                 architecture: Architecture,
                 seed: seed,
-                numHeads: PredictorSize.NumHeads ?? 8);
+                numHeads: PredictorSize.NumHeads ?? 8,
+                architectureOptions: UNetArchitectureOptions.StableDiffusionXL(headCount: PredictorSize.NumHeads));
         }
         else
         {
@@ -255,7 +256,8 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
                 contextDim: TURBO_CROSS_ATTENTION_DIM,
                 architecture: Architecture,
                 seed: seed,
-                numHeads: PredictorSize.NumHeads ?? 8);
+                numHeads: PredictorSize.NumHeads ?? 8,
+                architectureOptions: UNetArchitectureOptions.StableDiffusion2(headCount: PredictorSize.NumHeads));
         }
 
         // Standard SD VAE (same for both variants)
