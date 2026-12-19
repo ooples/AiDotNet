@@ -6382,19 +6382,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (clips && GradientOptions.GradientClippingMethod != GradientClippingMethod.ByNorm) return false;
         double maxNorm = GradientOptions.MaxGradientNorm;
         if (clips && (!(maxNorm > 0.0) || maxNorm > float.MaxValue)) return false;
-        List<Tensor<T>> grads;
-        if (clips)
-        {
-            grads = ClippableGradients(context);
-        }
-        else
-        {
-            // Sparse embedding rows are not in context.Gradients but the step consumes them: the finiteness check covers
-            // them too. Collected first, because a duplicated-row contribution is materialized into context.Gradients.
-            CollectSparseClippableGradients(context, out var sparseValues);
-            grads = context.Gradients.Values.Where(g => g is { Length: > 0 }).ToList();
-            if (sparseValues is not null) grads.AddRange(sparseValues);
-        }
+        // The clippable set ApplyTapeGlobalNormGradientClipping uses, for the clip and the finiteness check alike:
+        // every non-empty dense gradient plus each sparse embedding gradient's values (the step consumes those rows
+        // too). Collected first, because a duplicated-row contribution is materialized into context.Gradients.
+        CollectSparseClippableGradients(context, out var sparseValues);
+        var grads = context.Gradients.Values.Where(g => g is { Length: > 0 }).ToList();
+        if (sparseValues is not null) grads.AddRange(sparseValues);
         if (grads.Count == 0 || !AnyGradientHasPendingGpuData(grads)) return false;
         var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
         using var norm = clips
