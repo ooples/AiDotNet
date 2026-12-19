@@ -957,11 +957,18 @@ internal static class TransformQuantizationHelper
                 for (int j = 0; j < n; j++)
                 {
                     double v = Unsafe.Add(ref src, sOff + j);
-                    double av = Math.Abs(v);
-                    if (av > scaleRef) scaleRef = av;
+                    // Math.Max propagates NaN into the pivot threshold, so NaN input is rejected (null) as in the
+                    // fallback instead of returning an "inverse" that contains NaN.
+                    scaleRef = Math.Max(scaleRef, Math.Abs(v));
                     Unsafe.Add(ref aug, aOff + j) = v;
                     Unsafe.Add(ref aug, aOff + n + j) = i == j ? 1.0 : 0.0;
                 }
+            }
+
+            // The fallback derives the threshold from every entry it was given, including any beyond n*n.
+            for (int i = n * n; i < matrix.Length; i++)
+            {
+                scaleRef = Math.Max(scaleRef, Math.Abs(matrix[i]));
             }
 
             double threshold = 1e-12 * Math.Max(1.0, scaleRef);
@@ -1002,8 +1009,8 @@ internal static class TransformQuantizationHelper
                     double v = Unsafe.Add(ref src, sOff + j);
                     double id = i == j ? 1.0 : 0.0;
                     double ip = id + v;
-                    double av = Math.Abs(ip);
-                    if (av > scaleRef) scaleRef = av;
+                    // Same NaN-propagating threshold as Invert, which the fallback Cayley path calls.
+                    scaleRef = Math.Max(scaleRef, Math.Abs(ip));
                     Unsafe.Add(ref aug, aOff + j) = ip;
                     Unsafe.Add(ref aug, aOff + n + j) = id - v;
                 }
@@ -1097,13 +1104,13 @@ internal static class TransformQuantizationHelper
                     double tMax = 0.0;
                     for (int j = 0; j < n; j++)
                     {
-                        double sv = Math.Abs(Unsafe.Add(ref rowsRef, srcBase + rOff + j));
-                        if (sv > rowMax) rowMax = sv;
-                        double tv = Math.Abs(Unsafe.Add(ref transRef, rOff + j));
-                        if (tv > tMax) tMax = tv;
+                        // Math.Max propagates NaN like the fallback's row scans.
+                        rowMax = Math.Max(rowMax, Math.Abs(Unsafe.Add(ref rowsRef, srcBase + rOff + j)));
+                        tMax = Math.Max(tMax, Math.Abs(Unsafe.Add(ref transRef, rOff + j)));
                     }
 
-                    Unsafe.Add(ref uRef, r) = rowMax > 0.0 && !double.IsInfinity(rowMax) ? 1.0 / rowMax : 1.0;
+                    // Store the unit itself and divide by it: the reciprocal of a subnormal row magnitude overflows.
+                    Unsafe.Add(ref uRef, r) = rowMax > 0.0 && !double.IsInfinity(rowMax) ? rowMax : 1.0;
                     Unsafe.Add(ref rmtRef, r) = tMax;
                 }
 
@@ -1120,11 +1127,12 @@ internal static class TransformQuantizationHelper
                             continue;
                         }
 
+                        // Divide by the scale like QuantizeRowInPlace: a reciprocal can overflow (subnormal scale) and
+                        // can shift a value across a rounding midpoint.
                         double scale = clip * tMax / qMax;
-                        double invScale = 1.0 / scale;
                         for (int j = 0; j < n; j++)
                         {
-                            double q = Math.Round(Unsafe.Add(ref transRef, rOff + j) * invScale);
+                            double q = Math.Round(Unsafe.Add(ref transRef, rOff + j) / scale);
                             if (q > qMax) q = qMax;
                             else if (q < -qMax) q = -qMax;
                             Unsafe.Add(ref candRef, rOff + j) = q * scale;
@@ -1135,13 +1143,13 @@ internal static class TransformQuantizationHelper
                     for (int r = 0; r < count; r++)
                     {
                         int rOff = r * n;
-                        double invU = Unsafe.Add(ref uRef, r);
+                        double unit = Unsafe.Add(ref uRef, r);
                         double err = 0.0;
                         double rawErr = 0.0;
                         for (int j = 0; j < n; j++)
                         {
                             double diff = Unsafe.Add(ref recRef, rOff + j) - Unsafe.Add(ref rowsRef, srcBase + rOff + j);
-                            double ds = diff * invU;
+                            double ds = diff / unit;
                             err += ds * ds;
                             if (best is null) rawErr += diff * diff;
                         }
@@ -1152,7 +1160,7 @@ internal static class TransformQuantizationHelper
                             Unsafe.Add(ref beRef, r) = err;
                             Unsafe.Add(ref breRef, r) = rawErr;
                             double tMax = Unsafe.Add(ref rmtRef, r);
-                            Unsafe.Add(ref bsRef, r) = tMax > 0.0 ? clip * tMax / qMax : 1.0;
+                            Unsafe.Add(ref bsRef, r) = tMax <= 0.0 ? 1.0 : clip * tMax / qMax;
                             if (best is not null)
                             {
                                 Array.Copy(reconstructed, rOff, best, rOff, n);
@@ -1228,11 +1236,12 @@ internal static class TransformQuantizationHelper
                     continue;
                 }
 
-                double invMax = 1.0 / maxAbs;
+                // Divide by the p-norm denominators like the fallback: the reciprocal of a subnormal maxAbs (or m)
+                // overflows to infinity and 0 * infinity would turn zero lanes into NaN.
                 double acc = 0.0;
                 for (int j = 0; j < n; j++)
                 {
-                    double u = Unsafe.Add(ref zRef, off + j) * invMax;
+                    double u = Unsafe.Add(ref zRef, off + j) / maxAbs;
                     double u2 = u * u;
                     double u4 = u2 * u2;
                     double u8 = u4 * u4;
@@ -1241,11 +1250,10 @@ internal static class TransformQuantizationHelper
 
                 double m = maxAbs * Math.Sqrt(Math.Sqrt(Math.Sqrt(Math.Sqrt(acc))));
                 sumM2 += m * m;
-                double invM = 1.0 / m;
                 double twoM = 2.0 * m;
                 for (int j = 0; j < n; j++)
                 {
-                    double u = Unsafe.Add(ref zRef, off + j) * invM;
+                    double u = Unsafe.Add(ref zRef, off + j) / m;
                     double u2 = u * u;
                     double u4 = u2 * u2;
                     double u8 = u4 * u4;
@@ -1336,8 +1344,16 @@ internal static class TransformQuantizationHelper
         }
     }
 
+    /// <summary>
+    /// Top-k order of the fallback's <c>OrderByDescending(v).ThenBy(i)</c>: <see cref="double.CompareTo(double)"/>
+    /// totally orders NaN below every number (and NaN equal to NaN), so NaN logits sort last instead of sticking
+    /// at the heap root where neither <c>&gt;</c> nor <c>==</c> can order them.
+    /// </summary>
     private static bool IsBetterTopK(double vA, int idxA, double vB, int idxB)
-        => vA > vB || (vA == vB && idxA < idxB);
+    {
+        int c = vA.CompareTo(vB);
+        return c > 0 || (c == 0 && idxA < idxB);
+    }
 
     private static double KlTopDirectCpu(double[] teacherLogits, double[] studentLogits, int n, int k)
     {

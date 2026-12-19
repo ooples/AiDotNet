@@ -148,18 +148,24 @@ internal static class SurvivalNetworkOps
                 ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
                 ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
                 double invN = 1.0 / rows;
+                var varies = new bool[cols];
                 for (int r = 0; r < rows; r++)
                 {
                     int rowOff = r * cols;
                     for (int c = 0; c < cols; c++)
                     {
-                        Unsafe.Add(ref mRef, c) += Unsafe.Add(ref xRef, rowOff + c);
+                        double v = Unsafe.Add(ref xRef, rowOff + c);
+                        Unsafe.Add(ref mRef, c) += v;
+                        if (v != Unsafe.Add(ref xRef, c)) varies[c] = true;
                     }
                 }
 
                 for (int c = 0; c < cols; c++)
                 {
-                    Unsafe.Add(ref mRef, c) *= invN;
+                    // A genuinely constant column keeps its exact value as the mean (so its deviation is 0 and
+                    // becomes 1); the rounded sum would otherwise shift the mean by an ulp and standardize the
+                    // column to about -1 instead of 0.
+                    Unsafe.Add(ref mRef, c) = varies[c] ? Unsafe.Add(ref mRef, c) * invN : Unsafe.Add(ref xRef, c);
                 }
 
                 for (int r = 0; r < rows; r++)
@@ -184,18 +190,24 @@ internal static class SurvivalNetworkOps
                 ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meanVec.AsWritableSpan()));
                 ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stdVec.AsWritableSpan()));
                 float invN = 1.0f / rows;
+                var varies = new bool[cols];
                 for (int r = 0; r < rows; r++)
                 {
                     int rowOff = r * cols;
                     for (int c = 0; c < cols; c++)
                     {
-                        Unsafe.Add(ref mRef, c) += Unsafe.Add(ref xRef, rowOff + c);
+                        float v = Unsafe.Add(ref xRef, rowOff + c);
+                        Unsafe.Add(ref mRef, c) += v;
+                        if (v != Unsafe.Add(ref xRef, c)) varies[c] = true;
                     }
                 }
 
                 for (int c = 0; c < cols; c++)
                 {
-                    Unsafe.Add(ref mRef, c) *= invN;
+                    // A genuinely constant column keeps its exact value as the mean (so its deviation is 0 and
+                    // becomes 1); the rounded sum would otherwise shift the mean by an ulp and standardize the
+                    // column to about -1 instead of 0.
+                    Unsafe.Add(ref mRef, c) = varies[c] ? Unsafe.Add(ref mRef, c) * invN : Unsafe.Add(ref xRef, c);
                 }
 
                 for (int r = 0; r < rows; r++)
@@ -224,7 +236,13 @@ internal static class SurvivalNetworkOps
         int columns = x.Columns;
         var data = Tensor<T>.FromMatrix(x);
 
-        var mean = engine.ReduceMean(data, new[] { 0 }, keepDims: false).ToVector();
+        var meanT = engine.ReduceMean(data, new[] { 0 }, keepDims: false);
+        // Constant columns (max == min == first row) keep their exact value as the mean, like the direct path.
+        var firstRow = engine.Reshape(engine.TensorSlice(data, new[] { 0, 0 }, new[] { 1, columns }), new[] { columns });
+        var colMax = engine.ReduceMax(data, new[] { 0 }, keepDims: false);
+        var colMin = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(data), new[] { 0 }, keepDims: false));
+        var constant = engine.TensorMultiply(engine.TensorEquals(colMax, firstRow), engine.TensorEquals(colMin, firstRow));
+        var mean = engine.TensorWhere(constant, firstRow, meanT).ToVector();
         var centered = engine.TensorSubtract(data, BroadcastRow(mean, n));
         var variance = engine.ReduceMean(engine.TensorSquare(centered), new[] { 0 }, keepDims: false);
         var std = engine.TensorSqrt(variance);

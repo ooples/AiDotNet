@@ -4,6 +4,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Finance.Portfolio;
 using AiDotNet.Finance.Probabilistic;
 using AiDotNet.Finance.Risk;
 using AiDotNet.Finance.Trading.Agents;
@@ -453,5 +454,19 @@ public sealed class FinanceRoundTwoRegressionTests
             new Tensor<double>(history, new[] { 1, 168, 1 }));
         AssertSameSeedSameModel(() => new NonStationaryTransformer<double>(Arch(7, 7),
             new NonStationaryTransformerOptions<double> { Seed = 42, Dropout = 0.0 }), Variables(1, 1.0));
+    }
+
+    [Fact]
+    public void GatRejectsABatchOfWindowsInsteadOfTrainingOnRawPanels()
+    {
+        // The stack reads per-window asset tokens and that window's graph; a [batch, lookback, assets] tensor fed to
+        // the standard step would reach the graph-attention layer as raw node features (or train on a stale graph).
+        const int assets = 12;
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = assets, CorrelationWindow = 40, Seed = 11 };
+        var model = new GraphAttentionPortfolio<double>(options);
+        var batch = new Tensor<double>(new[] { 2, 40, assets });
+        var holding = new Tensor<double>(new[] { 2, 20, assets });
+
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(batch, holding));
     }
 }

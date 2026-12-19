@@ -332,9 +332,9 @@ public class LayerActivationStats<T>
             {
                 double val = Unsafe.Add(ref src, i);
                 double absVal = Math.Abs(val);
-                if (val < min) min = val;
-                if (val > max) max = val;
-                if (absVal > maxAbs) maxAbs = absVal;
+                min = Math.Min(min, val);
+                max = Math.Max(max, val);
+                maxAbs = Math.Max(maxAbs, absVal);
 
                 count++;
                 double delta = val - mean;
@@ -352,7 +352,7 @@ public class LayerActivationStats<T>
                     for (int c = 0; c < numChannels; c++)
                     {
                         double absVal = Math.Abs(Unsafe.Add(ref src, baseOff + c));
-                        if (absVal > Unsafe.Add(ref chRef, c)) Unsafe.Add(ref chRef, c) = absVal;
+                        Unsafe.Add(ref chRef, c) = Math.Max(Unsafe.Add(ref chRef, c), absVal);
                     }
                 }
             }
@@ -364,9 +364,9 @@ public class LayerActivationStats<T>
             {
                 double val = Unsafe.Add(ref src, i);
                 double absVal = Math.Abs(val);
-                if (val < min) min = val;
-                if (val > max) max = val;
-                if (absVal > maxAbs) maxAbs = absVal;
+                min = Math.Min(min, val);
+                max = Math.Max(max, val);
+                maxAbs = Math.Max(maxAbs, absVal);
 
                 count++;
                 double delta = val - mean;
@@ -384,7 +384,7 @@ public class LayerActivationStats<T>
                     for (int c = 0; c < numChannels; c++)
                     {
                         double absVal = Math.Abs((double)Unsafe.Add(ref src, baseOff + c));
-                        if (absVal > Unsafe.Add(ref chRef, c)) Unsafe.Add(ref chRef, c) = absVal;
+                        Unsafe.Add(ref chRef, c) = Math.Max(Unsafe.Add(ref chRef, c), absVal);
                     }
                 }
             }

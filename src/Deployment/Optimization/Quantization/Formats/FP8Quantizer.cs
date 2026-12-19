@@ -273,7 +273,8 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         // Quantize mantissa to 3 bits (8 levels: 1.0 to 1.875)
         int mantissaInt = (int)Math.Round((mantissa - 1.0) * 8);
-        mantissaInt = MathHelper.Clamp(mantissaInt, 0, 7);
+        // A mantissa that rounds up to 8 carries into the next binade (1 + 8/8 = 2), not down to 1.875.
+        mantissaInt = MathHelper.Clamp(mantissaInt, 0, 8);
 
         // Reconstruct
         double quantizedMantissa = 1.0 + mantissaInt / 8.0;
@@ -319,7 +320,8 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
         // Quantize mantissa to 2 bits (4 levels: 1.0, 1.25, 1.5, 1.75)
         int mantissaInt = (int)Math.Round((mantissa - 1.0) * 4);
-        mantissaInt = MathHelper.Clamp(mantissaInt, 0, 3);
+        // A mantissa that rounds up to 4 carries into the next binade (1 + 4/4 = 2), not down to 1.75.
+        mantissaInt = MathHelper.Clamp(mantissaInt, 0, 4);
 
         // Reconstruct
         double quantizedMantissa = 1.0 + mantissaInt / 4.0;
@@ -345,7 +347,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 for (int i = 0; i < n; i++)
                 {
                     double a = Math.Abs(Unsafe.Add(ref src, i));
-                    if (a > maxAbs) maxAbs = a;
+                    maxAbs = Math.Max(maxAbs, a);
                 }
             }
             else
@@ -354,7 +356,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 for (int i = 0; i < n; i++)
                 {
                     double a = Math.Abs((double)Unsafe.Add(ref src, i));
-                    if (a > maxAbs) maxAbs = a;
+                    maxAbs = Math.Max(maxAbs, a);
                 }
             }
 
@@ -362,18 +364,17 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             _scaleFactors["global"] = scale;
         }
 
-        double invScale = 1.0 / scale;
         if (isDouble)
         {
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
             if (isE4M3)
             {
-                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE4M3Fast(Unsafe.Add(ref src, i) * scale) * invScale;
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE4M3Fast(Unsafe.Add(ref src, i) * scale) / scale;
             }
             else
             {
-                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE5M2Fast(Unsafe.Add(ref src, i) * scale) * invScale;
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = ToE5M2Fast(Unsafe.Add(ref src, i) * scale) / scale;
             }
         }
         else
@@ -382,11 +383,11 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstArr.AsSpan()));
             if (isE4M3)
             {
-                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE4M3Fast(Unsafe.Add(ref src, i) * scale) * invScale);
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE4M3Fast(Unsafe.Add(ref src, i) * scale) / scale);
             }
             else
             {
-                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE5M2Fast(Unsafe.Add(ref src, i) * scale) * invScale);
+                for (int i = 0; i < n; i++) Unsafe.Add(ref dst, i) = (float)(ToE5M2Fast(Unsafe.Add(ref src, i) * scale) / scale);
             }
         }
     }
@@ -409,7 +410,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         double pow2 = Unsafe.As<long, double>(ref pow2Bits);
         int mantissaInt = (int)Math.Round(((absValue / pow2) - 1.0) * 8.0);
         if (mantissaInt < 0) mantissaInt = 0;
-        else if (mantissaInt > 7) mantissaInt = 7;
+        else if (mantissaInt > 8) mantissaInt = 8;
 
         double res = (1.0 + mantissaInt * 0.125) * pow2;
         return negative ? -res : res;
@@ -433,7 +434,7 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         double pow2 = Unsafe.As<long, double>(ref pow2Bits);
         int mantissaInt = (int)Math.Round(((absValue / pow2) - 1.0) * 4.0);
         if (mantissaInt < 0) mantissaInt = 0;
-        else if (mantissaInt > 3) mantissaInt = 3;
+        else if (mantissaInt > 4) mantissaInt = 4;
 
         double res = (1.0 + mantissaInt * 0.25) * pow2;
         return negative ? -res : res;

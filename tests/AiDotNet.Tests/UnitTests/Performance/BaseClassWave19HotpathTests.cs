@@ -277,6 +277,41 @@ public class BaseClassWave19HotpathTests
     }
 
     [Fact]
+    public void GptqBlockCoder_HalfScale_DividesBeforeRounding_MatchesFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // absMax / 7 rounds to the Half 1.0029296875; absMax * (1/7) lands on the midpoint and rounds down.
+            var weights = new[] { 7.017089843750001, 0.50122 };
+            foreach (bool symmetric in new[] { true, false })
+            {
+                var opts = new GptqCoderOptions { Bits = 4, GroupSize = 2, Symmetric = symmetric, ActOrder = false, BlockSize = 2 };
+                GptqCodes resRef;
+                using (new GradientTape<double>())
+                {
+                    resRef = GptqBlockCoder.Quantize(weights, 1, 2, null, null, opts);
+                }
+
+                var resFast = GptqBlockCoder.Quantize(weights, 1, 2, null, null, opts);
+                Assert.Equal(resRef.Codes, resFast.Codes);
+                AssertClose(resRef.Scales, resFast.Scales, 0.0);
+                AssertClose(resRef.Zeros, resFast.Zeros, 0.0);
+                AssertClose(resRef.Dequantized, resFast.Dequantized, 0.0);
+                if (symmetric)
+                {
+                    Assert.Equal(1.0029296875, resFast.Scales[0]);
+                }
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Int8Quantizer_DirectCpu_MatchesFallback()
     {
         var previous = AiDotNetEngine.Current;

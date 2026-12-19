@@ -224,6 +224,46 @@ public class WordEmbeddingObjectiveTests
     }
 
     [Fact]
+    public void Optimizer_ScoresASelfSupervisedObjectiveOnTheFitnessCalculatorsDataset()
+    {
+        // The default fitness calculator scores the validation split, so the objective-based fitness must be the
+        // objective on the validation corpus, not on the training corpus; otherwise held-out model selection would
+        // silently follow the training loss.
+        const int vocab = 8, dim = 4, sentences = 12, length = 6;
+        var x = new double[sentences * length];
+        var xv = new double[sentences * length];
+        for (int i = 0; i < x.Length; i++)
+        {
+            x[i] = (i / 2 * 2 + i % 2) % vocab;
+            xv[i] = (3 * i + 1) % vocab;
+        }
+
+        var trainX = new Tensor<double>(x, new[] { sentences, length });
+        var validX = new Tensor<double>(xv, new[] { sentences, length });
+        var y = new Tensor<double>(new[] { sentences, length, dim });
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: length, outputSize: dim);
+        var glove = new GloVe<double>(architecture,
+            new GloVeOptions { VocabSize = vocab, EmbeddingDimension = dim, WindowSize = 2, XMax = 10.0 });
+        var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(glove,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.05, MaxIterations = 5, UseEarlyStopping = false, Tolerance = 0,
+            });
+
+        var result = adam.Optimize(new OptimizationInputData<double, Tensor<double>, Tensor<double>>
+        {
+            XTrain = trainX, YTrain = y, XValidation = validX, YValidation = y, XTest = trainX, YTest = y,
+        });
+
+        var best = Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.BestSolution);
+        double validationObjective = best.EvaluateTrainingObjective(validX, best.ResolveTrainingTarget(validX, y));
+        double trainingObjective = best.EvaluateTrainingObjective(trainX, best.ResolveTrainingTarget(trainX, y));
+        Assert.NotEqual(trainingObjective, validationObjective, 6);
+        Assert.Equal(validationObjective, Math.Abs(result.BestFitnessScore), 9);
+    }
+
+    [Fact]
     public void GloVe_BatchOfACorpus_RegressesOnTheCorpusCounts()
     {
         // Eq. 8 regresses on the corpus's X_ij. A batch holding one of two identical sentences sees X_ij = 1 where

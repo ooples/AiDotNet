@@ -454,6 +454,74 @@ public class BaseClassWave18HotpathTests
     }
 
     [Fact]
+    public void TransformQuantizationHelper_NonFiniteAndSubnormal_MatchFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // NaN input is rejected (null) on both inversion paths, and by Cayley which inverts I + A.
+            var nanMatrix = new[] { 1.0, double.NaN, 0.0, 1.0 };
+            double[]? invRef;
+            double[]? cayRef;
+            using (new GradientTape<double>())
+            {
+                invRef = TransformQuantizationHelper.Invert(nanMatrix, 2);
+                cayRef = TransformQuantizationHelper.Cayley(new[] { 0.0, double.NaN, 0.0, 0.0 }, 2);
+            }
+
+            Assert.Null(invRef);
+            Assert.Null(TransformQuantizationHelper.Invert(nanMatrix, 2));
+            Assert.Null(cayRef);
+            Assert.Null(TransformQuantizationHelper.Cayley(new[] { 0.0, double.NaN, 0.0, 0.0 }, 2));
+
+            // A subnormal row: its reciprocal magnitude overflows, so only division keeps the zero lane finite.
+            var identity = TransformQuantizationHelper.IdentityFlat(2);
+            var transform = new BlockTransform(identity, identity, 2);
+            var rows = new[] { 1e-310, 0.0, 0.5, -0.25 };
+            var clipGrid = new[] { 0.85, 1.0 };
+            double[] qRef;
+            double msRef;
+            double errRef;
+            var gradRef = new double[4];
+            double surRef;
+            using (new GradientTape<double>())
+            {
+                qRef = TransformQuantizationHelper.TransformQuantize(rows, 2, 2, transform, 4, clipGrid, out msRef);
+                errRef = TransformQuantizationHelper.TransformQuantizeError(rows, 2, 2, transform, 4, clipGrid);
+                surRef = TransformQuantizationHelper.FlatnessSurrogate(rows, 2, 2, transform, gradRef);
+            }
+
+            var qFast = TransformQuantizationHelper.TransformQuantize(rows, 2, 2, transform, 4, clipGrid, out double msFast);
+            double errFast = TransformQuantizationHelper.TransformQuantizeError(rows, 2, 2, transform, 4, clipGrid);
+            var gradFast = new double[4];
+            double surFast = TransformQuantizationHelper.FlatnessSurrogate(rows, 2, 2, transform, gradFast);
+            foreach (double v in qFast) Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"non-finite {v}");
+            foreach (double v in gradFast) Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"non-finite {v}");
+            Assert.False(double.IsNaN(surFast));
+            AssertClose(qRef, qFast, 0.0);
+            AssertClose(new[] { msRef, errRef }, new[] { msFast, errFast }, 0.0);
+            AssertClose(new[] { surRef }, new[] { surFast }, 1e-9);
+            AssertClose(gradRef, gradFast, 1e-9);
+
+            // NaN teacher logits sort last (CompareTo order) on both top-k paths.
+            double klRef;
+            using (new GradientTape<double>())
+            {
+                klRef = TransformQuantizationHelper.KlTop(new[] { double.NaN, 2.0, 1.0 }, new[] { 0.0, 2.0, 1.0 }, 2);
+            }
+
+            double klFast = TransformQuantizationHelper.KlTop(new[] { double.NaN, 2.0, 1.0 }, new[] { 0.0, 2.0, 1.0 }, 2);
+            Assert.Equal(0.0, klRef);
+            Assert.Equal(klRef, klFast);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
     public void FeatureScoringTensorOps_DirectCpu_MatchesFallback()
     {
         var previous = AiDotNetEngine.Current;
@@ -595,6 +663,34 @@ public class BaseClassWave18HotpathTests
             for (int i = 0; i < refF.Count; i++)
             {
                 AssertClose(refF[i].AsSpan(), fastF[i].AsSpan(), 1e-6f);
+            }
+
+            // 30 -> 44 on both axes: y * (30.0 / 44) rounds to 14.999... at y = 22, so the direct
+            // path must use exact integer floor(y * in / out) to pick the same source pixel (15).
+            var b0 = new Tensor<double>(MakeRandomDoubles(1 * 2 * 44 * 44, 406), new[] { 1, 2, 44, 44 });
+            var b1 = new Tensor<double>(MakeRandomDoubles(1 * 2 * 30 * 30, 407), new[] { 1, 2, 30, 30 });
+            List<Tensor<double>> refB;
+            using (new GradientTape<double>())
+            {
+                refB = FeaturePyramidOps.TopDown(new[] { b0, b1 }, new[] { id, id }, new[] { id, id });
+            }
+            var fastB = FeaturePyramidOps.TopDown(new[] { b0, b1 }, new[] { id, id }, new[] { id, id });
+            for (int i = 0; i < refB.Count; i++)
+            {
+                AssertClose(refB[i].AsSpan(), fastB[i].AsSpan(), 1e-14);
+            }
+
+            var bf0 = new Tensor<float>(MakeRandomFloats(1 * 2 * 44 * 44, 408), new[] { 1, 2, 44, 44 });
+            var bf1 = new Tensor<float>(MakeRandomFloats(1 * 2 * 30 * 30, 409), new[] { 1, 2, 30, 30 });
+            List<Tensor<float>> refBf;
+            using (new GradientTape<float>())
+            {
+                refBf = FeaturePyramidOps.TopDown(new[] { bf0, bf1 }, new[] { idf, idf }, new[] { idf, idf });
+            }
+            var fastBf = FeaturePyramidOps.TopDown(new[] { bf0, bf1 }, new[] { idf, idf }, new[] { idf, idf });
+            for (int i = 0; i < refBf.Count; i++)
+            {
+                AssertClose(refBf[i].AsSpan(), fastBf[i].AsSpan(), 1e-6f);
             }
         }
         finally

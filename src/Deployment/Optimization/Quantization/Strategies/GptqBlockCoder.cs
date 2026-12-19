@@ -662,8 +662,6 @@ internal static class GptqBlockCoder
         ref double vRef = ref MemoryMarshal.GetReference(values.AsSpan());
         ref double sRef = ref MemoryMarshal.GetReference(scale.AsSpan());
         ref double zRef = ref MemoryMarshal.GetReference(zero.AsSpan());
-        double invSym = 1.0 / symDivisor;
-        double invQMax = 1.0 / qMax;
         for (int r = 0; r < rows; r++)
         {
             double min = 0.0;
@@ -678,13 +676,13 @@ internal static class GptqBlockCoder
             if (symmetric)
             {
                 double absMax = Math.Max(Math.Abs(min), Math.Abs(max));
-                double s = RoundToHalfPrecisionFast(absMax * invSym);
+                double s = RoundToHalfPrecisionFast(absMax / symDivisor);
                 Unsafe.Add(ref sRef, r) = s < ScaleEpsilon ? ScaleEpsilon : s;
                 Unsafe.Add(ref zRef, r) = 0.0;
             }
             else
             {
-                double s = RoundToHalfPrecisionFast((max - min) * invQMax);
+                double s = RoundToHalfPrecisionFast((max - min) / qMax);
                 if (s < ScaleEpsilon) s = ScaleEpsilon;
                 double z = Math.Round(-min / s);
                 if (z < 0.0) z = 0.0;

@@ -142,7 +142,8 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                         if (useDirectCpu)
                         {
                             ComputeMinMaxDirectCpu(outputArray.AsSpan(), out double sMin, out double sMax);
-                            if (sMin < actMin) actMin = sMin;
+                            // Math.Min propagates a sample's NaN minimum, matching Enumerable.Min over all outputs.
+                            actMin = Math.Min(actMin, sMin);
                             if (sMax > actMax) actMax = sMax;
                             hasActivations = true;
                         }
@@ -252,39 +253,56 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         return new Vector<T>(quantizedValues);
     }
 
+    /// <summary>
+    /// Min/max with the fallback's LINQ NaN semantics, independent of NaN position: the minimum is NaN when any
+    /// element is NaN (<c>Enumerable.Min</c>), and the maximum skips NaN unless every element is NaN
+    /// (<c>Enumerable.Max</c>). Propagating the NaN minimum also matches the weight-only <c>Math.Max</c> reduction,
+    /// whose absolute maximum is NaN whenever any element is NaN.
+    /// </summary>
     private static void ComputeMinMaxDirectCpu(ReadOnlySpan<T> span, out double min, out double max)
     {
         int len = span.Length;
+        double lo = double.PositiveInfinity;
+        double hi = double.NegativeInfinity;
+        bool sawNaN = false;
+        bool sawNumber = false;
         if (typeof(T) == typeof(double))
         {
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
-            double lo = src;
-            double hi = src;
-            for (int i = 1; i < len; i++)
+            for (int i = 0; i < len; i++)
             {
                 double v = Unsafe.Add(ref src, i);
-                if (v < lo) lo = v;
-                else if (v > hi) hi = v;
-            }
+                if (double.IsNaN(v))
+                {
+                    sawNaN = true;
+                    continue;
+                }
 
-            min = lo;
-            max = hi;
+                sawNumber = true;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
         }
         else
         {
             ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
-            float lo = src;
-            float hi = src;
-            for (int i = 1; i < len; i++)
+            for (int i = 0; i < len; i++)
             {
-                float v = Unsafe.Add(ref src, i);
-                if (v < lo) lo = v;
-                else if (v > hi) hi = v;
-            }
+                double v = Unsafe.Add(ref src, i);
+                if (double.IsNaN(v))
+                {
+                    sawNaN = true;
+                    continue;
+                }
 
-            min = lo;
-            max = hi;
+                sawNumber = true;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
         }
+
+        min = sawNaN ? double.NaN : lo;
+        max = sawNumber ? hi : double.NaN;
     }
 
     private static void QuantizeDirectCpu(ReadOnlySpan<T> srcSpan, T[] dstArr, double scaleFactor, int zeroPoint)

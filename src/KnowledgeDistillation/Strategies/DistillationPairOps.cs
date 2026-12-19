@@ -115,14 +115,15 @@ internal static class DistillationPairOps
                     int wRow = i * m;
                     for (int j = 0; j < m; j++)
                     {
+                        // No zero-weight shortcut: the engine path multiplies every difference by its weight,
+                        // so an infinite difference (or sign) times a zero weight must still yield NaN.
                         double wij = Unsafe.Add(ref wRef, wRow + j);
-                        if (wij == 0.0) continue;
                         ref double bRow = ref Unsafe.Add(ref bRef, j * dimensions);
                         for (int f = 0; f < dimensions; f++)
                         {
                             double d = Unsafe.Add(ref aRow, f) - Unsafe.Add(ref bRow, f);
-                            double term = d > 0.0 ? wij : (d < 0.0 ? -wij : (d == 0.0 ? 0.0 : double.NaN));
-                            Unsafe.Add(ref rRow, f) += term;
+                            double sign = d > 0.0 ? 1.0 : (d < 0.0 ? -1.0 : (d == 0.0 ? 0.0 : double.NaN));
+                            Unsafe.Add(ref rRow, f) += sign * wij;
                         }
                     }
                 }
@@ -136,8 +137,9 @@ internal static class DistillationPairOps
                     int wRow = i * m;
                     for (int j = 0; j < m; j++)
                     {
+                        // No zero-weight shortcut: the engine path multiplies every difference by its weight,
+                        // so an infinite difference (or sign) times a zero weight must still yield NaN.
                         double wij = Unsafe.Add(ref wRef, wRow + j);
-                        if (wij == 0.0) continue;
                         ref double bRow = ref Unsafe.Add(ref bRef, j * dimensions);
                         for (int f = 0; f < dimensions; f++)
                         {

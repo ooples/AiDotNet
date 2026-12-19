@@ -300,7 +300,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         double a = Math.Abs(Unsafe.Add(ref src, i));
-                        if (a > maxAbs) maxAbs = a;
+                        maxAbs = Math.Max(maxAbs, a);
                     }
                 }
                 else
@@ -309,7 +309,7 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         double a = Math.Abs((double)Unsafe.Add(ref src, i));
-                        if (a > maxAbs) maxAbs = a;
+                        maxAbs = Math.Max(maxAbs, a);
                     }
                 }
 
@@ -341,26 +341,26 @@ public class NF4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double FindNearestNF4Fast(double v)
     {
-        if (v <= 0.03980445)
-        {
-            if (v <= -0.3397087)
-            {
-                if (v <= -0.6106329) return v <= -0.8480964 ? -1.0 : -0.6961928;
-                return v <= -0.4600095 ? -0.5250730 : -0.3949460;
-            }
+        // Mirrors FindNearestNF4Value exactly: NaN fails every distance comparison there and keeps the first code,
+        // and values outside [-1, 1] clamp to the end codes.
+        if (double.IsNaN(v)) return NF4Codebook[0];
+        if (v <= NF4Codebook[0]) return NF4Codebook[0];
+        if (v >= NF4Codebook[15]) return NF4Codebook[15];
 
-            if (v <= -0.1369683) return v <= -0.2336367 ? -0.2844714 : -0.1828020;
-            return v <= -0.0455673 ? -0.0911346 : 0.0;
+        // Bracket v between adjacent codes, then decide with the same rounded distance comparison as the scan
+        // (a tie keeps the lower code), so values at and around each midpoint resolve identically.
+        int lo = 0;
+        int hi = 15;
+        while (hi - lo > 1)
+        {
+            int mid = (lo + hi) >> 1;
+            if (NF4Codebook[mid] <= v) lo = mid;
+            else hi = mid;
         }
 
-        if (v <= 0.3893483)
-        {
-            if (v <= 0.2035335) return v <= 0.1202826 ? 0.0796089 : 0.1609563;
-            return v <= 0.29203735 ? 0.2461107 : 0.3379640;
-        }
-
-        if (v <= 0.6427869) return v <= 0.5016748 ? 0.4407326 : 0.5626170;
-        return v <= 0.8614784 ? 0.7229568 : 1.0;
+        double cLo = NF4Codebook[lo];
+        double cHi = NF4Codebook[hi];
+        return Math.Abs(v - cHi) < Math.Abs(v - cLo) ? cHi : cLo;
     }
 
     /// <summary>

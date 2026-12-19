@@ -144,7 +144,7 @@ internal static class ObjectiveOps
             double sumSq = 0.0;
             for (int c = 0; c < cols; c++)
             {
-                float v = Unsafe.Add(ref sRef, off + c);
+                double v = Unsafe.Add(ref sRef, off + c); // widen before squaring: 1e20f^2 overflows float
                 sumSq += v * v;
             }
 
@@ -444,10 +444,12 @@ internal static class ObjectiveOps
                                 sumExp += Math.Exp(Unsafe.Add(ref sRef, off + a) - max);
                             }
 
-                            double logSumExp = max + Math.Log(sumExp);
+                            // (value - max) - log(sumExp): folding log(sumExp) into max first rounds it away
+                            // for a large common offset ([1e20, 1e20] would give [0, 0] instead of -log 2).
+                            double logCorrection = Math.Log(sumExp);
                             for (int a = 0; a < axisSize; a++)
                             {
-                                Unsafe.Add(ref dRef, off + a) = Unsafe.Add(ref sRef, off + a) - logSumExp;
+                                Unsafe.Add(ref dRef, off + a) = (Unsafe.Add(ref sRef, off + a) - max) - logCorrection;
                             }
                         }
                     }
@@ -482,13 +484,14 @@ internal static class ObjectiveOps
                                     }
                                 }
 
-                                for (int i = 0; i < inner; i++) maxBuf[i] += Math.Log(sumBuf[i]);
+                                // Keep the max in maxBuf and the log correction in sumBuf: (value - max) - log(sum).
+                                for (int i = 0; i < inner; i++) sumBuf[i] = Math.Log(sumBuf[i]);
                                 for (int a = 0; a < axisSize; a++)
                                 {
                                     int off = baseOff + a * inner;
                                     for (int i = 0; i < inner; i++)
                                     {
-                                        Unsafe.Add(ref dRef, off + i) = Unsafe.Add(ref sRef, off + i) - maxBuf[i];
+                                        Unsafe.Add(ref dRef, off + i) = (Unsafe.Add(ref sRef, off + i) - maxBuf[i]) - sumBuf[i];
                                     }
                                 }
                             }
@@ -522,10 +525,10 @@ internal static class ObjectiveOps
                                 sumExp += Math.Exp(Unsafe.Add(ref sRef, off + a) - max);
                             }
 
-                            double logSumExp = max + Math.Log(sumExp);
+                            double logCorrection = Math.Log(sumExp);
                             for (int a = 0; a < axisSize; a++)
                             {
-                                Unsafe.Add(ref dRef, off + a) = (float)(Unsafe.Add(ref sRef, off + a) - logSumExp);
+                                Unsafe.Add(ref dRef, off + a) = (float)((Unsafe.Add(ref sRef, off + a) - max) - logCorrection);
                             }
                         }
                     }
@@ -560,13 +563,14 @@ internal static class ObjectiveOps
                                     }
                                 }
 
-                                for (int i = 0; i < inner; i++) maxBuf[i] += Math.Log(sumBuf[i]);
+                                // Keep the max in maxBuf and the log correction in sumBuf: (value - max) - log(sum).
+                                for (int i = 0; i < inner; i++) sumBuf[i] = Math.Log(sumBuf[i]);
                                 for (int a = 0; a < axisSize; a++)
                                 {
                                     int off = baseOff + a * inner;
                                     for (int i = 0; i < inner; i++)
                                     {
-                                        Unsafe.Add(ref dRef, off + i) = (float)(Unsafe.Add(ref sRef, off + i) - maxBuf[i]);
+                                        Unsafe.Add(ref dRef, off + i) = (float)((Unsafe.Add(ref sRef, off + i) - maxBuf[i]) - sumBuf[i]);
                                     }
                                 }
                             }
@@ -655,23 +659,26 @@ internal static class ObjectiveOps
             int n = b.Shape[0];
             int k = a.Shape[1];
             double invTemp = 1.0 / temperature;
-            var leftScaled = new Tensor<T>(new[] { m, k });
+            // Inverse temperature is applied to the matrix product, as on the engine path: folding it into an
+            // operand first can overflow (a = 1e38f with temperature 0.1) even though the final logit is finite.
+            var leftOperand = normalize ? new Tensor<T>(new[] { m, k }) : a;
             var rightTrans = new Tensor<T>(new[] { k, n });
+            Tensor<T> product;
             if (typeof(T) == typeof(double))
             {
                 ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
                 ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
-                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(leftScaled.AsWritableSpan()));
                 ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rightTrans.AsWritableSpan()));
                 if (normalize)
                 {
+                    ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(leftOperand.AsWritableSpan()));
                     for (int i = 0; i < m; i++)
                     {
                         int off = i * k;
                         double sumSq = 0.0;
                         for (int t = 0; t < k; t++) { double v = Unsafe.Add(ref aRef, off + t); sumSq += v * v; }
-                        double factor = invTemp / Math.Sqrt(sumSq + 1e-12);
-                        for (int t = 0; t < k; t++) Unsafe.Add(ref lRef, off + t) = Unsafe.Add(ref aRef, off + t) * factor;
+                        double invNorm = 1.0 / Math.Sqrt(sumSq + 1e-12);
+                        for (int t = 0; t < k; t++) Unsafe.Add(ref lRef, off + t) = Unsafe.Add(ref aRef, off + t) * invNorm;
                     }
 
                     for (int j = 0; j < n; j++)
@@ -685,56 +692,62 @@ internal static class ObjectiveOps
                 }
                 else
                 {
-                    int mk = m * k;
-                    for (int i = 0; i < mk; i++) Unsafe.Add(ref lRef, i) = Unsafe.Add(ref aRef, i) * invTemp;
                     for (int j = 0; j < n; j++)
                     {
                         int off = j * k;
                         for (int t = 0; t < k; t++) Unsafe.Add(ref rRef, t * n + j) = Unsafe.Add(ref bRef, off + t);
                     }
                 }
+
+                product = engine.TensorMatMul(leftOperand, rightTrans);
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
+                int mn = m * n;
+                for (int i = 0; i < mn; i++) Unsafe.Add(ref pRef, i) *= invTemp;
             }
             else
             {
                 float eps = FloatEpsilon(1e-12);
                 ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
                 ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
-                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(leftScaled.AsWritableSpan()));
                 ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rightTrans.AsWritableSpan()));
                 if (normalize)
                 {
+                    ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(leftOperand.AsWritableSpan()));
                     for (int i = 0; i < m; i++)
                     {
                         int off = i * k;
                         double sumSq = 0.0;
-                        for (int t = 0; t < k; t++) { float v = Unsafe.Add(ref aRef, off + t); sumSq += v * v; }
-                        float factor = (float)(invTemp / Math.Sqrt(sumSq + eps));
-                        for (int t = 0; t < k; t++) Unsafe.Add(ref lRef, off + t) = Unsafe.Add(ref aRef, off + t) * factor;
+                        for (int t = 0; t < k; t++) { double v = Unsafe.Add(ref aRef, off + t); sumSq += v * v; }
+                        float invNorm = (float)(1.0 / Math.Sqrt(sumSq + eps));
+                        for (int t = 0; t < k; t++) Unsafe.Add(ref lRef, off + t) = Unsafe.Add(ref aRef, off + t) * invNorm;
                     }
 
                     for (int j = 0; j < n; j++)
                     {
                         int off = j * k;
                         double sumSq = 0.0;
-                        for (int t = 0; t < k; t++) { float v = Unsafe.Add(ref bRef, off + t); sumSq += v * v; }
+                        for (int t = 0; t < k; t++) { double v = Unsafe.Add(ref bRef, off + t); sumSq += v * v; }
                         float invNorm = (float)(1.0 / Math.Sqrt(sumSq + eps));
                         for (int t = 0; t < k; t++) Unsafe.Add(ref rRef, t * n + j) = Unsafe.Add(ref bRef, off + t) * invNorm;
                     }
                 }
                 else
                 {
-                    float invTempF = (float)invTemp;
-                    int mk = m * k;
-                    for (int i = 0; i < mk; i++) Unsafe.Add(ref lRef, i) = Unsafe.Add(ref aRef, i) * invTempF;
                     for (int j = 0; j < n; j++)
                     {
                         int off = j * k;
                         for (int t = 0; t < k; t++) Unsafe.Add(ref rRef, t * n + j) = Unsafe.Add(ref bRef, off + t);
                     }
                 }
+
+                product = engine.TensorMatMul(leftOperand, rightTrans);
+                float invTempF = (float)invTemp;
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
+                int mn = m * n;
+                for (int i = 0; i < mn; i++) Unsafe.Add(ref pRef, i) *= invTempF;
             }
 
-            return engine.TensorMatMul(leftScaled, rightTrans);
+            return product;
         }
 
         var left = normalize ? L2NormalizeRows(a) : a;

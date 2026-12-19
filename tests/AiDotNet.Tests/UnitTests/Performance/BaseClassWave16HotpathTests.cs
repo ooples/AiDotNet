@@ -150,8 +150,14 @@ public class BaseClassWave16HotpathTests
             double e = expected[i];
             double a = actual[i];
             if (double.IsNaN(e) && double.IsNaN(a)) continue;
-            if (double.IsPositiveInfinity(e) && double.IsPositiveInfinity(a)) continue;
-            if (double.IsNegativeInfinity(e) && double.IsNegativeInfinity(a)) continue;
+            if (double.IsInfinity(e) || double.IsInfinity(a))
+            {
+                // Infinities must match exactly (same sign); finite-vs-infinite fails rather than
+                // slipping through an infinite tolerance.
+                Assert.Equal(e, a);
+                continue;
+            }
+
             double diff = Math.Abs(e - a);
             double tol = atol + rtol * Math.Max(Math.Abs(e), Math.Abs(a));
             Assert.True(diff <= tol, $"{label}[{i}]: expected={e:R}, actual={a:R}, diff={diff:E3}, tol={tol:E3}");
@@ -166,8 +172,14 @@ public class BaseClassWave16HotpathTests
             float e = expected[i];
             float a = actual[i];
             if (float.IsNaN(e) && float.IsNaN(a)) continue;
-            if (float.IsPositiveInfinity(e) && float.IsPositiveInfinity(a)) continue;
-            if (float.IsNegativeInfinity(e) && float.IsNegativeInfinity(a)) continue;
+            if (float.IsInfinity(e) || float.IsInfinity(a))
+            {
+                // Infinities must match exactly (same sign); finite-vs-infinite fails rather than
+                // slipping through an infinite tolerance.
+                Assert.Equal(e, a);
+                continue;
+            }
+
             float diff = Math.Abs(e - a);
             float tol = atol + rtol * Math.Max(Math.Abs(e), Math.Abs(a));
             Assert.True(diff <= tol, $"{label}[{i}]: expected={e:R}, actual={a:R}, diff={diff:E3}, tol={tol:E3}");
@@ -218,6 +230,34 @@ public class BaseClassWave16HotpathTests
             AssertClose(WithTape<float, Tensor<float>>(() => ObjectiveOps.LogSoftmax(lf3, 1)).AsSpan(), ObjectiveOps.LogSoftmax(lf3, 1).AsSpan(), 1e-3f, 1e-4f, "LogSoftmax3d.f");
             AssertClose(WithTape<float, Tensor<float>>(() => ObjectiveOps.MeanDiagonal(sqf)).AsSpan(), ObjectiveOps.MeanDiagonal(sqf).AsSpan(), label: "MeanDiag.f");
             AssertClose(WithTape<float, Tensor<float>>(() => ObjectiveOps.SimilarityMatrix(af, bf, 0.07, true)).AsSpan(), ObjectiveOps.SimilarityMatrix(af, bf, 0.07, true).AsSpan(), 1e-3f, 1e-4f, "SimMatNorm.f");
+
+            // Float components are widened before squaring: 1e20f^2 overflows float and zeroed the row.
+            var bigRow = new Tensor<float>(new[] { 1e20f, 0f }, new[] { 1, 2 });
+            AssertClose(new[] { 1f, 0f }, ObjectiveOps.L2NormalizeRows(bigRow, 1e-6).AsSpan(), 1e-6f, 1e-6f, "L2Norm.big.f");
+
+            // Large common logit offset: the log correction must survive ([1e20, 1e20] -> -log 2), both for
+            // the contiguous (inner == 1) and strided (inner > 1) layouts.
+            double negLog2 = -Math.Log(2.0);
+            var bigLogitsD = new Tensor<double>(new[] { 1e20, 1e20 }, new[] { 1, 2 });
+            AssertClose(new[] { negLog2, negLog2 }, ObjectiveOps.LogSoftmax(bigLogitsD, 1).AsSpan(), label: "LogSoftmax.big.d");
+            var bigLogits3D = new Tensor<double>(new[] { 1e20, 1e20, 1e20, 1e20 }, new[] { 1, 2, 2 });
+            AssertClose(new[] { negLog2, negLog2, negLog2, negLog2 }, ObjectiveOps.LogSoftmax(bigLogits3D, 1).AsSpan(), label: "LogSoftmax3d.big.d");
+            var bigLogitsF = new Tensor<float>(new[] { 1e20f, 1e20f }, new[] { 1, 2 });
+            AssertClose(new[] { (float)negLog2, (float)negLog2 }, ObjectiveOps.LogSoftmax(bigLogitsF, 1).AsSpan(), label: "LogSoftmax.big.f");
+            var bigLogits3F = new Tensor<float>(new[] { 1e20f, 1e20f, 1e20f, 1e20f }, new[] { 1, 2, 2 });
+            AssertClose(new[] { (float)negLog2, (float)negLog2, (float)negLog2, (float)negLog2 }, ObjectiveOps.LogSoftmax(bigLogits3F, 1).AsSpan(), label: "LogSoftmax3d.big.f");
+
+            // Temperature is applied after the matmul: scaling an operand first overflowed float.
+            var hugeA = new Tensor<float>(new[] { 1e38f }, new[] { 1, 1 });
+            var tinyB = new Tensor<float>(new[] { 2e-38f }, new[] { 1, 1 });
+            var rawSim = ObjectiveOps.SimilarityMatrix(hugeA, tinyB, 0.1, false);
+            Assert.True(!float.IsNaN(rawSim.AsSpan()[0]) && !float.IsInfinity(rawSim.AsSpan()[0]), "SimMatRaw.overflow.f");
+            AssertClose(WithTape<float, Tensor<float>>(() => ObjectiveOps.SimilarityMatrix(hugeA, tinyB, 0.1, false)).AsSpan(), rawSim.AsSpan(), 1e-3f, 1e-4f, "SimMatRaw.overflow.f");
+            var smallA = new Tensor<float>(new[] { 1e-6f }, new[] { 1, 1 });
+            var smallB = new Tensor<float>(new[] { 1e-20f }, new[] { 1, 1 });
+            var normSim = ObjectiveOps.SimilarityMatrix(smallA, smallB, 1e-34, true);
+            Assert.True(!float.IsNaN(normSim.AsSpan()[0]) && !float.IsInfinity(normSim.AsSpan()[0]), "SimMatNorm.overflow.f");
+            AssertClose(WithTape<float, Tensor<float>>(() => ObjectiveOps.SimilarityMatrix(smallA, smallB, 1e-34, true)).AsSpan(), normSim.AsSpan(), 1e-3f, 1e-4f, "SimMatNorm.overflow.f");
         }
         finally
         {
@@ -487,6 +527,14 @@ public class BaseClassWave16HotpathTests
             var rmFExp = WithTape<float, Tensor<float>>(() => VideoTrackingOps.ReadMemory(mkF, mvF, qkF, 8));
             var rmFAct = VideoTrackingOps.ReadMemory(mkF, mvF, qkF, 8);
             AssertClose(rmFExp.AsSpan(), rmFAct.AsSpan(), 1e-4f, 1e-4f, "VT.ReadMem.f");
+
+            // Exact query/key match against a near-tied key: float rounding of the dot product but not
+            // of the norm used to rank key 1 first, so top-1 read the wrong value.
+            float onePlus = 1.0f + (float)Math.Pow(2.0, -23);
+            var exactKeys = new Tensor<float>(new[] { onePlus, 1.0f }, new[] { 1, 2 });
+            var exactValues = new Tensor<float>(new[] { 1.0f, 0.0f }, new[] { 1, 2 });
+            var exactQuery = new Tensor<float>(new[] { onePlus }, new[] { 1, 1 });
+            Assert.Equal(1.0f, VideoTrackingOps.ReadMemory(exactKeys, exactValues, exactQuery, 1).AsSpan()[0]);
         }
         finally
         {

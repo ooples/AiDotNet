@@ -322,11 +322,15 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(input);
         Guard.NotNull(target);
-        // The Sharpe objective needs one [lookback, assets] window and the [horizon, assets] returns after it. Any
-        // other pair is the inherited supervised contract (a batch of windows, or per-asset score targets shaped like
-        // the prediction), which keeps the standard step.
+        // Every step needs one [lookback, assets] window: the layer stack reads the window's asset tokens and its own
+        // graph, which only AssetTokens builds. The standard step would feed a batch [batch, lookback, assets] to the
+        // graph-attention layer as raw node features (a shape error unless CorrelationWindow == NumAssets, and then a
+        // stale graph from the last window), so a batch is rejected instead. Per-asset score targets for a single
+        // window keep the supervised contract below.
         if (input.Rank != 2)
-            return null;
+            throw new ArgumentException(
+                $"GraphAttentionPortfolio trains on one [lookback, assets] return window per step; got rank {input.Rank}.",
+                nameof(input));
         int assets = input.Shape[1];
         bool holdingPeriod = target.Rank == 2 && target.Shape[1] == assets;
         double l1 = _options.L1Regularization;

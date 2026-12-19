@@ -86,8 +86,14 @@ public class BaseClassWave17HotpathTests
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++)
         {
+            if (expected[i] == actual[i])
+            {
+                continue; // exact match, including matching infinities
+            }
+
             double diff = Math.Abs(expected[i] - actual[i]);
-            if (diff > tol)
+            // `!(diff <= tol)` so an unexpected NaN (NaN diff) or an infinity mismatch fails.
+            if (!(diff <= tol))
             {
                 Assert.Fail($"Mismatch at index {i}: expected {expected[i]:G17}, actual {actual[i]:G17}, diff {diff:G17} > tol {tol:G17}");
             }
@@ -99,8 +105,14 @@ public class BaseClassWave17HotpathTests
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++)
         {
+            if (expected[i] == actual[i])
+            {
+                continue; // exact match, including matching infinities
+            }
+
             float diff = Math.Abs(expected[i] - actual[i]);
-            if (diff > tol)
+            // `!(diff <= tol)` so an unexpected NaN (NaN diff) or an infinity mismatch fails.
+            if (!(diff <= tol))
             {
                 Assert.Fail($"Mismatch at index {i}: expected {expected[i]:G9}, actual {actual[i]:G9}, diff {diff:G9} > tol {tol:G9}");
             }
@@ -202,6 +214,16 @@ public class BaseClassWave17HotpathTests
                 AssertClose(refDist.AsSpan(), fastDist.AsSpan(), 1e-10);
                 AssertClose(refDiff.AsSpan(), fastDiff.AsSpan(), 1e-10);
             }
+
+            // An infinite difference times a zero weight is NaN on the engine path; the direct path must
+            // not skip the pair and report 0. Likewise a Manhattan tie must not hide a NaN weight.
+            var hugeA = new Tensor<double>(new[] { -1e308 }, new[] { 1, 1 });
+            var hugeB = new Tensor<double>(new[] { 1e308 }, new[] { 1, 1 });
+            var zeroW = new Tensor<double>(new[] { 0.0 }, new[] { 1, 1 });
+            Assert.True(double.IsNaN(DistillationPairOps.WeightedDifferences(hugeA, hugeB, zeroW, false).AsSpan()[0]));
+            var tie = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
+            var nanW = new Tensor<double>(new[] { double.NaN }, new[] { 1, 1 });
+            Assert.True(double.IsNaN(DistillationPairOps.WeightedDifferences(tie, tie, nanW, true).AsSpan()[0]));
         }
         finally
         {
@@ -274,6 +296,19 @@ public class BaseClassWave17HotpathTests
             AssertClose(refCeF.AsSpan(), fastCeF.AsSpan(), 1e-5f);
             AssertClose(refKlF.AsSpan(), fastKlF.AsSpan(), 1e-5f);
             AssertClose(refMeanF.AsSpan(), fastMeanF.AsSpan(), 1e-5f);
+
+            // Large common logit offset: log 2 must survive (max + log 2 rounds back to max).
+            var bigLogitsD = new Tensor<double>(new[] { 1e20, 1e20 }, new[] { 1, 2 });
+            var oneHotD = new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 1, 2 });
+            AssertClose(new[] { Math.Log(2.0) }, PrivilegedDistillationOps<double>.SoftmaxCrossEntropyPerRow(bigLogitsD, oneHotD).AsSpan(), 1e-12);
+            var bigLogitsF = new Tensor<float>(new[] { 1e20f, 1e20f }, new[] { 1, 2 });
+            var oneHotF = new Tensor<float>(new[] { 1.0f, 0.0f }, new[] { 1, 2 });
+            AssertClose(new[] { (float)Math.Log(2.0) }, PrivilegedDistillationOps<float>.SoftmaxCrossEntropyPerRow(bigLogitsF, oneHotF).AsSpan(), 1e-6f);
+
+            // Centering [-1e308, 1e308] overflows before scaling by 1/T; KL vs uniform q is log 2.
+            var extremeP = new Tensor<double>(new[] { -1e308, 1e308 }, new[] { 1, 2 });
+            var zeroQ = new Tensor<double>(new[] { 0.0, 0.0 }, new[] { 1, 2 });
+            AssertClose(new[] { Math.Log(2.0) }, PrivilegedDistillationOps<double>.KlPerRow(extremeP, zeroQ, 4.0).AsSpan(), 1e-12);
         }
         finally
         {
