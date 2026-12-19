@@ -229,6 +229,45 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
         return x;
     }
 
+    /// <summary>
+    /// The output of the last transformer block's self-attention (diffusers' <c>transformer_blocks[-1].attn1</c>, after
+    /// <c>to_out</c> and before its residual) as tokens [B, H*W, C]: the features DiffCut reads. The layer must hold one
+    /// transformer; the rest of the forward pass is skipped.
+    /// </summary>
+    internal Tensor<T> LastSelfAttention(Tensor<T> input, Tensor<T>? context)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_towers.Count != 1)
+            throw new InvalidOperationException("The last self-attention is defined for a layer with one transformer.");
+        if (input.Rank != 4 || input.Shape[1] != _channels)
+            throw new ArgumentException($"Expected [batch, {_channels}, height, width].", nameof(input));
+        var tower = _towers[0];
+        int batch = input.Shape[0], tokenCount = input.Shape[2] * input.Shape[3];
+        var contextBatch = context is null || tower.ContextWidth == 0 ? null : NormalizeContext(context, batch);
+        var hidden = tower.Norm.Forward(input);
+        var tokens = Engine.Reshape(Engine.TensorPermute(hidden, [0, 2, 3, 1]).Contiguous(), [batch, tokenCount, _channels]);
+        tokens = tower.ProjectionIn.Forward(tokens);
+        for (int i = 0; ; i++)
+        {
+            var block = tower.Blocks[i];
+            var attention = block.SelfAttention.Forward(block.Norm1.Forward(tokens));
+            if (i == tower.Blocks.Count - 1) return attention;
+            tokens = Engine.TensorAdd(tokens, attention);
+            if (tower.ContextWidth == 0)
+            {
+                var normed2 = block.Norm2.Forward(tokens);
+                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(normed2, normed2));
+            }
+            else if (contextBatch is not null)
+            {
+                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(block.Norm2.Forward(tokens), contextBatch));
+            }
+            var normed = Engine.Reshape(block.Norm3.Forward(tokens), [batch * tokenCount, _channels]);
+            var feedForward = block.FeedForwardDown.Forward(Engine.TensorMultiply(block.FeedForwardValue.Forward(normed), block.FeedForwardGate.Forward(normed)));
+            tokens = Engine.TensorAdd(tokens, Engine.Reshape(feedForward, [batch, tokenCount, _channels]));
+        }
+    }
+
     private Tensor<T> ForwardTower(Tower tower, Tensor<T> input, Tensor<T>? context)
     {
         int batch = input.Shape[0];
