@@ -250,18 +250,52 @@ public static class CompiledStepRandom<T>
     }
 
     /// <summary>
-    /// Runs <paramref name="sample"/> for a layer that refills a persistent per-step sample in place, except inside
-    /// <see cref="ReplayDraws"/> when the probe of the same step already ran it: the tensors then still hold that
-    /// sample, and filling them again would consume the layer's generator twice in one step.
+    /// Runs <paramref name="sample"/> for a layer that refills a persistent per-step sample in place. Inside
+    /// <see cref="CaptureDraws"/> the sample's values are kept (copied, since the tensors are refilled on later steps);
+    /// inside <see cref="ReplayDraws"/> of that capture the tensors get those values back instead of a new sample, so a
+    /// replayed step sees its own sample even after later steps refilled the tensors, and the layer's generator is
+    /// consumed once per step.
     /// </summary>
-    internal static void StepSample(Action sample)
+    /// <param name="sample">Draws a new sample into the layer's tensors.</param>
+    /// <param name="sampleTensors">The layer's sample tensors, read after <paramref name="sample"/> ran (it may allocate
+    /// them) and before a replay writes into them.</param>
+    /// <param name="restored">Called after a replay wrote a captured sample into the tensors (a device copy to invalidate).</param>
+    internal static void StepSample(Action sample, Func<Tensor<T>?[]> sampleTensors, Action? restored = null)
     {
         Guard.NotNull(sample);
-        StepCounter(() =>
+        Guard.NotNull(sampleTensors);
+        if (t_replay is { } replay && t_replayCounterIndex < replay.Counters.Count)
         {
-            sample();
-            return 0UL;
-        });
+            t_replayCounterIndex++;
+            bool wrote = false;
+            foreach (var tensor in sampleTensors())
+            {
+                if (tensor is null) continue;
+                if (t_replayIndex < replay.Draws.Count && replay.Draws[t_replayIndex] is Tensor<T> previous
+                    && SameShape(previous, tensor._shape))
+                {
+                    previous.AsSpan().CopyTo(tensor.AsWritableSpan());
+                    tensor.IncrementVersion();
+                    t_replayIndex++;
+                    wrote = true;
+                }
+            }
+            DisarmWhenUsedUp(replay);
+            if (wrote) restored?.Invoke();
+            return;
+        }
+        sample();
+        if (t_captured is { } captured)
+        {
+            captured.Counters.Add(0UL);
+            foreach (var tensor in sampleTensors())
+            {
+                if (tensor is null) continue;
+                var copy = new Tensor<T>(tensor._shape);
+                tensor.AsSpan().CopyTo(copy.AsWritableSpan());
+                captured.Add(copy);
+            }
+        }
     }
 
     // What a closure-objective probe drew this step, kept so that a retrace of the same step reuses it.

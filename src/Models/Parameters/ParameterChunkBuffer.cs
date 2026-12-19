@@ -3,6 +3,23 @@ namespace AiDotNet.Models.Parameters;
 /// <summary>Validated flat fallback for models with custom packed parameter contracts.</summary>
 internal static class ParameterChunkBuffer
 {
+    /// <summary>
+    /// Writes <paramref name="source"/> into <paramref name="target"/> in logical (row-major) order. A contiguous
+    /// tensor takes one span copy; a strided view, whose writable span the tensor library rejects, is written
+    /// element by element through its logical indexer.
+    /// </summary>
+    internal static void WriteLogical<T>(ReadOnlySpan<T> source, Tensor<T> target)
+    {
+        if (source.Length != target.Length)
+            throw new ArgumentException("The source length does not match the tensor length.", nameof(source));
+        if (target.IsContiguous)
+        {
+            source.CopyTo(target.AsWritableSpan());
+            return;
+        }
+        for (int i = 0; i < source.Length; i++) target.SetFlat(i, source[i]);
+    }
+
     internal static Vector<T> ToVector<T>(IEnumerable<Tensor<T>> chunks)
     {
         if (chunks is null) throw new ArgumentNullException(nameof(chunks));

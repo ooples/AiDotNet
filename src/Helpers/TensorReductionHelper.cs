@@ -22,6 +22,13 @@ internal static class TensorReductionHelper
         if (tensor is null) throw new ArgumentNullException(nameof(tensor));
 
         // The CPU engine reads the storage as one span on some targets (net471), which a strided view cannot give.
+        // A sparse tensor has no dense storage to make contiguous (Contiguous throws), so it is densified first, as
+        // Widen does; its stored entries alone would also miss duplicate coordinates, which sum before squaring.
+        if (tensor is SparseTensor<T> sparse)
+        {
+            return engine.TensorSumOfSquares(sparse.ToDense());
+        }
+
         return engine.TensorSumOfSquares(tensor.IsContiguous ? tensor : tensor.Contiguous());
     }
 

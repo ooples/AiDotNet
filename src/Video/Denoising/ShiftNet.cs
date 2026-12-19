@@ -616,10 +616,10 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
     {
         bool batched = normalized.Rank == 5;
         int clips = batched ? normalized.Shape[0] : 1;
-        var sigma = new Tensor<T>(new[] { clips });
+        var sigma = new double[clips];
         for (int n = 0; n < clips; n++)
-            sigma[n] = NumOps.FromDouble(_options.NoiseLevel ?? EstimateNoiseLevel(batched ? normalized.Slice(n) : normalized));
-        return sigma;
+            sigma[n] = _options.NoiseLevel ?? EstimateNoiseLevel(batched ? normalized.Slice(n) : normalized);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(sigma), new[] { clips });
     }
 
     // The σ the noise was drawn with, as tape operations on the step's data: sqrt(mean((noisy - clean)²)) per clip.

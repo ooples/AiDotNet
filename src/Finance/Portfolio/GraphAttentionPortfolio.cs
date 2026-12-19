@@ -245,6 +245,13 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         if (window.Rank != 2)
             throw new ArgumentException($"Expected a [window, assets] return panel; got rank {window.Rank}.", nameof(window));
         int assets = window.Shape[1];
+        // The universe is NumAssets firms: OptimizePortfolio returns one weight per firm and refuses fewer scores. The
+        // graph-attention weights are shared across nodes, so a panel of another width used to run and score a
+        // different universe without complaint, and NumAssets changed nothing the model computed.
+        if (assets != _options.NumAssets)
+            throw new ArgumentException(
+                $"Expected a return panel over the {_options.NumAssets} assets of the universe (NumAssets); got {assets}.",
+                nameof(window));
 
         var engine = AiDotNetEngine.Current;
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -286,7 +293,9 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     /// <param name="input">The return window the allocation is made on, shaped <c>[lookback, assets]</c>.</param>
     /// <param name="target">The asset returns realised over the holding period after the window, shaped
     /// <c>[horizon, assets]</c> with <c>horizon &gt;= 2</c>.</param>
-    /// <returns>One objective over the window's asset tokens, its graph and the holding-period returns.</returns>
+    /// <returns>One objective over the window's asset tokens, its graph and the holding-period returns; for a single
+    /// window with one score target per asset, the configured loss on the scores plus the same L1 penalty; otherwise
+    /// null (the standard supervised step).</returns>
     /// <remarks>
     /// <para>
     /// Korangi, Mues and Bravo (2024), Sec. 3: the loss is <c>LF = -ln(mu_p) + ln(sigma_p)</c> over the portfolio
@@ -313,16 +322,25 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(input);
         Guard.NotNull(target);
+        // Every step needs one [lookback, assets] window: the layer stack reads the window's asset tokens and its own
+        // graph, which only AssetTokens builds. The standard step would feed a batch [batch, lookback, assets] to the
+        // graph-attention layer as raw node features (a shape error unless CorrelationWindow == NumAssets, and then a
+        // stale graph from the last window), so a batch is rejected instead. Per-asset score targets for a single
+        // window keep the supervised contract below.
         if (input.Rank != 2)
             throw new ArgumentException(
-                $"GraphAttentionPortfolio trains on one [lookback, assets] return window; got rank {input.Rank}.",
+                $"GraphAttentionPortfolio trains on one [lookback, assets] return window per step; got rank {input.Rank}.",
                 nameof(input));
         int assets = input.Shape[1];
-        if (target.Rank != 2 || target.Shape[1] != assets)
-            throw new ArgumentException(
-                $"The target must be the [horizon, {assets}] asset returns realised after the window; got " +
-                $"[{string.Join(", ", target.Shape.ToArray())}].", nameof(target));
-        if (target.Shape[0] < 2)
+        bool holdingPeriod = target.Rank == 2 && target.Shape[1] == assets;
+        double l1 = _options.L1Regularization;
+        // Per-asset score targets keep the supervised loss, and the L1 penalty on the scores applies to that step as
+        // well: it is a penalty on the scoring network, not part of the Sharpe term. Without it L1Regularization only
+        // acted on windows trained against their holding-period returns.
+        bool supervised = !holdingPeriod && target.Length == assets && l1 > 0.0;
+        if (!holdingPeriod && !supervised)
+            return null;
+        if (holdingPeriod && target.Shape[0] < 2)
             throw new ArgumentException(
                 "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
                 nameof(target));
@@ -337,7 +355,6 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         if (graphLayers.Count > 0 && adjacency is null)
             adjacency = (assets >= 3 ? BuildAdjacency(input).Cast<double>() : Engine.TensorEye<double>(assets)).Cast<T>();
 
-        double l1 = _options.L1Regularization;
         var data = adjacency is null ? new[] { tokens, target } : new[] { tokens, target, adjacency };
         return new[]
         {
@@ -347,7 +364,9 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(stepAdjacency!);
                 if (stepAdjacency is not null)
                     foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(stepAdjacency);
-                return SharpeTrainingLoss(views[0], views[1], assets, l1);
+                return supervised
+                    ? SupervisedTrainingLoss(views[0], views[1], assets, l1)
+                    : SharpeTrainingLoss(views[0], views[1], assets, l1);
             })
             {
                 Parameters = () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
@@ -358,6 +377,22 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 },
             },
         };
+    }
+
+    // The configured loss of the scores against per-asset targets, plus l1 * sum_u s_u.
+    private Tensor<T> SupervisedTrainingLoss(Tensor<T> tokens, Tensor<T> scoreTargets, int assets, double l1)
+    {
+        var current = tokens;
+        foreach (var layer in Layers) current = layer.Forward(current);
+        if (current.Length != assets)
+            throw new InvalidOperationException(
+                $"The layer stack must map {assets} asset tokens to one score per asset; got " +
+                $"[{string.Join(", ", current.Shape.ToArray())}].");
+
+        var dataLoss = LossFunction.ComputeTapeLoss(Engine.Reshape(current, scoreTargets.Shape.ToArray()), scoreTargets);
+        var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets }));
+        var penalty = Engine.TensorMultiplyScalar(Engine.ReduceSum(scores, new[] { 0 }, true), NumOps.FromDouble(l1));
+        return Engine.ReduceSum(Engine.TensorAdd(Engine.Reshape(dataLoss, new[] { 1 }), penalty), new[] { 0 }, false);
     }
 
     // -ln(mu_p) + ln(sigma_p) + l1 * sum_u s_u, built from engine operations so the tape differentiates it.

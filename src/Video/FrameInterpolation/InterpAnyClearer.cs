@@ -260,7 +260,7 @@ public partial class InterpAnyClearer<T> : FrameInterpolationBase<T>, ITrainingO
             : distanceMap.Rank == 3 ? Engine.Reshape(distanceMap, new[] { 1 }.Concat(distanceMap._shape).ToArray()) : distanceMap;
         if (map.Rank != 4 || map.Shape[0] != one.Shape[0] || map.Shape[1] != 1 || map.Shape[2] != one.Shape[2] || map.Shape[3] != one.Shape[3])
             throw new ArgumentException($"The distance index must be one channel the frames' size; got [{string.Join(", ", distanceMap._shape)}].", nameof(distanceMap));
-        if (map.ToArray().Any(v => !(NumOps.ToDouble(v) >= 0.0 && NumOps.ToDouble(v) <= 1.0)))
+        if (ConversionsHelper.ToDoubles<T>(map.ToArray()).Any(v => !(v >= 0.0 && v <= 1.0)))
             throw new ArgumentOutOfRangeException(nameof(distanceMap), "Every distance index must be in [0, 1].");
         using var noGrad = new NoGradScope<T>();
         var output = Synthesize(one, AsBatch(PreprocessFrames(frame1)), map);

@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -80,6 +87,11 @@ public class SparseCategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
         int sampleCount = actual.Length;
         int numClasses = predicted.Length;
 
+        if (sampleCount > 0 && CanUseDirectCpu())
+        {
+            return ComputeSparseVectorDirectCpu(predicted.AsSpan(), actual.AsSpan(), numClasses);
+        }
+
         // Class indices are the targets rounded to the nearest integer (NumOps.ToInt32);
         // every one must lie in [0, numClasses).
         var rawIndices = actual.AsTensor();
@@ -123,6 +135,42 @@ public class SparseCategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
     {
         if (predicted.Length == 0)
             throw new ArgumentException("Predicted tensor cannot be empty.", nameof(predicted));
+
+        int sampleCountDirect = target.Length;
+        if (sampleCountDirect == 0)
+            throw new ArgumentException("Target tensor cannot be empty.", nameof(target));
+
+        int numClassesDirect = predicted._shape[predicted._shape.Length - 1];
+        if (predicted.Rank > 1)
+        {
+            int expectedSamplesDirect = predicted.Length / numClassesDirect;
+            if (sampleCountDirect != expectedSamplesDirect)
+            {
+                throw new ArgumentException(
+                    $"Sparse target contains {sampleCountDirect} class indices, but prediction shape " +
+                    $"[{string.Join(", ", predicted.Shape)}] requires {expectedSamplesDirect}.",
+                    nameof(target));
+            }
+        }
+
+        if (CanUseDirectCpu()
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData)
+        {
+            _lastValidatedClasses = numClassesDirect;
+            T val = ComputeSparseTapeDirectCpu(
+                predicted.AsSpan(),
+                target.AsSpan(),
+                numClassesDirect,
+                isRank1: predicted.Rank == 1);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
 
         // This loss consumes probabilities, not logits (see RequiresProbabilityInputs above).
         // Keep the supplied prediction on the tape and use the same lower clamp as CalculateLoss.
@@ -250,5 +298,143 @@ public class SparseCategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
         }
 
         ValidateCore();
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeSparseVectorDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> idxSpan, int numClasses)
+    {
+        int sampleCount = idxSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double oneMinusEps = 1.0 - eps;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double idxRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(idxSpan));
+            for (int i = 0; i < sampleCount; i++)
+            {
+                double raw = Unsafe.Add(ref idxRef, i);
+                double rounded = Math.Round(raw);
+                if (double.IsNaN(rounded) || rounded < 0.0 || rounded > numClasses - 1)
+                {
+                    throw new ArgumentException(
+                        $"Class index {raw} at position {i} is out of bounds. " +
+                        $"Expected value between 0 and {numClasses - 1}.");
+                }
+
+                double p = Unsafe.Add(ref pRef, (int)rounded);
+                double pc = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
+                sum += Math.Log(pc);
+            }
+
+            double res = -(sum / sampleCount);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            float epsF = (float)eps;
+            float oneMinusEpsF = 1.0f - epsF;
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float idxRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(idxSpan));
+            for (int i = 0; i < sampleCount; i++)
+            {
+                float raw = Unsafe.Add(ref idxRef, i);
+                double rounded = Math.Round(raw);
+                if (double.IsNaN(rounded) || rounded < 0.0 || rounded > numClasses - 1)
+                {
+                    throw new ArgumentException(
+                        $"Class index {raw} at position {i} is out of bounds. " +
+                        $"Expected value between 0 and {numClasses - 1}.");
+                }
+
+                float p = Unsafe.Add(ref pRef, (int)rounded);
+                float pc = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
+                sum += Math.Log(pc);
+            }
+
+            float res = (float)(-(sum / sampleCount));
+            return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private static T ComputeSparseTapeDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> idxSpan, int numClasses, bool isRank1)
+    {
+        int sampleCount = idxSpan.Length;
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double idxRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(idxSpan));
+            for (int i = 0; i < sampleCount; i++)
+            {
+                double raw = Unsafe.Add(ref idxRef, i);
+                double trunc = Math.Truncate(raw);
+                if (Math.Abs(raw - trunc) > 1e-6 || Math.Abs(raw) > int.MaxValue)
+                {
+                    throw new ArgumentException(
+                        $"Target at position {i} is {raw}, expected an integer class index.",
+                        "target");
+                }
+
+                if (double.IsNaN(raw) || trunc < 0.0 || trunc > numClasses - 1)
+                {
+                    int classIdx = double.IsNaN(trunc) ? int.MinValue : (int)trunc;
+                    throw new ArgumentException(
+                        $"Target index {classIdx} at position {i} is out of bounds. " +
+                        $"Expected a value in [0, {numClasses}).",
+                        "target");
+                }
+
+                int idx = (int)trunc;
+                double p = Unsafe.Add(ref pRef, isRank1 ? idx : i * numClasses + idx);
+                double pSafe = p < eps ? eps : p;
+                sum += Math.Log(pSafe);
+            }
+
+            double res = -(sum / sampleCount);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            float epsF = (float)eps;
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float idxRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(idxSpan));
+            for (int i = 0; i < sampleCount; i++)
+            {
+                float raw = Unsafe.Add(ref idxRef, i);
+                double trunc = Math.Truncate(raw);
+                if (Math.Abs(raw - trunc) > 1e-6 || Math.Abs(raw) > int.MaxValue)
+                {
+                    throw new ArgumentException(
+                        $"Target at position {i} is {raw}, expected an integer class index.",
+                        "target");
+                }
+
+                if (float.IsNaN(raw) || trunc < 0.0 || trunc > numClasses - 1)
+                {
+                    int classIdx = double.IsNaN(trunc) ? int.MinValue : (int)trunc;
+                    throw new ArgumentException(
+                        $"Target index {classIdx} at position {i} is out of bounds. " +
+                        $"Expected a value in [0, {numClasses}).",
+                        "target");
+                }
+
+                int idx = (int)trunc;
+                float p = Unsafe.Add(ref pRef, isRank1 ? idx : i * numClasses + idx);
+                double pSafe = p < epsF ? epsF : p;
+                sum += Math.Log(pSafe);
+            }
+
+            float res = (float)(-(sum / sampleCount));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

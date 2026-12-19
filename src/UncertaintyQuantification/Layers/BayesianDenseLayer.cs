@@ -302,17 +302,11 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillSampleEpsilon()
     {
         _sampledWeightEpsilon ??= new Tensor<T>([_outputSize, _inputSize]);
-        for (int i = 0; i < _outputSize; i++)
-        {
-            for (int j = 0; j < _inputSize; j++)
-            {
-                _sampledWeightEpsilon[i, j] = NumOps.FromDouble(NextGaussian());
-            }
-        }
+        // Bounded staging: the draws go into the tensors in order, at most one conversion chunk at a time.
+        ConversionsHelper.FillFromSamples(_sampledWeightEpsilon.AsWritableSpan().Slice(0, _outputSize * _inputSize), () => NextGaussian());
 
         _sampledBiasEpsilon ??= new Tensor<T>([_outputSize]);
-        for (int i = 0; i < _outputSize; i++)
-            _sampledBiasEpsilon[i] = NumOps.FromDouble(NextGaussian());
+        ConversionsHelper.FillFromSamples(_sampledBiasEpsilon.AsWritableSpan().Slice(0, _outputSize), () => NextGaussian());
 
         // A compiled tape retains these epsilon tensors by reference. Notify
         // persistent-device backends after in-place refresh so replay observes
@@ -445,8 +439,15 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
             }
             else
             {
-                // A closure objective's retrace of a step its probe already ran keeps the probe's sample.
-                AiDotNet.Training.CompiledStepRandom<T>.StepSample(FillSampleEpsilon);
+                // A replay of a captured step (a closure objective's retrace, CAVIA's replay of a support step after
+                // the query step resampled) gets that step's sample back rather than whatever the tensors hold now.
+                AiDotNet.Training.CompiledStepRandom<T>.StepSample(FillSampleEpsilon,
+                    () => new[] { _sampledWeightEpsilon, _sampledBiasEpsilon },
+                    () =>
+                    {
+                        if (_sampledWeightEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledWeightEpsilon);
+                        if (_sampledBiasEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledBiasEpsilon);
+                    });
             }
         }
         if (useSample && (_sampledWeightEpsilon is null || _sampledBiasEpsilon is null))
@@ -598,13 +599,9 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private void FillWeightMeans()
     {
         var scale = Math.Sqrt(2.0 / (_inputSize + _outputSize));
-        for (int i = 0; i < _outputSize; i++)
-        {
-            for (int j = 0; j < _inputSize; j++)
-            {
-                _weightMean[i, j] = NumOps.FromDouble(NextGaussian(0, scale));
-            }
-        }
+        ConversionsHelper.FillFromSamples(_weightMean.AsWritableSpan().Slice(0, _outputSize * _inputSize), () => NextGaussian(0, scale));
+        // The deferred re-seed path refills an existing parameter in place: tell persistent-device backends.
+        Engine.InvalidatePersistentTensor(_weightMean);
     }
 
     private double NextGaussian(double mean = 0.0, double stdDev = 1.0)

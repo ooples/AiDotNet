@@ -1,6 +1,12 @@
-﻿using AiDotNet.Helpers;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 
@@ -119,6 +125,15 @@ public class LayerActivationStats<T>
     /// <param name="activations">Tensor of activations from forward pass</param>
     public void Update(Tensor<T> activations)
     {
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            UpdateDirectCpu(activations.Data.Span, activations._shape);
+            return;
+        }
+
         var values = ConversionsHelper.ToDoubles<T>(activations.Data.Span);
         int n = values.Length;
 
@@ -286,4 +301,100 @@ public class LayerActivationStats<T>
     /// Gets the standard deviation of activations.
     /// </summary>
     public double StandardDeviation => SampleCount > 1 ? Math.Sqrt(Variance / (SampleCount - 1)) : 0;
+
+    private void UpdateDirectCpu(ReadOnlySpan<T> dataSpan, int[] shape)
+    {
+        int n = dataSpan.Length;
+        double min = MinValue;
+        double max = MaxValue;
+        double maxAbs = MaxAbsValue;
+        int count = SampleCount;
+        double mean = Mean;
+        double variance = Variance;
+
+        double[]? perCh = null;
+        int numChannels = 0;
+        if (shape.Length >= 2)
+        {
+            numChannels = shape[shape.Length - 1];
+            if (PerChannelMaxAbs is null || PerChannelMaxAbs.Length != numChannels)
+            {
+                PerChannelMaxAbs = new double[numChannels];
+            }
+
+            perCh = PerChannelMaxAbs;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double val = Unsafe.Add(ref src, i);
+                double absVal = Math.Abs(val);
+                min = Math.Min(min, val);
+                max = Math.Max(max, val);
+                maxAbs = Math.Max(maxAbs, absVal);
+
+                count++;
+                double delta = val - mean;
+                mean += delta / count;
+                variance += delta * (val - mean);
+            }
+
+            if (perCh is not null && numChannels > 0)
+            {
+                ref double chRef = ref MemoryMarshal.GetReference(perCh.AsSpan());
+                int rows = n / numChannels;
+                for (int r = 0; r < rows; r++)
+                {
+                    int baseOff = r * numChannels;
+                    for (int c = 0; c < numChannels; c++)
+                    {
+                        double absVal = Math.Abs(Unsafe.Add(ref src, baseOff + c));
+                        Unsafe.Add(ref chRef, c) = Math.Max(Unsafe.Add(ref chRef, c), absVal);
+                    }
+                }
+            }
+        }
+        else
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double val = Unsafe.Add(ref src, i);
+                double absVal = Math.Abs(val);
+                min = Math.Min(min, val);
+                max = Math.Max(max, val);
+                maxAbs = Math.Max(maxAbs, absVal);
+
+                count++;
+                double delta = val - mean;
+                mean += delta / count;
+                variance += delta * (val - mean);
+            }
+
+            if (perCh is not null && numChannels > 0)
+            {
+                ref double chRef = ref MemoryMarshal.GetReference(perCh.AsSpan());
+                int rows = n / numChannels;
+                for (int r = 0; r < rows; r++)
+                {
+                    int baseOff = r * numChannels;
+                    for (int c = 0; c < numChannels; c++)
+                    {
+                        double absVal = Math.Abs((double)Unsafe.Add(ref src, baseOff + c));
+                        Unsafe.Add(ref chRef, c) = Math.Max(Unsafe.Add(ref chRef, c), absVal);
+                    }
+                }
+            }
+        }
+
+        MinValue = min;
+        MaxValue = max;
+        MaxAbsValue = maxAbs;
+        SampleCount = count;
+        Mean = mean;
+        Variance = variance;
+    }
 }

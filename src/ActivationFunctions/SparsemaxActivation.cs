@@ -1,5 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -84,6 +91,18 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
+        if (GetType() == typeof(SparsemaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return ActivateVectorDouble(input);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return ActivateVectorFloat(input);
+            }
+        }
+
         // Sort descending, find k(z) = max{k in [d] : 1 + k * z_(k) > sum_{j<=k} z_(j)}, take the
         // threshold tau = (sum_{j=1}^{k} z_(j) - 1) / k and return max(0, z - tau): the engine's
         // sparsemax, the same operation the tensor overload uses
@@ -94,6 +113,42 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
         var z = Tensor<T>.FromVector(input);
         var shifted = engine.TensorSubtractScalar(z, engine.TensorMaxValue(z));
         return engine.TensorAdd(engine.Sparsemax(shifted, axis: -1), NaNOrZero(z)).ToVector();
+    }
+
+    private static Vector<T> ActivateVectorDouble(Vector<T> input)
+    {
+        int n = input.Length;
+        var result = new Vector<T>(n);
+        double[] scratch = ArrayPool<double>.Shared.Rent(n);
+        try
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            SparsemaxRowDouble(ref src, ref dst, n, scratch, preserveNaN: true);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scratch);
+        }
+        return result;
+    }
+
+    private static Vector<T> ActivateVectorFloat(Vector<T> input)
+    {
+        int n = input.Length;
+        var result = new Vector<T>(n);
+        float[] scratch = ArrayPool<float>.Shared.Rent(n);
+        try
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            SparsemaxRowFloat(ref src, ref dst, n, scratch, preserveNaN: true);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(scratch);
+        }
+        return result;
     }
 
     /// <summary>
@@ -116,6 +171,23 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
             return engine.Sparsemax(input, axis: -1);
         }
 
+        if (GetType() == typeof(SparsemaxActivation<T>) && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous)
+        {
+            int cols = input._shape[input.Rank - 1];
+            if (cols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    return ActivateTensorDouble(input, cols);
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    return ActivateTensorFloat(input, cols);
+                }
+            }
+        }
+
         Tensor<T> maximum;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
@@ -123,6 +195,169 @@ public class SparsemaxActivation<T> : ActivationFunctionBase<T>
         }
 
         return engine.Sparsemax(engine.TensorSubtract(input, maximum), axis: -1);
+    }
+
+    private static Tensor<T> ActivateTensorDouble(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        double[] scratch = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int offset = r * cols;
+                SparsemaxRowDouble(ref Unsafe.Add(ref src, offset), ref Unsafe.Add(ref dst, offset), cols, scratch, preserveNaN: false);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scratch);
+        }
+        return output;
+    }
+
+    private static Tensor<T> ActivateTensorFloat(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        float[] scratch = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int offset = r * cols;
+                SparsemaxRowFloat(ref Unsafe.Add(ref src, offset), ref Unsafe.Add(ref dst, offset), cols, scratch, preserveNaN: false);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(scratch);
+        }
+        return output;
+    }
+
+    private static void SparsemaxRowDouble(ref double src, ref double dst, int cols, double[] scratch, bool preserveNaN)
+    {
+        double max = double.NegativeInfinity;
+        bool hasNaN = false;
+        for (int i = 0; i < cols; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (double.IsNaN(v))
+            {
+                hasNaN = true;
+                if (preserveNaN)
+                {
+                    break;
+                }
+            }
+            else if (v > max)
+            {
+                max = v;
+            }
+        }
+
+        if (hasNaN)
+        {
+            for (int i = 0; i < cols; i++)
+            {
+                Unsafe.Add(ref dst, i) = double.NaN;
+            }
+            return;
+        }
+
+        for (int i = 0; i < cols; i++)
+        {
+            scratch[i] = Unsafe.Add(ref src, i) - max;
+        }
+
+        Array.Sort(scratch, 0, cols);
+
+        // Traverse sorted descending (from cols - 1 down to 0)
+        double cumSum = 0.0;
+        int kMax = 0;
+        double sumK = 0.0;
+        for (int k = 1; k <= cols; k++)
+        {
+            double zK = scratch[cols - k];
+            cumSum += zK;
+            if (1.0 + k * zK > cumSum)
+            {
+                kMax = k;
+                sumK = cumSum;
+            }
+        }
+
+        double tau = kMax > 0 ? (sumK - 1.0) / kMax : 0.0;
+        for (int i = 0; i < cols; i++)
+        {
+            double diff = (Unsafe.Add(ref src, i) - max) - tau;
+            Unsafe.Add(ref dst, i) = diff > 0.0 ? diff : 0.0;
+        }
+    }
+
+    private static void SparsemaxRowFloat(ref float src, ref float dst, int cols, float[] scratch, bool preserveNaN)
+    {
+        float max = float.NegativeInfinity;
+        bool hasNaN = false;
+        for (int i = 0; i < cols; i++)
+        {
+            float v = Unsafe.Add(ref src, i);
+            if (float.IsNaN(v))
+            {
+                hasNaN = true;
+                if (preserveNaN)
+                {
+                    break;
+                }
+            }
+            else if (v > max)
+            {
+                max = v;
+            }
+        }
+
+        if (hasNaN)
+        {
+            for (int i = 0; i < cols; i++)
+            {
+                Unsafe.Add(ref dst, i) = float.NaN;
+            }
+            return;
+        }
+
+        for (int i = 0; i < cols; i++)
+        {
+            scratch[i] = Unsafe.Add(ref src, i) - max;
+        }
+
+        Array.Sort(scratch, 0, cols);
+
+        float cumSum = 0f;
+        int kMax = 0;
+        float sumK = 0f;
+        for (int k = 1; k <= cols; k++)
+        {
+            float zK = scratch[cols - k];
+            cumSum += zK;
+            if (1f + k * zK > cumSum)
+            {
+                kMax = k;
+                sumK = cumSum;
+            }
+        }
+
+        float tau = kMax > 0 ? (sumK - 1f) / kMax : 0f;
+        for (int i = 0; i < cols; i++)
+        {
+            float diff = (Unsafe.Add(ref src, i) - max) - tau;
+            Unsafe.Add(ref dst, i) = diff > 0f ? diff : 0f;
+        }
     }
 
     /// <summary>

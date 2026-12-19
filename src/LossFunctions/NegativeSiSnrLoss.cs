@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -57,6 +64,11 @@ public class NegativeSiSnrLoss<T> : LossFunctionBase<T>
             return NumOps.Multiply(minusTenOverLn10, NumOps.Log(NumOps.Divide(epsilon, epsilon)));
         }
 
+        if (CanUseDirectCpu())
+        {
+            return ComputeBatchedNegSiSnrDirectCpu(predicted.AsSpan(), actual.AsSpan(), batch: 1, samples: n);
+        }
+
         // Zero-mean both signals.
         var estimate = predicted.AsTensor();
         var reference = actual.AsTensor();
@@ -87,6 +99,29 @@ public class NegativeSiSnrLoss<T> : LossFunctionBase<T>
             throw new ArgumentException(
                 $"SI-SNR needs matching shapes; got [{string.Join(", ", predicted.Shape.ToArray())}] and " +
                 $"[{string.Join(", ", target.Shape.ToArray())}].", nameof(target));
+
+        int rank = predicted._shape.Length;
+        bool isSingleSource = rank == 1 || rank == 2 || (rank == 3 && predicted._shape[1] == 1);
+        if (isSingleSource
+            && CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData)
+        {
+            int batchDirect = rank == 1 ? 1 : predicted._shape[0];
+            int samplesDirect = rank == 1 ? predicted._shape[0] : (rank == 2 ? predicted._shape[1] : predicted._shape[2]);
+            if (samplesDirect > 0)
+            {
+                T val = ComputeBatchedNegSiSnrDirectCpu(predicted.AsSpan(), target.AsSpan(), batchDirect, samplesDirect);
+                var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+                MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+                return scalar;
+            }
+        }
 
         var estimate = AsBatchSourcesSamples(predicted);
         var reference = AsBatchSourcesSamples(target);
@@ -158,6 +193,112 @@ public class NegativeSiSnrLoss<T> : LossFunctionBase<T>
         _ => throw new ArgumentException(
             $"SI-SNR expects [samples], [batch, samples] or [batch, sources, samples]; got rank {tensor.Shape.Length}.")
     };
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeBatchedNegSiSnrDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> aSpan, int batch, int samples)
+    {
+        double totalNegSiSnr = 0.0;
+        double invSamples = 1.0 / samples;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+            for (int b = 0; b < batch; b++)
+            {
+                int off = b * samples;
+                double sumP = 0.0;
+                double sumA = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    sumP += Unsafe.Add(ref pRef, off + i);
+                    sumA += Unsafe.Add(ref aRef, off + i);
+                }
+
+                double meanP = sumP * invSamples;
+                double meanA = sumA * invSamples;
+                double dot = 0.0;
+                double refEnergy = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, off + i) - meanP;
+                    double a = Unsafe.Add(ref aRef, off + i) - meanA;
+                    dot += p * a;
+                    refEnergy += a * a;
+                }
+
+                double scale = dot / (refEnergy + Epsilon);
+                double targetEnergy = 0.0;
+                double noiseEnergy = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, off + i) - meanP;
+                    double a = Unsafe.Add(ref aRef, off + i) - meanA;
+                    double proj = scale * a;
+                    double noise = p - proj;
+                    targetEnergy += proj * proj;
+                    noiseEnergy += noise * noise;
+                }
+
+                totalNegSiSnr += -DecibelsPerNeper * Math.Log((targetEnergy + Epsilon) / (noiseEnergy + Epsilon));
+            }
+
+            double res = totalNegSiSnr / batch;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+            for (int b = 0; b < batch; b++)
+            {
+                int off = b * samples;
+                double sumP = 0.0;
+                double sumA = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    sumP += Unsafe.Add(ref pRef, off + i);
+                    sumA += Unsafe.Add(ref aRef, off + i);
+                }
+
+                double meanP = sumP * invSamples;
+                double meanA = sumA * invSamples;
+                double dot = 0.0;
+                double refEnergy = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, off + i) - meanP;
+                    double a = Unsafe.Add(ref aRef, off + i) - meanA;
+                    dot += p * a;
+                    refEnergy += a * a;
+                }
+
+                double scale = dot / (refEnergy + Epsilon);
+                double targetEnergy = 0.0;
+                double noiseEnergy = 0.0;
+                for (int i = 0; i < samples; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, off + i) - meanP;
+                    double a = Unsafe.Add(ref aRef, off + i) - meanA;
+                    double proj = scale * a;
+                    double noise = p - proj;
+                    targetEnergy += proj * proj;
+                    noiseEnergy += noise * noise;
+                }
+
+                totalNegSiSnr += -DecibelsPerNeper * Math.Log((targetEnergy + Epsilon) / (noiseEnergy + Epsilon));
+            }
+
+            float res = (float)(totalNegSiSnr / batch);
+            return Unsafe.As<float, T>(ref res);
+        }
+    }
 
     /// <summary>
     /// Minimum-cost perfect matching of rows to columns (the Hungarian method with potentials, O(n^3)).

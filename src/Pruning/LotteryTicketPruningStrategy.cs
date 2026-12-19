@@ -53,7 +53,6 @@ namespace AiDotNet.Pruning;
 /// </remarks>
 public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
 {
-    private readonly INumericOperations<T> _numOps;
     private readonly Dictionary<string, Matrix<T>> _initialWeights;
     private readonly int _iterativeRounds;
 
@@ -103,7 +102,6 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
         if (iterativeRounds <= 0)
             throw new ArgumentOutOfRangeException(nameof(iterativeRounds), "iterativeRounds must be greater than 0.");
 
-        _numOps = MathHelper.GetNumericOperations<T>();
         _initialWeights = new Dictionary<string, Matrix<T>>();
         _iterativeRounds = iterativeRounds;
     }
@@ -151,12 +149,8 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     /// <returns>Vector of importance scores</returns>
     public Vector<T> ComputeImportanceScores(Vector<T> weights, Vector<T>? gradients = null)
     {
-        var scores = new T[weights.Length];
-        for (int i = 0; i < weights.Length; i++)
-        {
-            scores[i] = _numOps.Abs(weights[i]);
-        }
-        return new Vector<T>(scores);
+        // |w|, element-wise.
+        return (Vector<T>)AiDotNetEngine.Current.Abs(weights);
     }
 
     /// <summary>
@@ -175,15 +169,9 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     public Matrix<T> ComputeImportanceScores(Matrix<T> weights, Matrix<T>? gradients = null)
     {
         // Use magnitude-based scores (lottery ticket uses magnitude pruning)
+        var flat = new Vector<T>(weights.AsSpan().Slice(0, weights.Rows * weights.Columns).ToArray());
         var scores = new Matrix<T>(weights.Rows, weights.Columns);
-
-        for (int i = 0; i < weights.Rows; i++)
-        {
-            for (int j = 0; j < weights.Columns; j++)
-            {
-                scores[i, j] = _numOps.Abs(weights[i, j]);
-            }
-        }
+        ComputeImportanceScores(flat).AsSpan().CopyTo(scores.AsWritableSpan());
 
         return scores;
     }
@@ -196,13 +184,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     /// <returns>Tensor of importance scores</returns>
     public Tensor<T> ComputeImportanceScores(Tensor<T> weights, Tensor<T>? gradients = null)
     {
-        var flatWeights = weights.ToVector();
-        var scores = new T[flatWeights.Length];
-        for (int i = 0; i < flatWeights.Length; i++)
-        {
-            scores[i] = _numOps.Abs(flatWeights[i]);
-        }
-        return Tensor<T>.FromVector(new Vector<T>(scores), (int[])weights._shape);
+        return Tensor<T>.FromVector(ComputeImportanceScores(weights.ToVector()), (int[])weights._shape);
     }
 
     /// <summary>
@@ -226,21 +208,10 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
             // Use rounding instead of truncation to achieve target sparsity more accurately
             int numToPrune = (int)Math.Round(totalRemaining * prunePerRound);
 
-            var flatScores = new List<(int idx, double score)>();
-            for (int i = 0; i < maskedScores.Length; i++)
-            {
-                if (!_numOps.Equals(maskedScores[i], _numOps.Zero))
-                {
-                    flatScores.Add((i, _numOps.ToDouble(maskedScores[i])));
-                }
-            }
-
-            flatScores.Sort((a, b) => a.score.CompareTo(b.score));
+            var flatScores = GetSortedNonZeroScores(maskedScores);
 
             // Reuse maskedScores instead of recomputing currentMask.Apply(importanceScores) in loop
-            var keepIndices = new bool[importanceScores.Length];
-            for (int i = 0; i < importanceScores.Length; i++)
-                keepIndices[i] = !_numOps.Equals(maskedScores[i], _numOps.Zero);
+            var keepIndices = BuildKeepIndicesFromMasked(maskedScores);
 
             for (int i = 0; i < numToPrune && i < flatScores.Count; i++)
             {
@@ -294,15 +265,17 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
             // Use rounding instead of truncation to achieve target sparsity more accurately
             int numToPrune = (int)Math.Round(totalRemaining * prunePerRound);
 
+            var maskedValues = ConversionsHelper.ToDoubles<T>(maskedScores.AsSpan().Slice(0, maskedScores.Rows * maskedScores.Columns));
+            int maskedColumns = maskedScores.Columns;
             var flatScores = new List<(int row, int col, double score)>();
 
             for (int i = 0; i < maskedScores.Rows; i++)
             {
-                for (int j = 0; j < maskedScores.Columns; j++)
+                for (int j = 0; j < maskedColumns; j++)
                 {
-                    if (!_numOps.Equals(maskedScores[i, j], _numOps.Zero))
+                    double scoreVal = maskedValues[i * maskedColumns + j];
+                    if (scoreVal != 0.0)
                     {
-                        double scoreVal = Convert.ToDouble(maskedScores[i, j]);
                         flatScores.Add((i, j, scoreVal));
                     }
                 }
@@ -315,7 +288,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
 
             for (int i = 0; i < importanceScores.Rows; i++)
                 for (int j = 0; j < importanceScores.Columns; j++)
-                    keepIndices[i, j] = !_numOps.Equals(maskedScores[i, j], _numOps.Zero);
+                    keepIndices[i, j] = maskedValues[i * maskedColumns + j] != 0.0;
 
             for (int i = 0; i < numToPrune && i < flatScores.Count; i++)
             {
@@ -380,12 +353,13 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     private List<(int idx, double score)> GetSortedNonZeroScores(Vector<T> maskedScores)
     {
+        var values = ConversionsHelper.ToDoubles<T>(maskedScores.AsSpan());
         var scores = new List<(int idx, double score)>();
-        for (int i = 0; i < maskedScores.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            if (!_numOps.Equals(maskedScores[i], _numOps.Zero))
+            if (values[i] != 0.0)
             {
-                scores.Add((i, _numOps.ToDouble(maskedScores[i])));
+                scores.Add((i, values[i]));
             }
         }
         scores.Sort((a, b) => a.score.CompareTo(b.score));
@@ -408,10 +382,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     /// </remarks>
     private bool[] BuildKeepIndicesFromMasked(Vector<T> maskedScores)
     {
-        var keepIndices = new bool[maskedScores.Length];
-        for (int i = 0; i < maskedScores.Length; i++)
-            keepIndices[i] = !_numOps.Equals(maskedScores[i], _numOps.Zero);
-        return keepIndices;
+        return PruningValues.NonZero<T>(maskedScores.AsSpan());
     }
 
     /// <summary>
@@ -459,7 +430,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
         if (n > m)
             throw new ArgumentException($"n ({n}) cannot be greater than m ({m}).", nameof(n));
 
-        var flatScores = importanceScores.ToVector();
+        var flatScores = ConversionsHelper.ToDoubles<T>(importanceScores.ToArray());
         int totalElements = flatScores.Length;
         var keepIndices = new bool[totalElements];
         ArrayPolyfill.Fill(keepIndices, true);
@@ -472,7 +443,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
 
             var groupScores = new List<(int idx, double score)>();
             for (int i = groupStart; i < groupEnd; i++)
-                groupScores.Add((i, _numOps.ToDouble(flatScores[i])));
+                groupScores.Add((i, flatScores[i]));
 
             groupScores.Sort((a, b) => a.score.CompareTo(b.score));
 
@@ -531,7 +502,8 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
         if (format == SparseFormat.StructuredNtoM)
             return ToSparseFormat(weights, format, 2, 4); // Default to 2:4 pattern
 
-        var flatWeights = weights.ToVector();
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var rowIndices = new List<int>();
         var colIndices = new List<int>();
@@ -550,7 +522,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
                     for (int j = 0; j < cols; j++)
                     {
                         int idx = i * cols + j;
-                        if (!_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                        if (nonZero[idx])
                         {
                             nonZeroValues.Add(flatWeights[idx]);
                             rowIndices.Add(i);
@@ -577,7 +549,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
                     for (int j = 0; j < cols; j++)
                     {
                         int idx = i * cols + j;
-                        if (!_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                        if (nonZero[idx])
                         {
                             nonZeroValues.Add(flatWeights[idx]);
                             colIndices.Add(j);
@@ -604,7 +576,7 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
                     for (int i = 0; i < rows; i++)
                     {
                         int idx = i * cols + j;
-                        if (!_numOps.Equals(flatWeights[idx], _numOps.Zero))
+                        if (nonZero[idx])
                         {
                             nonZeroValues.Add(flatWeights[idx]);
                             rowIndices.Add(i);
@@ -649,13 +621,14 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
         if (format != SparseFormat.Structured2to4 && format != SparseFormat.StructuredNtoM)
             return ToSparseFormat(weights, format);
 
-        var flatWeights = weights.ToVector();
+        var flatWeights = weights.ToArray();
+        var nonZero = PruningValues.NonZero<T>(flatWeights);
         var nonZeroValues = new List<T>();
         var mask = new List<byte>();
 
         for (int i = 0; i < flatWeights.Length; i++)
         {
-            if (!_numOps.Equals(flatWeights[i], _numOps.Zero))
+            if (nonZero[i])
             {
                 nonZeroValues.Add(flatWeights[i]);
                 mask.Add(1);
@@ -708,15 +681,9 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
         // Compute masked initial weights once (O(n²) instead of O(n⁴))
         var maskedInitial = mask.Apply(initial);
 
-        // Reset non-pruned weights to their initialization
-        for (int i = 0; i < weights.Rows; i++)
-        {
-            for (int j = 0; j < weights.Columns; j++)
-            {
-                // Keep initial value where mask is 1, zero otherwise
-                weights[i, j] = maskedInitial[i, j];
-            }
-        }
+        // Reset non-pruned weights to their initialization: the initial value where the mask is 1, zero otherwise.
+        int count = weights.Rows * weights.Columns;
+        maskedInitial.AsSpan().Slice(0, count).CopyTo(weights.AsWritableSpan());
     }
 
     /// <summary>
@@ -725,8 +692,8 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     private int CountNonZero(Vector<T> vector)
     {
         int count = 0;
-        for (int i = 0; i < vector.Length; i++)
-            if (!_numOps.Equals(vector[i], _numOps.Zero))
+        foreach (bool nonZero in PruningValues.NonZero<T>(vector.AsSpan()))
+            if (nonZero)
                 count++;
         return count;
     }
@@ -737,10 +704,9 @@ public class LotteryTicketPruningStrategy<T> : IPruningStrategy<T>
     private int CountNonZero(Matrix<T> matrix)
     {
         int count = 0;
-        for (int i = 0; i < matrix.Rows; i++)
-            for (int j = 0; j < matrix.Columns; j++)
-                if (!_numOps.Equals(matrix[i, j], _numOps.Zero))
-                    count++;
+        foreach (bool nonZero in PruningValues.NonZero<T>(matrix.AsSpan().Slice(0, matrix.Rows * matrix.Columns)))
+            if (nonZero)
+                count++;
         return count;
     }
 }

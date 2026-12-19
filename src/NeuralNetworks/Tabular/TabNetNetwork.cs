@@ -137,10 +137,8 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTabNetLayers(
                 Architecture,
                 numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimension: _options.FeatureDimension,
-                numSteps: _options.NumDecisionSteps,
                 numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate));
+                options: _options));
         }
     }
 
@@ -177,6 +175,37 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
         }
 
         return importance;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// TabNet's objective is the task loss plus <c>SparsityCoefficient * L_sparse</c>, the decision masks' entropy averaged
+    /// over the batch and the steps (Arik and Pfister 2021, sec. 3; lambda_sparse = 1e-3 by default). The encoder
+    /// produces the term on the tape during the training forward.
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss() =>
+        WeightedSparsityLoss(Layers, _options.SparsityCoefficient, Engine);
+
+    /// <summary>
+    /// <c>coefficient * L_sparse</c> from the TabNet encoders in <paramref name="layers"/>, or null when none ran a
+    /// training forward or the coefficient is zero. Every encoder's pending term is taken, so none goes stale.
+    /// </summary>
+    internal static Tensor<T>? WeightedSparsityLoss(
+        IEnumerable<AiDotNet.Interfaces.ILayer<T>> layers,
+        double coefficient,
+        AiDotNet.Tensors.Engines.IEngine engine)
+    {
+        Tensor<T>? total = null;
+        var ops = MathHelper.GetNumericOperations<T>();
+        foreach (var layer in layers)
+        {
+            if (layer is not TabNetEncoderLayer<T> encoder || encoder.TakeSparsityLoss() is not { } term) continue;
+            if (!(coefficient > 0.0)) continue;
+            var weighted = engine.TensorMultiplyScalar(term, ops.FromDouble(coefficient));
+            total = total is null ? weighted : engine.TensorAdd(total, weighted);
+        }
+
+        return total;
     }
 
     /// <inheritdoc/>

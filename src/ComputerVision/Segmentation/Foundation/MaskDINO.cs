@@ -135,7 +135,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>
         // The base resolves options.NumClasses/native-mode/optimizer. `optimizer` is passed straight through,
         // INCLUDING null: the base defaults it lazily via CreateDefaultOptimizer(), which is the one
         // thing `optimizer ?? new AdamWOptimizer<...>(this)` could never do in a constructor initializer.
-        : base(architecture, optimizer, lossFunction, options.NumClasses,
+        : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses), options.NumClasses,
                Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();

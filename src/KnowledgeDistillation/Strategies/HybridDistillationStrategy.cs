@@ -82,6 +82,13 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
             var (strategy, weight) = snapshot[i];
             if (strategy is null)
                 throw new ArgumentNullException(nameof(strategies), $"Strategy at index {i} cannot be null.");
+            // Prompt-in-the-loop distillation scores nothing on the student's output: its loss is the prompt loop the
+            // trainer attaches for a top-level strategy, which a hybrid's child never gets, so the child would train nothing.
+            if (strategy is PromptInTheLoopDistillationStrategy<T>)
+                throw new ArgumentException(
+                    $"Strategy at index {i} is a PromptInTheLoopDistillationStrategy, whose loss is computed in the prompt "
+                    + "loop the trainer runs only for a top-level strategy. Configure it as KnowledgeDistillationOptions.Strategy "
+                    + "itself, not as a hybrid's child.", nameof(strategies));
             if (weight < 0 || weight > 1 || double.IsNaN(weight))
                 throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
             weightSum += weight;

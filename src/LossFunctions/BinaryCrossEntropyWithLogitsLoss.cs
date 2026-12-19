@@ -1,6 +1,13 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -65,6 +72,11 @@ public class BinaryCrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
+
         var x = predicted.AsTensor();
         var y = actual.AsTensor();
 
@@ -88,6 +100,23 @@ public class BinaryCrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan());
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // BCE-with-logits is softplus(x) - x*y. The primitive keeps the smooth sigmoid
         // derivative at zero; a ReLU/Abs expansion has ambiguous subgradients there.
         var softplus = Engine.Softplus(predicted);
@@ -95,5 +124,49 @@ public class BinaryCrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         var perElement = Engine.TensorSubtract(softplus, xy);
         var allAxes = Enumerable.Range(0, perElement.Shape.Length).ToArray();
         return Engine.ReduceMean(perElement, allAxes, keepDims: false);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> xSpan, ReadOnlySpan<T> ySpan)
+    {
+        int n = xSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref xRef, i);
+                double y = Unsafe.Add(ref yRef, i);
+                double maxX = x > 0.0 ? x : 0.0;
+                sum += maxX - x * y + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref xRef, i);
+                double y = Unsafe.Add(ref yRef, i);
+                double maxX = x > 0.0 ? x : 0.0;
+                sum += maxX - x * y + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

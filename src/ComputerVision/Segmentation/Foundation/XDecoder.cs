@@ -175,7 +175,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>
         // passes through even when null - the base defaults it lazily via CreateDefaultOptimizer(),
         // which is what the old `optimizer ?? new AdamWOptimizer<...>(this)` could never express here
         // because `this` is unavailable in a base-constructor argument.
-        : base(architecture, optimizer, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), options.NumClasses,
+        : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses) ?? new CrossEntropyWithLogitsLoss<T>(), options.NumClasses,
                StuffClassCount(options.NumClasses, options),
                options.NumClasses - StuffClassCount(options.NumClasses, options))
     {
