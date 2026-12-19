@@ -50,7 +50,8 @@ internal static class AsymmetricLicenseVerifier
     /// due to clock drift between the signing server and the client is not spuriously rejected.
     /// Kept small — expiry is the primary bound on offline use.
     /// </summary>
-    private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
+    // Tokens are accepted until exp + ClockSkew; a recorded denial is kept at least that long.
+    internal static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Returns true if <paramref name="key"/> is in the asymmetric token shape:

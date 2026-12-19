@@ -197,11 +197,13 @@ internal static class LicenseRevocationProvider
                 denials[key] = exp;
 
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                long skew = (long)AsymmetricLicenseVerifier.ClockSkew.TotalSeconds;
                 var sb = new System.Text.StringBuilder();
                 foreach (var entry in denials)
                 {
-                    // Drop jti denials whose token has expired anyway; kid denials (exp 0) are kept.
-                    if (entry.Value > 0 && entry.Value < now) continue;
+                    // Drop jti denials whose token is no longer accepted anyway: the verifier accepts a token
+                    // until exp + ClockSkew, so the denial is kept until then. Kid denials (exp 0) are kept.
+                    if (entry.Value > 0 && entry.Value + skew < now) continue;
                     sb.Append(entry.Key).Append('\t')
                       .Append(entry.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
                 }
@@ -421,7 +423,8 @@ internal static class LicenseRevocationProvider
     /// <summary>
     /// Loads the last online-fetched CRL cached on disk (by <see cref="OnlineLicenseServices"/>), so revocation
     /// is enforced even on a fully-offline start that never refreshes, and reloads it whenever the file changes,
-    /// so a list another process fetched reaches this one too. A newer iat wins over what is in memory.
+    /// so a list another process fetched reaches this one too. A newer iat wins over what is in memory, and a
+    /// same-iat list is merged with it.
     /// Fail-open on any error.
     /// </summary>
     private static void EnsureDiskCacheLoadedNoLock()
@@ -436,7 +439,11 @@ internal static class LicenseRevocationProvider
             if (json is null) return;
             var candidate = ParseAndVerify(json, DateTimeOffset.UtcNow);
             if (candidate is null) return;
+            // Same rule as TryInstallFetched: a newer list replaces, a same-second list (iat has one-second
+            // precision, and another process may have cached an additive list in the same second) is merged,
+            // and an older one is ignored.
             if (_fetched is null || candidate.Iat > _fetched.Iat) _fetched = candidate;
+            else if (candidate.Iat == _fetched.Iat) _fetched = Merge(_fetched, candidate);
         }
         catch (Exception ex)
         {

@@ -56,6 +56,56 @@ internal static class OnlineLicenseServices
 
     internal static bool HasRecordedRevocation(string licenseKey) => IsRevokedAt(TokenPath(licenseKey));
 
+    // ── Withdrawn online-validation receipts ──
+    // A definitive server denial (expired, invalid, seat limit) withdraws the key's outage receipt. Deleting the
+    // receipt can fail (permissions, a held lock); this marker is the second, independent record, so a restart
+    // during a later outage cannot let a surviving receipt authorise persistence. It does not change any
+    // validation status; it only makes the receipt unusable. A later successful online validation clears it.
+    private static string ReceiptWithdrawalPath(string licenseKey) => TokenPath(licenseKey) + ".receipt-withdrawn";
+
+    internal static bool RecordReceiptWithdrawal(string licenseKey)
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllText(ReceiptWithdrawalPath(licenseKey), "withdrawn");
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: unable to record a receipt withdrawal: " + ex.Message);
+            return false;
+        }
+    }
+
+    internal static bool HasReceiptWithdrawal(string licenseKey) => File.Exists(ReceiptWithdrawalPath(licenseKey));
+
+    internal static bool ClearReceiptWithdrawal(string licenseKey)
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                File.Delete(ReceiptWithdrawalPath(licenseKey));
+            }
+
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: unable to clear a receipt withdrawal: " + ex.Message);
+            return false;
+        }
+    }
+
     internal static (string? Memory, string? Durable) ReadRevocationVersion(string licenseKey)
     {
         string path = TokenPath(licenseKey);
@@ -230,14 +280,27 @@ internal static class OnlineLicenseServices
         try
         {
 #if AIDN_LEGACY_TFM
-            var thread = new System.Threading.Thread(() => RefreshRevocationListNow(validateUrls))
+            var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            var thread = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    RefreshRevocationListNow(validateUrls);
+                }
+                finally
+                {
+                    done.TrySetResult(true);
+                }
+            })
             {
                 IsBackground = true,
                 Name = "aidotnet-license-crl-refresh"
             };
+            System.Threading.Volatile.Write(ref _lastBackgroundRefresh, done.Task);
             thread.Start();
 #else
-            _ = System.Threading.Tasks.Task.Run(() => RefreshRevocationListNow(validateUrls));
+            System.Threading.Volatile.Write(
+                ref _lastBackgroundRefresh, System.Threading.Tasks.Task.Run(() => RefreshRevocationListNow(validateUrls)));
 #endif
         }
         catch (Exception ex)
@@ -246,6 +309,23 @@ internal static class OnlineLicenseServices
                 "OnlineLicenseServices: failed to schedule the revocation-list refresh: " + ex.GetType().Name + ": " + ex.Message);
         }
     }
+
+    // The most recently scheduled background refresh. It never faults (RefreshRevocationListNow never throws).
+    private static System.Threading.Tasks.Task _lastBackgroundRefresh = CompletedTask();
+
+    private static System.Threading.Tasks.Task CompletedTask()
+    {
+        var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        done.SetResult(true);
+        return done.Task;
+    }
+
+    /// <summary>
+    /// TEST-ONLY: completes once the most recently scheduled background revocation-list refresh has fetched,
+    /// installed and cached its list (or given up), so a test can wait for it instead of sleeping.
+    /// </summary>
+    internal static System.Threading.Tasks.Task LastBackgroundRefreshForTesting =>
+        System.Threading.Volatile.Read(ref _lastBackgroundRefresh);
 
     /// <summary>TEST-ONLY: resets the in-process revocation-list refresh throttle.</summary>
     internal static void ResetRevocationListThrottleForTesting() =>
@@ -530,15 +610,44 @@ internal static class OnlineLicenseServices
                 Directory.CreateDirectory(dir);
             }
 
-            // Write to a temp file then move, so a concurrent reader never sees a half-written file.
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content);
-            if (File.Exists(path))
+            // Write to a temp file then swap it in, so a concurrent reader never sees a half-written file. The
+            // temp name is unique per write: another process writing the same cache file at the same time has
+            // its own temp file, and the destination is replaced in one step (never deleted first), so neither
+            // writer can remove the other's completed file.
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                File.Delete(path);
-            }
+                File.WriteAllText(tmp, content);
+                if (!File.Exists(path))
+                {
+                    try
+                    {
+                        File.Move(tmp, path);
+                        return;
+                    }
+                    catch (IOException) when (File.Exists(path))
+                    {
+                        // Another writer created the file first: replace it below.
+                    }
+                }
 
-            File.Move(tmp, path);
+                // File.Move cannot overwrite on net471 / netstandard2.0; File.Replace swaps atomically everywhere.
+                AiDotNet.Data.RobustFileOps.ReplaceWithRetry(tmp, path, destinationBackupPath: null);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmp))
+                    {
+                        File.Delete(tmp);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("OnlineLicenseServices: failed to remove a temporary file: " + ex.Message);
+                }
+            }
         }
     }
 

@@ -135,6 +135,12 @@ internal static class OnlineValidationAttestation
             return false;
         }
 
+        // A definitive denial withdrew this key's receipt; the marker holds even if deleting the receipt failed.
+        if (OnlineLicenseServices.HasReceiptWithdrawal(licenseKey))
+        {
+            return false;
+        }
+
         try
         {
             string path = GetPath();
@@ -231,6 +237,9 @@ internal static class OnlineValidationAttestation
             return false;
         }
     }
+
+    /// <summary>TEST-ONLY: holds the receipt's cross-process lock on the calling thread until disposed.</summary>
+    internal static IDisposable HoldReceiptLockForTesting() => AcquireReceiptMutex(GetPath());
 
     private static LicenseCacheMutex AcquireReceiptMutex(string path)
     {

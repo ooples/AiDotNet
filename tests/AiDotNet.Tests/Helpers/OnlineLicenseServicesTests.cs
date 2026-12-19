@@ -538,6 +538,68 @@ public class OnlineLicenseServicesTests
         Assert.Equal(crl, OnlineLicenseServices.ReadCachedCrl());
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task Denial_WhoseReceiptCannotBeDeleted_StillWithdrawsItAcrossARestart()
+    {
+        // A definitive denial must withdraw the earlier online success even when the receipt file cannot be
+        // deleted (here its cross-process lock is held, so the delete times out): a validator started later,
+        // during an outage, must not let that receipt authorise persistence. The next successful online
+        // validation restores it.
+        await Task.Yield();
+        // A key of its own: validation results are cached per key in this process, and other tests here use ServerKey.
+        const string WithdrawnKey = "AIDN-PROD-COMMUNITY-fedcba9876543210fedcba9876543210";
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        string receipt = Path.Combine(dir.Path, "validation.att");
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(receipt);
+        var key = new AiDotNetLicenseKey(WithdrawnKey) { ServerUrl = "https://provider.invalid/check" };
+        using var provider = new SimulatedProvider
+        {
+            Response = """{"valid":true,"tier":"pro","capabilities":["model:save","model:load"]}"""
+        };
+        using var http = new System.Net.Http.HttpClient(provider);
+        using var httpScope = LicensingHttp.OverrideClientForTesting(http);
+        var pending = new LicenseValidationResult(LicenseKeyStatus.ValidationPending);
+
+        Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key).Validate().Status);
+        Assert.True(ModelPersistenceGuard.IsLicensedFor(pending, WithdrawnKey, LicenseCapabilities.ModelSave));
+
+        var locked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new System.Threading.ManualResetEventSlim();
+        var holder = Task.Factory.StartNew(() =>
+        {
+            using (OnlineValidationAttestation.HoldReceiptLockForTesting())
+            {
+                locked.SetResult(true);
+                release.Wait(TimeSpan.FromSeconds(60));
+            }
+        }, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await locked.Task;
+            provider.Response = """{"valid":false,"error":"license_expired"}""";
+            Assert.Equal(LicenseKeyStatus.Expired, new LicenseValidator(key).Validate().Status);
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+
+        // The receipt could not be deleted, yet it no longer grants anything.
+        Assert.True(File.Exists(receipt));
+        provider.Response = null;
+        var restarted = new LicenseValidator(key).Validate();
+        Assert.Equal(LicenseKeyStatus.ValidationPending, restarted.Status);
+        Assert.False(ModelPersistenceGuard.IsLicensedFor(restarted, WithdrawnKey, LicenseCapabilities.ModelSave));
+        Assert.False(ModelPersistenceGuard.IsLicensedFor(restarted, WithdrawnKey, LicenseCapabilities.None));
+
+        // A fresh successful validation clears the withdrawal.
+        provider.Response = """{"valid":true,"tier":"pro","capabilities":["model:save","model:load"]}""";
+        Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(key).Validate().Status);
+        Assert.True(ModelPersistenceGuard.IsLicensedFor(pending, WithdrawnKey, LicenseCapabilities.ModelSave));
+    }
+
     private sealed class TempCacheDir : IDisposable
     {
         public string Path { get; }

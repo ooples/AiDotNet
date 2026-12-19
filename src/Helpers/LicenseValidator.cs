@@ -127,7 +127,11 @@ internal sealed class LicenseValidator
         bool offline = asymmetric || explicitOffline;
         if (offline)
         {
-            if (asymmetric && !explicitOffline)
+            // Only for a token this build can verify: one whose signing key it does not embed is rejected without
+            // contacting any server (AiDotNetLicenseKey.ServerUrl), not even for the anonymous revocation list.
+            if (asymmetric && !explicitOffline
+                && AsymmetricLicenseVerifier.TryGetKid(_licenseKey.Key.Trim(), out string tokenKid)
+                && LicensePublicKeyProvider.TryGetPublicKey(tokenKid, out _))
             {
                 OnlineLicenseServices.RefreshRevocationListInBackground(ResolveValidateUrls());
             }
@@ -180,7 +184,7 @@ internal sealed class LicenseValidator
     /// </summary>
     internal const string OfflineEnvVarName = "AIDOTNET_LICENSE_OFFLINE";
 
-    private static bool OfflineOnlyRequested()
+    internal static bool OfflineOnlyRequested()
     {
         string? value;
         try
@@ -238,6 +242,9 @@ internal sealed class LicenseValidator
             if (signedDenial is not null) return _cached = _lastOnline = signedDenial;
             if (!OnlineLicenseServices.TryClearRevocation(_licenseKey.Key, observedRevocation))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+            // The server accepts the key again, so an earlier denial's receipt withdrawal no longer applies. If it
+            // cannot be cleared the new receipt stays unusable (fail closed: an outage then denies persistence).
+            OnlineLicenseServices.ClearReceiptWithdrawal(_licenseKey.Key);
             // A revocation recorded after the clear above (for example by a concurrent validation) wins.
             if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key, result.Capabilities))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
@@ -255,11 +262,16 @@ internal sealed class LicenseValidator
         }
         else if (result.Status is LicenseKeyStatus.Expired or LicenseKeyStatus.Invalid or LicenseKeyStatus.SeatLimitReached)
         {
-            // A definitive denial withdraws the earlier online success: a later outage must not let its receipt
-            // grant persistence again.
-            if (!OnlineValidationAttestation.TryInvalidate(_licenseKey.Key))
+            // A definitive denial withdraws the earlier online success: a later outage, even after a restart, must
+            // not let its receipt grant persistence again. Two independent records: a withdrawal marker (which
+            // makes any receipt for this key unusable until the next successful validation) and deleting the
+            // receipt itself. Either one alone closes the path.
+            bool marked = OnlineLicenseServices.RecordReceiptWithdrawal(_licenseKey.Key);
+            bool deleted = OnlineValidationAttestation.TryInvalidate(_licenseKey.Key);
+            if (!marked && !deleted)
                 System.Diagnostics.Trace.TraceWarning(
-                    "LicenseValidator: the previous online-validation receipt could not be withdrawn after a denial.");
+                    "LicenseValidator: the previous online-validation receipt could not be withdrawn after a denial; " +
+                    "check license-cache permissions.");
         }
 
         return _cached = _lastOnline = result;

@@ -190,8 +190,11 @@ public class OfflineLicenseHardeningTests
             Assert.EndsWith("/get-revocations", request.Url);
             Assert.Equal(string.Empty, request.Body);
 
-            // Let the background install and cache write finish before the cache directory is removed.
-            await Task.Delay(500);
+            // The refresh has fetched, installed and cached the list: wait for it, then check the cache write
+            // landed in this test's cache directory (not the real one).
+            Task refresh = OnlineLicenseServices.LastBackgroundRefreshForTesting;
+            Assert.Same(refresh, await Task.WhenAny(refresh, Task.Delay(TimeSpan.FromSeconds(30))));
+            Assert.True(System.IO.File.Exists(System.IO.Path.Combine(cache.Directory, "revocations.crl")));
         }
         finally
         {
@@ -425,6 +428,167 @@ public class OfflineLicenseHardeningTests
             {
                 Content = new StringContent(_respond(url), Encoding.UTF8, "application/json")
             };
+        }
+    }
+
+    // ───────────── offline mode silences telemetry; cache writes are atomic per writer ─────────────
+
+    [Fact(Timeout = 60000)]
+    public async Task OfflineMode_TelemetryIsNeitherQueuedNorSent()
+    {
+        await Task.Yield();
+        var handler = new RecordingHandler(_ => "{}");
+        string? previous = Environment.GetEnvironmentVariable(LicenseValidator.OfflineEnvVarName);
+        using var collector = new LicensingTelemetryCollector(new HttpClient(handler), flushIntervalMs: 600_000, enabled: true)
+        {
+            PrimaryAnonKey = "test-primary-anon-key",
+            LegacyAnonKey = "test-legacy-anon-key",
+        };
+        try
+        {
+            // Queued while online, then offline mode is switched on: the queued event never leaves the host.
+            Environment.SetEnvironmentVariable(LicenseValidator.OfflineEnvVarName, null);
+            collector.RecordLicensedOperation("persistence");
+            Assert.Equal(1, collector.QueueCount);
+
+            Environment.SetEnvironmentVariable(LicenseValidator.OfflineEnvVarName, "1");
+            collector.RecordLicensedOperation("persistence");
+            Assert.Equal(1, collector.QueueCount);
+            Assert.Equal(0, await collector.FlushAsync());
+            Assert.Equal(0, collector.QueueCount);
+            Assert.Empty(handler.Requests);
+
+            // Offline mode off again: telemetry works as configured.
+            Environment.SetEnvironmentVariable(LicenseValidator.OfflineEnvVarName, null);
+            collector.RecordLicensedOperation("persistence");
+            Assert.Equal(1, await collector.FlushAsync());
+            Assert.NotEmpty(handler.Requests);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LicenseValidator.OfflineEnvVarName, previous);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CachedRevocationList_IsWritten_WhileAnotherWriterHoldsItsTempFile()
+    {
+        // Another process mid-write used to share the one "<file>.tmp" name, so its open temp file blocked this
+        // write (and an unlucky interleaving deleted the other writer's finished file). Each write now has its
+        // own temp file and replaces the destination in one step.
+        await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
+        System.IO.Directory.CreateDirectory(cache.Directory);
+        string crlPath = System.IO.Path.Combine(cache.Directory, "revocations.crl");
+        using (new System.IO.FileStream(crlPath + ".tmp", System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None))
+        {
+            OnlineLicenseServices.CacheCrlForTesting("first");
+            Assert.Equal("first", System.IO.File.ReadAllText(crlPath));
+
+            // An existing file is replaced, not deleted and recreated.
+            OnlineLicenseServices.CacheCrlForTesting("second");
+            Assert.Equal("second", System.IO.File.ReadAllText(crlPath));
+        }
+
+        // No temp files of this writer are left behind.
+        Assert.Equal(
+            new[] { "revocations.crl", "revocations.crl.tmp" },
+            System.IO.Directory.GetFiles(cache.Directory).Select(f => System.IO.Path.GetFileName(f)!).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Aidn2_WithAnUnknownSigningKey_IsRejectedWithoutContactingAnyServer()
+    {
+        // Not even the anonymous revocation-list refresh: such a token is rejected locally (ServerUrl remarks).
+        await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
+        string unknownKid = LicenseTestSupport.SignedKeyV2(kid: "kid-this-build-does-not-embed",
+            signingKey: LicenseTestSupport.CreateForeignSigningKey(), caps: LicenseTestSupport.AllCapabilities);
+        var handler = new RecordingHandler(_ => LicenseTestSupport.SignedCrlV2());
+        OnlineLicenseServices.ResetRevocationListThrottleForTesting();
+        try
+        {
+            using (LicensingHttp.OverrideClientForTesting(new HttpClient(handler)))
+            {
+                Assert.Equal(LicenseKeyStatus.Invalid, new LicenseValidator(new AiDotNetLicenseKey(unknownKid)).Validate().Status);
+            }
+
+            Task refresh = OnlineLicenseServices.LastBackgroundRefreshForTesting;
+            Assert.Same(refresh, await Task.WhenAny(refresh, Task.Delay(TimeSpan.FromSeconds(30))));
+            Assert.Empty(handler.Requests);
+
+            // A token this build can verify, under the same conditions, does refresh the list.
+            using (LicensingHttp.OverrideClientForTesting(new HttpClient(handler)))
+            {
+                Assert.Equal(LicenseKeyStatus.Active, new LicenseValidator(new AiDotNetLicenseKey(Token(jti: "known-kid"))).Validate().Status);
+                refresh = OnlineLicenseServices.LastBackgroundRefreshForTesting;
+                Assert.Same(refresh, await Task.WhenAny(refresh, Task.Delay(TimeSpan.FromSeconds(30))));
+            }
+
+            Assert.Single(handler.Requests);
+        }
+        finally
+        {
+            OnlineLicenseServices.ResetRevocationListThrottleForTesting();
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task RecordedDenial_IsKeptThroughTheTokensClockSkewWindow()
+    {
+        // The verifier accepts a token until exp + ClockSkew, so pruning the recorded revocations must not drop
+        // its denial before then.
+        await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long justExpired = now - 60;
+        long longGone = now - (long)AsymmetricLicenseVerifier.ClockSkew.TotalSeconds - 60;
+        try
+        {
+            LicenseRevocationProvider.OverrideForTesting(
+                LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "skew-a", "skew-b", "skew-c" }), DateTimeOffset.UtcNow);
+            Assert.True(LicenseRevocationProvider.IsRevoked(null, "skew-a", justExpired));
+            Assert.True(LicenseRevocationProvider.IsRevoked(null, "skew-b", longGone));
+            // A later denial rewrites (and prunes) the file.
+            Assert.True(LicenseRevocationProvider.IsRevoked(null, "skew-c", now + 3600));
+
+            string[] lines = System.IO.File.ReadAllLines(OnlineLicenseServices.RevokedTokensPath);
+            Assert.Contains(lines, l => l.StartsWith("jti\tskew-a\t", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, l => l.StartsWith("jti\tskew-b\t", StringComparison.Ordinal));
+            Assert.Contains(lines, l => l.StartsWith("jti\tskew-c\t", StringComparison.Ordinal));
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CachedRevocationList_FromTheSameSecond_IsMergedNotIgnored()
+    {
+        // Another process caches an additive list signed in the same second as the one in memory: both lists'
+        // revocations apply (iat has one-second precision), as for a fetched list.
+        await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
+        long iat = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long exp = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+        try
+        {
+            LicenseRevocationProvider.OverrideForTesting(
+                LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "same-second-a" }, iat: iat), DateTimeOffset.UtcNow);
+            Assert.False(LicenseRevocationProvider.IsRevoked(null, "same-second-b", exp));
+
+            OnlineLicenseServices.CacheCrlForTesting(LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "same-second-b" }, iat: iat));
+            Assert.True(LicenseRevocationProvider.IsRevoked(null, "same-second-b", exp));
+            Assert.True(LicenseRevocationProvider.IsRevoked(null, "same-second-a", exp));
+
+            // An older cached list is still ignored.
+            OnlineLicenseServices.CacheCrlForTesting(LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "older-c" }, iat: iat - 10));
+            Assert.False(LicenseRevocationProvider.IsRevoked(null, "older-c", exp));
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, DateTimeOffset.UtcNow);
         }
     }
 }

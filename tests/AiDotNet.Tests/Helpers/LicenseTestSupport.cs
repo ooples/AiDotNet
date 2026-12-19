@@ -190,9 +190,9 @@ internal static class LicenseTestSupport
     /// directory for the scope. A revocation is recorded durably by token id, so a test that revokes a jti
     /// keeps that record from reaching other tests that reuse the id.
     /// </summary>
-    internal static IDisposable WithTempLicenseCache() => new TempLicenseCache();
+    internal static TempLicenseCache WithTempLicenseCache() => new TempLicenseCache();
 
-    private sealed class TempLicenseCache : IDisposable
+    internal sealed class TempLicenseCache : IDisposable
     {
         private readonly string _dir = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(), "aidotnet-license-cache-" + System.Guid.NewGuid().ToString("N"));
@@ -200,10 +200,19 @@ internal static class LicenseTestSupport
 
         public TempLicenseCache() => _scope = OnlineLicenseServices.OverrideCacheDirForTesting(_dir);
 
+        /// <summary>The temporary cache directory this scope points the license cache at.</summary>
+        public string Directory => _dir;
+
         public void Dispose()
         {
+            // A background revocation-list refresh reads the cache directory when it writes, so it must finish
+            // while this scope is still in force: otherwise it would write into the restored (real) cache.
+            if (!OnlineLicenseServices.LastBackgroundRefreshForTesting.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException("A background revocation-list refresh did not finish within 30 seconds.");
+            }
+
             _scope.Dispose();
-            // A background revocation-list write may still be finishing; retry briefly before giving up.
             for (int attempt = 0; attempt < 20 && System.IO.Directory.Exists(_dir); attempt++)
             {
                 try
