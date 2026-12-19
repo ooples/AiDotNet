@@ -931,23 +931,35 @@ public static partial class CloneEngine
             + $"{cloneLayout.ParameterCount?.ToString() ?? "?"}/{cloneLayout.MaterializedParameterCount}.");
     }
 
+    /// <remarks>
+    /// The copy is built with the scheduler's widest constructor whose first parameter takes the config, each further
+    /// argument read from the member named after it (<c>shift</c>, <c>_shift</c> or <c>Shift</c>, as the generated
+    /// clone plans bind constructor parameters) or left at its default when there is none (a sampler's <c>seed</c>).
+    /// Init-only properties are copied too. Rebuilding from the config alone dropped every constructor-level setting:
+    /// a FLUX-style flow-matching scheduler (dynamic shifting, shift bounds and rule, sigma grid) came back as a plain
+    /// linear one, so every flow-matching model's clone sampled a different schedule from its source.
+    /// </remarks>
     private static object? DuplicateNoiseScheduler(object source, Type schedulerInterface)
     {
         var configProperty = schedulerInterface.GetProperty("Config");
         object? config = configProperty?.GetValue(source);
         if (config is null) return null;
 
-        var constructor = source.GetType()
-            .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            .FirstOrDefault(c =>
-            {
-                var parameters = c.GetParameters();
-                return parameters.Length == 1
-                    && parameters[0].ParameterType.IsInstanceOfType(config);
-            });
-        if (constructor is null) return null;
+        var sourceType = source.GetType();
+        object? copy = null;
+        foreach (var constructor in sourceType
+                     .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                     .Where(c => c.GetParameters() is { Length: > 0 } ps && ps[0].ParameterType.IsInstanceOfType(config))
+                     .OrderByDescending(c => c.GetParameters().Length))
+        {
+            var arguments = SchedulerConstructorArguments(source, sourceType, constructor, config);
+            if (arguments is null) continue;
+            copy = constructor.Invoke(arguments);
+            break;
+        }
+        if (copy is null) return null;
 
-        object copy = constructor.Invoke(new[] { config });
+        CopyInitOnlyProperties(source, copy, sourceType);
         if (schedulerInterface.GetMethod("GetState", Type.EmptyTypes)?.Invoke(source, null)
             is Dictionary<string, object> sourceState)
         {
@@ -960,6 +972,76 @@ public static partial class CloneEngine
         }
 
         return copy;
+    }
+
+    /// <summary>
+    /// The arguments for <paramref name="constructor"/>: the config, then each parameter's backing member value, or its
+    /// default when no member carries it; null when a required parameter has neither.
+    /// </summary>
+    private static object?[]? SchedulerConstructorArguments(
+        object source, Type sourceType, ConstructorInfo constructor, object config)
+    {
+        var parameters = constructor.GetParameters();
+        var arguments = new object?[parameters.Length];
+        arguments[0] = config;
+        for (int i = 1; i < parameters.Length; i++)
+        {
+            var parameter = parameters[i];
+            if (TryReadBackingMember(source, sourceType, parameter, out var value))
+                arguments[i] = value;
+            else if (parameter.HasDefaultValue)
+                arguments[i] = parameter.DefaultValue;
+            else
+                return null;
+        }
+        return arguments;
+    }
+
+    private static bool TryReadBackingMember(object source, Type sourceType, ParameterInfo parameter, out object? value)
+    {
+        value = null;
+        string name = parameter.Name ?? string.Empty;
+        if (name.Length == 0) return false;
+        var candidates = new[] { name, "_" + name, char.ToUpperInvariant(name[0]) + name.Substring(1) };
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        var targetType = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
+        for (var type = sourceType; type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var candidate in candidates)
+            {
+                if (type.GetField(candidate, flags) is { } field
+                    && targetType.IsAssignableFrom(Nullable.GetUnderlyingType(field.FieldType) ?? field.FieldType))
+                {
+                    value = field.GetValue(source);
+                    return true;
+                }
+                if (type.GetProperty(candidate, flags) is { GetMethod: not null } property
+                    && property.GetIndexParameters().Length == 0
+                    && targetType.IsAssignableFrom(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType))
+                {
+                    value = property.GetValue(source);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Copies the init-only properties (construction-time settings such as a sigma grid) onto the copy.</summary>
+    private static void CopyInitOnlyProperties(object source, object copy, Type sourceType)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        for (var type = sourceType; type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var property in type.GetProperties(flags))
+            {
+                var setter = property.SetMethod;
+                if (setter is null || property.GetMethod is null || property.GetIndexParameters().Length != 0) continue;
+                bool initOnly = setter.ReturnParameter.GetRequiredCustomModifiers()
+                    .Any(modifier => modifier.FullName == "System.Runtime.CompilerServices.IsExternalInit");
+                if (initOnly) property.SetValue(copy, property.GetValue(source));
+            }
+        }
     }
 
     private static Type? FindCloneContract(Type type)
