@@ -630,7 +630,8 @@ internal sealed class DiTToLengthPredictor<T>
     public int ExpectedRemaining(Tensor<T> text, Tensor<T>? prompt)
     {
         var logits = Forward(text, prompt); int row = logits.Shape[0] - 1, width = logits.Shape[1];
-        var last = ConversionsHelper.ToDoubles<T>(logits.ToArray().AsSpan(row * width, width));
+        // Only the final position's row is read: slice it before copying, so a long acoustic prompt adds no copy.
+        var last = ConversionsHelper.ToDoubles<T>(_engine.TensorSlice(logits, new[] { row, 0 }, new[] { 1, width }).ToArray());
         int[] top = Enumerable.Range(0, width).OrderByDescending(i => last[i])
             .Take(Math.Min(Options.LengthTopK, width)).ToArray();
         double peak = top.Max(i => last[i]), total = 0, weighted = 0;

@@ -382,8 +382,10 @@ internal sealed class XttsLanguageModel<T>
     private int Sample(Tensor<T> logits, int row, IReadOnlyCollection<int> history, Random random)
     {
         var candidates = new List<(int Token, double Value)>(_options.AudioVocabularySize);
-        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
-        int offset = row * logits.Shape[1];
+        // Only the sampled row is copied and converted, not every earlier step's logits.
+        var scores = ConversionsHelper.ToDoubles<T>(
+            _engine.TensorSlice(logits, new[] { row, 0 }, new[] { 1, logits.Shape[1] }).ToArray());
+        int offset = 0;
         for (int id = 0; id < _options.AudioVocabularySize; id++)
         {
             double value = scores[offset + id];

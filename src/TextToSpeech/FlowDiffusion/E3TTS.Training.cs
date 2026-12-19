@@ -57,7 +57,9 @@ public partial class E3TTS<T>
         int valid = Math.Min(sample.Audio.Length, total);
         // The recording's first samples, zero-padded; padding is weighted by PaddingLossWeight.
         var cleanValues = new T[total];
-        sample.Audio.ToArray().AsSpan(0, valid).CopyTo(cleanValues);
+        // Only the kept prefix is copied: a recording longer than the training window is not materialized whole.
+        var audio = sample.Audio.IsContiguous ? sample.Audio : sample.Audio.Contiguous();
+        audio.AsSpan().Slice(0, valid).CopyTo(cleanValues);
         var weightValues = new T[total];
         weightValues.AsSpan(0, valid).Fill(Ops.One);
         weightValues.AsSpan(valid).Fill(Ops.FromDouble(_options.PaddingLossWeight));
