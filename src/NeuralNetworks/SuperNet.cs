@@ -1289,123 +1289,19 @@ namespace AiDotNet.NeuralNetworks
             if (!System.IO.File.Exists(fullPath))
                 throw new System.IO.FileNotFoundException($"Model file not found: {filePath}");
 
-            // Current files are the Serialize() payload; Deserialize restores the declared state (edge mask included)
-            // and the state setters validate it against this cell's structure. Files written by the earlier
-            // hand-written SaveModel start with the node count instead of the model-state magic and are read by
-            // the legacy reader, so their trained weights still load.
+            // Reads only the current Serialize() format; Deserialize restores the declared state (edge mask included),
+            // the state setters validate it against this cell's structure, and the weights are reconciled with the
+            // restored plan. Files written by the earlier hand-written SaveModel lack the model-state magic and are
+            // rejected: serialized formats are internal until v1, so such checkpoints must be regenerated.
             byte[] data = System.IO.File.ReadAllBytes(fullPath);
-            if (data.Length >= sizeof(int) && BitConverter.ToInt32(data, 0) == ModelSerializationMagic)
-            {
-                Deserialize(data);
-            }
-            else
-            {
-                LoadLegacyModel(data);
-            }
-        }
-
-        /// <summary>
-        /// Reads a file written by the earlier hand-written <see cref="SaveModel"/>: node and operation counts,
-        /// input and output sizes, the architecture matrices and the weight table, all values as doubles. The
-        /// whole file is parsed and validated against this cell before any state is replaced.
-        /// </summary>
-        [AiDotNet.Attributes.ScalarKernel("Decodes a legacy file one stored double at a time; the reader is the per-element source.")]
-        private void LoadLegacyModel(byte[] data)
-        {
-            List<Matrix<T>> alphas;
-            Dictionary<string, Vector<T>> weights;
-            int inputSize, outputSize;
-            try
-            {
-                using var stream = new System.IO.MemoryStream(data, writable: false);
-                using var reader = new System.IO.BinaryReader(stream);
-
-                int numNodes = reader.ReadInt32();
-                int numOperations = reader.ReadInt32();
-                if (numNodes != _numNodes || numOperations != _numOperations)
-                {
-                    throw new InvalidOperationException(
-                        $"Model file structure mismatch: file has numNodes={numNodes}, numOperations={numOperations}, " +
-                        $"but this instance has numNodes={_numNodes}, numOperations={_numOperations}.");
-                }
-
-                inputSize = reader.ReadInt32();
-                outputSize = reader.ReadInt32();
-
-                int alphaCount = reader.ReadInt32();
-                if (alphaCount != _numNodes)
-                {
-                    throw new System.IO.InvalidDataException(
-                        $"Legacy SuperNet file has {alphaCount} architecture matrices for {_numNodes} nodes.");
-                }
-
-                alphas = new List<Matrix<T>>(alphaCount);
-                for (int idx = 0; idx < alphaCount; idx++)
-                {
-                    int rows = reader.ReadInt32();
-                    int cols = reader.ReadInt32();
-                    if (rows != idx + 1 || cols != _numOperations)
-                    {
-                        throw new System.IO.InvalidDataException(
-                            $"Legacy SuperNet file has a [{rows}, {cols}] architecture matrix for node {idx}; " +
-                            $"expected [{idx + 1}, {_numOperations}].");
-                    }
-
-                    var alpha = new Matrix<T>(rows, cols);
-                    for (int i = 0; i < rows; i++)
-                    {
-                        for (int j = 0; j < cols; j++)
-                        {
-                            alpha[i, j] = NumOps.FromDouble(reader.ReadDouble());
-                        }
-                    }
-
-                    alphas.Add(alpha);
-                }
-
-                int weightCount = reader.ReadInt32();
-                if (weightCount < 0)
-                    throw new System.IO.InvalidDataException($"Legacy SuperNet file has a negative weight count {weightCount}.");
-                weights = new Dictionary<string, Vector<T>>(weightCount);
-                for (int idx = 0; idx < weightCount; idx++)
-                {
-                    string key = reader.ReadString();
-                    int length = reader.ReadInt32();
-                    if (length < 0)
-                        throw new System.IO.InvalidDataException($"Legacy SuperNet weight '{key}' has negative length {length}.");
-                    var weight = new Vector<T>(length);
-                    for (int i = 0; i < length; i++)
-                    {
-                        weight[i] = NumOps.FromDouble(reader.ReadDouble());
-                    }
-
-                    weights[key] = weight;
-                }
-
-                if (stream.Position != stream.Length)
-                    throw new System.IO.InvalidDataException("Legacy SuperNet file has trailing data.");
-            }
-            catch (System.IO.EndOfStreamException ex)
+            if (data.Length < sizeof(int) || BitConverter.ToInt32(data, 0) != ModelSerializationMagic)
             {
                 throw new System.IO.InvalidDataException(
-                    "SuperNet model file is neither a current model-state payload nor a complete legacy SuperNet file.", ex);
+                    $"SuperNet: '{filePath}' is not a current SuperNet checkpoint. Files written by the earlier " +
+                    "hand-written SaveModel are not supported; retrain and save the model again.");
             }
 
-            ValidateWeightTable(weights);
-
-            _inputSize = inputSize;
-            _outputSize = outputSize;
-            _architectureParams.Clear();
-            _architectureGradients.Clear();
-            foreach (var alpha in alphas)
-            {
-                _architectureParams.Add(alpha);
-                _architectureGradients.Add(new Matrix<T>(alpha.Rows, alpha.Columns));
-            }
-
-            _weights.Clear();
-            foreach (var pair in weights) _weights[pair.Key] = pair.Value;
-            ReconcileWeightsWithPlan();
+            Deserialize(data);
         }
 
         /// <summary>

@@ -446,24 +446,14 @@ namespace AiDotNet.Tests.UnitTests.AutoML
         }
 
         [Fact]
-        public void SuperNet_LoadModel_ReadsAFileWrittenByTheLegacyHandWrittenSaveModel()
+        public void SuperNet_LoadModel_RejectsAFileWrittenByTheLegacyHandWrittenSaveModel()
         {
-            // The earlier SaveModel wrote numNodes, numOperations, input/output size, the architecture matrices and
-            // the weight table as doubles. Such a file must still load, weights included, not be rejected for lacking
-            // the model-state magic.
+            // Serialized formats are internal until v1: LoadModel reads only the current Serialize() payload. A file
+            // from the earlier hand-written SaveModel (numNodes, numOperations, sizes, matrices and weights as doubles)
+            // must be rejected with a clear message and leave the instance untouched.
             var source = new SuperNet<double>(new MobileNetSearchSpace<double>(), numNodes: 2);
-            var input = SuperNetRandom(4, 6, 1);
-            source.Predict(input);
             var alphas = source.GetArchitectureParameters();
-            for (int m = 0; m < alphas.Count; m++)
-                for (int i = 0; i < alphas[m].Rows; i++)
-                    for (int j = 0; j < alphas[m].Columns; j++)
-                        alphas[m][i, j] = 0.1 * (m + 1) + 0.01 * i - 0.02 * j;
-            var weights = (System.Collections.Generic.Dictionary<string, Vector<double>>)typeof(SuperNet<double>)
-                .GetField("_weights", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .GetValue(source)!;
             int numOperations = alphas[0].Columns;
-            var expected = source.Predict(input);
 
             string path = System.IO.Path.Combine(Environment.CurrentDirectory, $"supernet_legacy_{Guid.NewGuid():N}.bin");
             try
@@ -481,33 +471,33 @@ namespace AiDotNet.Tests.UnitTests.AutoML
                         writer.Write(alpha.Columns);
                         for (int i = 0; i < alpha.Rows; i++)
                             for (int j = 0; j < alpha.Columns; j++)
-                                writer.Write(alpha[i, j]);
+                                writer.Write(1.0);
                     }
 
-                    writer.Write(weights.Count);
-                    foreach (var pair in weights)
-                    {
-                        writer.Write(pair.Key);
-                        writer.Write(pair.Value.Length);
-                        for (int i = 0; i < pair.Value.Length; i++) writer.Write(pair.Value[i]);
-                    }
+                    writer.Write(0);
                 }
 
                 var loaded = new SuperNet<double>(new MobileNetSearchSpace<double>(), numNodes: 2);
-                loaded.LoadModel(path);
+                var current = loaded.GetArchitectureParameters();
+                var before = new System.Collections.Generic.List<double[,]>();
+                foreach (var m in current)
+                {
+                    var copy = new double[m.Rows, m.Columns];
+                    for (int i = 0; i < m.Rows; i++)
+                        for (int j = 0; j < m.Columns; j++)
+                            copy[i, j] = m[i, j];
+                    before.Add(copy);
+                }
 
-                var loadedAlphas = loaded.GetArchitectureParameters();
-                for (int m = 0; m < alphas.Count; m++)
-                    for (int i = 0; i < alphas[m].Rows; i++)
-                        for (int j = 0; j < alphas[m].Columns; j++)
-                            Assert.Equal(alphas[m][i, j], loadedAlphas[m][i, j]);
-                var actual = loaded.Predict(input);
-                for (int i = 0; i < expected.Length; i++)
-                    Assert.Equal(expected.GetFlat(i), actual.GetFlat(i), 12);
+                var ex = Assert.Throws<System.IO.InvalidDataException>(() => loaded.LoadModel(path));
+                Assert.Contains("retrain", ex.Message);
 
-                // A legacy file of a different cell is still rejected.
-                var wrongCell = new SuperNet<double>(new MobileNetSearchSpace<double>(), numNodes: 3);
-                Assert.Throws<InvalidOperationException>(() => wrongCell.LoadModel(path));
+                var after = loaded.GetArchitectureParameters();
+                Assert.Equal(before.Count, after.Count);
+                for (int m = 0; m < before.Count; m++)
+                    for (int i = 0; i < before[m].GetLength(0); i++)
+                        for (int j = 0; j < before[m].GetLength(1); j++)
+                            Assert.Equal(before[m][i, j], after[m][i, j]);
             }
             finally
             {
