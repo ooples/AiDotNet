@@ -322,11 +322,11 @@ public partial class CogView4Model<T> : LatentDiffusionModelBase<T>
     /// CogView4's noise process (THUDM/CogView4-6B): a rectified flow over 1000 steps with velocity prediction.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }

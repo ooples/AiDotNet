@@ -243,13 +243,13 @@ public partial class KolorsModel<T> : LatentDiffusionModelBase<T>
     /// Kolors' noise process (Kwai-Kolors/Kolors-diffusers): scaled-linear betas 0.00085 to 0.014 over 1100 steps, epsilon prediction.
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1100,
-            BetaStart = 0.00085,
-            BetaEnd = 0.014,
-            BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.Epsilon,
-            TimestepSpacing = TimestepSpacing.Leading,
-            StepsOffset = 1
-        };
+    {
+        TrainTimesteps = 1100,
+        BetaStart = 0.00085,
+        BetaEnd = 0.014,
+        BetaSchedule = BetaSchedule.ScaledLinear,
+        PredictionType = DiffusionPredictionType.Epsilon,
+        TimestepSpacing = TimestepSpacing.Leading,
+        StepsOffset = 1
+    };
 }

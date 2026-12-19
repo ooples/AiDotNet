@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("MiniMax Hailuo I2V-01", "https://hailuoai.video")]
+[ResearchPaper("MiniMax Hailuo I2V-01", "https://hailuoai.video")]
 public partial class MinimaxVideoModel<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

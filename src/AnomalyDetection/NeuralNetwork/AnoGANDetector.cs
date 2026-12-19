@@ -332,12 +332,18 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
         return new Weights
         {
-            GenW1 = Tensor<T>.FromMatrix(_genW1), GenB1 = _genB1.AsTensor(),
-            GenW2 = Tensor<T>.FromMatrix(_genW2), GenB2 = _genB2.AsTensor(),
-            GenW3 = Tensor<T>.FromMatrix(_genW3), GenB3 = _genB3.AsTensor(),
-            DiscW1 = Tensor<T>.FromMatrix(_discW1), DiscB1 = _discB1.AsTensor(),
-            DiscW2 = Tensor<T>.FromMatrix(_discW2), DiscB2 = _discB2.AsTensor(),
-            DiscW3 = Tensor<T>.FromMatrix(_discW3), DiscB3 = _discB3.AsTensor(),
+            GenW1 = Tensor<T>.FromMatrix(_genW1),
+            GenB1 = _genB1.AsTensor(),
+            GenW2 = Tensor<T>.FromMatrix(_genW2),
+            GenB2 = _genB2.AsTensor(),
+            GenW3 = Tensor<T>.FromMatrix(_genW3),
+            GenB3 = _genB3.AsTensor(),
+            DiscW1 = Tensor<T>.FromMatrix(_discW1),
+            DiscB1 = _discB1.AsTensor(),
+            DiscW2 = Tensor<T>.FromMatrix(_discW2),
+            DiscB2 = _discB2.AsTensor(),
+            DiscW3 = Tensor<T>.FromMatrix(_discW3),
+            DiscB3 = _discB3.AsTensor(),
         };
     }
 
