@@ -679,5 +679,31 @@ public class BaseClassWave19HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void NanToNumHelper_ApplyInPlace_AdvancesTensorVersion()
+    {
+        var previous = AiDotNetEngine.Current;
+        var engine = new CpuEngine();
+        AiDotNetEngine.Current = engine;
+        try
+        {
+            var tD = new Tensor<double>(new[] { 1.0, double.NaN, double.PositiveInfinity }, new[] { 3 });
+            long vD = tD.Version;
+            NanToNumHelper.ApplyInPlace(engine, tD);
+            Assert.True(tD.Version > vD);
+            Assert.Equal(0.0, tD[1]);
+
+            var tF = new Tensor<float>(new[] { 1.0f, float.NaN, float.NegativeInfinity }, new[] { 3 });
+            long vF = tF.Version;
+            NanToNumHelper.ApplyInPlace(engine, tF);
+            Assert.True(tF.Version > vF);
+            Assert.Equal(0.0f, tF[1]);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

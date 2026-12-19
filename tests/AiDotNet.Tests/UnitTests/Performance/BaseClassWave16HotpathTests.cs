@@ -644,5 +644,60 @@ public class BaseClassWave16HotpathTests
             AiDotNetEngine.Current = previous;
         }
     }
+
+    [Fact]
+    public void StatisticalTestHelper_DirectCpu_EdgeCases()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // ANOVA is scale-free: a subnormal feature scores the same as its unit-scale copy.
+            var labels = new Vector<double>(new[] { 0.0, 0.0, 1.0, 1.0 });
+            var anova = new Matrix<double>(4, 2);
+            double a = 1e-310;
+            anova[0, 0] = -a; anova[2, 0] = a;
+            anova[0, 1] = -1; anova[2, 1] = 1;
+            var fc = StatisticalTestHelper.ComputeScores(anova, labels, SelectKBestScoreFunc.FClassif);
+            Assert.True(fc.Scores[1] > 0.0);
+            Assert.True(Math.Abs(fc.Scores[0] - fc.Scores[1]) <= 1e-9 * fc.Scores[1], $"{fc.Scores[0]} vs {fc.Scores[1]}");
+
+            // Float FRegression: an exact fit is forced to float.MaxValue with p = 0, a near fit keeps a regular score.
+            var xf = new Matrix<float>(3, 2);
+            xf[0, 0] = -1f; xf[1, 0] = 0f; xf[2, 0] = 1f;
+            xf[0, 1] = -1f; xf[1, 1] = 0f; xf[2, 1] = 1.1f;
+            var yf = new Vector<float>(new[] { -1f, 0f, 1f });
+            var fr = StatisticalTestHelper.ComputeScores(xf, yf, SelectKBestScoreFunc.FRegression);
+            var frRef = WithTape<float, (Vector<float> Scores, Vector<float>? PValues)>(() => StatisticalTestHelper.ComputeScores(xf, yf, SelectKBestScoreFunc.FRegression));
+            Assert.Equal(float.MaxValue, fr.Scores[0]);
+            Assert.Equal(frRef.Scores[0], fr.Scores[0]);
+            Assert.NotNull(fr.PValues);
+            Assert.Equal(0f, fr.PValues![0]);
+            Assert.True(fr.Scores[1] > 0f && fr.Scores[1] < float.MaxValue, $"near-fit F = {fr.Scores[1]}");
+
+            // Mutual information with a large neighbour count matches the tape reference.
+            int n = 60;
+            var miX = MakeRandomMatrixDouble(n, 3, 401, -2.0, 2.0);
+            for (int r = 0; r < 20; r++) miX[r, 0] = -2.0;
+            var miYArr = new double[n];
+            for (int r = 0; r < n; r++) miYArr[r] = r < 20 ? -1.0 : n - r;
+            var miY = new Vector<double>(miYArr);
+            var miExp = WithTape<double, Vector<double>>(() => StatisticalTestHelper.MutualInfoRegression(miX, miY, 25, null));
+            var miAct = StatisticalTestHelper.MutualInfoRegression(miX, miY, 25, null);
+            AssertClose(miExp.AsSpan(), miAct.AsSpan(), 1e-10, 1e-9, "Stat.MI.k25");
+
+            // A missing p-value is never significant and does not inherit a valid feature's adjusted value.
+            var bhD = StatisticalTestHelper.BenjaminiHochbergCorrection(new Vector<double>(new[] { double.NaN, 0.01 }));
+            Assert.False(bhD[0] <= 0.05);
+            Assert.True(Math.Abs(bhD[1] - 0.02) < 1e-15);
+            var bhF = StatisticalTestHelper.BenjaminiHochbergCorrection(new Vector<float>(new[] { float.NaN, 0.01f }));
+            Assert.False(bhF[0] <= 0.05f);
+            Assert.True(Math.Abs(bhF[1] - 0.02f) < 1e-7f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
 }
 #endif

@@ -182,7 +182,7 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         if (CanUseDirectCpu())
         {
             var result = new Matrix<T>(data.Rows, data.Columns);
-            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength, Options.L1Ratio);
+            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), ElasticL1Threshold(), ElasticL2Shrink());
             return result;
         }
 
@@ -212,7 +212,7 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         if (CanUseDirectCpu())
         {
             var result = new Vector<T>(data.Length);
-            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), Options.Strength, Options.L1Ratio);
+            ElasticShrinkDirectCpu(data.AsSpan(), result.AsWritableSpan(), ElasticL1Threshold(), ElasticL2Shrink());
             return result;
         }
 
@@ -230,6 +230,14 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         var l1Result = RegularizationMath.SoftThreshold(data, NumOps.Multiply(regularizationStrength, l1Ratio));
         return AiDotNetEngine.Current.Multiply(l1Result, l2ShrinkageFactor);
     }
+
+    // The threshold and shrink factor are formed in T exactly as the fallback forms them, so float rounding of
+    // the strength (for example a strength just below 1 rounding to 1f) gives the same zero boundary on both paths.
+    private T ElasticL1Threshold()
+        => NumOps.Multiply(NumOps.FromDouble(Options.Strength), NumOps.FromDouble(Options.L1Ratio));
+
+    private T ElasticL2Shrink()
+        => ShrinkTowardZero(NumOps.Multiply(NumOps.FromDouble(Options.Strength), NumOps.FromDouble(1 - Options.L1Ratio)));
 
     private bool CanUseDirectCpu()
     {
@@ -275,19 +283,17 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         }
     }
 
-    private static void ElasticShrinkDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, double strength, double l1Ratio)
+    private static void ElasticShrinkDirectCpu(ReadOnlySpan<T> srcSpan, Span<T> dstSpan, T threshold, T shrink)
     {
         int len = srcSpan.Length;
         if (len == 0) return;
-
-        double l1Thresh = strength * l1Ratio;
-        double l2Shrink = 1.0 - strength * (1.0 - l1Ratio);
-        if (l2Shrink < 0.0) l2Shrink = 0.0;
 
         if (typeof(T) == typeof(double))
         {
             ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            double l1Thresh = Unsafe.As<T, double>(ref threshold);
+            double l2Shrink = Unsafe.As<T, double>(ref shrink);
             for (int i = 0; i < len; i++)
             {
                 double v = Unsafe.Add(ref s, i);
@@ -299,8 +305,8 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
         }
         else
         {
-            float threshF = (float)l1Thresh;
-            float shrinkF = (float)l2Shrink;
+            float threshF = Unsafe.As<T, float>(ref threshold);
+            float shrinkF = Unsafe.As<T, float>(ref shrink);
             ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
             for (int i = 0; i < len; i++)

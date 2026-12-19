@@ -180,15 +180,12 @@ public static class TensorCopyHelper
     {
         if (typeof(T) == typeof(TOut))
         {
+            // T and TOut are the same runtime type, so copy element-wise through typed spans: a byte count
+            // can exceed int.MaxValue for a valid element count, and a raw byte copy would bypass GC
+            // write barriers for reference-containing element types.
             var dst = TensorAllocator.Rent<TOut>(source._shape);
-            var srcSpan = source.AsSpan();
-            if (srcSpan.Length > 0)
-            {
-                ref byte srcBytes = ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(srcSpan));
-                ref byte dstBytes = ref Unsafe.As<TOut, byte>(ref MemoryMarshal.GetReference(dst.AsWritableSpan()));
-                Unsafe.CopyBlockUnaligned(ref dstBytes, ref srcBytes, checked((uint)(srcSpan.Length * Unsafe.SizeOf<T>())));
-            }
-
+            var sameType = (Tensor<TOut>)(object)source;
+            sameType.AsSpan().CopyTo(dst.AsWritableSpan());
             return dst;
         }
 

@@ -42,7 +42,21 @@ internal static class NeuralSelectorOps
         int n = x.Shape[0];
         int p = x.Shape[1];
         var centered = engine.TensorSubtract(x, engine.TensorBroadcastTo(engine.ReduceMean(x, new[] { 0 }, true), new[] { n, p }));
-        return engine.TensorDivide(centered, engine.TensorBroadcastTo(PopulationStdOrOne(centered), new[] { n, p }));
+        return ZeroConstantColumns(x, engine.TensorDivide(centered, engine.TensorBroadcastTo(PopulationStdOrOne(centered), new[] { n, p })));
+    }
+
+    // A constant column (max = min) has zero deviation, but its rounded mean can differ from the entries and fake a
+    // small variance that standardization blows up; such columns standardize to exactly zero.
+    private static Tensor<T> ZeroConstantColumns<T>(Tensor<T> x, Tensor<T> standardized)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = x.Shape[0];
+        int p = x.Shape[1];
+        var constant = engine.TensorEquals(PreprocessingTensorOps.ColumnMax(x), PreprocessingTensorOps.ColumnMin(x));
+        return engine.TensorWhere(
+            engine.TensorBroadcastTo(engine.Reshape(constant, new[] { 1, p }), new[] { n, p }),
+            engine.TensorZerosLike(standardized),
+            standardized);
     }
 
     private static Tensor<T> StandardizeDirect<T>(Tensor<T> x, bool sample)
@@ -54,6 +68,7 @@ internal static class NeuralSelectorOps
         {
             double[] mean = ArrayPool<double>.Shared.Rent(p);
             double[] invStd = ArrayPool<double>.Shared.Rent(p);
+            bool[] constant = ArrayPool<bool>.Shared.Rent(p);
             try
             {
                 Array.Clear(mean, 0, p);
@@ -65,6 +80,19 @@ internal static class NeuralSelectorOps
                 {
                     int rowOff = r * p;
                     for (int c = 0; c < p; c++) mean[c] += Unsafe.Add(ref xRef, rowOff + c);
+                }
+
+                // A column whose entries all equal its first entry has zero deviation, but the rounded mean of
+                // such a column (ten copies of 0.1f, say) can differ from the entry and fake a small variance
+                // that standardization would then blow up to about +-1. Such columns keep their zero output.
+                for (int c = 0; c < p; c++) constant[c] = true;
+                for (int r = 1; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                    {
+                        if (Unsafe.Add(ref xRef, rowOff + c) != Unsafe.Add(ref xRef, c)) constant[c] = false;
+                    }
                 }
 
                 for (int c = 0; c < p; c++) mean[c] *= invN;
@@ -91,6 +119,7 @@ internal static class NeuralSelectorOps
                     int rowOff = r * p;
                     for (int c = 0; c < p; c++)
                     {
+                        if (constant[c]) continue;
                         Unsafe.Add(ref dRef, rowOff + c) = (Unsafe.Add(ref xRef, rowOff + c) - mean[c]) * invStd[c];
                     }
                 }
@@ -99,12 +128,14 @@ internal static class NeuralSelectorOps
             {
                 ArrayPool<double>.Shared.Return(mean);
                 ArrayPool<double>.Shared.Return(invStd);
+                ArrayPool<bool>.Shared.Return(constant);
             }
         }
         else
         {
             float[] mean = ArrayPool<float>.Shared.Rent(p);
             float[] invStd = ArrayPool<float>.Shared.Rent(p);
+            bool[] constant = ArrayPool<bool>.Shared.Rent(p);
             try
             {
                 Array.Clear(mean, 0, p);
@@ -116,6 +147,19 @@ internal static class NeuralSelectorOps
                 {
                     int rowOff = r * p;
                     for (int c = 0; c < p; c++) mean[c] += Unsafe.Add(ref xRef, rowOff + c);
+                }
+
+                // A column whose entries all equal its first entry has zero deviation, but the rounded mean of
+                // such a column (ten copies of 0.1f, say) can differ from the entry and fake a small variance
+                // that standardization would then blow up to about +-1. Such columns keep their zero output.
+                for (int c = 0; c < p; c++) constant[c] = true;
+                for (int r = 1; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int c = 0; c < p; c++)
+                    {
+                        if (Unsafe.Add(ref xRef, rowOff + c) != Unsafe.Add(ref xRef, c)) constant[c] = false;
+                    }
                 }
 
                 for (int c = 0; c < p; c++) mean[c] *= invN;
@@ -141,6 +185,7 @@ internal static class NeuralSelectorOps
                     int rowOff = r * p;
                     for (int c = 0; c < p; c++)
                     {
+                        if (constant[c]) continue;
                         Unsafe.Add(ref dRef, rowOff + c) = (Unsafe.Add(ref xRef, rowOff + c) - mean[c]) * invStd[c];
                     }
                 }
@@ -149,6 +194,7 @@ internal static class NeuralSelectorOps
             {
                 ArrayPool<float>.Shared.Return(mean);
                 ArrayPool<float>.Shared.Return(invStd);
+                ArrayPool<bool>.Shared.Return(constant);
             }
         }
 
@@ -249,7 +295,7 @@ internal static class NeuralSelectorOps
             engine.TensorSqrt(engine.TensorDivideScalar(
                 engine.ReduceSum(engine.TensorSquare(centered), new[] { 0 }, true), ops.FromDouble(n - 1))),
             PopulationSearchOps.Tiny<T>(1e-10));
-        return engine.TensorDivide(centered, engine.TensorBroadcastTo(std, new[] { n, p }));
+        return ZeroConstantColumns(x, engine.TensorDivide(centered, engine.TensorBroadcastTo(std, new[] { n, p })));
     }
 
     /// <summary>The rows of x [n, p] as n tensors [p].</summary>

@@ -175,6 +175,10 @@ internal static class NanToNumHelper
                 neginf.HasValue ? (Half)neginf.Value : Half.MinValue);
         }
 #endif
+
+        // The writes above go through the raw span, which does not record a mutation; advance the
+        // version so autodiff and cached views see that the tensor's data changed.
+        tensor.IncrementVersion();
     }
 
     private static void SanitizeDoubles(ref double src, ref double dst, int len, double nanVal, double posVal, double negVal)

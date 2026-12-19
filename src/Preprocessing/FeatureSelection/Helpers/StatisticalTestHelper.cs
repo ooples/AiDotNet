@@ -381,7 +381,9 @@ internal static class StatisticalTestHelper
 
                                 for (int j = 0; j < p; j++)
                                 {
-                                    colSpread[j] = (colMax[j] != colMin[j] && colSpread[j] > 0.0) ? (1.0 / colSpread[j]) : 0.0;
+                                    // Keep the spread itself (0 marks a constant column) and divide by it below:
+                                    // a subnormal spread has an infinite reciprocal, which turned the class sums NaN.
+                                    colSpread[j] = (colMax[j] != colMin[j] && colSpread[j] > 0.0) ? colSpread[j] : 0.0;
                                 }
 
                                 for (int r = 0; r < n; r++)
@@ -390,9 +392,9 @@ internal static class StatisticalTestHelper
                                     int cOff = classIdx[r] * p;
                                     for (int j = 0; j < p; j++)
                                     {
-                                        double invS = colSpread[j];
-                                        if (invS == 0.0) continue;
-                                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) * invS;
+                                        double spread = colSpread[j];
+                                        if (spread == 0.0) continue;
+                                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) / spread;
                                         classSums[cOff + j] += u;
                                         totalSq[j] += u * u;
                                     }
@@ -433,7 +435,9 @@ internal static class StatisticalTestHelper
 
                                 for (int j = 0; j < p; j++)
                                 {
-                                    colSpread[j] = (colMax[j] != colMin[j] && colSpread[j] > 0.0) ? (1.0 / colSpread[j]) : 0.0;
+                                    // Keep the spread itself (0 marks a constant column) and divide by it below:
+                                    // a subnormal spread has an infinite reciprocal, which turned the class sums NaN.
+                                    colSpread[j] = (colMax[j] != colMin[j] && colSpread[j] > 0.0) ? colSpread[j] : 0.0;
                                 }
 
                                 for (int r = 0; r < n; r++)
@@ -442,9 +446,9 @@ internal static class StatisticalTestHelper
                                     int cOff = classIdx[r] * p;
                                     for (int j = 0; j < p; j++)
                                     {
-                                        double invS = colSpread[j];
-                                        if (invS == 0.0) continue;
-                                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) * invS;
+                                        double spread = colSpread[j];
+                                        if (spread == 0.0) continue;
+                                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) / spread;
                                         classSums[cOff + j] += u;
                                         totalSq[j] += u * u;
                                     }
@@ -637,11 +641,11 @@ internal static class StatisticalTestHelper
                     if (a > ySpread) ySpread = a;
                 }
 
-                double invYSpread = ySpread > 0.0 ? 1.0 / ySpread : 0.0;
+                // Divide rather than multiply by 1/ySpread: a subnormal spread has an infinite reciprocal.
                 double ySq = 0.0;
                 for (int r = 0; r < n; r++)
                 {
-                    double v = yUnit[r] * invYSpread;
+                    double v = ySpread > 0.0 ? yUnit[r] / ySpread : 0.0;
                     yUnit[r] = v;
                     ySq += v * v;
                 }
@@ -680,7 +684,7 @@ internal static class StatisticalTestHelper
                 {
                     bool c = colMin[j] == colMax[j];
                     isConst[j] = c;
-                    colSpread[j] = (!c && colSpread[j] > 0.0) ? (1.0 / colSpread[j]) : 0.0;
+                    colSpread[j] = (!c && colSpread[j] > 0.0) ? colSpread[j] : 0.0;
                 }
 
                 for (int r = 0; r < n; r++)
@@ -689,9 +693,9 @@ internal static class StatisticalTestHelper
                     double yu = yUnit[r];
                     for (int j = 0; j < p; j++)
                     {
-                        double invS = colSpread[j];
-                        if (invS == 0.0) continue;
-                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) * invS;
+                        double spread = colSpread[j];
+                        if (spread == 0.0) continue;
+                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) / spread;
                         colDot[j] += u * yu;
                         colSq[j] += u * u;
                     }
@@ -722,11 +726,11 @@ internal static class StatisticalTestHelper
                     if (a > ySpread) ySpread = a;
                 }
 
-                double invYSpread = ySpread > 0.0 ? 1.0 / ySpread : 0.0;
+                // Divide rather than multiply by 1/ySpread: a subnormal spread has an infinite reciprocal.
                 double ySq = 0.0;
                 for (int r = 0; r < n; r++)
                 {
-                    double v = yUnit[r] * invYSpread;
+                    double v = ySpread > 0.0 ? yUnit[r] / ySpread : 0.0;
                     yUnit[r] = v;
                     ySq += v * v;
                 }
@@ -765,7 +769,7 @@ internal static class StatisticalTestHelper
                 {
                     bool c = colMin[j] == colMax[j];
                     isConst[j] = c;
-                    colSpread[j] = (!c && colSpread[j] > 0.0) ? (1.0 / colSpread[j]) : 0.0;
+                    colSpread[j] = (!c && colSpread[j] > 0.0) ? colSpread[j] : 0.0;
                 }
 
                 for (int r = 0; r < n; r++)
@@ -774,9 +778,9 @@ internal static class StatisticalTestHelper
                     double yu = yUnit[r];
                     for (int j = 0; j < p; j++)
                     {
-                        double invS = colSpread[j];
-                        if (invS == 0.0) continue;
-                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) * invS;
+                        double spread = colSpread[j];
+                        if (spread == 0.0) continue;
+                        double u = (Unsafe.Add(ref xRef, off + j) - colMean[j]) / spread;
                         colDot[j] += u * yu;
                         colSq[j] += u * u;
                     }
@@ -843,13 +847,16 @@ internal static class StatisticalTestHelper
             ref float fRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fTensor.AsWritableSpan()));
             for (int j = 0; j < p; j++)
             {
+                // The fallback holds r, r^2 and 1 - r^2 in float, so round the same way before the exact-fit
+                // test: a perfect float fit whose double r lands a hair below 1 (two rounded roots in the
+                // denominator) still gives 1 - r^2 = 0 and the documented float.MaxValue / p = 0 score.
                 double denom = Math.Sqrt(colSq[j]) * yNorm;
-                double r = (isConst[j] || !(denom > 0.0)) ? 0.0 : (colDot[j] / denom);
-                double r2 = r * r;
-                double omr = 1.0 - r2;
+                float r = (isConst[j] || !(denom > 0.0)) ? 0.0f : (float)(colDot[j] / denom);
+                float r2 = r * r;
+                float omr = 1.0f - r2;
                 oneMinusR2[j] = omr;
-                if (omr <= 0.0 || isConst[j]) forceFinite = true;
-                Unsafe.Add(ref fRef, j) = (float)(omr > 0.0 ? (r2 / omr) * df : 0.0);
+                if (omr <= 0.0f || isConst[j]) forceFinite = true;
+                Unsafe.Add(ref fRef, j) = omr > 0.0f ? (r2 / omr) * df : 0.0f;
             }
 
             var pVec = FilterStatisticTensorOps.FSurvival(fTensor, 1, df).ToVector();
@@ -1186,6 +1193,24 @@ internal static class StatisticalTestHelper
         for (int i = 0; i < n; i++) buf[i] *= invStd;
     }
 
+    // Replaces the root of the max-heap heap[0..count) with value and sifts it down.
+    private static void ReplaceMaxHeapRoot(double[] heap, int count, double value)
+    {
+        int i = 0;
+        while (true)
+        {
+            int left = 2 * i + 1;
+            if (left >= count) break;
+            int right = left + 1;
+            int largest = right < count && heap[right] > heap[left] ? right : left;
+            if (!(heap[largest] > value)) break;
+            heap[i] = heap[largest];
+            i = largest;
+        }
+
+        heap[i] = value;
+    }
+
     private static Vector<T> MutualInfoRegressionDirect<T>(Matrix<T> data, Vector<T> target, int n, int p, int neighbors)
     {
         double[] digamma = ArrayPool<double>.Shared.Rent(n);
@@ -1239,9 +1264,9 @@ internal static class StatisticalTestHelper
                 {
                     double xi = xBuf[i];
                     double yi = yBuf[i];
+                    // kNearest is a bounded max-heap of the k smallest distances seen so far: its root is the current
+                    // k-th neighbour distance, and an insertion costs O(log k) rather than a rescan of all k slots.
                     for (int t = 0; t < neighbors; t++) kNearest[t] = double.PositiveInfinity;
-                    int maxSlot = 0;
-                    double maxDist = double.PositiveInfinity;
 
                     for (int m = 0; m < n; m++)
                     {
@@ -1249,23 +1274,13 @@ internal static class StatisticalTestHelper
                         double dx = Math.Abs(xi - xBuf[m]);
                         double dy = Math.Abs(yi - yBuf[m]);
                         double d = dx >= dy ? dx : dy;
-                        if (d < maxDist)
+                        if (d < kNearest[0])
                         {
-                            kNearest[maxSlot] = d;
-                            maxSlot = 0;
-                            maxDist = kNearest[0];
-                            for (int t = 1; t < neighbors; t++)
-                            {
-                                if (kNearest[t] > maxDist)
-                                {
-                                    maxDist = kNearest[t];
-                                    maxSlot = t;
-                                }
-                            }
+                            ReplaceMaxHeapRoot(kNearest, neighbors, d);
                         }
                     }
 
-                    double radius = maxDist;
+                    double radius = kNearest[0];
                     int nx = 0;
                     int ny = 0;
                     for (int m = 0; m < n; m++)
@@ -1431,7 +1446,9 @@ internal static class StatisticalTestHelper
                 if (typeof(T) == typeof(double))
                 {
                     ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pValues.AsSpan()));
-                    for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref sRef, i); idx[i] = i; }
+                    // A missing (NaN) p-value is never significant: count it as 1, so it sorts last, keeps the
+                    // total number of tests, and cannot inherit a smaller adjusted value through the running minimum.
+                    for (int i = 0; i < n; i++) { double pv = Unsafe.Add(ref sRef, i); vals[i] = double.IsNaN(pv) ? 1.0 : pv; idx[i] = i; }
                     Array.Sort(vals, idx, 0, n);
                     ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
                     double curMin = 1.0;
@@ -1446,7 +1463,9 @@ internal static class StatisticalTestHelper
                 else
                 {
                     ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pValues.AsSpan()));
-                    for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref sRef, i); idx[i] = i; }
+                    // A missing (NaN) p-value is never significant: count it as 1, so it sorts last, keeps the
+                    // total number of tests, and cannot inherit a smaller adjusted value through the running minimum.
+                    for (int i = 0; i < n; i++) { double pv = Unsafe.Add(ref sRef, i); vals[i] = double.IsNaN(pv) ? 1.0 : pv; idx[i] = i; }
                     Array.Sort(vals, idx, 0, n);
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
                     double curMin = 1.0;

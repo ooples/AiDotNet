@@ -3339,8 +3339,8 @@ internal static class FeatureScoringTensorOps
                 }
 
                 if (yMaxAbs <= 0.0) return result;
-                double invY = 1.0 / yMaxAbs;
-                for (int i = 0; i < n; i++) Unsafe.Add(ref vyRef, i) *= invY;
+                // Divide rather than multiply by 1/yMaxAbs: a subnormal spread has an infinite reciprocal.
+                for (int i = 0; i < n; i++) Unsafe.Add(ref vyRef, i) /= yMaxAbs;
             }
             else
             {
@@ -3366,8 +3366,8 @@ internal static class FeatureScoringTensorOps
                 }
 
                 if (yMaxAbs <= 0.0) return result;
-                double invY = 1.0 / yMaxAbs;
-                for (int i = 0; i < n; i++) Unsafe.Add(ref vyRef, i) *= invY;
+                // Divide rather than multiply by 1/yMaxAbs: a subnormal spread has an infinite reciprocal.
+                for (int i = 0; i < n; i++) Unsafe.Add(ref vyRef, i) /= yMaxAbs;
             }
 
             double yNorm2 = 0.0;
@@ -3902,9 +3902,24 @@ internal static class FeatureScoringTensorOps
         }
     }
 
+    // The s-by-s distance matrix is indexed with int; a sample count whose square exceeds int.MaxValue would
+    // wrap (possibly to a small or zero buffer size) and the kernels would write past the rented scratch.
+    private static int SquareCellCount(int s, string paramName)
+    {
+        long cells = (long)s * s;
+        if (cells > int.MaxValue)
+        {
+            throw new ArgumentException(
+                $"The {s}x{s} distance matrix is too large to index ({cells} cells exceed {int.MaxValue}).", paramName);
+        }
+
+        return (int)cells;
+    }
+
     private static Tensor<T> DoubleCentredDistancesDirectCpu<T>(Tensor<T> values)
     {
         int s = values.Length;
+        int cells = SquareCellCount(s, nameof(values));
         var result = new Tensor<T>(new[] { s, s });
         double[] rowMeans = ArrayPool<double>.Shared.Rent(s);
         try
@@ -3919,7 +3934,7 @@ internal static class FeatureScoringTensorOps
             else
             {
                 double[] vd = ArrayPool<double>.Shared.Rent(s);
-                double[] dd = ArrayPool<double>.Shared.Rent(s * s);
+                double[] dd = ArrayPool<double>.Shared.Rent(cells);
                 try
                 {
                     ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
@@ -3950,7 +3965,7 @@ internal static class FeatureScoringTensorOps
     {
         int s = x.Shape[0];
         int p = x.Shape[1];
-        int ss = s * s;
+        int ss = SquareCellCount(s, nameof(x));
         var cov = new Tensor<T>(new[] { p });
         xVariances = new Tensor<T>(new[] { p });
         double[] bMat = ArrayPool<double>.Shared.Rent(ss);
