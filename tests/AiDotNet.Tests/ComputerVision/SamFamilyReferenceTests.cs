@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.NeuralNetworks.Layers;
@@ -258,6 +259,232 @@ public class SamFamilyReferenceTests
         }
 
         Compare(k, layers, Run);
+    }
+
+    // ------------------------------------------------------------------ model behaviour (small native models)
+
+    private static AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double> SmallArchitecture(int size = 32) => new(
+        AiDotNet.Enums.InputType.ThreeDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+        AiDotNet.Enums.NetworkComplexity.Deep, 0, size, size, 3, 0);
+
+    private static SAMOptions SmallSamOptions(int? seed = null) => new()
+    {
+        NumClasses = 1, EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 }, Seed = seed,
+    };
+
+    private static Tensor<double> Picture(int channels, int height, int width, double phase = 0) => new(
+        Enumerable.Range(0, channels * height * width).Select(i => 127.5 + 100 * Math.Sin(0.37 * i + phase)).ToArray(),
+        new[] { channels, height, width });
+
+    private static void Same(Tensor<double> expected, Tensor<double> actual, string what)
+    {
+        Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+        var e = expected.ToArray();
+        var a = actual.ToArray();
+        for (int i = 0; i < e.Length; i++)
+            Assert.True(Math.Abs(e[i] - a[i]) <= 1e-9 * Math.Max(1.0, Math.Abs(e[i])), $"{what}[{i}]: expected {e[i]:R}, got {a[i]:R}");
+    }
+
+    [Fact]
+    public void SamFamilyOptions_RejectNonFiniteValues_Dropout_AndAMobileSamWithoutFourStages()
+    {
+        Assert.Throws<ArgumentException>(() => new EdgeSAMOptions { FocalGamma = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new EdgeSAMOptions { MaskFocalWeight = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new EfficientSAMOptions { MlpRatio = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new EfficientSAMOptions { LearningRate = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new EfficientSAMOptions { WeightDecay = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new MobileSAMOptions { MbConvExpandRatio = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new SlimSAMOptions { FocalAlpha = double.NaN }.Validate());
+        Assert.Throws<ArgumentException>(() => new SlimSAMOptions { LearningRate = double.PositiveInfinity }.Validate());
+        // No SAM encoder here has dropout, so a dropout rate would silently do nothing.
+        Assert.Throws<ArgumentException>(() => new SlimSAMOptions { DropRate = 0.1 }.Validate());
+        Assert.Throws<ArgumentException>(() => new MedSAMOptions { DropRate = 0.1 }.Validate());
+        Assert.Throws<ArgumentException>(() => new EdgeSAMOptions { DropRate = 0.1 }.Validate());
+        // TinyViT's four stages bring the image to the decoder's grid; two stages would not.
+        Assert.Throws<ArgumentException>(() => new MobileSAMOptions
+        {
+            EmbedDims = new[] { 64, 128 }, Depths = new[] { 2, 2 }, NumHeads = new[] { 2, 4 }, WindowSizes = new[] { 7, 7 },
+        }.Validate());
+        new MobileSAMOptions().Validate();
+    }
+
+    [Fact]
+    public void OnnxConstructors_ValidateTheOptions_BeforeOpeningTheModel()
+    {
+        var architecture = SmallArchitecture();
+        string missing = Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.onnx");
+        Assert.Throws<ArgumentException>(() => new EdgeSAM<double>(architecture, missing, new EdgeSAMOptions { FocalAlpha = 2 }));
+        Assert.Throws<ArgumentException>(() => new MobileSAM<double>(architecture, missing, new MobileSAMOptions { FocalAlpha = 2 }));
+        Assert.Throws<ArgumentException>(() => new SlimSAM<double>(architecture, missing, new SlimSAMOptions { FocalAlpha = 2 }));
+        Assert.Throws<ArgumentException>(() => new EfficientSAM<double>(architecture, missing, new EfficientSAMOptions { FocalAlpha = 2 }));
+        Assert.Throws<ArgumentException>(() => new SAM<double>(architecture, missing, new SAMOptions { NumClasses = 2 }));
+        Assert.Throws<ArgumentException>(() => new MedSAM<double>(architecture, missing, new MedSAMOptions { BoxShift = -1 }));
+    }
+
+    private sealed class EncodingSam : SAM<double>
+    {
+        public EncodingSam() : base(SmallArchitecture(), options: SmallSamOptions()) { }
+        public int Encodings { get; private set; }
+        public bool Fail { get; set; }
+        protected override Tensor<double> EncodeImage(Tensor<double> image)
+        {
+            Encodings++;
+            if (Fail) throw new InvalidOperationException("encoder failure");
+            return base.EncodeImage(image);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Sam_SetImage_UsesTheModelsEncoder_AndAFailedEncodingKeepsThePreviousImage()
+    {
+        await Task.Run(() =>
+        {
+            var model = new EncodingSam();
+            var box = new Tensor<double>(new[] { 4.0, 4.0, 20.0, 24.0 }, new[] { 4 });
+            model.SetImage(Picture(3, 32, 32));
+            Assert.Equal(1, model.Encodings);
+            var before = model.SegmentFromBox(box).LowResLogits;
+            model.Fail = true;
+            Assert.Throws<InvalidOperationException>(() => model.SetImage(Picture(3, 24, 40, phase: 1)));
+            Assert.Equal(2, model.Encodings);
+            Same(before, model.SegmentFromBox(box).LowResLogits, "after a failed SetImage");
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Sam_MaskPrompt_IsReadByItsShape_NotItsLength()
+    {
+        await Task.Run(() =>
+        {
+            // ImageSize 32, a 2x2 grid: the logits plane is 8x8 = 64 values, as is a 4x16 image's map.
+            var model = new SAM<double>(SmallArchitecture(), options: SmallSamOptions());
+            model.SetImage(Picture(3, 4, 16));
+            var values = Enumerable.Range(0, 64).Select(i => Math.Sin(0.5 * i)).ToArray();
+            var imageMap = model.SegmentFromMask(new Tensor<double>(values, new[] { 4, 16 })).LowResLogits;
+            var logitsPlane = model.SegmentFromMask(new Tensor<double>(values, new[] { 8, 8 })).LowResLogits;
+            Assert.NotEqual(imageMap.ToArray(), logitsPlane.ToArray());
+            Assert.Throws<ArgumentException>(() => model.SegmentFromMask(new Tensor<double>(values, new[] { 64 })));
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Sam_FourierMatrix_SurvivesSaveAndLoadIntoAnInstanceSeededDifferently()
+    {
+        await Task.Run(() =>
+        {
+            var saved = new SAM<double>(SmallArchitecture(), options: SmallSamOptions(seed: 7));
+            var fresh = new SAM<double>(SmallArchitecture(), options: SmallSamOptions(seed: 42));
+            var image = new Tensor<double>(Picture(3, 32, 32).ToArray(), new[] { 1, 3, 32, 32 });
+            var expected = saved.Predict(image);
+            fresh.Deserialize(saved.Serialize());
+            Same(expected, fresh.Predict(image), "restored SAM");
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task EdgeSam_SetImage_EncodesInEvaluationMode_AndLeavesTheModeAndStatisticsAlone()
+    {
+        await Task.Run(() =>
+        {
+            var model = new EdgeSAM<double>(SmallArchitecture());
+            var image = Picture(3, 32, 32);
+            var box = new Tensor<double>(new[] { 4.0, 4.0, 20.0, 24.0 }, new[] { 4 });
+            model.SetTrainingMode(false);
+            model.SetImage(image);
+            var evaluation = model.SegmentFromBox(box).LowResLogits;
+            model.SetTrainingMode(true);
+            model.SetImage(image);
+            Assert.True(model.IsTrainingMode);
+            Same(evaluation, model.SegmentFromBox(box).LowResLogits, "SetImage in training mode");
+            model.SetTrainingMode(false);
+            model.SetImage(image);
+            Same(evaluation, model.SegmentFromBox(box).LowResLogits, "running statistics after SetImage");
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task EdgeSam_PredictsAnImageLargerThanItsEncoder_AtTheImagesSize()
+    {
+        await Task.Run(() =>
+        {
+            var model = new EdgeSAM<double>(SmallArchitecture());
+            model.SetTrainingMode(false);
+            var output = model.Predict(new Tensor<double>(Picture(3, 64, 48).ToArray(), new[] { 1, 3, 64, 48 }));
+            Assert.Equal(new[] { 1, 1, 64, 48 }, output.Shape.ToArray());
+            Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task EdgeSam_RoundTripsIntoAFreshInstance_AndTrainsOnABatch()
+    {
+        await Task.Run(() =>
+        {
+            var saved = new EdgeSAM<double>(SmallArchitecture(), options: new EdgeSAMOptions { Seed = 7 });
+            var fresh = new EdgeSAM<double>(SmallArchitecture(), options: new EdgeSAMOptions { Seed = 42 });
+            saved.SetTrainingMode(false);
+            fresh.SetTrainingMode(false);
+            var image = new Tensor<double>(Picture(3, 32, 32).ToArray(), new[] { 1, 3, 32, 32 });
+            var expected = saved.Predict(image);
+            fresh.Deserialize(saved.Serialize());
+            Same(expected, fresh.Predict(image), "restored EdgeSAM");
+
+            // A batch of two images and their masks takes one step on the mean of their interactive losses.
+            var batch = new Tensor<double>(Picture(3, 32, 32).ToArray().Concat(Picture(3, 32, 32, phase: 2).ToArray()).ToArray(),
+                new[] { 2, 3, 32, 32 });
+            var masks = new Tensor<double>(Enumerable.Range(0, 2 * 32 * 32)
+                .Select(i => (i % 32 >= 8 && (i / 32) % 32 < 20 + i / 1024) ? 1.0 : 0.0).ToArray(), new[] { 2 * 32 * 32 });
+            var before = fresh.GetParameters().ToArray();
+            fresh.SetTrainingMode(true);
+            fresh.Train(batch, masks);
+            var after = fresh.GetParameters().ToArray();
+            Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != after[i]);
+        });
+    }
+
+    [Fact]
+    public void RepViTBlock_RebuildsWithItsTokenMixerForm()
+    {
+        var original = new RepViTBlockLayer<double>(4, 4, 1, false, RepViTTokenMixerForm.BranchNorm);
+        var input = new Tensor<double>(Enumerable.Range(0, 2 * 4 * 5 * 5).Select(i => Math.Sin(0.3 * i)).ToArray(), new[] { 2, 4, 5, 5 });
+        original.SetTrainingMode(false);
+        var expected = original.Forward(input);
+        var metadata = original.GetMetadata().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        var rebuilt = Assert.IsType<RepViTBlockLayer<double>>(AiDotNet.Helpers.DeserializationHelper.CreateLayerFromType<double>(
+            typeof(RepViTBlockLayer<>).Name, original.GetInputShape(), original.GetOutputShape(), metadata));
+        rebuilt.SetTrainingMode(false);
+        rebuilt.Forward(input);
+        Assert.Equal("BranchNorm", rebuilt.GetMetadata()["TokenMixerForm"]);
+        Assert.Equal(original.ParameterCount, rebuilt.ParameterCount);
+        rebuilt.SetParameters(original.GetParameters());
+        Same(expected, rebuilt.Forward(input), "rebuilt RepViT block");
+    }
+
+    [Theory]
+    [InlineData(1, 5)]
+    [InlineData(7, 19)]
+    [InlineData(19, 7)]
+    [InlineData(40, 9)]
+    public void SkimageResize_MatchesItsDenseDefinition(int input, int output)
+    {
+        var engine = AiDotNetEngine.Current;
+        var x = new Tensor<double>(Enumerable.Range(0, 2 * 2 * input * (input + 3)).Select(i => Math.Sin(0.7 * i) * 50 + 0.01 * i).ToArray(),
+            new[] { 2, 2, input, input + 3 });
+        var dense = AiDotNet.ComputerVision.Segmentation.SpatialResampling.Apply(engine, x,
+            AiDotNet.ComputerVision.Segmentation.SpatialResampling.SkimageCubic(input, output),
+            AiDotNet.ComputerVision.Segmentation.SpatialResampling.SkimageCubic(input + 3, output + 2));
+        var data = x.ToArray();
+        int image = 2 * input * (input + 3);
+        var expected = dense.ToArray();
+        int outImage = 2 * output * (output + 2);
+        for (int n = 0; n < 2; n++)
+        {
+            double low = data.Skip(n * image).Take(image).Min(), high = data.Skip(n * image).Take(image).Max();
+            for (int i = n * outImage; i < (n + 1) * outImage; i++) expected[i] = Math.Max(Math.Min(expected[i], high), low);
+        }
+        var actual = AiDotNet.ComputerVision.Segmentation.SpatialResampling.ResizeSkimageCubic(engine, x, output, output + 2);
+        Same(new Tensor<double>(expected, new[] { 2, 2, output, output + 2 }), actual, $"resize {input} to {output}");
     }
 
     [Fact]

@@ -62,9 +62,14 @@ public class EdgeSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("EdgeSAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
-        if (MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
-            throw new ArgumentException("The mask loss weights must be non-negative and not both zero.");
-        if (FocalGamma < 0) throw new ArgumentException("FocalGamma must be non-negative.", nameof(FocalGamma));
-        if (FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
+        // The SAM encoders have no dropout (nor do the official ones), so a dropout rate would silently do nothing.
+        if (DropRate != 0) throw new ArgumentException("EdgeSAM's encoder has no dropout: DropRate must be 0.", nameof(DropRate));
+        if (!Finite(MaskFocalWeight) || !Finite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0
+            || MaskFocalWeight + MaskDiceWeight <= 0)
+            throw new ArgumentException("The mask loss weights must be finite, non-negative and not both zero.");
+        if (!Finite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
+        if (!Finite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
     }
+
+    private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

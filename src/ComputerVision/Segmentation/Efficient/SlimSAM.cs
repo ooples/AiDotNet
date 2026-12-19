@@ -70,7 +70,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
     /// <summary>The promptable inference over the network.</summary>
-    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide);
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.LongestSide, this);
 
     Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
 
@@ -104,13 +104,38 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     public SlimSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         SlimSAMOptions? options = null)
-        : base(architecture, onnxModelPath, 1)
+        : base(architecture, onnxModelPath, ValidatedClassCount(options ??= new SlimSAMOptions()))
     {
         _options = options ?? new SlimSAMOptions(); Options = _options;
-        _options.Validate();
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
     }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClassCount(SlimSAMOptions options)
+    {
+        options.Validate();
+        return 1;
+    }
+
+    /// <summary>A model loaded from ONNX runs the exported model's prompt-free forward (<c>Predict</c>) only: it has no
+    /// image encoder whose embedding the prompts could be decoded against.</summary>
+    private void RequireNativePrompting()
+    {
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "SlimSAM loaded from ONNX runs the exported model's prompt-free forward (Predict) only; it takes no image "
+                + "to prompt. Use the native constructor (and load its weights) to prompt with points, boxes or masks.");
+    }
+
+    /// <inheritdoc />
+    public override bool SupportsPointPrompts => _useNativeMode;
+
+    /// <inheritdoc />
+    public override bool SupportsBoxPrompts => _useNativeMode;
+
+    /// <inheritdoc />
+    public override bool SupportsMaskPrompts => _useNativeMode;
 
     /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
     private static ILossFunction<T> MaskLoss(SlimSAMOptions options) => new CompositeLossWithLogits<T>(
@@ -181,7 +206,9 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// <inheritdoc />
     public override void SetImage(Tensor<T> image)
     {
-        _imageEmbedding = Predictor.SetImage(image);
+        RequireNativePrompting();
+        // The model's own EncodeImage encodes the image, so a subclass that overrides it still decides the embedding.
+        _imageEmbedding = Predictor.SetImage(image, EncodeImage);
         _imageSet = true;
     }
 
@@ -189,6 +216,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// (1 foreground, 0 background).</summary>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
+        RequireNativePrompting();
         EnsureImageSet();
         return Predictor.SegmentFromPoints(points, labels);
     }
@@ -196,6 +224,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// <summary>The mask for a box <c>[4]</c> (x0, y0, x1, y1 in the image): a single unambiguous mask.</summary>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
+        RequireNativePrompting();
         EnsureImageSet();
         return Predictor.SegmentFromBox(box);
     }
@@ -203,6 +232,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// <summary>The mask for a mask prompt of logits: low-resolution logits <c>[4·g, 4·g]</c> (a previous result's low-resolution plane) or a map of the image's size <c>[H, W]</c>.</summary>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
+        RequireNativePrompting();
         EnsureImageSet();
         return Predictor.SegmentFromMask(mask);
     }
@@ -211,6 +241,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     /// stability at least 0.95, box non-maximum suppression at IoU 0.7).</summary>
     public override List<PromptedSegmentationResult<T>> SegmentEverything()
     {
+        RequireNativePrompting();
         EnsureImageSet();
         return Predictor.SegmentEverything();
     }
@@ -227,20 +258,34 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     }
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+    /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
     /// <summary>
     /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
-    /// (<c>H·W</c> values).
+    /// (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and its masks: each image's prompt loop, averaged
+    /// (<see cref="SamTraining{T}.Declare"/>).
     /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var image = SamPredictor<T>.Batched(Engine, input);
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        var objective = training.Objective(image, expectedOutput, _trainingRandom);
-        TrainWithCustomObjective(image, expectedOutput, (_, _) => objective(), Optimizer);
-        return true;
+        return new[] { SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) => training.Objective(image, mask, _trainingRandom)) };
+    }
+
+    /// <summary>
+    /// The interactive objective draws each step's prompts on the host (the prompt kind, the rounds without a new point)
+    /// and samples corrective points from the step's own predictions, which a compiled training plan would replay as
+    /// constants, so this model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        SamNetwork<T>.DeclareFourierMatrix(state, () => _network);
     }
 
     /// <inheritdoc />

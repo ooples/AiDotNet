@@ -62,7 +62,14 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>Creates one RepViT block whose stride-1 token mixer has the given form.</summary>
-    internal RepViTBlockLayer(int inChannels, int outChannels, int stride, bool useSE, RepViTTokenMixerForm form)
+    /// <remarks>Every argument is layer state, so a saved block is rebuilt through this constructor with its own token
+    /// mixer form (the forms differ in their graph and bias layout).</remarks>
+    internal RepViTBlockLayer(
+        [LayerState] int inChannels,
+        [LayerState] int outChannels,
+        [LayerState] int stride,
+        [LayerState] bool useSE,
+        [LayerState] RepViTTokenMixerForm form)
         : base([inChannels, -1, -1], [outChannels, -1, -1])
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));

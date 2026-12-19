@@ -213,16 +213,167 @@ internal static class SpatialResampling
     /// NCHW batch (MedSAM's inference resize): the separable filter and cubic B-spline of <see cref="SkimageCubic"/>, then
     /// each image clipped to its own value range, as skimage clips the output to the input's minimum and maximum.
     /// </summary>
+    /// <remarks>
+    /// The dense <see cref="SkimageCubic"/> matrix is the definition, but its prefilter inverse fills every entry, so a
+    /// product with it costs input × output per line. The resize runs the same three steps per line instead: the banded
+    /// mirror-boundary Gaussian, the tridiagonal spline prefilter solved in place (Thomas' algorithm, factored once per
+    /// size), and the four-tap B-spline read, each axis's plan cached per (input, output). The image is preprocessing (no
+    /// gradient flows into it), so it is resized on the host in double precision.
+    /// </remarks>
     public static Tensor<T> ResizeSkimageCubic<T>(IEngine engine, Tensor<T> x, int height, int width)
     {
-        var y = Apply(engine, x, SkimageCubic(x.Shape[2], height), SkimageCubic(x.Shape[3], width));
-        // Clipped per image to [min, max] of its input: max(min(y, high), low) with each image's bounds broadcast.
-        var axes = new[] { 1, 2, 3 };
-        var high = engine.ReduceMax(x, axes, true);
-        var low = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(x), axes, true));
-        var highs = engine.TensorBroadcastTo(high, y.Shape.ToArray());
-        var lows = engine.TensorBroadcastTo(low, y.Shape.ToArray());
-        return engine.TensorMax(engine.TensorMin(y, highs), lows);
+        if (x.Rank != 4) throw new ArgumentException("ResizeSkimageCubic resizes an NCHW batch.", nameof(x));
+        int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
+        var rows = SkimageCubicAxis.For(h, height);
+        var columns = SkimageCubicAxis.For(w, width);
+        var source = x.Contiguous().Cast<double>().ToArray();
+        var output = new double[b * c * height * width];
+        var line = new double[Math.Max(h, w)];
+        var resized = new double[Math.Max(height, width)];
+        var scratch = new double[Math.Max(h, w)];
+        var across = new double[h * width];
+        int plane = h * w, planeOut = height * width, image = c * plane;
+        for (int n = 0; n < b; n++)
+        {
+            // skimage clips each image's output to its input's range.
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            for (int i = n * image; i < (n + 1) * image; i++)
+            {
+                low = Math.Min(low, source[i]);
+                high = Math.Max(high, source[i]);
+            }
+            for (int k = 0; k < c; k++)
+            {
+                int inBase = (n * c + k) * plane, outBase = (n * c + k) * planeOut;
+                for (int y = 0; y < h; y++)
+                {
+                    Array.Copy(source, inBase + y * w, line, 0, w);
+                    columns.Apply(line, scratch, resized);
+                    Array.Copy(resized, 0, across, y * width, width);
+                }
+                for (int xo = 0; xo < width; xo++)
+                {
+                    for (int y = 0; y < h; y++) line[y] = across[y * width + xo];
+                    rows.Apply(line, scratch, resized);
+                    for (int yo = 0; yo < height; yo++)
+                        output[outBase + yo * width + xo] = Math.Max(Math.Min(resized[yo], high), low);
+                }
+            }
+        }
+        return new Tensor<double>(output, new[] { b, c, height, width }).Cast<T>();
+    }
+
+    /// <summary>One axis of <see cref="SkimageCubic"/> as a per-line plan: the Gaussian taps (when downscaling), the
+    /// factored tridiagonal prefilter, and each output's four B-spline taps.</summary>
+    private sealed class SkimageCubicAxis
+    {
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), SkimageCubicAxis> Cache = new();
+
+        private readonly int _input, _output, _radius;
+        private readonly double[]? _kernel;
+        private readonly int[] _mirror;
+        private readonly double[] _sub, _ratio, _pivot;
+        private readonly int[] _taps;
+        private readonly double[] _weights;
+
+        internal static SkimageCubicAxis For(int input, int output)
+        {
+            if (input < 1 || output < 1) throw new ArgumentOutOfRangeException(nameof(input), "Sizes must be positive.");
+            return Cache.GetOrAdd((input, output), key => new SkimageCubicAxis(key.Item1, key.Item2));
+        }
+
+        private SkimageCubicAxis(int input, int output)
+        {
+            _input = input;
+            _output = output;
+            int Mirror(int i)
+            {
+                if (input == 1) return 0;
+                int period = 2 * input - 2;
+                i = Math.Abs(i) % period;
+                return i >= input ? period - i : i;
+            }
+            double factor = (double)input / output;
+            if (factor > 1)
+            {
+                double sigma = (factor - 1) / 2;
+                _radius = (int)(4.0 * sigma + 0.5);
+                _kernel = new double[2 * _radius + 1];
+                double total = 0;
+                for (int t = -_radius; t <= _radius; t++) total += _kernel[t + _radius] = Math.Exp(-0.5 * t * t / (sigma * sigma));
+                for (int t = 0; t < _kernel.Length; t++) _kernel[t] /= total;
+            }
+            // Mirror(i + t) for every input i and Gaussian offset t, so the filter reads by table.
+            _mirror = new int[input * (2 * _radius + 1)];
+            for (int i = 0; i < input; i++)
+                for (int t = -_radius; t <= _radius; t++) _mirror[i * (2 * _radius + 1) + t + _radius] = Mirror(i + t);
+
+            // B c = g, B the B-spline's tridiagonal sampling matrix under mirror boundaries (B[i, i] = 4/6, neighbours
+            // 1/6 folded by the mirror): forward elimination factors, so a solve is two passes.
+            _sub = new double[input];
+            _ratio = new double[input];
+            _pivot = new double[input];
+            if (input > 1)
+            {
+                var band = new double[input, 3];
+                for (int i = 0; i < input; i++)
+                    for (int t = -1; t <= 1; t++) band[i, Mirror(i + t) - i + 1] += t == 0 ? 4.0 / 6.0 : 1.0 / 6.0;
+                _pivot[0] = band[0, 1];
+                _ratio[0] = band[0, 2] / _pivot[0];
+                for (int i = 1; i < input; i++)
+                {
+                    _sub[i] = band[i, 0];
+                    _pivot[i] = band[i, 1] - _sub[i] * _ratio[i - 1];
+                    _ratio[i] = i < input - 1 ? band[i, 2] / _pivot[i] : 0.0;
+                }
+            }
+
+            _taps = new int[4 * output];
+            _weights = new double[4 * output];
+            for (int o = 0; o < output; o++)
+            {
+                double x = (o + 0.5) * factor - 0.5;
+                int floor = (int)Math.Floor(x);
+                for (int k = 0; k < 4; k++)
+                {
+                    int j = floor - 1 + k;
+                    double d = Math.Abs(x - j);
+                    _taps[4 * o + k] = Mirror(j);
+                    _weights[4 * o + k] = d < 1 ? 2.0 / 3.0 - d * d + d * d * d / 2.0 : d < 2 ? (2 - d) * (2 - d) * (2 - d) / 6.0 : 0.0;
+                }
+            }
+        }
+
+        /// <summary>Resizes <paramref name="line"/> (its first <c>input</c> values; overwritten) into
+        /// <paramref name="result"/>'s first <c>output</c> values.</summary>
+        internal void Apply(double[] line, double[] scratch, double[] result)
+        {
+            int n = _input;
+            if (_kernel is { } kernel)
+            {
+                int span = kernel.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    double sum = 0;
+                    int row = i * span;
+                    for (int t = 0; t < span; t++) sum += kernel[t] * line[_mirror[row + t]];
+                    scratch[i] = sum;
+                }
+                Array.Copy(scratch, line, n);
+            }
+            if (n > 1)
+            {
+                line[0] /= _pivot[0];
+                for (int i = 1; i < n; i++) line[i] = (line[i] - _sub[i] * line[i - 1]) / _pivot[i];
+                for (int i = n - 2; i >= 0; i--) line[i] -= _ratio[i] * line[i + 1];
+            }
+            for (int o = 0; o < _output; o++)
+            {
+                int at = 4 * o;
+                result[o] = _weights[at] * line[_taps[at]] + _weights[at + 1] * line[_taps[at + 1]]
+                    + _weights[at + 2] * line[_taps[at + 2]] + _weights[at + 3] * line[_taps[at + 3]];
+            }
+        }
     }
 
     /// <summary><c>F.interpolate(x, size, mode="bicubic", align_corners=False)</c>.</summary>

@@ -92,6 +92,8 @@ public class MedSAMOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("MedSAM predicts the one mask inside its box: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        // The SAM encoders have no dropout (nor do the official ones), so a dropout rate would silently do nothing.
+        if (DropRate != 0) throw new ArgumentException("MedSAM's encoder has no dropout: DropRate must be 0.", nameof(DropRate));
         if (EncoderDim <= 0 || EncoderDepth <= 0 || EncoderHeads <= 0)
             throw new ArgumentException("The encoder width, depth and heads must be positive.");
         if (EncoderDim % EncoderHeads != 0)
