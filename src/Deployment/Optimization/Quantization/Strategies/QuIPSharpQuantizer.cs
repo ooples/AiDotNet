@@ -269,7 +269,9 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     {
         int n = srcSpan.Length;
         int numGroups = (n + _groupSize - 1) / _groupSize;
-        int maxHadamard = NextPowerOfTwo(_groupSize);
+        // Size the scratch from the largest actual group: a configured group size larger than the input would
+        // otherwise round to an oversized (or, past 2^30, negative) rental the fallback never needs.
+        int maxHadamard = NextPowerOfTwo(Math.Min(_groupSize, n));
         bool isDouble = typeof(T) == typeof(double);
         var pool = ArrayPool<double>.Shared;
         double[] buf = pool.Rent(maxHadamard);
@@ -300,8 +302,8 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
                 double maxAbs = 0.0;
                 for (int i = 0; i < hadamardSize; i++)
                 {
-                    double a = Math.Abs(Unsafe.Add(ref bufRef, i));
-                    if (a > maxAbs) maxAbs = a;
+                    // Math.Max propagates NaN lanes (from nonfinite inputs) exactly like the fallback scale scan.
+                    maxAbs = Math.Max(maxAbs, Math.Abs(Unsafe.Add(ref bufRef, i)));
                 }
 
                 double scale = maxAbs > 0.0 ? maxAbs : 1.0;
@@ -309,11 +311,9 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
 
                 for (int i = 0; i < hadamardSize; i++)
                 {
+                    // The shared distance scan keeps the fallback's exact rounded midpoints and its NaN handling.
                     double normalized = Unsafe.Add(ref bufRef, i) / scale;
-                    double q = normalized <= 0.0
-                        ? (normalized <= -0.6665 ? -1.0 : -0.333)
-                        : (normalized <= 0.6665 ? 0.333 : 1.0);
-                    Unsafe.Add(ref bufRef, i) = q * scale;
+                    Unsafe.Add(ref bufRef, i) = FindNearestCodebookValue(normalized) * scale;
                 }
 
                 TransformQuantizationHelper.FastWalshHadamard(buf, 0, hadamardSize);

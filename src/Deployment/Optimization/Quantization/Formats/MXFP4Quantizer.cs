@@ -332,7 +332,6 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         int n = srcSpan.Length;
         int numBlocks = (n + blockSize - 1) / blockSize;
         bool isDouble = typeof(T) == typeof(double);
-        const double invMaxMxfp4 = 1.0 / 6.0;
 
         for (int b = 0; b < numBlocks; b++)
         {
@@ -345,7 +344,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 for (int i = start; i < end; i++)
                 {
                     double a = Math.Abs(Unsafe.Add(ref src, i));
-                    if (a > maxAbs) maxAbs = a;
+                    maxAbs = Math.Max(maxAbs, a);
                 }
             }
             else
@@ -354,11 +353,11 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 for (int i = start; i < end; i++)
                 {
                     double a = Math.Abs((double)Unsafe.Add(ref src, i));
-                    if (a > maxAbs) maxAbs = a;
+                    maxAbs = Math.Max(maxAbs, a);
                 }
             }
 
-            _scaleFactors[$"block_{b}"] = maxAbs > 0.0 ? maxAbs * invMaxMxfp4 : 1.0;
+            _scaleFactors[$"block_{b}"] = maxAbs > 0.0 ? maxAbs / 6.0 : 1.0;
         }
     }
 
@@ -387,7 +386,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         double a = Math.Abs(Unsafe.Add(ref src, i));
-                        if (a > maxAbs) maxAbs = a;
+                        maxAbs = Math.Max(maxAbs, a);
                     }
                 }
                 else
@@ -396,7 +395,7 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                     for (int i = start; i < end; i++)
                     {
                         double a = Math.Abs((double)Unsafe.Add(ref src, i));
-                        if (a > maxAbs) maxAbs = a;
+                        maxAbs = Math.Max(maxAbs, a);
                     }
                 }
 
@@ -428,6 +427,9 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double FindNearestMXFP4Fast(double value)
     {
+        // Every distance comparison against NaN is false, so the fallback keeps its initial code (zero).
+        if (double.IsNaN(value)) return 0.0;
+
         bool isNegative = value < 0.0;
         double a = isNegative ? -value : value;
         double best;

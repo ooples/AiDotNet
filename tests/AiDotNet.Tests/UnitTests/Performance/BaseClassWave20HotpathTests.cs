@@ -1,6 +1,7 @@
 // These measure per-call allocations with GC.GetAllocatedBytesForCurrentThread, which .NET Framework 4.7.1 lacks.
 #if NETCOREAPP3_0_OR_GREATER
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Deployment.Optimization.Quantization.Formats;
@@ -438,6 +439,223 @@ public class BaseClassWave20HotpathTests
             }
 
             AssertClose(refGTF.AsSpan(), regF.Regularize(gTF, cTF).AsSpan(), 1e-6f);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    private static double[] QuantizeBothPaths(
+        Func<IQuantizer<double, Matrix<double>, Vector<double>>> make, double[] weights,
+        QuantizationConfiguration cfg, string scaleKey, out double refScale, out double fastScale, out double[] fast)
+    {
+        var model = new VectorModel<double>(new Vector<double>(weights));
+        var qRef = make();
+        IFullModel<double, Matrix<double>, Vector<double>> outRef;
+        using (new GradientTape<double>())
+        {
+            outRef = qRef.Quantize(model, cfg);
+        }
+
+        var qFast = make();
+        var outFast = qFast.Quantize(model, cfg);
+        refScale = qRef.GetScaleFactor(scaleKey);
+        fastScale = qFast.GetScaleFactor(scaleKey);
+        fast = InterfaceGuard.Parameterizable(outFast).GetParameters().AsSpan().ToArray();
+        return InterfaceGuard.Parameterizable(outRef).GetParameters().AsSpan().ToArray();
+    }
+
+    [Fact]
+    public void Float16Quantizer_RoundsToNearestEven_WithSubnormals_OnBothPaths()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Float16, CalibrationMethod = CalibrationMethod.None };
+            double smallestSubnormal = Math.Pow(2, -24);
+            var wD = new[] { smallestSubnormal, (double)1.00075f, -0.0, 0.0, 1.5 * Math.Pow(2, -25), Math.Pow(2, -25), 65519.0, 65520.0 };
+            var expected = new[] { smallestSubnormal, 1.0009765625, -0.0, 0.0, smallestSubnormal, 0.0, 65504.0, double.PositiveInfinity };
+            var refD = QuantizeBothPaths(
+                () => new Float16Quantizer<double, Matrix<double>, Vector<double>>(cfg), wD, cfg, "global", out _, out _, out var fastD);
+            foreach (var actual in new[] { refD, fastD })
+            {
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(expected[i]), BitConverter.DoubleToInt64Bits(actual[i]));
+                }
+            }
+
+            // The legacy (no System.Half) encoder must agree bit-for-bit with System.Half on every input class.
+            var rng = new Random(7);
+            var probes = new List<float> { 0f, -0f, 1.00075f, 65504f, 65519.99f, 65520f, float.Epsilon, 5.9604645E-8f, 2.9802322E-8f, 6.1035156E-5f, 6.1031E-5f };
+            var buf = new byte[4];
+            for (int i = 0; i < 200000; i++)
+            {
+                rng.NextBytes(buf);
+                float f = BitConverter.ToSingle(buf, 0);
+                if (!float.IsNaN(f)) probes.Add(f);
+            }
+
+            foreach (float f in probes)
+            {
+                float viaHalf = (float)(Half)f;
+                float legacy = Float16Quantizer<double, Matrix<double>, Vector<double>>.HalfBitsToFloat(
+                    Float16Quantizer<double, Matrix<double>, Vector<double>>.FloatToHalfBits(f));
+                Assert.True(BitConverter.SingleToInt32Bits(viaHalf) == BitConverter.SingleToInt32Bits(legacy), $"{f:R}: Half {viaHalf:R}, legacy {legacy:R}");
+            }
+
+            Assert.True(float.IsNaN(Float16Quantizer<double, Matrix<double>, Vector<double>>.HalfBitsToFloat(
+                Float16Quantizer<double, Matrix<double>, Vector<double>>.FloatToHalfBits(float.NaN))));
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void Int4Quantizer_NaNWeights_ScaleIndependentOfPosition_OnBothPaths()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfgCal = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.MinMax };
+            var cfgNone = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+            foreach (var w in new[] { new[] { 7.0, double.NaN }, new[] { double.NaN, 7.0 }, new[] { 7.0, -3.0 } })
+            {
+                // Weight-only (uncalibrated) scale derivation.
+                var refOut = QuantizeBothPaths(
+                    () => new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgNone), w, cfgNone, "global",
+                    out _, out _, out var fastOut);
+                AssertClose(refOut, fastOut, 0.0);
+
+                // Calibrated scale derivation.
+                var model = new VectorModel<double>(new Vector<double>(w));
+                var cal = new[] { new Matrix<double>(1, w.Length) };
+                var qRef = new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgCal);
+                IFullModel<double, Matrix<double>, Vector<double>> calRef;
+                using (new GradientTape<double>())
+                {
+                    qRef.Calibrate(model, cal);
+                    calRef = qRef.Quantize(model, cfgCal);
+                }
+
+                var qFast = new Int4Quantizer<double, Matrix<double>, Vector<double>>(cfgCal);
+                qFast.Calibrate(model, cal);
+                var calFast = qFast.Quantize(model, cfgCal);
+                AssertClose(new[] { qRef.GetScaleFactor("global") }, new[] { qFast.GetScaleFactor("global") }, 0.0);
+                AssertClose(
+                    InterfaceGuard.Parameterizable(calRef).GetParameters().AsSpan(),
+                    InterfaceGuard.Parameterizable(calFast).GetParameters().AsSpan(),
+                    0.0);
+                if (!double.IsNaN(w[0]) && !double.IsNaN(w[1]))
+                {
+                    Assert.False(double.IsNaN(qFast.GetScaleFactor("global")));
+                }
+                else
+                {
+                    Assert.True(double.IsNaN(qFast.GetScaleFactor("global")));
+                }
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void NF4Quantizer_NaNScaleAndCodebookBoundaries_MatchFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+
+            // NaN in a block: the fallback stores scale 1 and keeps the finite weight on that scale.
+            var nanRef = QuantizeBothPaths(
+                () => new NF4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 2),
+                new[] { 2.0, double.NaN, double.NaN, double.NaN }, cfg, "block_0", out double rs, out double fs, out var nanFast);
+            Assert.Equal(1.0, rs);
+            Assert.Equal(1.0, fs);
+            AssertClose(nanRef, nanFast, 0.0);
+
+            // Every split of the codebook, its exact midpoint, and a few ulps on each side, in one block of scale 1.
+            double[] codes =
+            {
+                -1.0, -0.6961928, -0.5250730, -0.3949460, -0.2844714, -0.1828020, -0.0911346, 0.0,
+                0.0796089, 0.1609563, 0.2461107, 0.3379640, 0.4407326, 0.5626170, 0.7229568, 1.0
+            };
+            double[] treeSplits = { -0.8480964, -0.6106329, -0.4600095, -0.3397087, -0.2336367, -0.1369683, -0.0455673, 0.03980445, 0.1202826, 0.2035335, 0.29203735, 0.3893483, 0.5016748, 0.6427869, 0.8614784 };
+            var probes = new List<double> { 1.0 };
+            for (int i = 0; i < 15; i++)
+            {
+                foreach (double centre in new[] { (codes[i] + codes[i + 1]) / 2.0, treeSplits[i] })
+                {
+                    double v = centre;
+                    for (int s = 0; s < 4; s++) v = Math.BitDecrement(v);
+                    for (int s = 0; s < 9; s++)
+                    {
+                        probes.Add(v);
+                        v = Math.BitIncrement(v);
+                    }
+                }
+            }
+
+            var refOut = QuantizeBothPaths(
+                () => new NF4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: probes.Count),
+                probes.ToArray(), cfg, "block_0", out double r1, out double f1, out var fastOut);
+            Assert.Equal(1.0, r1);
+            Assert.Equal(1.0, f1);
+            AssertClose(refOut, fastOut, 0.0);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void MXFP4Quantizer_NaNAndCalibratedScale_MatchFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int4, CalibrationMethod = CalibrationMethod.None };
+
+            // [12, NaN]: the fallback propagates NaN and stores the default scale 1; [NaN] alone maps to code 0.
+            var refOut = QuantizeBothPaths(
+                () => new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 2),
+                new[] { 12.0, double.NaN, double.NaN, double.NaN }, cfg, "block_0", out double rs, out double fs, out var fastOut);
+            Assert.Equal(1.0, rs);
+            Assert.Equal(1.0, fs);
+            AssertClose(refOut, fastOut, 0.0);
+            Assert.Equal(0.0, fastOut[2]);
+
+            // Calibrated scale for [5, 0.625]: 5/6 keeps 0.625 at the 0.75 midpoint, which resolves to 0.5.
+            var model = new VectorModel<double>(new Vector<double>(new[] { 5.0, 0.625 }));
+            var cal = new[] { new Matrix<double>(1, 2) };
+            var qRef = new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 2);
+            IFullModel<double, Matrix<double>, Vector<double>> calRef;
+            using (new GradientTape<double>())
+            {
+                qRef.Calibrate(model, cal);
+                calRef = qRef.Quantize(model, cfg);
+            }
+
+            var qFast = new MXFP4Quantizer<double, Matrix<double>, Vector<double>>(cfg, blockSize: 2);
+            qFast.Calibrate(model, cal);
+            var calFast = qFast.Quantize(model, cfg);
+            Assert.Equal(qRef.GetScaleFactor("block_0"), qFast.GetScaleFactor("block_0"));
+            var calRefP = InterfaceGuard.Parameterizable(calRef).GetParameters().AsSpan().ToArray();
+            var calFastP = InterfaceGuard.Parameterizable(calFast).GetParameters().AsSpan().ToArray();
+            AssertClose(calRefP, calFastP, 0.0);
+            Assert.Equal(0.5 * (5.0 / 6.0), calFastP[1]);
         }
         finally
         {

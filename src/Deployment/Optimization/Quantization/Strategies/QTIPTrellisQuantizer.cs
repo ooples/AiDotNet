@@ -300,7 +300,9 @@ public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TIn
         double[] buffer = dPool.Rent(group);
         double[] cost = dPool.Rent(numStates);
         double[] next = dPool.Rent(numStates);
-        int[] backPointer = iPool.Rent(group * numStates);
+        // The backpointer table (group x numStates) is only needed once a group actually runs the trellis; an
+        // all-zero model skips Encode like the fallback and must not size (or overflow) this rental.
+        int[]? backPointer = null;
         var result = new T[length];
         try
         {
@@ -354,9 +356,10 @@ public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TIn
                     continue;
                 }
 
-                double invRms = 1.0 / rms;
-                for (int i = 0; i < group; i++) Unsafe.Add(ref bufRef, i) *= invRms;
+                // Divide like the fallback: the reciprocal of a subnormal rms overflows to infinity.
+                for (int i = 0; i < group; i++) Unsafe.Add(ref bufRef, i) /= rms;
 
+                backPointer ??= iPool.Rent(checked(group * numStates));
                 ViterbiRoundTripInPlace(buffer, group, k, stateBits, table, numStates, cost, next, backPointer);
 
                 for (int i = 0; i < group; i++) Unsafe.Add(ref bufRef, i) *= rms;
@@ -391,7 +394,10 @@ public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TIn
             dPool.Return(buffer);
             dPool.Return(cost);
             dPool.Return(next);
-            iPool.Return(backPointer);
+            if (backPointer is not null)
+            {
+                iPool.Return(backPointer);
+            }
         }
     }
 

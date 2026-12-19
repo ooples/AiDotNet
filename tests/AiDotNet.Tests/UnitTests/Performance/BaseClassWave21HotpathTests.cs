@@ -389,6 +389,168 @@ public class BaseClassWave21HotpathTests
     }
 
     [Fact]
+    public void QTIPTrellisQuantizer_AllZeroHugeGroup_SkipsTrellisBuffers()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // group (2^21) x numStates (2^10 at 4 bits) = 2^31 overflows int; an all-zero model never runs the trellis.
+            int n = 1 << 21;
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int8, Strategy = QuantizationStrategy.QTIPTrellis, TargetBitWidth = 4 };
+            var q = new QTIPTrellisQuantizer<double, Matrix<double>, Vector<double>>(cfg, groupSize: n);
+            var result = q.QuantizeParameters(new Vector<double>(new double[n]), 4);
+            Assert.Equal(n, result.Length);
+            var span = result.AsSpan();
+            for (int i = 0; i < n; i++)
+            {
+                Assert.True(span[i] == 0.0, $"Index {i}: {span[i]}");
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void QuIPSharpQuantizer_EdgeCases_MatchFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Int8, Strategy = QuantizationStrategy.QuIPSharp, TargetBitWidth = 2 };
+            var cases = new (double[] Weights, int GroupSize)[]
+            {
+                // Transform contains -0.6665, whose rounded distances pick -0.333 in the fallback.
+                (new[] { 0.16675, 0.8332500000000002, 0.0, 0.0 }, 4),
+                // Hadamard of [inf, inf, 0, 0] contains NaN; the fallback scale is 1.
+                (new[] { double.PositiveInfinity, double.PositiveInfinity, 0.0, 0.0 }, 4),
+                // A configured group far larger than the input must not size the scratch from the configuration.
+                (new[] { 0.5, -0.25, 1.0, 0.75 }, (1 << 30) + 1),
+            };
+
+            foreach (var (w, groupSize) in cases)
+            {
+                var model = new VectorModel<double>(new Vector<double>(w));
+                var qRef = new QuIPSharpQuantizer<double, Matrix<double>, Vector<double>>(cfg, groupSize: groupSize);
+                IFullModel<double, Matrix<double>, Vector<double>> outRef;
+                using (new GradientTape<double>())
+                {
+                    outRef = qRef.Quantize(model, cfg);
+                }
+
+                var qFast = new QuIPSharpQuantizer<double, Matrix<double>, Vector<double>>(cfg, groupSize: groupSize);
+                var outFast = qFast.Quantize(model, cfg);
+                AssertClose(new[] { qRef.GetScaleFactor("group_0") }, new[] { qFast.GetScaleFactor("group_0") }, 0.0);
+                AssertClose(
+                    InterfaceGuard.Parameterizable(outRef).GetParameters().AsSpan(),
+                    InterfaceGuard.Parameterizable(outFast).GetParameters().AsSpan(),
+                    0.0);
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void FP8Quantizer_NaNScale_DivisionAndBinadeCarry_MatchFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var cfg = new QuantizationConfiguration { Mode = QuantizationMode.Float16, CalibrationMethod = CalibrationMethod.None };
+            foreach (var fmt in new[] { FP8Format.E4M3, FP8Format.E5M2 })
+            {
+                var inputs = new[]
+                {
+                    new[] { 1.0, double.NaN },
+                    new[] { double.MaxValue },
+                    new[] { 448.0, 7.999999999999999, 1.95 },
+                };
+
+                foreach (var w in inputs)
+                {
+                    var model = new VectorModel<double>(new Vector<double>(w));
+                    var qRef = new FP8Quantizer<double, Matrix<double>, Vector<double>>(fmt, cfg);
+                    IFullModel<double, Matrix<double>, Vector<double>> outRef;
+                    using (new GradientTape<double>())
+                    {
+                        outRef = qRef.Quantize(model, cfg);
+                    }
+
+                    var qFast = new FP8Quantizer<double, Matrix<double>, Vector<double>>(fmt, cfg);
+                    var outFast = qFast.Quantize(model, cfg);
+                    AssertClose(new[] { qRef.GetScaleFactor("global") }, new[] { qFast.GetScaleFactor("global") }, 0.0);
+                    var r = InterfaceGuard.Parameterizable(outRef).GetParameters().AsSpan().ToArray();
+                    var f = InterfaceGuard.Parameterizable(outFast).GetParameters().AsSpan().ToArray();
+                    AssertClose(r, f, 0.0);
+
+                    if (w.Length == 1)
+                    {
+                        // Multiplying by a rounded reciprocal of the scale overflowed this to infinity.
+                        Assert.False(double.IsInfinity(f[0]), $"{fmt}: {f[0]}");
+                    }
+                    else if (w.Length == 3)
+                    {
+                        // Rounded mantissas carry into the next binade instead of clamping one binade low.
+                        Assert.Equal(448.0, f[0]);
+                        Assert.Equal(8.0, f[1]);
+                        Assert.Equal(2.0, f[2]);
+                    }
+                    else
+                    {
+                        Assert.Equal(1.0, qFast.GetScaleFactor("global"));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void ActivationStatistics_NaN_PropagatesLikeFallback()
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var t = new Tensor<double>(new[] { 2.0, double.NaN }, new[] { 2, 1 });
+            var refStats = new LayerActivationStats<double> { LayerName = "l1" };
+            using (new GradientTape<double>())
+            {
+                refStats.Update(t);
+            }
+
+            var fastStats = new LayerActivationStats<double> { LayerName = "l1" };
+            fastStats.Update(t);
+
+            AssertClose(
+                new[] { refStats.MinValue, refStats.MaxValue, refStats.MaxAbsValue },
+                new[] { fastStats.MinValue, fastStats.MaxValue, fastStats.MaxAbsValue },
+                0.0);
+            Assert.True(double.IsNaN(fastStats.MaxAbsValue));
+            Assert.NotNull(refStats.PerChannelMaxAbs);
+            Assert.NotNull(fastStats.PerChannelMaxAbs);
+            if (refStats.PerChannelMaxAbs is not null && fastStats.PerChannelMaxAbs is not null)
+            {
+                AssertClose(refStats.PerChannelMaxAbs, fastStats.PerChannelMaxAbs, 0.0);
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Benchmark_Wave21_Hotpaths()
     {
         var previous = AiDotNetEngine.Current;

@@ -102,12 +102,9 @@ public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutpu
 
         for (int i = 0; i < len; i++)
         {
-            var value = sourceValues[i];
-
-            // Convert to FP16 (Half) and back to simulate precision loss
-            var fp16Value = ConvertToFloat16(value);
-            var fp32Value = ConvertFromFloat16(fp16Value);
-
+            // Convert to FP16 (Half) and back to simulate precision loss. Both this path and the direct CPU path
+            // share RoundTripFloat16, so they round identically (round-to-nearest-even, subnormals preserved).
+            var fp32Value = RoundTripFloat16((float)sourceValues[i]);
             quantizedValues[i] = (T)Convert.ChangeType(fp32Value, typeof(T));
         }
 
@@ -137,138 +134,99 @@ public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutpu
         }
     }
 
+    /// <summary>
+    /// Rounds a float to the nearest IEEE 754 binary16 value (round-to-nearest-even, subnormals and signed zero
+    /// preserved, overflow to infinity) and widens it back to float.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float RoundTripFloat16(float floatValue)
+    internal static float RoundTripFloat16(float floatValue)
     {
-        int bits = Unsafe.As<float, int>(ref floatValue);
-        int sign = (bits >> 31) & 0x1;
-        int exponent = (bits >> 23) & 0xFF;
-        int mantissa = bits & 0x7FFFFF;
-
-        ushort fp16;
-        if (exponent == 0xFF)
-        {
-            ushort nanMantissa = (ushort)(mantissa != 0 ? ((mantissa >> 13) | 0x200) : 0);
-            fp16 = (ushort)((sign << 15) | 0x7C00 | nanMantissa);
-        }
-        else if (exponent == 0 && mantissa == 0)
-        {
-            fp16 = (ushort)(sign << 15);
-        }
-        else
-        {
-            int fp16Exponent = exponent - 127 + 15;
-            if (fp16Exponent >= 31)
-            {
-                fp16 = (ushort)((sign << 15) | 0x7C00);
-            }
-            else if (fp16Exponent <= 0)
-            {
-                fp16 = (ushort)(sign << 15);
-            }
-            else
-            {
-                fp16 = (ushort)((sign << 15) | (fp16Exponent << 10) | (mantissa >> 13));
-            }
-        }
-
-        int fSign = (fp16 >> 15) & 0x1;
-        int fExp = (fp16 >> 10) & 0x1F;
-        int fMan = fp16 & 0x3FF;
-        if (fExp == 0x1F)
-        {
-            return fMan != 0 ? float.NaN : (fSign != 0 ? float.NegativeInfinity : float.PositiveInfinity);
-        }
-
-        if (fExp == 0 && fMan == 0)
-        {
-            return fSign != 0 ? -0.0f : 0.0f;
-        }
-
-        int outBits = (fSign << 31) | ((fExp - 15 + 127) << 23) | (fMan << 13);
-        return Unsafe.As<int, float>(ref outBits);
+#if NET5_0_OR_GREATER
+        return (float)(Half)floatValue;
+#else
+        return HalfBitsToFloat(FloatToHalfBits(floatValue));
+#endif
     }
 
-    private ushort ConvertToFloat16(double value)
+    /// <summary>
+    /// Encodes a float as IEEE 754 binary16 bits with round-to-nearest-even, including subnormal results and the
+    /// carry of a rounded mantissa into the exponent. Used on targets without <c>System.Half</c>.
+    /// </summary>
+    internal static ushort FloatToHalfBits(float floatValue)
     {
-        // Convert double to float first
-        var floatValue = (float)value;
+        uint bits = (uint)BitConverter.ToInt32(BitConverter.GetBytes(floatValue), 0);
+        uint sign = (bits >> 16) & 0x8000u;
+        uint abs = bits & 0x7FFFFFFFu;
 
-        // Get the bits
-        var bytes = BitConverter.GetBytes(floatValue);
-        var bits = BitConverter.ToInt32(bytes, 0);
-
-        // Extract sign, exponent, and mantissa
-        var sign = (bits >> 31) & 0x1;
-        var exponent = (bits >> 23) & 0xFF;
-        var mantissa = bits & 0x7FFFFF;
-
-        // Handle special cases
-        if (exponent == 0xFF)
+        if (abs >= 0x7F800000u)
         {
-            // Infinity or NaN - preserve mantissa bits for NaN
-            ushort nanMantissa = (ushort)(mantissa != 0 ? ((mantissa >> 13) | 0x200) : 0);
-            return (ushort)((sign << 15) | 0x7C00 | nanMantissa);
+            // Infinity keeps a zero mantissa; NaN keeps its payload's top bits and stays quiet.
+            return abs == 0x7F800000u
+                ? (ushort)(sign | 0x7C00u)
+                : (ushort)(sign | 0x7C00u | 0x200u | ((abs & 0x7FFFFFu) >> 13));
         }
 
-        if (exponent == 0 && mantissa == 0)
+        // 65520 is the midpoint between the largest finite half (65504, odd mantissa) and 65536; ties go to infinity.
+        if (abs >= 0x477FF000u)
         {
-            // Zero
-            return (ushort)(sign << 15);
+            return (ushort)(sign | 0x7C00u);
         }
 
-        // Adjust exponent for FP16 bias
-        var fp16Exponent = exponent - 127 + 15;
-
-        // Handle overflow/underflow
-        if (fp16Exponent >= 31)
+        if (abs < 0x38800000u)
         {
-            // Overflow to infinity
-            return (ushort)((sign << 15) | 0x7C00);
+            // Below the smallest normal half (2^-14): the result is a subnormal m * 2^-24 or zero.
+            // 2^-25 is the midpoint between zero and the smallest subnormal; the tie rounds to even (zero).
+            if (abs <= 0x33000000u)
+            {
+                return (ushort)sign;
+            }
+
+            int exp = (int)(abs >> 23);
+            uint mant = (abs & 0x7FFFFFu) | 0x800000u;
+            int shift = 126 - exp;
+            uint m = mant >> shift;
+            uint rem = mant & ((1u << shift) - 1u);
+            uint halfway = 1u << (shift - 1);
+            if (rem > halfway || (rem == halfway && (m & 1u) != 0))
+            {
+                m++; // m == 0x400 encodes the smallest normal, which is the correct carry.
+            }
+
+            return (ushort)(sign | m);
         }
 
-        if (fp16Exponent <= 0)
+        uint h = ((abs >> 23) - 127u + 15u) << 10 | ((abs & 0x7FFFFFu) >> 13);
+        uint r = abs & 0x1FFFu;
+        if (r > 0x1000u || (r == 0x1000u && (h & 1u) != 0))
         {
-            // Underflow to zero or denormal
-            return (ushort)(sign << 15);
+            h++; // A mantissa carry correctly increments the exponent.
         }
 
-        // Convert mantissa (23 bits to 10 bits)
-        var fp16Mantissa = mantissa >> 13;
-
-        // Combine into FP16
-        return (ushort)((sign << 15) | (fp16Exponent << 10) | fp16Mantissa);
+        return (ushort)(sign | h);
     }
 
-    private float ConvertFromFloat16(ushort fp16)
+    /// <summary>
+    /// Widens IEEE 754 binary16 bits to float exactly, including subnormals.
+    /// </summary>
+    internal static float HalfBitsToFloat(ushort fp16)
     {
-        // Extract components
-        var sign = (fp16 >> 15) & 0x1;
-        var exponent = (fp16 >> 10) & 0x1F;
-        var mantissa = fp16 & 0x3FF;
+        int sign = (fp16 >> 15) & 0x1;
+        int exponent = (fp16 >> 10) & 0x1F;
+        int mantissa = fp16 & 0x3FF;
 
-        // Handle special cases
         if (exponent == 0x1F)
         {
-            // Infinity or NaN
             return mantissa != 0 ? float.NaN : (sign != 0 ? float.NegativeInfinity : float.PositiveInfinity);
         }
 
-        if (exponent == 0 && mantissa == 0)
+        if (exponent == 0)
         {
-            // Zero
-            return sign != 0 ? -0.0f : 0.0f;
+            // Zero or subnormal: mantissa * 2^-24 is exact in float.
+            float sub = mantissa * 5.9604644775390625E-8f;
+            return sign != 0 ? -sub : sub;
         }
 
-        // Adjust exponent for FP32 bias
-        var fp32Exponent = exponent - 15 + 127;
-
-        // Expand mantissa (10 bits to 23 bits)
-        var fp32Mantissa = mantissa << 13;
-
-        // Combine into FP32
-        var bits = (sign << 31) | (fp32Exponent << 23) | fp32Mantissa;
-        var bytes = BitConverter.GetBytes(bits);
-        return BitConverter.ToSingle(bytes, 0);
+        int outBits = (sign << 31) | ((exponent - 15 + 127) << 23) | (mantissa << 13);
+        return BitConverter.ToSingle(BitConverter.GetBytes(outBits), 0);
     }
 }
