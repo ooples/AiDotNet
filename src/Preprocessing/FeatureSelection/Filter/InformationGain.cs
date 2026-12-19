@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -69,6 +75,17 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
 
         // Compute target entropy
         var targetCounts = new Dictionary<int, int>();
@@ -179,6 +196,15 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         if (_selectedIndices is null)
             throw new InvalidOperationException("InformationGain has not been fitted.");
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         int numRows = data.Rows;
         int numCols = _selectedIndices.Length;
         var result = new T[numRows, numCols];
@@ -188,6 +214,225 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 result[i, j] = data[i, _selectedIndices[j]];
 
         return new Matrix<T>(result);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int nBins = _nBins;
+        int[] rawLabels = ArrayPool<int>.Shared.Rent(n);
+        int[] sortedLabels = ArrayPool<int>.Shared.Rent(n);
+        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
+        int[]? classCounts = null;
+        int[]? binCounts = null;
+        int[]? jointCounts = null;
+
+        try
+        {
+            var ySpan = target.AsSpan();
+            bool isDouble = typeof(T) == typeof(double);
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int lbl = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    rawLabels[i] = lbl;
+                    sortedLabels[i] = lbl;
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int lbl = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    rawLabels[i] = lbl;
+                    sortedLabels[i] = lbl;
+                }
+            }
+
+            Array.Sort(sortedLabels, 0, n);
+            int nClasses = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == 0 || sortedLabels[i] != sortedLabels[i - 1])
+                    sortedLabels[nClasses++] = sortedLabels[i];
+            }
+
+            classCounts = ArrayPool<int>.Shared.Rent(nClasses);
+            Array.Clear(classCounts, 0, nClasses);
+            for (int i = 0; i < n; i++)
+            {
+                int c = Array.BinarySearch(sortedLabels, 0, nClasses, rawLabels[i]);
+                classIndex[i] = c;
+                classCounts[c]++;
+            }
+
+            double invN = 1.0 / n;
+            double targetEntropy = 0.0;
+            for (int c = 0; c < nClasses; c++)
+            {
+                int cnt = classCounts[c];
+                if (cnt > 0)
+                {
+                    double py = cnt * invN;
+                    targetEntropy -= py * Math.Log(py);
+                }
+            }
+
+            int jointLen = nBins * nClasses;
+            binCounts = ArrayPool<int>.Shared.Rent(nBins);
+            jointCounts = ArrayPool<int>.Shared.Rent(jointLen);
+            var gains = new double[p];
+
+            var dataSpan = data.AsSpan();
+            int maxBin = nBins - 1;
+
+            for (int j = 0; j < p; j++)
+            {
+                Array.Clear(binCounts, 0, nBins);
+                Array.Clear(jointCounts, 0, jointLen);
+
+                if (isDouble)
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    double minVal = Unsafe.Add(ref dRef, j);
+                    double maxVal = minVal;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dRef, i * p + j);
+                        if (val < minVal) minVal = val;
+                        if (val > maxVal) maxVal = val;
+                    }
+                    double range = maxVal - minVal;
+                    if (range < 1e-10) range = 1.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dRef, i * p + j);
+                        int bin = (int)(((val - minVal) / range) * nBins);
+                        if (bin > maxBin) bin = maxBin;
+                        else if (bin < 0) bin = 0;
+                        binCounts[bin]++;
+                        jointCounts[bin * nClasses + classIndex[i]]++;
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    double minVal = Unsafe.Add(ref dRef, j);
+                    double maxVal = minVal;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dRef, i * p + j);
+                        if (val < minVal) minVal = val;
+                        if (val > maxVal) maxVal = val;
+                    }
+                    double range = maxVal - minVal;
+                    if (range < 1e-10) range = 1.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dRef, i * p + j);
+                        int bin = (int)(((val - minVal) / range) * nBins);
+                        if (bin > maxBin) bin = maxBin;
+                        else if (bin < 0) bin = 0;
+                        binCounts[bin]++;
+                        jointCounts[bin * nClasses + classIndex[i]]++;
+                    }
+                }
+
+                double condEntropy = 0.0;
+                for (int b = 0; b < nBins; b++)
+                {
+                    int bc = binCounts[b];
+                    if (bc == 0) continue;
+                    double px = bc * invN;
+                    double invBc = 1.0 / bc;
+                    double hBin = 0.0;
+                    int bOff = b * nClasses;
+                    for (int c = 0; c < nClasses; c++)
+                    {
+                        int jc = jointCounts[bOff + c];
+                        if (jc == 0) continue;
+                        double pCond = jc * invBc;
+                        hBin -= pCond * Math.Log(pCond);
+                    }
+                    condEntropy += px * hBin;
+                }
+
+                gains[j] = targetEntropy - condEntropy;
+            }
+
+            _informationGains = gains;
+            _selectedIndices = SelectTopKIndicesSorted(gains, p, Math.Min(_nFeaturesToSelect, p));
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(rawLabels);
+            ArrayPool<int>.Shared.Return(sortedLabels);
+            ArrayPool<int>.Shared.Return(classIndex);
+            if (classCounts is not null) ArrayPool<int>.Shared.Return(classCounts);
+            if (binCounts is not null) ArrayPool<int>.Shared.Return(binCounts);
+            if (jointCounts is not null) ArrayPool<int>.Shared.Return(jointCounts);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            for (int i = 0; i < p; i++) order[i] = i;
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(order, 0, selected, 0, k);
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
