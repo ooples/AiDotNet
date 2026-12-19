@@ -216,6 +216,19 @@ public class PortfolioAllocatorEndToEndTests
     }
 
     [Fact]
+    public void GatRejectsABatchOfWindowsInsteadOfTrainingOnRawPanels()
+    {
+        // The stack reads per-window asset tokens and that window's graph; a [batch, lookback, assets] tensor fed to
+        // the standard step would reach the graph-attention layer as raw node features (or train on a stale graph).
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40, Seed = 11 };
+        var model = new GraphAttentionPortfolio<double>(options);
+        var batch = new Tensor<double>(new[] { 2, 40, Assets });
+        var holding = new Tensor<double>(new[] { 2, 20, Assets });
+
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(batch, holding));
+    }
+
+    [Fact]
     public void GatAllocationIsStillLongOnlyAndFullyInvested()
     {
         var options = new GraphAttentionPortfolioOptions<double> { NumAssets = Assets, CorrelationWindow = 40, Seed = 11 };

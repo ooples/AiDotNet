@@ -661,7 +661,7 @@ internal static class ObjectiveOps
             double invTemp = 1.0 / temperature;
             // Inverse temperature is applied to the matrix product, as on the engine path: folding it into an
             // operand first can overflow (a = 1e38f with temperature 0.1) even though the final logit is finite.
-            var left = normalize ? new Tensor<T>(new[] { m, k }) : a;
+            var leftOperand = normalize ? new Tensor<T>(new[] { m, k }) : a;
             var rightTrans = new Tensor<T>(new[] { k, n });
             Tensor<T> product;
             if (typeof(T) == typeof(double))
@@ -671,7 +671,7 @@ internal static class ObjectiveOps
                 ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rightTrans.AsWritableSpan()));
                 if (normalize)
                 {
-                    ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(left.AsWritableSpan()));
+                    ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(leftOperand.AsWritableSpan()));
                     for (int i = 0; i < m; i++)
                     {
                         int off = i * k;
@@ -699,7 +699,7 @@ internal static class ObjectiveOps
                     }
                 }
 
-                product = engine.TensorMatMul(left, rightTrans);
+                product = engine.TensorMatMul(leftOperand, rightTrans);
                 ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
                 int mn = m * n;
                 for (int i = 0; i < mn; i++) Unsafe.Add(ref pRef, i) *= invTemp;
@@ -712,7 +712,7 @@ internal static class ObjectiveOps
                 ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rightTrans.AsWritableSpan()));
                 if (normalize)
                 {
-                    ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(left.AsWritableSpan()));
+                    ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(leftOperand.AsWritableSpan()));
                     for (int i = 0; i < m; i++)
                     {
                         int off = i * k;
@@ -740,7 +740,7 @@ internal static class ObjectiveOps
                     }
                 }
 
-                product = engine.TensorMatMul(left, rightTrans);
+                product = engine.TensorMatMul(leftOperand, rightTrans);
                 float invTempF = (float)invTemp;
                 ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(product.AsWritableSpan()));
                 int mn = m * n;
