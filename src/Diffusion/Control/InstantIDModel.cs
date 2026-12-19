@@ -164,7 +164,7 @@ public partial class InstantIDModel<T> : LatentDiffusionModelBase<T>
             contextDim: CROSS_ATTENTION_DIM, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8,
             transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
-            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDim);
+            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320));
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,

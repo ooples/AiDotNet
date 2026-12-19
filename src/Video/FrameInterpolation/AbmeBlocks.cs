@@ -118,13 +118,15 @@ internal static class AbmeOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = flow.Shape[0], h = flow.Shape[2], w = flow.Shape[3];
-        var mask = new Tensor<T>(new[] { n, 1, h, w });
+        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());               // [n, 2, h, w]
+        var mask = new T[n * h * w];
+        T one = ops.One, zero = ops.Zero;
         for (int b = 0; b < n; b++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    double px = w > 1 ? x + ops.ToDouble(flow[b, 0, y, x]) : 0.0;
-                    double py = h > 1 ? y + ops.ToDouble(flow[b, 1, y, x]) : 0.0;
+                    double px = w > 1 ? x + flowValues[((b * 2) * h + y) * w + x] : 0.0;
+                    double py = h > 1 ? y + flowValues[((b * 2 + 1) * h + y) * w + x] : 0.0;
                     int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
                     double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
                     double total = 0;
@@ -135,9 +137,9 @@ internal static class AbmeOps
                             if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
                             total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
                         }
-                    mask[b, 0, y, x] = total < 0.999 ? ops.Zero : ops.One;
+                    mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
                 }
-        return mask;
+        return new Tensor<T>(mask, new[] { n, 1, h, w });
     }
 
     private static Tensor<T> Masked<T>(IEngine engine, Tensor<T> warped, Tensor<T> flow)
@@ -179,16 +181,21 @@ internal static class AbmeOps
         var f2 = L2Normalize(engine, feature2);
         int n = sbm.Shape[0], h = sbm.Shape[2], w = sbm.Shape[3];
         var maps = new List<Tensor<T>>();
+        // The displacements −md..md, in T.
+        var shifts = new double[2 * md + 1];
+        for (int s = 0; s < shifts.Length; s++) shifts[s] = s - md;
+        var shiftValues = ConversionsHelper.FromDoubles<T>(shifts);
+        int plane = h * w;
         for (int v = -md; v <= md; v++)
             for (int u = -md; u <= md; u++)
             {
-                var offset = new Tensor<T>(new[] { n, 2, h, w });
+                var offsetValues = new T[n * 2 * plane];
                 for (int b = 0; b < n; b++)
-                    for (int i = 0; i < h * w; i++)
-                    {
-                        offset[(b * 2) * h * w + i] = ops.FromDouble(u);
-                        offset[(b * 2 + 1) * h * w + i] = ops.FromDouble(v);
-                    }
+                {
+                    offsetValues.AsSpan(b * 2 * plane, plane).Fill(shiftValues[u + md]);
+                    offsetValues.AsSpan((b * 2 + 1) * plane, plane).Fill(shiftValues[v + md]);
+                }
+                var offset = new Tensor<T>(offsetValues, new[] { n, 2, h, w });
                 var displaced = engine.TensorAdd(sbm, offset);
                 var backward = BorderWarp(engine, f1, engine.TensorNegate(displaced));
                 var forward = BorderWarp(engine, f2, displaced);
@@ -273,8 +280,10 @@ internal static class AbmeOps
         var ops = MathHelper.GetNumericOperations<T>();
         Tensor<T> Channel(int c, double weight) => engine.TensorMultiplyScalar(engine.TensorNarrow(image, 1, c, 1), ops.FromDouble(255.0 * weight));
         var gray = engine.TensorAdd(engine.TensorAdd(Channel(0, 0.299), Channel(1, 0.587)), Channel(2, 0.114));
-        var identity = new Tensor<T>(new[] { 49, 1, 7, 7 });
-        for (int k = 0; k < 49; k++) identity[k * 49 + k] = ops.One;
+        var identityValues = new T[49 * 49];
+        T one = ops.One;
+        for (int k = 0; k < 49; k++) identityValues[k * 49 + k] = one;
+        var identity = new Tensor<T>(identityValues, new[] { 49, 1, 7, 7 });
         var patches = engine.Conv2D(gray, identity, new[] { 1, 1 }, new[] { 3, 3 }, new[] { 1, 1 });
         var difference = engine.TensorSubtract(patches, engine.TensorBroadcastTo(gray, patches.Shape.ToArray()));
         var scale = engine.TensorSqrt(engine.TensorAddScalar(engine.TensorSquare(difference), ops.FromDouble(0.81)));
@@ -292,15 +301,17 @@ internal static class AbmeOps
         var soft = engine.TensorDivide(delta, engine.TensorAddScalar(delta, ops.FromDouble(0.1)));
         var distance = engine.ReduceSum(soft, new[] { 1 }, true);
         int n = distance.Shape[0], h = distance.Shape[2], w = distance.Shape[3];
-        var valid = new Tensor<T>(distance._shape);
+        var validValues = new T[distance.Length];
+        T one = ops.One;
         int count = 0;
         for (int b = 0; b < n; b++)
             for (int y = 3; y < h - 3; y++)
                 for (int x = 3; x < w - 3; x++)
                 {
-                    valid[(b * h + y) * w + x] = ops.One;
+                    validValues[(b * h + y) * w + x] = one;
                     count++;
                 }
+        var valid = new Tensor<T>(validValues, distance._shape);
         var sum = engine.ReduceSum(engine.TensorMultiply(distance, valid), new[] { 0, 1, 2, 3 }, false);
         return engine.TensorMultiplyScalar(sum, ops.FromDouble(1.0 / Math.Max(1, count)));
     }

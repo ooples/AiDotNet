@@ -1,5 +1,6 @@
-﻿using System.IO;
+using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
@@ -11,178 +12,283 @@ using Microsoft.ML.OnnxRuntime;
 namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 
 /// <summary>
-/// EfficientSAM: Leveraged Masked Image Pretraining for efficient SAM.
+/// EfficientSAM: a plain ViT encoder pretrained by SAM-leveraged masked image modeling (SAMI), with SAM's design of prompt encoder and mask decoder.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Efficient segment anything with strong pre-training. Interactive segmentation.
-///
-/// Common use cases:
-/// - Efficient segment anything with strong pre-training
-/// - Interactive segmentation
-/// - Automatic mask generation
-/// - Production SAM deployment
+/// <b>For Beginners:</b> EfficientSAM segments any object you point at or box, like SAM, with a small plain ViT (ViT-Tiny or ViT-Small) that learned to reproduce SAM's image features. Prompts are points and boxes.
 /// </para>
 /// <para>
-/// <b>Technical Details:</b>
-/// - SAMI (SAM Image) pre-training with masked autoencoder
-/// - Lightweight ViT encoder with MAE knowledge transfer
-/// - Cross-attention decoder for mask prediction
-/// - Better quality-efficiency trade-off than MobileSAM
+/// <b>Technical Details:</b> the official network (yformer/EfficientSAM), checked against the official code:
+/// - Plain ViT image encoder (ViT-T by default: width 192, 3 heads; ViT-S: 384, 6 heads; 12 blocks of global attention)
+///   on 16-pixel patches, the 224-pixel pretraining position table bicubically resized to the grid, and SAM's neck
+/// - EfficientSAM's prompt encoder: up to six points (a box is its two corners), padded with invalid points
+/// - EfficientSAM's mask decoder: SAM's two-way transformer and hypernetworks with GELU and a GroupNorm upscaling
+/// - Images are resized to the 1024 square (bilinear) and normalized with the ImageNet mean and std; masks are
+///   resized bicubically back to the image
+/// - SetImage encodes once; prompts then only run the decoder; there is no mask prompt
+/// - SegmentEverything is SAM's automatic mask generator; Train is SAM's interactive training simulation (focal, dice
+///   and IoU losses), the recipe the paper fine-tunes with
 /// </para>
 /// <para>
 /// <b>Reference:</b> Xiong et al., "EfficientSAM: Leveraged Masked Image Pretraining for Efficient Segment Anything", CVPR 2024.
 /// </para>
-/// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. In native mode, prompts re-weight the encoder features before the shared convolutional
-/// decoder; in ONNX mode no decoder layers run, so the prompt re-weights the model's output instead. There is no
-/// prompt encoder or two-way mask decoder.
-/// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create an EfficientSAM model for efficient promptable segmentation
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.ImageSegmentation,
+///     taskType: NeuralNetworkTaskType.BinaryClassification,
 ///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 1);
 /// var model = new EfficientSAM&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
-/// var custom = new EfficientSAM&lt;double&gt;(architecture,
-///     options: new EfficientSAMOptions { NumClasses = 1, DropRate = 0 });
+/// model.SetImage(image);                                   // [3, H, W], pixel values 0..255
+/// var result = model.SegmentFromBox(box);                  // [x0, y0, x1, y1] in the image's pixels
+/// // Every tunable is set through the options object; these are the defaults:
+/// var custom = new EfficientSAM&lt;double&gt;(architecture, options: new EfficientSAMOptions { EncoderDim = 384, EncoderHeads = 6 /* EfficientSAM-S */ });
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Segmentation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("EfficientSAM: Leveraged Masked Image Pretraining for Efficient Segment Anything", "https://arxiv.org/abs/2312.00863", Year = 2024, Authors = "Yunyang Xiong, Bala Varadarajan, Lemeng Wu, Xiaoyu Xiang, Fanyi Xiao, Chenchen Zhu, Xiaoliang Dai, Dilin Wang, Fei Sun, Forrest Iandola, Raghuraman Krishnamoorthi, Vikas Chandra")]
-public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>
+[ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
+    "EfficientSAM keeps SAM's two-way-transformer mask decoder and prompt encoder design with a plain ViT encoder, so it runs SAM's network in EfficientSAM's style.")]
+public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>, Foundation.ISamFamilyModel<T>
 {
     private readonly EfficientSAMOptions _options;
-    /// <inheritdoc />
-    protected override double DefaultLearningRate => _options.LearningRate;
-    /// <inheritdoc />
-    protected override double DefaultWeightDecay => _options.WeightDecay;
+    private SamNetwork<T>? _network;
+    private SamPredictor<T>? _predictor;
 
-    #region Fields
-    // Only EfficientSAM's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed, _encoderLayerEnd and
-    // _imageEmbedding all come from PromptableSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-    #endregion
+    /// <summary>Draws the prompts SAM's interactive training simulates.</summary>
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
-    #region Properties
-    /// <summary>
-    /// Gets whether using native mode (trainable) or ONNX mode (inference only).
-    /// </summary>
     internal bool UseNativeMode => _useNativeMode;
-    #endregion
 
-    #region Constructors
-    /// <summary>
-    /// Initializes EfficientSAM in native (trainable) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable EfficientSAM model.
-    /// </para>
-    /// </remarks>
+    /// <summary>The network (image encoder, prompt encoder and mask decoder).</summary>
+    internal SamNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+
+    /// <summary>The promptable inference over the network.</summary>
+    private SamPredictor<T> Predictor => _predictor ??= new SamPredictor<T>(Engine, Network, SamImageTransform.SquareBilinear, this);
+
+    Foundation.SamNetwork<T> Foundation.ISamFamilyModel<T>.SamNetwork => Network;
+
+    Foundation.SamPredictor<T> Foundation.ISamFamilyModel<T>.SamPredictor => Predictor;
+
+    /// <summary>EfficientSAM's prompt encoder takes points and boxes only.</summary>
+    public override bool SupportsMaskPrompts => false;
+
+    /// <summary>Creates a trainable EfficientSAM.</summary>
+    /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by
+    /// default).</param>
+    /// <param name="optimizer">The optimizer.</param>
+    /// <param name="lossFunction">Reported by the base; training minimizes SAM's focal, dice and IoU losses.</param>
+    /// <param name="options">Model options.</param>
     public EfficientSAM(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         EfficientSAMOptions? options = null)
-        : base(architecture, optimizer, lossFunction, (options ??= new EfficientSAMOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(options ??= new EfficientSAMOptions()), 1)
     {
-        _options = options; Options = _options;
-        ApplySamDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [192, 384, 384, 384];
-        _depths = [2, 2, 8, 2];
-        _decoderDim = 256;
+        _options = options ?? new EfficientSAMOptions(); Options = _options;
+        _options.Validate();
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Initializes EfficientSAM in ONNX (inference-only) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained EfficientSAM from ONNX for inference.
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates an inference-only EfficientSAM from an ONNX model.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="onnxModelPath">Path to the ONNX model.</param>
+    /// <param name="options">Model options.</param>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public EfficientSAM(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         EfficientSAMOptions? options = null)
-        : base(architecture, onnxModelPath, (options ??= new EfficientSAMOptions()).NumClasses)
+        : base(architecture, onnxModelPath, ValidatedClassCount(options ??= new EfficientSAMOptions()))
     {
-        _options = options; Options = _options;
-        ApplySamDefaultGeometry(architecture);
-        _dropRate = _options.DropRate;
-        _channelDims = [192, 384, 384, 384];
-        _depths = [2, 2, 8, 2];
-        _decoderDim = 256;
-        InitializeLayers();
+        _options = options ?? new EfficientSAMOptions(); Options = _options;
+        _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
+        _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
+    }
+
+    // Validates the options while the base initializer runs, so invalid options fail before the ONNX session opens.
+    private static int ValidatedClassCount(EfficientSAMOptions options)
+    {
+        options.Validate();
+        return 1;
+    }
+
+    /// <summary>The loss the base reports: SAM's focal and dice terms on mask logits.</summary>
+    private static ILossFunction<T> MaskLoss(EfficientSAMOptions options) => new CompositeLossWithLogits<T>(
+        (new FocalLoss<T>(gamma: options.FocalGamma, alpha: options.FocalAlpha), options.MaskFocalWeight),
+        (new DiceLoss<T>(), options.MaskDiceWeight));
+
+    /// <inheritdoc />
+    protected override double DefaultLearningRate => _options.LearningRate;
+
+    /// <inheritdoc />
+    protected override double DefaultWeightDecay => _options.WeightDecay;
+
+    /// <summary>
+    /// The network's configuration: the plain ViT from the options and EfficientSAM's prompt encoder and mask decoder, its encoder square sized to the architecture's longer side (rounded up to
+    /// 16 pixels).
+    /// </summary>
+    private SamConfiguration Configuration()
+    {
+        int longer = Math.Max(_height, _width);
+        int imageSize = (longer + 15) / 16 * 16;
+        var o = _options;
+        return new SamConfiguration
+        {
+            ImageSize = imageSize,
+            Channels = _channels,
+            Encoder = SamEncoderKind.PlainViT,
+            EncoderDim = o.EncoderDim,
+            EncoderDepth = o.EncoderDepth,
+            EncoderHeads = o.EncoderHeads,
+            MlpRatio = o.MlpRatio,
+            RelativePositions = false,
+            GlobalAttention = Enumerable.Range(0, o.EncoderDepth).ToArray(),
+            DecoderStyle = SamDecoderStyle.EfficientSam,
+            MaxPromptPoints = o.MaxPromptPoints,
+            // EfficientSam.preprocess normalizes 0..1 images by the ImageNet mean and std; on 0..255 pixels that is
+            // 255 times both.
+            PixelMean = new[] { 0.485 * 255, 0.456 * 255, 0.406 * 255 },
+            PixelStd = new[] { 0.229 * 255, 0.224 * 255, 0.225 * 255 },
+        };
+    }
+
+    /// <inheritdoc/>
+    protected override void InitializeLayers()
+    {
+        if (_options is null || _network is not null) return;
+        if (!_useNativeMode) { ClearLayers(); return; }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("EfficientSAM builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new SamNetwork<T>(Engine, layers, Configuration());
+        int seed = _options.Seed ?? 42;
+        _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
+    }
+
+    /// <summary>Loads an official EfficientSAM checkpoint's state dict (<c>image_encoder.</c>, <c>prompt_encoder.</c> and
+    /// <c>mask_decoder.</c>).</summary>
+    internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);
+
+    /// <summary>The same, straight from <paramref name="source"/> into the layers.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
+    // ------------------------------------------------------------------ image setting and prompts
+
+    /// <summary>The embedding of an image (pixel values in 0..255) brought to the encoder square.</summary>
+    /// <remarks>From an ONNX file, the session's output for the image.</remarks>
+    protected override Tensor<T> EncodeImage(Tensor<T> image) => _useNativeMode ? Predictor.Encode(image) : Predict(image);
+
+    /// <inheritdoc />
+    /// <remarks>From an ONNX file, the session's feature map is the embedding the prompts gate.</remarks>
+    public override void SetImage(Tensor<T> image)
+    {
+        if (!_useNativeMode)
+        {
+            base.SetImage(image);
+            return;
+        }
+        _imageEmbedding = Predictor.SetImage(image, EncodeImage);
+        _imageSet = true;
+    }
+
+    /// <summary>The three ambiguity-aware masks for points <c>[k, 2]</c> (x, y in the image) with labels <c>[k]</c>
+    /// (1 foreground, 0 background).</summary>
+    public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
+    {
+        EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromPoints(RequireImageEmbedding(), points, labels);
+        return Predictor.SegmentFromPoints(points, labels);
+    }
+
+    /// <summary>The mask for a box <c>[4]</c> (x0, y0, x1, y1 in the image): a single unambiguous mask.</summary>
+    public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
+    {
+        EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.FromBox(RequireImageEmbedding(), box);
+        return Predictor.SegmentFromBox(box);
+    }
+
+    /// <summary>Not supported: EfficientSAM's prompt encoder has no mask prompt.</summary>
+    public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
+    {
+        EnsureImageSet();
+        if (!_useNativeMode) throw new NotSupportedException("EfficientSAM's prompt encoder takes points and boxes only; it has no mask prompt.");
+        return Predictor.SegmentFromMask(mask);
+    }
+
+    /// <summary>SAM's automatic mask generator with its default settings (a 32×32 point grid, predicted IoU above 0.88,
+    /// stability at least 0.95, box non-maximum suppression at IoU 0.7).</summary>
+    public override List<PromptedSegmentationResult<T>> SegmentEverything()
+    {
+        EnsureImageSet();
+        if (!_useNativeMode) return SamFeatureMapPrompts.Everything(RequireImageEmbedding());
+        return Predictor.SegmentEverything();
+    }
+
+    // ------------------------------------------------------------------ inference without prompts, and training
+
+    /// <summary>The single-mask logits <c>[B, 1, H, W]</c> (or <c>[1, H, W]</c>) of images with no prompt.</summary>
+    protected override Tensor<T> Forward(Tensor<T> input)
+    {
+        bool hasBatch = input.Rank == 4;
+        if (!hasBatch) input = AddBatchDimension(input);
+        var logits = Predictor.Forward(input);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
+
+    /// <summary>
+    /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
+    /// (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and its masks: each image's prompt loop, averaged
+    /// (<see cref="SamTraining{T}.Declare"/>).
+    /// </summary>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
+        var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
+        return new[] { SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) => training.Objective(image, mask, _trainingRandom)) };
     }
 
     /// <summary>
-    /// Restores EfficientSAM's own 1024x1024 fallback for unspecified input geometry.
+    /// The interactive objective draws each step's prompts on the host (the prompt kind, the rounds without a new point)
+    /// and samples corrective points from the step's own predictions, which a compiled training plan would replay as
+    /// constants, so this model trains on the eager tape.
     /// </summary>
-    /// <remarks>
-    /// SegmentationModelBase falls back to 512x512 when the architecture leaves the input size
-    /// unset; every SAM variant has always fallen back to SAM's native 1024x1024 instead, so that
-    /// stays the model's own rule rather than becoming the shared default.
-    /// </remarks>
-    private void ApplySamDefaultGeometry(NeuralNetworkArchitecture<T> architecture)
-    {
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
-    }
-    #endregion
+    protected override bool SupportsFusedCompiledTraining => false;
 
-    #region Public Methods
-    // PredictCore's mode dispatch (ONNX -> PredictOnnx, native -> Forward) is inherited from
-    // SegmentationModelBase; both branches are overridden below.
-
-    /// <summary>Uses the same encoder/decoder graph for autodiff training as inference.</summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _useNativeMode ? Forward(input) : PredictOnnx(input);
-
-    #endregion
-
-    #region Private Methods
     /// <inheritdoc />
-    protected override Tensor<T> Forward(Tensor<T> input)
+    /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        base.RegisterState(state);
+        SamNetwork<T>.DeclareFourierMatrix(state, () => _network);
     }
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -195,132 +301,21 @@ public partial class EfficientSAM<T> : Common.PromptableSegmentationBase<T>
         using var results = _onnxSession.Run(inputs);
         var outputTensor = results.First().AsTensor<float>();
         var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
-        if (!hasBatch) result = RemoveBatchDimension(result); return result;
+        if (!hasBatch) result = RemoveBatchDimension(result);
+        return result;
     }
 
-    // AddBatchDimension / RemoveBatchDimension are inherited from SegmentationModelBase.
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the encoder and decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateEfficientSAMEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateEfficientSAMDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "EfficientSAM" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "EfficientSAM" },
+            { "InputHeight", _height },
+            { "InputWidth", _width },
+            { "UseNativeMode", _useNativeMode },
+            { "NumLayers", Layers.Count },
+        },
         ModelDataProvider = () => SerializeForMetadata()
     };
-
-    /// <summary>
-    /// Releases managed resources including the ONNX inference session.
-    /// </summary>
-    /// <param name="disposing">True when called from Dispose().</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Frees memory used by the ONNX runtime.
-    /// </para>
-    /// </remarks>
-    // Dispose of the ONNX session and the _disposed latch are handled by SegmentationModelBase.
-    #endregion
-
-    #region IPromptableSegmentation Implementation
-    // NumClasses / InputHeight / InputWidth / IsOnnxMode / Segment and the four Supports*Prompts
-    // flags all arrive from PromptableSegmentationBase with identical values.
-    [Scratch]
-    private Tensor<T>? _imageProbabilities;
-
-    /// <inheritdoc />
-    protected override Tensor<T> EncodeImage(Tensor<T> image) => Predict(image);
-
-    /// <inheritdoc />
-    public override void SetImage(Tensor<T> image)
-    {
-        // Cleared first, so a SetImage that fails leaves no probabilities of the previous image beside the new
-        // embedding.
-        _imageProbabilities = null;
-        base.SetImage(image);
-        var embedding = _imageEmbedding;
-        if (embedding is not null)
-        {
-            _imageProbabilities = Common.SegmentationTensorOps.SoftmaxAlongClassDim(embedding);
-        }
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        var attention = Common.SegmentationPostProcessing.PointAttention(
-            points, labels, h, w, sigma: Math.Max(h, w) / 10.0);
-        var sigAtt = Common.SegmentationTensorOps.Sigmoid(attention);
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(features, sigAtt);
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        int bx1 = (int)NumOps.ToDouble(box[0]), by1 = (int)NumOps.ToDouble(box[1]);
-        int bx2 = (int)NumOps.ToDouble(box[2]), by2 = (int)NumOps.ToDouble(box[3]);
-        var boxMask = Common.SegmentationTensorOps.BoxMask<T>(h, w, bx1, by1, bx2, by2);
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(features, boxMask);
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        int h = features.Shape[1], w = features.Shape[2];
-        var scoreMap = Common.SegmentationPostProcessing.GatedChannelMean(
-            features, Common.SegmentationPostProcessing.PositiveMaskGate(mask, h, w));
-        return BuildPromptMaskResult(scoreMap, h, w);
-    }
-
-    /// <inheritdoc />
-    public override List<PromptedSegmentationResult<T>> SegmentEverything()
-    {
-        var features = Common.SegmentationPostProcessing.PromptFeatures(RequireImageEmbedding());
-        var probs = _imageProbabilities ?? Common.SegmentationTensorOps.SoftmaxAlongClassDim(features);
-        return Common.SegmentationPostProcessing.SegmentEveryClass(features, probs);
-    }
-
-    private PromptedSegmentationResult<T> BuildPromptMaskResult(Tensor<T> scoreMap, int h, int w)
-        => Common.SegmentationPostProcessing.PromptMasksFromScores(scoreMap, h, w);
-    #endregion
 }

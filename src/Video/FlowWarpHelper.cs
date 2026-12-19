@@ -1,6 +1,10 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Video;
@@ -94,6 +98,24 @@ public static class FlowWarpHelper
                 $"Flow spatial size [{flowH}, {flowW}] must match the image's [{height}, {width}]. " +
                 "Resample the flow first (and scale its magnitudes accordingly).",
                 nameof(flow));
+        }
+
+        int flowBatch = flowShape.Length == 4 ? flowShape[0] : 1;
+        if (flowBatch == batch && batch > 0 && channels > 0 && height > 0 && width > 0
+            && engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && flow is not SparseTensor<T> && flow.IsContiguous && !flow.HasPendingGpuData)
+        {
+            var imageNchwDirect = imageBatched
+                ? image
+                : engine.Reshape(image, new[] { 1, channels, height, width });
+            var gridDirect = BuildNormalizedGridDirectCpu(flow, batch, flowChannels, height, width);
+            var warpedDirect = engine.GridSample(imageNchwDirect, gridDirect);
+            return imageBatched
+                ? warpedDirect
+                : engine.Reshape(warpedDirect, new[] { channels, height, width });
         }
 
         // GridSample works in NCHW, so promote unbatched inputs to a single-sample batch.
@@ -196,5 +218,77 @@ public static class FlowWarpHelper
         });
 
         return ((Tensor<T>, Tensor<T>))cached;
+    }
+
+    private static Tensor<T> BuildNormalizedGridDirectCpu<T>(
+        Tensor<T> flow,
+        int batch,
+        int flowChannels,
+        int height,
+        int width)
+    {
+        var grid = new Tensor<T>(new[] { batch, height, width, 2 });
+        int hw = height * width;
+        int flowBatchStride = flowChannels * hw;
+        int gridBatchStride = hw * 2;
+        double scaleX = width > 1 ? 2.0 / width : 0.0;
+        double biasX = width > 1 ? (1.0 / width) - 1.0 : 0.0;
+        double scaleY = height > 1 ? 2.0 / height : 0.0;
+        double biasY = height > 1 ? (1.0 / height) - 1.0 : 0.0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double flowRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(flow.AsSpan()));
+            ref double gridRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(grid.AsWritableSpan()));
+
+            for (int b = 0; b < batch; b++)
+            {
+                int fxBase = b * flowBatchStride;
+                int fyBase = fxBase + hw;
+                int gBase = b * gridBatchStride;
+                for (int y = 0; y < height; y++)
+                {
+                    int rowOff = y * width;
+                    double nyBase = y * scaleY + biasY;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int pix = rowOff + x;
+                        int gOff = gBase + pix * 2;
+                        Unsafe.Add(ref gridRef, gOff) = (x + Unsafe.Add(ref flowRef, fxBase + pix)) * scaleX + biasX;
+                        Unsafe.Add(ref gridRef, gOff + 1) = Unsafe.Add(ref flowRef, fyBase + pix) * scaleY + nyBase;
+                    }
+                }
+            }
+        }
+        else
+        {
+            float scaleXF = (float)scaleX;
+            float biasXF = (float)biasX;
+            float scaleYF = (float)scaleY;
+            float biasYF = (float)biasY;
+            ref float flowRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(flow.AsSpan()));
+            ref float gridRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(grid.AsWritableSpan()));
+
+            for (int b = 0; b < batch; b++)
+            {
+                int fxBase = b * flowBatchStride;
+                int fyBase = fxBase + hw;
+                int gBase = b * gridBatchStride;
+                for (int y = 0; y < height; y++)
+                {
+                    int rowOff = y * width;
+                    float nyBase = y * scaleYF + biasYF;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int pix = rowOff + x;
+                        int gOff = gBase + pix * 2;
+                        Unsafe.Add(ref gridRef, gOff) = (x + Unsafe.Add(ref flowRef, fxBase + pix)) * scaleXF + biasXF;
+                        Unsafe.Add(ref gridRef, gOff + 1) = Unsafe.Add(ref flowRef, fyBase + pix) * scaleYF + nyBase;
+                    }
+                }
+            }
+        }
+
+        return grid;
     }
 }

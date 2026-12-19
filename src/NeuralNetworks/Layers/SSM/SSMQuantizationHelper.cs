@@ -1,7 +1,11 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -42,6 +46,12 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 public static class SSMQuantizationHelper<T>
 {
     private static INumericOperations<T> NumOps => MathHelper.GetNumericOperations<T>();
+
+    private static bool CanUseDirectCpuReal()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
 
     /// <summary>
     /// Quantizes an SSM layer's parameters using the provided configuration.
@@ -184,7 +194,20 @@ public static class SSMQuantizationHelper<T>
         if (layer == null) throw new ArgumentNullException(nameof(layer));
 
         var original = layer.GetParameters();
-        if (original.Length == 0) return NumOps.Zero;
+        int n = original.Length;
+        if (n == 0) return NumOps.Zero;
+
+        if (CanUseDirectCpuReal())
+        {
+            // 32-bit is a no-op, so finite weights have zero error. A nonfinite weight falls through to the
+            // subtraction below (inf - inf = NaN), as on the tape path, instead of reporting zero error.
+            if (bitWidth >= 32 && TryFindMinMax(original.AsSpan(), out _, out _)) return NumOps.Zero;
+            if (bitWidth > 0 && bitWidth < 32 && TryComputeQuantizationErrorDirect(original, bitWidth, out double mae))
+            {
+                return NumOps.FromDouble(mae);
+            }
+        }
+
         var quantized = QuantizeVector(original, bitWidth);
 
         var engine = AiDotNetEngine.Current;
@@ -202,6 +225,11 @@ public static class SSMQuantizationHelper<T>
         if (bitWidth >= 32)
         {
             return parameters.Clone();
+        }
+
+        if (bitWidth > 0 && CanUseDirectCpuReal() && TryQuantizeVectorDirect(parameters, bitWidth, out var direct))
+        {
+            return direct;
         }
 
         // Find min and max for scaling
@@ -228,6 +256,164 @@ public static class SSMQuantizationHelper<T>
         var dequantized = engine.TensorAddScalar(
             engine.TensorMultiplyScalar(engine.TensorDivideScalar(level, levels), range), minVal);
         return dequantized.ToVector();
+    }
+
+    private static bool TryFindMinMax(ReadOnlySpan<T> span, out double minVal, out double maxVal)
+    {
+        int n = span.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            double min = Unsafe.Add(ref sRef, 0);
+            double max = min;
+            if (double.IsNaN(min) || double.IsInfinity(min))
+            {
+                minVal = 0.0;
+                maxVal = 0.0;
+                return false;
+            }
+
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (double.IsNaN(v) || double.IsInfinity(v))
+                {
+                    minVal = 0.0;
+                    maxVal = 0.0;
+                    return false;
+                }
+
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+
+            minVal = min;
+            maxVal = max;
+            return true;
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            double min = Unsafe.Add(ref sRef, 0);
+            double max = min;
+            if (double.IsNaN(min) || double.IsInfinity(min))
+            {
+                minVal = 0.0;
+                maxVal = 0.0;
+                return false;
+            }
+
+            for (int i = 1; i < n; i++)
+            {
+                double v = Unsafe.Add(ref sRef, i);
+                if (double.IsNaN(v) || double.IsInfinity(v))
+                {
+                    minVal = 0.0;
+                    maxVal = 0.0;
+                    return false;
+                }
+
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+
+            minVal = min;
+            maxVal = max;
+            return true;
+        }
+    }
+
+    private static bool TryComputeQuantizationErrorDirect(Vector<T> original, int bitWidth, out double mae)
+    {
+        var span = original.AsSpan();
+        int n = span.Length;
+        if (!TryFindMinMax(span, out double minVal, out double maxVal))
+        {
+            mae = 0.0;
+            return false;
+        }
+
+        double range = maxVal - minVal;
+        if (range < 1e-10)
+        {
+            mae = 0.0;
+            return true;
+        }
+
+        // level = round((x - min) / range * L), x' = level / L * range + min, in the fallback's operation order:
+        // multiplying by precomputed reciprocals moves exact midpoints (237 / 474 * 3 = 1.5) off the tie.
+        double levels = (1L << bitWidth) - 1;
+        double sumAbs = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref sRef, i);
+                double level = Math.Round((x - minVal) / range * levels);
+                double deq = level / levels * range + minVal;
+                sumAbs += Math.Abs(x - deq);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref sRef, i);
+                double level = Math.Round((x - minVal) / range * levels);
+                float deqF = (float)(level / levels * range + minVal);
+                sumAbs += Math.Abs(x - deqF);
+            }
+        }
+
+        mae = sumAbs / n;
+        return true;
+    }
+
+    private static bool TryQuantizeVectorDirect(Vector<T> parameters, int bitWidth, out Vector<T> result)
+    {
+        var span = parameters.AsSpan();
+        int n = span.Length;
+        if (!TryFindMinMax(span, out double minVal, out double maxVal))
+        {
+            result = parameters;
+            return false;
+        }
+
+        double range = maxVal - minVal;
+        if (range < 1e-10)
+        {
+            result = parameters.Clone();
+            return true;
+        }
+
+        double levels = (1L << bitWidth) - 1;
+        result = new Vector<T>(n);
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref sRef, i);
+                double level = Math.Round((x - minVal) / range * levels);
+                Unsafe.Add(ref dRef, i) = level / levels * range + minVal;
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref sRef, i);
+                double level = Math.Round((x - minVal) / range * levels);
+                Unsafe.Add(ref dRef, i) = (float)(level / levels * range + minVal);
+            }
+        }
+
+        return true;
     }
 
 }

@@ -768,7 +768,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <see cref="IGradientComputable{T, TInput, TOutput}"/> for efficient and accurate gradients.
     /// </para>
     /// </remarks>
-    private Vector<T> ComputeGradientsFallback(
+    private protected Vector<T> ComputeGradientsFallback(
         IFullModel<T, TInput, TOutput> model,
         TInput input,
         TOutput expectedOutput,

@@ -159,7 +159,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         // The base resolves height/width/channels/numClasses/native-mode from the architecture and
         // defaults `optimizer` lazily via CreateDefaultOptimizer() - which PixelLM overrides above
         // with its options-driven AdamW - so null is passed straight through.
-        : base(architecture, optimizer, lossFunction, textEncoder, options ??= new PixelLMOptions())
+        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new PixelLMOptions()))
     {
         _options = options; Options = _options;
         // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
@@ -194,7 +194,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         PixelLMOptions? options)
         // The base validates the path, sets ONNX mode, resolves the input geometry and opens the
         // InferenceSession.
-        : base(architecture, onnxModelPath, textEncoder, options ??= new PixelLMOptions(), maxTextLength: 512)
+        : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new PixelLMOptions()), maxTextLength: 512)
     {
         _options = options; Options = _options;
         // PixelLM's own fallback input geometry is 1024x1024, not the base's 512.
@@ -206,6 +206,14 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         _depths = (int[])_options.StageDepths.Clone();
         _decoderDim = _options.DecoderDimension;
         InitializeLayers();
+    }
+
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
+    private static PixelLMOptions Validated(PixelLMOptions options)
+    {
+        options.Validate();
+        return options;
     }
     #endregion
 

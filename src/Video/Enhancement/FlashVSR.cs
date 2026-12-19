@@ -503,7 +503,7 @@ public partial class FlashVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
 
     private Tensor<T> SampleScalars(IReadOnlyList<double> values, int[] shape)
     {
-        var column = new Tensor<T>(new[] { values.Count, 1, 1, 1, 1 }, new Vector<T>(values.Select(v => NumOps.FromDouble(v)).ToArray()));
+        var column = new Tensor<T>(new[] { values.Count, 1, 1, 1, 1 }, new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray())));
         return Engine.TensorBroadcastTo(column, shape);
     }
 

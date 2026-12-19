@@ -258,9 +258,12 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
             inputChannels: KANDINSKY_LATENT_CHANNELS,
             outputChannels: KANDINSKY_LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 384,
-            channelMultipliers: [1, 2, 4, 4],
+            // Kandinsky 2.1 decoder U-Net (diffusers kandinsky-community/kandinsky-2-1 unet/config.json):
+            // block_out_channels [384, 768, 1152, 1536], layers_per_block 3, a plain ResNet block at full resolution
+            // and cross-attention at the three lower levels, i.e. downsampling factors [8, 4, 2].
+            channelMultipliers: [1, 2, 3, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 3,
-            attentionResolutions: [4, 2, 1],
+            attentionResolutions: [8, 4, 2],
             contextDim: KANDINSKY_CROSS_ATTENTION_DIM,
             seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);

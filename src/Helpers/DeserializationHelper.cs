@@ -5038,6 +5038,14 @@ public static class DeserializationHelper
         int maxSequenceLength =
             TryGetInt(additionalParams, "PositionalMaxSequenceLength") ?? 2048;
         attention.ConfigurePositionalEncoding(positionalType, ropeTheta, maxSequenceLength);
+
+        // A structurally pruned layer rotates only the pairs it kept.
+        string? keptPairs = TryGetString(additionalParams, "RotaryKeptPairs");
+        if (positionalType == Enums.PositionalEncodingType.Rotary && !string.IsNullOrWhiteSpace(keptPairs))
+        {
+            attention.RestoreRotaryKeptPairs(ParseDelimited(keptPairs, ',', "RotaryKeptPairs",
+                token => int.Parse(token, System.Globalization.CultureInfo.InvariantCulture)));
+        }
     }
 
     /// <summary>

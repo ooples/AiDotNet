@@ -320,6 +320,30 @@ public class SyntheticSchemaAndRowwiseFixTests
         AssertDiscreteColumn(generated, 2, 0, 10);
     }
 
+    /// <summary>
+    /// The vocabulary was sized from the caller's column metadata, which for a categorical column given without its
+    /// categories holds none, so the column got two value tokens and category 2 was tokenized as category 1: the
+    /// generator could never emit it. The vocabulary now comes from the prepared columns, whose categories are the
+    /// data's.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_CategoricalColumnWithoutCategories_GeneratesEveryCategory()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (data, columns) = CopyTable();
+        Assert.All(columns.Take(2), column => Assert.Empty(column.Categories));
+        var generator = SmallTabLLMGen();
+        generator.Fit(data, columns, 1);
+        var generated = generator.Generate(300);
+
+        for (int column = 0; column < 2; column++)
+        {
+            var seen = new HashSet<double>();
+            for (int i = 0; i < generated.Rows; i++) seen.Add(generated[i, column]);
+            Assert.Equal(new[] { 0.0, 1.0, 2.0 }, seen.OrderBy(v => v).ToArray());
+        }
+    }
+
     [Fact(Timeout = 300000)]
     public async System.Threading.Tasks.Task TabLLMGen_SameSeed_GivesTheSameRows()
     {

@@ -5488,7 +5488,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // sequence dimension, which the generic GraphNN [nodes, features] test input
         // can't supply. Let those fall through to the Forecasting family; only pure
         // (non-forecasting) graph networks are classified as GraphNN here.
-        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase)
+        //
+        // A portfolio optimizer that attends over an asset graph (GraphAttentionPortfolio) is likewise a portfolio
+        // optimizer first: it reads the [lookback, assets] return panel its architecture declares, builds the graph
+        // from that panel's volatilities and correlations, and returns one weight per asset. The [8, 128] GraphNN
+        // input has no such panel, so all 38 generated GraphAttentionPortfolio tests failed with "Need at least 30
+        // steps for a volatility estimate". It falls through to the PortfolioOptimizer family, whose fixture takes
+        // the panel from the model's declared architecture, as SignatureInformedTransformer's does.
+        if (model.Categories.Contains(CategoryGraphNetwork) && !model.ExtendsForecastingModelBase
+            && !model.ExtendsPortfolioOptimizerBase)
             return TestFamily.GraphNN;
 
         // === TIER 2: Mid-level NN hierarchy (base class chain detection) ===
@@ -6374,24 +6382,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             else if (model.ClassName == "MedSAM" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Medical.", System.StringComparison.Ordinal))
             {
-                // Shard M MedS-Meta, SHRINK rung. Float and caps are both already applied (MoreData 2/6
-                // plus tolerance from its family branch) and its probes still overran the 120/180 s gate.
-                // MedSAM had NO reachable width knob at all: GetModelConfig hard-coded the ViT-Base
-                // preset ([64,128,320,768] over depths [2,2,4,12], decoder 256 -- ~90M params) and
-                // MedSAMModelSize declares only ViTBase, so every caller got the full paper encoder.
-                // Rather than work around that with a resolution hack, MedSAMOptions now exposes
-                // ChannelDims / Depths / DecoderDim (null = the paper preset, so production is
-                // unchanged) and the fixture asks for a smoke-scale encoder here.
-                // Stage count is kept at 4 so the stride math and the decoder's skip connections still
-                // line up; only the widths and per-stage block counts come down.
+                // MedSAM is SAM ViT-B; the fixture keeps every module (windowed and global attention with relative
+                // positions, the neck, SAM's prompt encoder and two-way decoder) and narrows only the ViT, through its
+                // public options, so the probes fit the CPU gate. Production defaults (ViT-B at 1024 px) are unchanged.
                 pinInitSeed = true;
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.BinaryClassification, " +
+                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Medical.MedSAMOptions { " +
-                    "ChannelDims = new[] { 16, 32, 48, 64 }, Depths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDim = 32 })";
+                    "EncoderDim = 32, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } })";
             }
             else if (model.ClassName == "SegNeXt" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Semantic.", System.StringComparison.Ordinal))
@@ -7543,16 +7543,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "EfficientSAM" && model.TypeParameterCount == 1)
             {
-                // 128x128, not 32x32: the encoder downsamples 32x (stride 4, then 2, 2, 2), so at 32x32 its third
-                // stage runs eight BatchNorms over 2x2 = 4 values per channel and its fourth over one. Normalizing
-                // over 4 values is so sharply curved that the (exact) gradient holds only for steps below ~1e-5,
-                // and the first AdamW step raised the loss (0.33 -> 1.54 on AVX-512 runners, inside tolerance by
-                // luck on AVX2 ones). Measured descent ratio (actual / first-order) at a 1e-3 step: 32x32 -0.03,
-                // 64x64 0.25, 128x128 0.88. At 128x128 every BatchNorm sees 16-256 values per channel, as in use.
+                // EfficientSAM's plain ViT, prompt encoder and GELU/GroupNorm decoder in full, with the ViT narrowed and
+                // shortened through its public options (production: ViT-T, 192 wide, 12 blocks) so the probes fit the
+                // CPU gate. 128 px gives an 8x8 grid, the 224-px position table bicubically resized to it.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 1), " +
-                    "options: new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { NumClasses = 1, EncoderLayerCount = 1 })";
+                    "options: new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { EncoderDim = 48, EncoderDepth = 2, EncoderHeads = 3 })";
             }
             else if (model.ClassName == "DiffCutSegmentation" && model.TypeParameterCount == 1)
             {
@@ -7644,25 +7641,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "SlimSAM" && model.TypeParameterCount == 1)
             {
-                // SlimSAM's generated FP32 memorization probe exceeded 180 seconds because
-                // the native four-stage topology was hard-coded at production scale. Exercise
-                // the same pruned encoder/decoder structure through its public options at
-                // bounded CI scale while retaining the production defaults.
+                // SlimSAM is SAM ViT-B pruned to narrower widths; the fixture narrows it further through its public
+                // options (production: SlimSAM-77, 168 wide with 696-wide MLPs over 12 blocks) so the probes fit the
+                // CPU gate, keeping windowed and global attention, the neck, and SAM's prompt encoder and decoder.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
-                    // 128, matching the emitted fixture. At 32 the four stride-2/4 stages resolved
-                    // every declared shape to a quarter of what the forward computes - the stage-0
-                    // BatchNorm declared [8, 8, 8] against an actual [1, 8, 32, 32] - and nine
-                    // invariants died on VerifyReportedOutputShape. Same defect as XMem, RAPIDFlow,
-                    // SAM and Mask2Former. The forward already ran at 128, so this changes what the
-                    // layers claim, not what they compute; the bounded ChannelDimensions /
-                    // StageDepths that keep this off the OOM path are untouched.
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 1), " +
                     "options: " +
                     "new AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAMOptions { " +
-                    "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16, LearningRate = 1e-4, WeightDecay = 0.01 })";
+                    "EncoderDim = 24, MlpDim = 48, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } })";
             }
             else if (model.ClassName == "ViMUNet" && model.TypeParameterCount == 1)
             {
@@ -8244,18 +8232,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "EncoderDim = 64, NumEncoderLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 128, AdapterDim = 8, " +
                     "VocabSize = 64, MaxTextLength = 16, DropoutRate = 0.0, ActivationDropout = 0.0, " +
                     "FeatureProjectionDropout = 0.0, FinalDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0 })";
-            }
-            else if (model.ClassName == "MedSAM" && model.TypeParameterCount == 1)
-            {
-                // MedSAM (Ma et al. 2024): SAM ViT-B encoder + prompt encoder + mask decoder — production runs
-                // the encoder over 1024px images (the default when architecture input is unset), OOMing the
-                // runner. The encoder is sized from Architecture.InputHeight/Width, so a 32x32 input exercises
-                // the full encoder->decoder topology at bounded scale. Paper defaults (ViT-B, 1024px) unchanged.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
-                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.MedSAMOptions { NumClasses = 2 })";
             }
             else if (model.ClassName == "MaskAdapter" && model.TypeParameterCount == 1)
             {
@@ -9091,14 +9067,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     $"NumClasses = 4, InputChannels = {inputChannels}, GridSize = 0.05, Strides = new[] {{ 2 }}, " +
                     "EncoderDepths = new[] { 1, 1 }, EncoderChannels = new[] { 8, 16 }, EncoderNumHeads = new[] { 2, 2 }, " +
                     $"EncoderPatchSizes = new[] {{ 16, 16 }}, {tail}, Seed = 7 }})";
-            }
-            else if (model.ClassName == "OnlinePassiveAggressiveRegressor" && model.TypeParameterCount == 1)
-            {
-                // Keep the paper's one-pass default for online PartialFit and the default
-                // offline Train wrapper. The generated batch invariants use the public epoch
-                // control to let the bounded PA-I updates converge even when targets are
-                // deliberately scaled by 100x.
-                constructorExpr = $"new {typeName}<double>(batchEpochs: 5)";
             }
             else if (model.ClassName == "Oscar" && model.TypeParameterCount == 1)
             {
@@ -19328,6 +19296,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("        if (value == 0.0) return tensor;");
             sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
             sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}System.Math.Sin((i + 1) * (value + 0.5) * 2.0);");
+            sb.AppendLine("        return tensor;");
+            sb.AppendLine("    }");
+        }
+
+        if (model.ClassName is "SignatureInformedTransformer" or "GraphAttentionPortfolio")
+        {
+            // GraphAttentionPortfolio (Korangi et al. 2024) is in the same position: it divides the return panel by its
+            // root mean square and builds the asset graph from volatilities and correlations, so a constant panel is
+            // one scale-free, uncorrelated, zero-volatility market whatever its value.
+            //
+            // SIT (Hwang and Zohren 2025) reads a price window only through the truncated signatures of its paths and
+            // their pairwise signed areas. A signature depends on a path's increments alone (it is invariant to
+            // translation), and the paths are scaled by their mean price, so every constant window is the same flat
+            // path and the model necessarily scores 0.1-everywhere and 0.9-everywhere alike. Give each probe value its
+            // own price PATTERN, as VideoLISA does for its normalizing encoder, so the input-sensitivity invariants
+            // still catch a model that ignores its prices.
+            sb.AppendLine();
+            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+            sb.AppendLine("        if (value == 0.0) return tensor;");
+            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
+            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}(1.0 + value + 0.25 * System.Math.Sin((i + 1) * (value + 0.5) * 2.0));");
             sb.AppendLine("        return tensor;");
             sb.AppendLine("    }");
         }

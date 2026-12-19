@@ -152,16 +152,18 @@ public sealed class ContinuousAlgebraicRiccatiSolver<T>
         Matrix<T> stateMatrix, Matrix<T> g, Matrix<T> stateCost, int n)
     {
         var hamiltonian = new Matrix<T>(2 * n, 2 * n);
+        var destination = hamiltonian.AsWritableSpan();
+        var a = stateMatrix.AsSpan();
+        var negG = g.Negate().AsSpan();
+        var negQ = stateCost.Negate().AsSpan();
+        var negAt = ControlMath<T>.Transpose(stateMatrix).Negate().AsSpan();
 
         for (int r = 0; r < n; r++)
         {
-            for (int c = 0; c < n; c++)
-            {
-                hamiltonian[r, c] = stateMatrix[r, c];
-                hamiltonian[r, n + c] = NumOps.Negate(g[r, c]);
-                hamiltonian[n + r, c] = NumOps.Negate(stateCost[r, c]);
-                hamiltonian[n + r, n + c] = NumOps.Negate(stateMatrix[c, r]);
-            }
+            a.Slice(r * stateMatrix.Columns, n).CopyTo(destination.Slice(r * 2 * n, n));
+            negG.Slice(r * g.Columns, n).CopyTo(destination.Slice(r * 2 * n + n, n));
+            negQ.Slice(r * stateCost.Columns, n).CopyTo(destination.Slice((n + r) * 2 * n, n));
+            negAt.Slice(r * stateMatrix.Rows, n).CopyTo(destination.Slice((n + r) * 2 * n + n, n));
         }
 
         return hamiltonian;
@@ -257,29 +259,31 @@ public sealed class ContinuousAlgebraicRiccatiSolver<T>
         try
         {
             var factored = new LuDecomposition<T>(normalMatrix);
-            var solution = new Matrix<T>(n, n);
+            // Solve column by column on the transposed right-hand side, whose rows are those columns,
+            // and collect the solutions as the rows of Pᵀ.
+            var columns = ControlMath<T>.Transpose(rightHandSide);
+            var solutionTransposed = new Matrix<T>(n, n);
+            var destination = solutionTransposed.AsWritableSpan();
 
             for (int c = 0; c < n; c++)
             {
-                var column = new Vector<T>(n);
-                for (int r = 0; r < n; r++) column[r] = rightHandSide[r, c];
+                var column = new Vector<T>(columns.AsSpan().Slice(c * n, n).ToArray());
 
                 var solved = factored.Solve(column);
-                for (int r = 0; r < n; r++)
+                foreach (double value in ConversionsHelper.ToDoubles<T>(solved.AsSpan()))
                 {
-                    double value = NumOps.ToDouble(solved[r]);
                     if (double.IsNaN(value) || double.IsInfinity(value))
                     {
                         throw new MatrixFactorizationException(
                             "The stable invariant-subspace least-squares solve returned a " +
                             "non-finite value.");
                     }
-
-                    solution[r, c] = solved[r];
                 }
+
+                solved.AsSpan().Slice(0, n).CopyTo(destination.Slice(c * n, n));
             }
 
-            return ControlMath<T>.Symmetrize(solution);
+            return ControlMath<T>.Symmetrize(ControlMath<T>.Transpose(solutionTransposed));
         }
         catch (MatrixFactorizationException exception)
         {

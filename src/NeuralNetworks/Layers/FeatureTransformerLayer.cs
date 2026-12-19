@@ -86,8 +86,18 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
     private readonly double _momentum;
     private readonly double _epsilon;
 
-    // Shared layers (used across all decision steps)
+    // Shared layers (used across all decision steps). The transformer that creates them owns them: they are in
+    // the _owned lists, which are this layer's children and are empty in every transformer that borrows them.
+    // _sharedFCLayers and _sharedBNLayers are the lists the forward reads - the owned ones, or the owner's when
+    // borrowed - so they are aliases and shared references that never declare the layers as children again.
+    // Declaring them in every borrower counted and stepped the shared weights once per decision step.
+    private readonly List<FullyConnectedLayer<T>> _ownedSharedFCLayers;
+    private readonly List<GhostBatchNormalization<T>> _ownedSharedBNLayers;
+    [AiDotNet.Attributes.ParameterAlias(nameof(_ownedSharedFCLayers))]
+    [AiDotNet.Attributes.SharedLayerReference]
     private readonly List<FullyConnectedLayer<T>> _sharedFCLayers;
+    [AiDotNet.Attributes.ParameterAlias(nameof(_ownedSharedBNLayers))]
+    [AiDotNet.Attributes.SharedLayerReference]
     private readonly List<GhostBatchNormalization<T>> _sharedBNLayers;
 
     // Step-specific layers (unique to each transformer instance)
@@ -155,14 +165,18 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
         bool ownsSharedLayers;
         if (sharedLayers != null && sharedBNLayers != null)
         {
+            _ownedSharedFCLayers = [];
+            _ownedSharedBNLayers = [];
             _sharedFCLayers = sharedLayers;
             _sharedBNLayers = sharedBNLayers;
             ownsSharedLayers = false;
         }
         else
         {
-            _sharedFCLayers = [];
-            _sharedBNLayers = [];
+            _ownedSharedFCLayers = [];
+            _ownedSharedBNLayers = [];
+            _sharedFCLayers = _ownedSharedFCLayers;
+            _sharedBNLayers = _ownedSharedBNLayers;
             InitializeSharedLayers();
             ownsSharedLayers = true;
         }
@@ -181,8 +195,8 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
         // gamma and beta reach the parameter vector and the tape.
         if (ownsSharedLayers)
         {
-            foreach (var fc in _sharedFCLayers) RegisterSubLayer(fc);
-            foreach (var bn in _sharedBNLayers) RegisterSubLayer(bn);
+            foreach (var fc in _ownedSharedFCLayers) RegisterSubLayer(fc);
+            foreach (var bn in _ownedSharedBNLayers) RegisterSubLayer(bn);
         }
         foreach (var fc in _stepFCLayers) RegisterSubLayer(fc);
         foreach (var bn in _stepBNLayers) RegisterSubLayer(bn);
@@ -358,10 +372,11 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc/>
     public override void UpdateParameters(T learningRate)
     {
-        foreach (var fc in _sharedFCLayers) fc.UpdateParameters(learningRate);
+        // Shared layers are stepped once, by their owner; a borrower's _owned lists are empty.
+        foreach (var fc in _ownedSharedFCLayers) fc.UpdateParameters(learningRate);
+        foreach (var bn in _ownedSharedBNLayers) bn.UpdateParameters(learningRate);
         foreach (var fc in _stepFCLayers) fc.UpdateParameters(learningRate);
         foreach (var bn in _stepBNLayers) bn.UpdateParameters(learningRate);
-        // Shared BN layers are stepped once, by their owner's walk; running stats update during forward
     }
 
     /// <inheritdoc />

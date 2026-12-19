@@ -186,19 +186,20 @@ internal sealed class RvrtWindowAttention<T>
     private Tensor<T> Identity(INumericOperations<T> ops)
     {
         if (_identity is not null) return _identity;
-        var identity = new Tensor<T>(new[] { _tableSize, _tableSize });
-        for (int i = 0; i < _tableSize; i++) identity[i * _tableSize + i] = ops.One;
-        return _identity = identity;
+        var identity = new T[_tableSize * _tableSize];
+        T one = ops.One;
+        for (int i = 0; i < _tableSize; i++) identity[i * _tableSize + i] = one;
+        return _identity = new Tensor<T>(identity, new[] { _tableSize, _tableSize });
     }
 
     // The table row of each of the first n tokens' pairs (the release slices the full window's index to n).
     private Tensor<int> PairIndex(int n)
     {
         if (_pairIndex is { Length: var length } && length == n * n) return _pairIndex;
-        var index = new Tensor<int>(new[] { n * n });
+        var pairs = new int[n * n];
         for (int i = 0; i < n; i++)
-            for (int j = 0; j < n; j++) index[i * n + j] = _index[i, j];
-        return _pairIndex = index;
+            for (int j = 0; j < n; j++) pairs[i * n + j] = _index[i, j];
+        return _pairIndex = new Tensor<int>(pairs, new[] { n * n });
     }
 
     /// <param name="windows">[B·nW, N, C].</param>
@@ -223,8 +224,7 @@ internal sealed class RvrtWindowAttention<T>
 
         if (mask is not null)
         {
-            var m = new Tensor<T>(new[] { 1, maskWindows, 1, n, n });
-            for (int i = 0; i < mask.Length; i++) m[i] = ops.FromDouble(mask[i]);
+            var m = new Tensor<T>(ConversionsHelper.FromDoubles<T>(mask), new[] { 1, maskWindows, 1, n, n });
             attn = engine.Reshape(engine.TensorAdd(engine.Reshape(attn, new[] { b / maskWindows, maskWindows, _heads, n, n }), m),
                 new[] { b, _heads, n, n });
         }
@@ -285,7 +285,8 @@ internal sealed class RvrtSwinLayer<T>
         var keep = AiDotNet.Training.CompiledStepRandom<T>.Draw(shape, m =>
         {
             var span = m.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble() < 1 - drop ? ops.FromDouble(1 / (1 - drop)) : ops.Zero;
+            T kept = ops.FromDouble(1 / (1 - drop)), dropped = ops.Zero;
+            for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble() < 1 - drop ? kept : dropped;
         });
         return engine.TensorMultiply(branch, engine.TensorBroadcastTo(keep, branch.Shape.ToArray()));
     }

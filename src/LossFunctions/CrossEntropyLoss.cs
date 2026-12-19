@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -47,6 +54,11 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon, additiveEps: false);
+        }
 
         // Clamp predicted values into [eps, 1 - eps] to prevent log(0)
         // (NumericalStabilityHelper.ClampProbability); SafeLog's floor is then already satisfied.
@@ -107,6 +119,23 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         target = EnsureTargetMatchesPredicted(predicted, target);
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7, additiveEps: true);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // CE = -mean(target * log(predicted + eps))
         var safePred = Engine.TensorAddScalar(predicted, NumOps.FromDouble(1e-7));
         var logP = Engine.TensorLog(safePred);
@@ -114,5 +143,54 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
         var mean = Engine.ReduceMean(product, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps, bool additiveEps)
+    {
+        int n = pSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            double oneMinusEps = 1.0 - eps;
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double pSafe = additiveEps
+                    ? p + eps
+                    : (p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p));
+                sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+            }
+
+            double res = -(sum / n);
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            float epsF = (float)eps;
+            float oneMinusEpsF = 1.0f - epsF;
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < n; i++)
+            {
+                float p = Unsafe.Add(ref pRef, i);
+                double pSafe = additiveEps
+                    ? (double)(p + epsF)
+                    : (double)(p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p));
+                sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
+            }
+
+            float res = (float)(-(sum / n));
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }
