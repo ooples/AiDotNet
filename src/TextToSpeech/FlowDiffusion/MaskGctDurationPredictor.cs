@@ -36,7 +36,7 @@ internal sealed class MaskGctDurationPredictor<T>
             var layer = new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>());
             owner.Add(layer);
             TorchParameters.Linear(engine, layer, inputs, outputs,
-                TorchParameters.Gaussian<T>(initialization, inputs * outputs, 0.02).Select(v => NumOps.ToDouble(v)).ToArray(), new double[outputs]);
+                ConversionsHelper.ToDoubles<T>(TorchParameters.Gaussian<T>(initialization, inputs * outputs, 0.02).ToArray()), new double[outputs]);
             return layer;
         }
         Input = Linear(1, _hidden);
@@ -52,9 +52,7 @@ internal sealed class MaskGctDurationPredictor<T>
 
     private static Tensor<T> Column(IReadOnlyList<double> values)
     {
-        var x = new Tensor<T>(new[] { values.Count, 1 });
-        for (int i = 0; i < values.Count; i++) x[i, 0] = NumOps.FromDouble(values[i]);
-        return x;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values.ToArray()), new[] { values.Count, 1 });
     }
 
     /// <summary>The velocity <c>[phones, 1]</c> at step <paramref name="t"/> of the log-durations <paramref name="x"/> (the
@@ -73,7 +71,7 @@ internal sealed class MaskGctDurationPredictor<T>
     {
         int n = phones.Count;
         var xt = new double[n];
-        var target = new Tensor<T>(new[] { n - promptLength, 1 });
+        var velocity = new double[n - promptLength];
         for (int i = 0; i < n; i++)
         {
             double x1 = Math.Log(durations[i] + 1.0);
@@ -81,9 +79,10 @@ internal sealed class MaskGctDurationPredictor<T>
             else
             {
                 xt[i] = (1 - t) * noise[i] + t * x1;
-                target[i - promptLength, 0] = NumOps.FromDouble(x1 - noise[i]);
+                velocity[i - promptLength] = x1 - noise[i];
             }
         }
+        var target = new Tensor<T>(ConversionsHelper.FromDoubles<T>(velocity), new[] { n - promptLength, 1 });
         var v = Velocity(phones, Column(xt), t);
         if (promptLength > 0) v = _engine.TensorSlice(v, new[] { promptLength, 0 }, new[] { n - promptLength, 1 });
         var difference = _engine.TensorSubtract(v, target);

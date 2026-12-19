@@ -231,9 +231,9 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
 
     // ---------------------------------------------------------------- tokens
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
-    private static Tensor<T> Wave(double[] samples) => new(new[] { samples.Length }, new Vector<T>(samples.Select(v => Ops.FromDouble(v)).ToArray()));
+    private static Tensor<T> Wave(double[] samples) => new(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
 
     private static Tensor<T> Ids(IReadOnlyList<int> ids) => IdTensor(ids);
 

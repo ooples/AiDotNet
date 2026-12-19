@@ -40,9 +40,8 @@ internal sealed class OpenVoiceIpaPrior<T>
     {
         if (tokens.Rank != 1 || tokens.Length == 0) throw new ArgumentException("Expected one nonempty IPA-token sequence.", nameof(tokens));
         var numeric = MathHelper.GetNumericOperations<T>();
-        foreach (var value in tokens.ToArray())
+        foreach (double id in ConversionsHelper.ToDoubles<T>(tokens.ToArray()))
         {
-            double id = numeric.ToDouble(value);
             if (double.IsNaN(id) || double.IsInfinity(id) || id != Math.Truncate(id) || id < 0 || id >= _vocabulary)
                 throw new ArgumentException("IPA-token IDs must be integers in the configured vocabulary.", nameof(tokens));
         }

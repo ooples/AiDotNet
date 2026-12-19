@@ -124,8 +124,9 @@ internal sealed class LlamaOmniSpeechDecoder<T>
     {
         int m = states.Shape[0], frames = Math.Max(m * Configuration.UpsampleFactor, minimumFrames);
         float ratio = (float)frames / m;
-        var index = new Tensor<int>(new[] { frames });
-        for (int j = 0; j < frames; j++) index[j] = (int)((float)j / ratio);
+        var indices = new int[frames];
+        for (int j = 0; j < frames; j++) indices[j] = (int)((float)j / ratio);
+        var index = new Tensor<int>(indices, new[] { frames });
         return _engine.TensorIndexSelect(states, index, 0);
     }
 
@@ -149,6 +150,7 @@ internal sealed class LlamaOmniSpeechDecoder<T>
     {
         Tensor<T>? total = null;
         int targets = 0;
+        T zero = NumOps.Zero;
         foreach (var (states, units) in utterances)
         {
             if (units.Length == 0) throw new ArgumentException("An utterance has no units.", nameof(utterances));
@@ -157,7 +159,7 @@ internal sealed class LlamaOmniSpeechDecoder<T>
             int frames = logProbabilities.Shape[0];
             var nll = _engine.TensorCTCLoss(_engine.Reshape(logProbabilities, new[] { frames, 1, Configuration.Units + 1 }),
                 new Tensor<int>(new[] { units.Length }, new Vector<int>(units)), new[] { frames }, new[] { units.Length }, Blank);
-            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && double.IsInfinity(NumOps.ToDouble(nll[0]))) nll = _engine.TensorMultiplyScalar(logProbabilities, NumOps.Zero);
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && double.IsInfinity(ConversionsHelper.ToDoubles<T>(nll.ToArray().AsSpan(0, 1))[0])) nll = _engine.TensorMultiplyScalar(logProbabilities, zero);
             var sum = _engine.ReduceSum(nll, null, false);
             total = total is null ? sum : _engine.TensorAdd(total, sum);
             targets += units.Length;
@@ -171,11 +173,13 @@ internal sealed class LlamaOmniSpeechDecoder<T>
         var logProbabilities = LogProbabilities(states);
         int frames = logProbabilities.Shape[0], classes = Configuration.Units + 1;
         var alignment = new int[frames];
+        var scores = ConversionsHelper.ToDoubles<T>(logProbabilities.ToArray());
+        int width = logProbabilities.Shape[1];
         for (int f = 0; f < frames; f++)
         {
             int best = 0;
             for (int k = 1; k < classes; k++)
-                if (NumOps.GreaterThan(logProbabilities[f, k], logProbabilities[f, best])) best = k;
+                if (scores[f * width + k] > scores[f * width + best]) best = k;
             alignment[f] = best;
         }
         return alignment;
