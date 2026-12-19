@@ -511,7 +511,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SAN_OpenVocabInterface_SegmentWithText()
     {
-        var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SANOptions { NumClasses = 5 });
+        var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.San(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car", "person" });
         Assert.NotNull(result);
@@ -520,7 +520,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task CATSeg_OpenVocabInterface_SegmentWithText()
     {
-        var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: new CATSegOptions { NumClasses = 5 });
+        var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.CatSeg(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car" });
         Assert.NotNull(result);
@@ -529,7 +529,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SED_OpenVocabInterface_SegmentWithText()
     {
-        var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SEDOptions { NumClasses = 5 });
+        var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.Sed(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car" });
         Assert.NotNull(result);

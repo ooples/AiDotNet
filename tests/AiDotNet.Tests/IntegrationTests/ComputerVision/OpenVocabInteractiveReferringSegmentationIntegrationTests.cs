@@ -69,7 +69,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task CATSeg_Construction_Succeeds()
     {
-        using var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.CatSeg(4));
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -77,7 +77,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task CATSeg_Predict_ReturnsOutput()
     {
-        using var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.CatSeg(4));
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -86,7 +86,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task CATSeg_Dispose_DoesNotThrow()
     {
-        var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new CATSeg<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.CatSeg(4));
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -97,7 +97,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task MaskAdapter_Construction_Succeeds()
     {
-        using var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.MaskAdapter(4));
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -105,7 +105,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task MaskAdapter_Predict_ReturnsOutput()
     {
-        using var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.MaskAdapter(4));
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -114,7 +114,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task MaskAdapter_Dispose_DoesNotThrow()
     {
-        var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new MaskAdapter<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.MaskAdapter(4));
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -125,7 +125,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SAN_Construction_Succeeds()
     {
-        using var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.San(4));
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -133,7 +133,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SAN_Predict_ReturnsOutput()
     {
-        using var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.San(4));
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -142,7 +142,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SAN_Dispose_DoesNotThrow()
     {
-        var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new SAN<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.San(4));
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -153,7 +153,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SED_Construction_Succeeds()
     {
-        using var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.Sed(4));
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -161,7 +161,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SED_Predict_ReturnsOutput()
     {
-        using var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.Sed(4));
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -170,7 +170,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SED_Dispose_DoesNotThrow()
     {
-        var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new SED<double>(Arch(), new DeterministicTextEncoder<double>(), options: OpenVocabularyTinyOptions.Sed(4));
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
