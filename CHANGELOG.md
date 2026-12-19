@@ -19,6 +19,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.238.0](https://github.com/ooples/AiDotNet/compare/v0.237.0...v0.238.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **generation:** stop on every eos id from hf configs ([#2993](https://github.com/ooples/AiDotNet/issues/2993))
+* diffusion size options for every diffusion model, plus controlnet encoder wiring ([#2852](https://github.com/ooples/AiDotNet/issues/2852))
+
+### Features
+
+* bump tensors to 0.156.0 and fold in [#2771](https://github.com/ooples/AiDotNet/issues/2771), [#2772](https://github.com/ooples/AiDotNet/issues/2772), [#2781](https://github.com/ooples/AiDotNet/issues/2781) and [#2782](https://github.com/ooples/AiDotNet/issues/2782) ([#2780](https://github.com/ooples/AiDotNet/issues/2780)) ([45218dd](https://github.com/ooples/AiDotNet/commit/45218dd4caeea192a76be2ccc58922718f76af2b))
+* diffusion size options for every diffusion model, plus controlnet encoder wiring ([#2852](https://github.com/ooples/AiDotNet/issues/2852)) ([5b7b3ed](https://github.com/ooples/AiDotNet/commit/5b7b3ed644caa62358bf68723b26594175809902))
+* **licensing:** enterprise offline license files and offline licensing hardening ([#3135](https://github.com/ooples/AiDotNet/issues/3135)) ([c7a98b4](https://github.com/ooples/AiDotNet/commit/c7a98b4052655b5290df35ae83893cdaf41b6ac0))
+* lupi distillation, scikit-learn and arima parity, nightly fixes (combined) ([#2807](https://github.com/ooples/AiDotNet/issues/2807)) ([eddef53](https://github.com/ooples/AiDotNet/commit/eddef53db9fd9601686dc19cf9cc889318dafba9))
+* muon optimizer, taid/skd distillation, mtp, quantization strategies, and layers ([1ba3aa7](https://github.com/ooples/AiDotNet/commit/1ba3aa7bdcf86e1c807387ce4a0b8295f19cede4))
+* **pruning:** structured pruning during training and slimsam's alternate slimming ([#3109](https://github.com/ooples/AiDotNet/issues/3109)) ([f12dd2e](https://github.com/ooples/AiDotNet/commit/f12dd2e22c69a053872ca051ea35cc094a48f5a4))
+* **sdk:** AIMF v2 metadata + SPDX license, serving rate limits (parts 1-2 of [#425](https://github.com/ooples/AiDotNet/issues/425)) ([#3056](https://github.com/ooples/AiDotNet/issues/3056)) ([4d500ca](https://github.com/ooples/AiDotNet/commit/4d500cacb9d792fef3a842abe8e316facf590caf))
+* **segmentation,automl,metalearning:** sam family, panoptic ignore index, elastic subnet and cavia dropout (folds [#3122](https://github.com/ooples/AiDotNet/issues/3122), [#3119](https://github.com/ooples/AiDotNet/issues/3119), [#3128](https://github.com/ooples/AiDotNet/issues/3128)) ([#3130](https://github.com/ooples/AiDotNet/issues/3130)) ([8dfec29](https://github.com/ooples/AiDotNet/commit/8dfec29f380cfba71ebb2df240bd11c6eca11ca4))
+* **segmentation:** medical transformer and diffusion architectures ([#3064](https://github.com/ooples/AiDotNet/issues/3064) stage 3) ([#3115](https://github.com/ooples/AiDotNet/issues/3115)) ([9efc1f7](https://github.com/ooples/AiDotNet/commit/9efc1f74a6bc38c6e62ab0e0588506e976796097))
+* **segmentation:** medical U-Nets from their papers: nnU-Net, MedNeXt, U-Mamba, ViM-UNet ([#3064](https://github.com/ooples/AiDotNet/issues/3064) stage 2) ([#3116](https://github.com/ooples/AiDotNet/issues/3116)) ([191621e](https://github.com/ooples/AiDotNet/commit/191621ea407c79065c303b228a516f00c8664f92))
+* **segmentation:** YOLO instance-segmentation architectures and FastSAM ([#3064](https://github.com/ooples/AiDotNet/issues/3064) stage 1) ([#3114](https://github.com/ooples/AiDotNet/issues/3114)) ([ae59496](https://github.com/ooples/AiDotNet/commit/ae5949663ca8b4d702be8a27625b6e6ac25bde26))
+
+
+### Bug Fixes
+
+* **activations:** stable softmax/softmin vectors, mish derivative, gelu constants ([#2903](https://github.com/ooples/AiDotNet/issues/2903)) ([0ef7a74](https://github.com/ooples/AiDotNet/commit/0ef7a7479853f66ed95169983bc18a34ed968797))
+* **anomaly,vector,utilities:** correct detectors, ANN inner product, VectorModel, replay buffer ([#2989](https://github.com/ooples/AiDotNet/issues/2989)) ([3949d8b](https://github.com/ooples/AiDotNet/commit/3949d8beecb23d6ef4d28fd9555b2e9cd834f198))
+* **anomaly:** match reference implementations in eleven anomaly detectors ([#2880](https://github.com/ooples/AiDotNet/issues/2880)) ([337236e](https://github.com/ooples/AiDotNet/commit/337236e02a01640b7514642374d0518b86ee8d02))
+* **audio,llm,timeseries,rl:** issues 3072-3078 correctness fixes and MusicGen lazy build ([#3086](https://github.com/ooples/AiDotNet/issues/3086)) ([14e596c](https://github.com/ooples/AiDotNet/commit/14e596cf6f4d50699e64be6ee2a9e77d79b57f0f))
+* **build:** restore master compile after the 2026-12-17 merges ([#3111](https://github.com/ooples/AiDotNet/issues/3111)) ([8fc2a89](https://github.com/ooples/AiDotNet/commit/8fc2a895ee10b090d5fd517bb856094049b8c429))
+* **causal,timeseries,rl,fl:** batch correctness fixes for 6 issues ([#2956](https://github.com/ooples/AiDotNet/issues/2956)) ([73c94ad](https://github.com/ooples/AiDotNet/commit/73c94ade79c8ce3d2c2b7e23e7031d611108c2bf))
+* **ci:** route control jobs at run time from the live runner queue ([#2866](https://github.com/ooples/AiDotNet/issues/2866)) ([634cc40](https://github.com/ooples/AiDotNet/commit/634cc40fe4f9f31d6fb7254011517daf8922ca8b))
+* **classification:** keep minirocket biases out of arenas, stop ordinal fit at plateau ([#2905](https://github.com/ooples/AiDotNet/issues/2905)) ([bb2932a](https://github.com/ooples/AiDotNet/commit/bb2932a7f48f6d8b14f30a7510706f8069e63a03))
+* **classification:** match pinned reference implementations for every classifier ([#2858](https://github.com/ooples/AiDotNet/issues/2858)) ([fe141c5](https://github.com/ooples/AiDotNet/commit/fe141c5f6550616d5ba419f5c64b7fe4fb6c8c19))
+* **classification:** return original labels from predict and solve the ordinal logit mle ([#2889](https://github.com/ooples/AiDotNet/issues/2889)) ([ef0a2ae](https://github.com/ooples/AiDotNet/commit/ef0a2ae4914313437aa5ae2fe893c5ccc7773f6f))
+* **classification:** support multi-class data in RidgeClassifier ([#2767](https://github.com/ooples/AiDotNet/issues/2767)) ([d78ca68](https://github.com/ooples/AiDotNet/commit/d78ca68ef802d2371685b2bf32c7845c4371ecc0))
+* **clustering:** keep the requested cluster count and match optics defaults ([#2888](https://github.com/ooples/AiDotNet/issues/2888)) ([6b4bb6f](https://github.com/ooples/AiDotNet/commit/6b4bb6f291bfb2ce197f49027f0328c8924e442e))
+* **clustering:** match reference libraries for labels and predict on every clusterer ([#2850](https://github.com/ooples/AiDotNet/issues/2850)) ([22e76d1](https://github.com/ooples/AiDotNet/commit/22e76d186efec29001f41908303d22d10105be77))
+* combine mlp minibatch training, time-series anomaly and causal reference fixes ([#2877](https://github.com/ooples/AiDotNet/issues/2877)) ([ca0ce0c](https://github.com/ooples/AiDotNet/commit/ca0ce0c312c0ac08d52fdaf457b26cb048320a86))
+* combined ci, serving, quantization, licensing and small model fixes ([#2881](https://github.com/ooples/AiDotNet/issues/2881)) ([a24873d](https://github.com/ooples/AiDotNet/commit/a24873d1d189e9f99ef6698828588d90398d9caa))
+* combined fixes and hot-path perf (folds [#3132](https://github.com/ooples/AiDotNet/issues/3132) [#3124](https://github.com/ooples/AiDotNet/issues/3124) [#3126](https://github.com/ooples/AiDotNet/issues/3126) [#3131](https://github.com/ooples/AiDotNet/issues/3131)) ([#3136](https://github.com/ooples/AiDotNet/issues/3136)) ([cd3fc88](https://github.com/ooples/AiDotNet/commit/cd3fc881b83b733306e3398a5e2f9f646059379c))
+* **curriculum:** read config fractions before converting them ([#2990](https://github.com/ooples/AiDotNet/issues/2990)) ([d21ace4](https://github.com/ooples/AiDotNet/commit/d21ace4bf083415cb47e1f9977ea15001678515f))
+* **deps:** pin System.Text.Json 10.0.16 for the advisory that breaks restore ([#2810](https://github.com/ooples/AiDotNet/issues/2810)) ([7262db6](https://github.com/ooples/AiDotNet/commit/7262db622f5643686f01bc7d7693525c111254a4))
+* **diagnostics:** consolidate loss attribution onto master's report ([#2899](https://github.com/ooples/AiDotNet/issues/2899)) ([3fa785c](https://github.com/ooples/AiDotNet/commit/3fa785c5ded249ee8e049cec7878dd17e6d51960))
+* **diffusion,audio,document:** generative, audio, document AI and mesh correctness ([#3081](https://github.com/ooples/AiDotNet/issues/3081)) ([49411bc](https://github.com/ooples/AiDotNet/commit/49411bcf928c56dd59b2a33294884194f7921f9e))
+* **diffusion:** match diffusers in ten scheduler and sampling paths ([#2896](https://github.com/ooples/AiDotNet/issues/2896)) ([ad78beb](https://github.com/ooples/AiDotNet/commit/ad78beb781900aa70d26abf49351cd493c17acdb))
+* **diffusion:** sigma-space sampling, scheduler fixes and checkpoint noise processes ([#3120](https://github.com/ooples/AiDotNet/issues/3120)) ([f2c0219](https://github.com/ooples/AiDotNet/commit/f2c0219d82157476e7b34237f13dbb9dd2b81c2c))
+* **distributed:** exact zero-2/fsdp clipping, streaming lora warm-up and explicit-only l2 ([#2898](https://github.com/ooples/AiDotNet/issues/2898)) ([1c251de](https://github.com/ooples/AiDotNet/commit/1c251deeed8f202a97992504d5c4e46976d420df))
+* erfc-based normal cdf, sigma-converged implied vol, and real hrp ([#2885](https://github.com/ooples/AiDotNet/issues/2885)) ([#2887](https://github.com/ooples/AiDotNet/issues/2887)) ([b1e35a2](https://github.com/ooples/AiDotNet/commit/b1e35a2f731d33ef2d07d0fe607f94a0d217bf47))
+* export, boosting, ridge, direct fit, saved data and time-series forecast issues ([#2764](https://github.com/ooples/AiDotNet/issues/2764)) ([2a4aec1](https://github.com/ooples/AiDotNet/commit/2a4aec1884bddcb5cc00df7544675f47dc03d6b5))
+* **finance,safety,anomaly:** round-2 correctness fixes ([#2997](https://github.com/ooples/AiDotNet/issues/2997), [#2999](https://github.com/ooples/AiDotNet/issues/2999), [#3004](https://github.com/ooples/AiDotNet/issues/3004), [#3007](https://github.com/ooples/AiDotNet/issues/3007)) ([#3021](https://github.com/ooples/AiDotNet/issues/3021)) ([6e0dd5e](https://github.com/ooples/AiDotNet/commit/6e0dd5ee6fdcc0d87c474931ac7716b7f91b5eaf))
+* follow-ups 2026-12-02 (gradient residency, distillation hooks, aux-layer restore, CI, license) ([15cd383](https://github.com/ooples/AiDotNet/commit/15cd3839baf3cebc92534c91dab66e1ce119b1eb))
+* **generation:** stop on every eos id from hf configs ([#2993](https://github.com/ooples/AiDotNet/issues/2993)) ([e42b5fa](https://github.com/ooples/AiDotNet/commit/e42b5fa56f2f9938dd2dceb276a4d92499092976))
+* **graph,lora:** graph isolated nodes, graph/Delta/LoRETTA LoRA, autoencoder output range ([#2906](https://github.com/ooples/AiDotNet/issues/2906)) ([2f1b860](https://github.com/ooples/AiDotNet/commit/2f1b86023bc7edf6f7f0074d2eb8939d06201785))
+* keep fitted state out of tensor arenas and match regression references ([#2878](https://github.com/ooples/AiDotNet/issues/2878)) ([31ce77f](https://github.com/ooples/AiDotNet/commit/31ce77f525ad23074fba931c42a94df51fc89263))
+* **llm,sampling,tokenization:** match HF/paper refs for ALiBi, KV cache, top-k/p, tokenizers ([#2962](https://github.com/ooples/AiDotNet/issues/2962)) ([2e448d9](https://github.com/ooples/AiDotNet/commit/2e448d9f935aeae2e7393207f50c076ca16bef36))
+* **lora,pruning,quantization,meta,continual:** correct peft adapters and compression math ([#2958](https://github.com/ooples/AiDotNet/issues/2958)) ([3f09be2](https://github.com/ooples/AiDotNet/commit/3f09be21fa42b83e7f64f50fd987f083883b0121))
+* **lora:** fail fast when the warm-up sample width disagrees with the declared input ([#2961](https://github.com/ooples/AiDotNet/issues/2961)) ([3b04b2c](https://github.com/ooples/AiDotNet/commit/3b04b2cc7c3b5b5c7f47de1054b8176306aa25a6))
+* match hf, librosa and torchvision references in tokenizers, audio and augmentation ([#2902](https://github.com/ooples/AiDotNet/issues/2902)) ([56c53f4](https://github.com/ooples/AiDotNet/commit/56c53f449567e47530901a98e3589edaa3f42965))
+* match reference math in text/rag, speech, explainers and targeted attacks ([#2959](https://github.com/ooples/AiDotNet/issues/2959)) ([cd52d0c](https://github.com/ooples/AiDotNet/commit/cd52d0cfac07f258e8ebe0f33af23e93b11ec5d9))
+* memory regressions, nightly heavy-timeout failure and triage regressions ([#3075](https://github.com/ooples/AiDotNet/issues/3075), [#3141](https://github.com/ooples/AiDotNet/issues/3141), [#2576](https://github.com/ooples/AiDotNet/issues/2576)) ([#3144](https://github.com/ooples/AiDotNet/issues/3144)) ([0b3f9f7](https://github.com/ooples/AiDotNet/commit/0b3f9f77f67ac76a0dd1a9a994254cba72e5abd2))
+* **meta-learning:** few-shot adapted models apply their heads to support labels ([#2979](https://github.com/ooples/AiDotNet/issues/2979)) ([#3043](https://github.com/ooples/AiDotNet/issues/3043)) ([cf47ae8](https://github.com/ooples/AiDotNet/commit/cf47ae8e464ab4b951707ca3136b540c0a12c4de))
+* model round trips, paper-exact domain adaptation, meta-learner loading, streaming serialization past 2 GB ([#2847](https://github.com/ooples/AiDotNet/issues/2847)) ([0928097](https://github.com/ooples/AiDotNet/commit/0928097863e1bd4188a70125be74c1bf2ad3950c))
+* **nn,vision,video,ssl:** moe balance loss, nerf sampling, anchor ties, ssl grads ([#2954](https://github.com/ooples/AiDotNet/issues/2954)) ([358f2a0](https://github.com/ooples/AiDotNet/commit/358f2a0dc43eb37b93c7270ad52cff98370a8622))
+* **onnx,docai,loading:** valid ONNX export, geometric reading order, HF decoder and SD VAE loading ([#2964](https://github.com/ooples/AiDotNet/issues/2964)) ([8e6ee88](https://github.com/ooples/AiDotNet/commit/8e6ee88510ff9518ae45725a3879a2e77f80568d))
+* **regression,classification:** match sklearn/statsmodels references in 12 models ([#2994](https://github.com/ooples/AiDotNet/issues/2994)) ([b640343](https://github.com/ooples/AiDotNet/commit/b640343eb5a23a2a6d0b506ac3a62aa39e1ce07f))
+* **regression:** match scikit-learn, statsmodels and scipy references in the regression family ([#2865](https://github.com/ooples/AiDotNet/issues/2865)) ([ed075ab](https://github.com/ooples/AiDotNet/commit/ed075ab19022f1417ef318feff0129c2739f3f22))
+* **release:** give the NuGet push enough time for the core package ([#2784](https://github.com/ooples/AiDotNet/issues/2784)) ([304113b](https://github.com/ooples/AiDotNet/commit/304113b83d1ae2b4bedb4e439c52255a567b6f81))
+* scope internal analyzers, video frame counts and T5 pretrained tokenizer ([#2790](https://github.com/ooples/AiDotNet/issues/2790)) ([57f2abe](https://github.com/ooples/AiDotNet/commit/57f2abe86142a36f8766164f2d9b5ee19f19c327))
+* **seed:** arm the layer seed scope in every model outside neuralnetworkbase ([#2843](https://github.com/ooples/AiDotNet/issues/2843)) ([ed4a4c2](https://github.com/ooples/AiDotNet/commit/ed4a4c21552f1750b404881819892dc7e3e4af0a))
+* **serving:** serve with metrics off, count only leased seats, validate options at startup, patch remaining advisories ([#2811](https://github.com/ooples/AiDotNet/issues/2811)) ([b158d8d](https://github.com/ooples/AiDotNet/commit/b158d8d72a528f8c81f8930258e516ad8432abd7))
+* **stats,metrics:** match scipy/sklearn/lifelines/pywt reference values ([#2955](https://github.com/ooples/AiDotNet/issues/2955)) ([e57de25](https://github.com/ooples/AiDotNet/commit/e57de254a723ee7c779ff3cb614dddf944423a3b))
+* **survival,timeseries,clustering:** match lifelines, statsmodels and sklearn references ([#2987](https://github.com/ooples/AiDotNet/issues/2987)) ([c16ed77](https://github.com/ooples/AiDotNet/commit/c16ed7789c4c94748973c76f72328f2953141c3c))
+* **svm:** solve nu-svc in libsvm's scaling and from its starting point ([#2943](https://github.com/ooples/AiDotNet/issues/2943)) ([b41cc73](https://github.com/ooples/AiDotNet/commit/b41cc739e929620d1c22f79458f00894ec8903c2))
+* **tests:** copy the onnx runtime native library into the net471 test output ([#2900](https://github.com/ooples/AiDotNet/issues/2900)) ([c970141](https://github.com/ooples/AiDotNet/commit/c97014178df5746a85563ec6277775a6b0c0e185))
+* **timeseries:** match statsmodels references across the time-series models ([#2869](https://github.com/ooples/AiDotNet/issues/2869)) ([8a2f4b3](https://github.com/ooples/AiDotNet/commit/8a2f4b32235bd2374ae8a65b5b7a3d8de579d390))
+* **vision,document,segmentation,diffusion:** round-4 correctness fixes (split from [#3080](https://github.com/ooples/AiDotNet/issues/3080)) ([#3117](https://github.com/ooples/AiDotNet/issues/3117)) ([baee24a](https://github.com/ooples/AiDotNet/commit/baee24a414bdbef562c668dea17f6334196c743a))
+* **vision,video,detection,pointcloud:** correctness fixes for batch 3 issues ([#3018](https://github.com/ooples/AiDotNet/issues/3018)) ([843bfce](https://github.com/ooples/AiDotNet/commit/843bfce4819e332dacc9755dc24a7f1be591a3b3))
+* **website:** keep the trial when a plan changes in the stripe portal ([#2873](https://github.com/ooples/AiDotNet/issues/2873)) ([3ba31d3](https://github.com/ooples/AiDotNet/commit/3ba31d3eb3ec8cfd38c2895dfbe936f0812d6e7d))
+
+
+### Performance
+
+* **anomaly:** train and score anogan on tensor weights, not per-step matrix copies ([#2901](https://github.com/ooples/AiDotNet/issues/2901)) ([de310d7](https://github.com/ooples/AiDotNet/commit/de310d715cebd9cc5325622b68a1b6592ff0ce1a))
+* element-wise sweep part 7 (FitDetectors, Inference, plans 59-61) ([#3073](https://github.com/ooples/AiDotNet/issues/3073)) ([3d0a921](https://github.com/ooples/AiDotNet/commit/3d0a92178f66f5fc954c33a63acc4626dde89df0))
+* element-wise sweep part 8 (plans 60-61) ([#3090](https://github.com/ooples/AiDotNet/issues/3090)) ([f4e76e1](https://github.com/ooples/AiDotNet/commit/f4e76e1828bade57508c28f05ce6989499ab4c4e))
+* **elementwise:** sweep ADNELEM001/002 loops (part 2 of [#2490](https://github.com/ooples/AiDotNet/issues/2490)) ([#3055](https://github.com/ooples/AiDotNet/issues/3055)) ([b78b511](https://github.com/ooples/AiDotNet/commit/b78b51171ca24f7e3a6dfde9f2a813900dbd2c2c))
+* **elementwise:** sweep ADNELEM001/002 loops (part 3 of [#2490](https://github.com/ooples/AiDotNet/issues/2490)) ([#3067](https://github.com/ooples/AiDotNet/issues/3067)) ([169b9c4](https://github.com/ooples/AiDotNet/commit/169b9c4e632a2cc8cbbed775e1ec605de7091923))
+* **elementwise:** sweep ADNELEM001/002 loops (part 9 of [#2490](https://github.com/ooples/AiDotNet/issues/2490)) ([#3093](https://github.com/ooples/AiDotNet/issues/3093)) ([77eff33](https://github.com/ooples/AiDotNet/commit/77eff3390e6c17b2e554d743361e9a2fe72cf277))
+* eliminate hot-path allocations across base classes and shared tensor/vector helpers (waves 2-14) ([#3108](https://github.com/ooples/AiDotNet/issues/3108)) ([cdcc6b5](https://github.com/ooples/AiDotNet/commit/cdcc6b52cbe0a477c49a71285b98f30940388a8a))
+* eliminate hot-path allocations across quantization, loss, and activation helpers (waves 22-34) ([#3138](https://github.com/ooples/AiDotNet/issues/3138)) ([cacb9dc](https://github.com/ooples/AiDotNet/commit/cacb9dcc67865a45f30f01e25bde51815d081795))
+* eliminate hot-path allocations in base neural network, layer, and optimizer classes ([#2992](https://github.com/ooples/AiDotNet/issues/2992)) ([dde24bb](https://github.com/ooples/AiDotNet/commit/dde24bb8444019780137d6d1ab780e2be2526ee9))
+* **regression,knn,svm,trees,timeseries:** fix sklearn/statsmodels speed gaps ([#2952](https://github.com/ooples/AiDotNet/issues/2952), [#2953](https://github.com/ooples/AiDotNet/issues/2953)) ([#2963](https://github.com/ooples/AiDotNet/issues/2963)) ([6d381a5](https://github.com/ooples/AiDotNet/commit/6d381a53d3e97f8035ef201733c97403184bc1d1))
+* **sweep:** convert ADNELEM001/002 loops in video, control, pruning and online learning ([#3085](https://github.com/ooples/AiDotNet/issues/3085)) ([f466df1](https://github.com/ooples/AiDotNet/commit/f466df1725c4c415b253162007010d0330f5cba1))
+* **tts:** convert ADNELEM001/002 loops in multimodal, flow, voice-cloning and classic TTS ([#3084](https://github.com/ooples/AiDotNet/issues/3084)) ([a7881bf](https://github.com/ooples/AiDotNet/commit/a7881bf3f3cb92159165b744a33d1cf6a7c1ccda))
+* **tts:** convert ADNELEM001/002 loops in the codec-based and latest TTS models ([#3083](https://github.com/ooples/AiDotNet/issues/3083)) ([a320b00](https://github.com/ooples/AiDotNet/commit/a320b00c63b1cc0cf6e6d020db6c9123f935c565))
+
+
+### Documentation
+
+* use int8quantizer in the quantization examples ([#2787](https://github.com/ooples/AiDotNet/issues/2787)) ([6554611](https://github.com/ooples/AiDotNet/commit/6554611a32e1cc891c5186a3b7e801fe60db5b72))
+
 ## [0.237.0](https://github.com/ooples/AiDotNet/compare/v0.236.1...v0.237.0) (2026-12-03)
 
 
