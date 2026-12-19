@@ -337,6 +337,27 @@ public class SyntheticSchemaAndRowwiseFixTests
                 Assert.Equal(a[i, j], b[i, j]);
     }
 
+    /// <summary>
+    /// The NN Predict path feeds the architecture's input into embedding-wide FFN layers. An explicit architecture
+    /// whose input is narrower than the embedding (3 columns, EmbeddingDimension 16) reaches them through a projection,
+    /// so a 3-wide input predicts the architecture's 16-wide output instead of failing on the FFN's width.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task TabLLMGen_Predict_AcceptsTheArchitecturesInputWidth()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var generator = new TabLLMGenGenerator<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: 3, outputSize: 16),
+            new TabLLMGenOptions<double> { Seed = 7, EmbeddingDimension = 16, NumHeads = 2, NumLayers = 1, FeedForwardDimension = 32, DropoutRate = 0.0 });
+        var input = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.1, -0.4, 0.7, 1.2, 0.0, -0.3 }));
+
+        var output = generator.Predict(input);
+
+        Assert.Equal(new[] { 2, 16 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
     public static IEnumerable<object[]> RowwiseGenerators()
     {
         yield return new object[] { "AutoDiffTab" };

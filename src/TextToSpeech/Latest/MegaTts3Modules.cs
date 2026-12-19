@@ -222,10 +222,11 @@ internal sealed class MegaTts3RelEncoder<T>
     private static (Tensor<T> OneHot, int Buckets) Buckets(int length, int window)
     {
         int m = 2 * window + 1;
-        var onehot = new Tensor<T>(new[] { length, length, m });
+        var onehot = new T[length * length * m];
+        T one = NumOps.One;
         for (int i = 0; i < length; i++)
-            for (int j = Math.Max(0, i - window); j <= Math.Min(length - 1, i + window); j++) onehot[i, j, j - i + window] = NumOps.One;
-        return (onehot, m);
+            for (int j = Math.Max(0, i - window); j <= Math.Min(length - 1, i + window); j++) onehot[(i * length + j) * m + j - i + window] = one;
+        return (new Tensor<T>(onehot, new[] { length, length, m }), m);
     }
 
     public void LoadTorch(IEngine engine, Func<string, double[]> read, string prefix) => LoadTorch(engine, TorchTensorSource.From(read), prefix);

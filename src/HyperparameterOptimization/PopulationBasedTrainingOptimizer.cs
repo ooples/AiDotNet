@@ -167,6 +167,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Performs the exploit and explore phase.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     private void ExploitAndExplore(HyperparameterSearchSpace searchSpace)
     {
         if (_population == null) return;
@@ -353,6 +354,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Gets the current population state.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public List<PopulationMemberInfo> GetPopulationState()
     {
         lock (SyncLock)
@@ -373,6 +375,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// <summary>
     /// Gets the best member of the population.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     public PopulationMemberInfo? GetBestMember()
     {
         lock (SyncLock)

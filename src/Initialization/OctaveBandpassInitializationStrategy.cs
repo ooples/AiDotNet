@@ -45,6 +45,7 @@ internal sealed class OctaveBandpassInitializationStrategy<T> : InitializationSt
         }
 
         var destination = weights.AsWritableSpan();
+        var coefficients = new double[destination.Length];
         var kernel = new double[kernelSize];
         double centerSample = (kernelSize - 1) / 2.0;
         double octaveHalfWidth = Math.Sqrt(2.0);
@@ -98,10 +99,12 @@ internal sealed class OctaveBandpassInitializationStrategy<T> : InitializationSt
                 int kernelOffset = (band * inputChannels + inputChannel) * kernelSize;
                 for (int tap = 0; tap < kernelSize; tap++)
                 {
-                    destination[kernelOffset + tap] = NumOps.FromDouble(kernel[tap] * inputScale / centerGain);
+                    coefficients[kernelOffset + tap] = kernel[tap] * inputScale / centerGain;
                 }
             }
         }
+
+        ConversionsHelper.FromDoubles<T>(coefficients, destination);
     }
 
     /// <inheritdoc />

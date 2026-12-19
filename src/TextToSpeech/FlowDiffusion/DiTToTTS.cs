@@ -323,13 +323,13 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
 
     private Tensor<T> Gaussian(int rows, int columns, Random random)
     {
-        var result = new Tensor<T>(new[] { rows, columns });
-        for (int i = 0; i < result.Length; i++)
+        var draws = new double[rows * columns];
+        for (int i = 0; i < draws.Length; i++)
         {
             double u1 = 1 - random.NextDouble(), u2 = random.NextDouble();
-            result.SetFlat(i, Ops.FromDouble(Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2)));
+            draws[i] = Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { rows, columns });
     }
 
     /// <inheritdoc/>

@@ -172,21 +172,19 @@ public partial class WhisperSpeech<T>
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
         var parameters = new List<Tensor<T>>();
-        var rates = new List<T>();
-        var decays = new List<T>();
+        // Per-element masks built in double (group scale; 1 or 0 for weight decay), converted to T once.
+        var rates = new List<double>();
+        var decays = new List<double>();
         foreach (var (layer, scale, decayed) in Groups(stage))
             foreach (var p in Parameters(layer))
             {
                 parameters.Add(p);
-                for (int i = 0; i < p.Length; i++)
-                {
-                    rates.Add(Ops.FromDouble(scale));
-                    decays.Add(decayed ? Ops.One : Ops.Zero);
-                }
+                rates.AddRange(Enumerable.Repeat(scale, p.Length));
+                decays.AddRange(Enumerable.Repeat(decayed ? 1.0 : 0.0, p.Length));
             }
         var options = (AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
-        options.LearningRateMask = new Vector<T>(rates.ToArray());
-        options.WeightDecayMask = new Vector<T>(decays.ToArray());
+        options.LearningRateMask = new Vector<T>(ConversionsHelper.FromDoubles<T>(rates.ToArray()));
+        options.WeightDecayMask = new Vector<T>(ConversionsHelper.FromDoubles<T>(decays.ToArray()));
         options.MaskParameters = parameters;
         return _optimizers[stage] = optimizer;
     }

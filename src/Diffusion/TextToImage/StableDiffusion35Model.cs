@@ -199,7 +199,13 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
+            // Rectified-flow Euler sampling as the reference pipeline: shift 3.0 (stable-diffusion-3.5 scheduler config).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0)
+            {
+                // StableDiffusion3Pipeline calls set_timesteps(N) without sigmas, so the scheduler builds its own grid
+                // linspace(1, sigma_min, N) (sigma_min the shifted training sigma of 1 / 1000) and shifts it.
+                SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+            },
             architecture)
     {
         _conditioner = conditioner;

@@ -28365,7 +28365,7 @@ AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.get -> int?
 AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.set -> void
 AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.get -> int?
 AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.set -> void
-AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2, int numHeads = 8) -> void
+AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2, int? numHeads = null) -> void
 AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
 *REMOVED*AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null) -> void
 *REMOVED*AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
@@ -28643,7 +28643,6 @@ override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetInputDomain(int[]
 virtual AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.ForecastVariancePath(T nextVariance, AiDotNet.Tensors.LinearAlgebra.Vector<T>! natural, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.EstimateExceedanceProbability(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights, T lossThreshold) -> T
-override AiDotNet.Finance.Risk.NeuralCVaR<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
 override AiDotNet.Finance.Risk.NeuralVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
@@ -28780,6 +28779,106 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWind
 override AiDotNet.NeuralNetworks.GloVe<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.NeuralNetworks.Word2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64, bool transformerBlock = false) -> void
+*REMOVED*AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64) -> void
+AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads, int spatialSize) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.DecodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerDecode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.BackpropagateLossGradient(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! lossGradient) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.Decode(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.DownsampleFactor.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.Encode(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool sampleMode = true) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.EncodeWithDistribution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mean, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! LogVariance)
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.GetParameterGradients() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.InputChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.LatentChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.LatentScaleFactor.get -> double
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsSlicing.get -> bool
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SupportsTiling.get -> bool
+AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocks = 2, int? numGroups = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.SDXLVAEModel(int inputChannels, int latentChannels, int baseChannels, int[]? channelMultipliers, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, int? seed) -> void
+override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.ArchitectureRevisionNote.get -> string!
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.KLWeight.get -> double
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.KLWeight.set -> void
+virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.HasLearnedPosteriorVariance.get -> bool
+override AiDotNet.Diffusion.VAE.DeepCompressionVAE<T>.HasLearnedPosteriorVariance.get -> bool
+override AiDotNet.Diffusion.VAE.EQVAEModel<T>.HasLearnedPosteriorVariance.get -> bool
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.SplitPosteriorMoments(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! moments) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mean, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! LogVariance)
+override AiDotNet.Diffusion.VAE.TemporalVAE<T>.ArchitectureRevision.get -> int
+override AiDotNet.Diffusion.VAE.TemporalVAE<T>.ArchitectureRevisionNote.get -> string!
+*REMOVED*AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerEncode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs, System.Func<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical = 1 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+virtual AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+virtual AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ModulatedConv2DLayer(int inputChannels, int outputChannels, int kernelSize, int styleDimension, bool demodulate = true, bool upsample = false, bool useNoise = true, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.OutputChannels.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.KernelSize.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.StyleDimension.get -> int
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.Demodulate.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.Upsample.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.UseNoise.get -> bool
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetStyle(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? style) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.SetNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? noise) -> void
+AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.LearnedConstantInputLayer(int channels, int height, int width) -> void
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Channels.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Height.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Width.get -> int
+AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.ProgramSynthesis.Engines.CodeModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+
+override AiDotNet.Audio.Features.ConstantQTransform<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ZeroGrad() -> void
+override AiDotNet.NeuralNetworks.Layers.ModulatedConv2DLayer<T>.ZeroGrad() -> void
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.get -> int
 AiDotNet.Models.Options.NBEATSModelOptions<T>.Harmonics.set -> void
 *REMOVED*AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.MovingAverageDetector(int windowSize = 20, double stdThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
@@ -29220,6 +29319,59 @@ override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.ResolveLazyLay
 override AiDotNet.NeuralNetworks.Layers.SSM.S4Layer<T>.OnRandomSeedAssigned() -> void
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.ReleasesInferenceIntermediates.get -> bool
 override AiDotNet.UncertaintyQuantification.Layers.MCDropoutLayer<T>.KeepsResultsBetweenCalls.get -> bool
+AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.FlowMatchingScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double shift = 1, bool useDynamicShifting = false, double baseShift = 0.5, double maxShift = 1.15, int baseImageSequenceLength = 256, int maxImageSequenceLength = 4096, AiDotNet.Enums.FlowMatchingDynamicShiftRule dynamicShiftRule = AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear, double? shiftTerminal = null) -> void
+AiDotNet.Enums.FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift = 2 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
+AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Leading = 0 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Linspace = 1 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Enums.TimestepSpacing.Trailing = 2 -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.RescaleBetasZeroSnr.get -> bool
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.RescaleBetasZeroSnr.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.TimestepSpacing.get -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.TimestepSpacing.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.get -> int
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.StepsOffset.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.get -> double
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SnrShiftScale.init -> void
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SetAlphaToOne.get -> bool
+AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>.SetAlphaToOne.init -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.get -> bool
+AiDotNet.Models.Options.DiffusionModelOptions<T>.RescaleBetasZeroSnr.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.TimestepSpacing.get -> AiDotNet.Enums.TimestepSpacing
+AiDotNet.Models.Options.DiffusionModelOptions<T>.TimestepSpacing.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.get -> int
+AiDotNet.Models.Options.DiffusionModelOptions<T>.StepsOffset.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.get -> double
+AiDotNet.Models.Options.DiffusionModelOptions<T>.SnrShiftScale.set -> void
+AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>
+AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.UniPCMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, int solverOrder = 2, bool useFlowSigmas = false, double flowShift = 1) -> void
+AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.AddNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.SetTimesteps(int inferenceSteps) -> void
+override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.Step(AiDotNet.Tensors.LinearAlgebra.Vector<T>! modelOutput, int timestep, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sample, T eta, AiDotNet.Tensors.LinearAlgebra.Vector<T>? noise = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictNoiseAtContinuousTimestep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, double timestep, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? conditioning = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.GetTimestepEmbedding(double timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.EDMDPMSolverMultistepScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, double sigmaMin = 0.002, double sigmaMax = 80, double sigmaData = 0.5, double rho = 7, int solverOrder = 2) -> void
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.AddNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.SetTimesteps(int inferenceSteps) -> void
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.Step(AiDotNet.Tensors.LinearAlgebra.Vector<T>! modelOutput, int timestep, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sample, T eta, AiDotNet.Tensors.LinearAlgebra.Vector<T>? noise = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.SetTimesteps(int inferenceSteps) -> void
+override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.GetState() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.Diffusion.Schedulers.DPMSolverV3Scheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+*REMOVED*const AiDotNet.Diffusion.SuperResolution.UpscaleAVideoModel<T>.ReferenceMaximumNoiseLevel = 350 -> int
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions() -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.UpscaleAVideoOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.get -> int
+AiDotNet.Diffusion.SuperResolution.UpscaleAVideoOptions<T>.MaxNoiseLevel.set -> void
 AiDotNet.VisionLanguage.Editing.EmuEdit<T>.InstructionTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.Editing.EmuEdit<T>.InstructionTokenizer.set -> void
 AiDotNet.VisionLanguage.Editing.EmuEdit<T>.TrainEdit(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceImage, string! instruction, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! editedImage) -> void
@@ -29239,3 +29391,49 @@ override AiDotNet.ReinforcementLearning.Agents.Planning.PrioritizedSweepingAgent
 override AiDotNet.ReinforcementLearning.Agents.EligibilityTraces.QLambdaAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.ReinforcementLearning.Agents.DynamicProgramming.ValueIterationAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.MetaLearning.Algorithms.NTMAlgorithm<T, TInput, TOutput>.ConvertToVector(TOutput output) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.set -> void
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
+override AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+override AiDotNet.Document.PixelToSequence.Donut<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.AddNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
+override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.ACEStep<T>.ACEStep(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Generation.ACEStepOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.YuE<T>.YuE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Generation.YuEOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Generation.YuE<T>.YuE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Generation.YuEOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.AudioFlamingo2<T>.AudioFlamingo2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.AudioFlamingo2Options? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.AudioFlamingo2<T>.AudioFlamingo2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.AudioFlamingo2Options? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.MusicFlamingo<T>.MusicFlamingo(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.MusicFlamingoOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.MusicFlamingo<T>.MusicFlamingo(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.MusicFlamingoOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Pengi<T>.Pengi(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.PengiOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Pengi<T>.Pengi(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.PengiOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.Qwen2Audio<T>.Qwen2Audio(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.Qwen2AudioOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+AiDotNet.Audio.Multimodal.SALMONN<T>.SALMONN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.Audio.Multimodal.SALMONNOptions? options, AiDotNet.Interfaces.IConditioningModule<T>? textConditioner) -> void
+override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Video.FrameInterpolation.FILM<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Audio.MusicGen.MusicGenModel<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Finance.Portfolio.GraphAttentionPortfolio<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Risk.NeuralCVaR<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+AiDotNet.Models.Options.NeuralCVaROptions<T>.Validate() -> void
+AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.NeuralCVaROptions<T>.ValidationFraction.set -> void
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.NeuralVaROptions<T>.ValidationFraction.set -> void

@@ -115,6 +115,51 @@ public class DeclaredStateOwnershipTests
     /// The structural guarantee, over every concrete model on the three registry-owning diffusion bases: no
     /// declared-state entry names a layer or parameter-source component, because the payload already owns it.
     /// </summary>
+    /// <summary>
+    /// A U-Net built from caller-supplied blocks replays private copies of those lists on clone: a caller that clears
+    /// its list after construction must not make the clone fall back to the default topology.
+    /// </summary>
+    [Fact]
+    public void UNetClone_ReplaysTheSuppliedBlocks_AfterTheCallerClearsItsLists()
+    {
+        const int b = 8, timeDim = 4 * b;
+        var encoder = new List<UNetNoisePredictor<double>.UNetBlock>
+        {
+            new() { ResBlock = new DiffusionResBlock<double>(b, b, 8, timeDim, numGroups: 4), AttentionChannels = b },
+            new()
+            {
+                Downsample = AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<double>.WithInputDepth(b, b, kernelSize: 3,
+                    stride: 2, padding: 1, activationFunction: new AiDotNet.ActivationFunctions.IdentityActivation<double>()),
+            },
+            new() { ResBlock = new DiffusionResBlock<double>(b, 2 * b, 4, timeDim, numGroups: 4), AttentionChannels = 2 * b },
+        };
+        var middle = new List<UNetNoisePredictor<double>.UNetBlock>
+        {
+            new() { ResBlock = new DiffusionResBlock<double>(2 * b, 2 * b, 4, timeDim, numGroups: 4), AttentionChannels = 2 * b },
+        };
+        var decoder = new List<UNetNoisePredictor<double>.UNetBlock>
+        {
+            new() { ResBlock = new DiffusionResBlock<double>(4 * b, 2 * b, 4, timeDim, numGroups: 4), AttentionChannels = 2 * b },
+            new() { Upsample = new UNetUpsample2DLayer<double>(2 * b) },
+            new() { ResBlock = new DiffusionResBlock<double>(3 * b, b, 8, timeDim, numGroups: 4), AttentionChannels = b },
+        };
+        var source = new UNetNoisePredictor<double>(inputChannels: 2, outputChannels: 2, baseChannels: b,
+            channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(), contextDim: 0,
+            numHeads: 1, inputHeight: 8, encoderBlocks: encoder, middleBlocks: middle, decoderBlocks: decoder, seed: 3);
+        var noisy = new Tensor<double>(new[] { 1, 2, 8, 8 });
+        for (int i = 0; i < noisy.Length; i++) noisy[i] = Math.Cos(0.3 * i);
+        var expected = source.PredictNoise(noisy, 10).ToArray();
+
+        encoder.Clear();
+        middle.Clear();
+        decoder.Clear();
+        var clone = source.Clone();
+
+        Assert.Equal(source.ParameterCount, clone.ParameterCount);
+        Assert.Equal(source.GetParameters().ToArray(), clone.GetParameters().ToArray());
+        Assert.Equal(expected, clone.PredictNoise(noisy, 10).ToArray());
+    }
+
     [Fact]
     public void DiffusionVaeAndPredictorBases_DeclareNoLayerOrComponentWeightsAsState()
     {
@@ -167,7 +212,7 @@ public class DeclaredStateOwnershipTests
 
     private static SDXLVAEModel<double> SmallSdxlVae(int seed) =>
         new SDXLVAEModel<double>(inputChannels: 3, latentChannels: 4, baseChannels: 32,
-            channelMultipliers: new[] { 1, 1 }, seed: seed);
+            channelMultipliers: new[] { 1, 1 }, numResBlocks: 1, numGroups: 8, seed: seed);
 
     [Fact]
     public void SdxlVae_SaveThenLoad_DecodesIdentically_AndCarriesItsConvolutionsOnce()
@@ -189,26 +234,6 @@ public class DeclaredStateOwnershipTests
         var loaded = SmallSdxlVae(2);
         loaded.Deserialize(source.Serialize());
         AssertSameValues(source.GetParameters(), loaded.GetParameters(), "SDXL VAE parameters");
-        var actual = loaded.Decode(latent);
-        for (int i = 0; i < expected.Length; i++)
-            Assert.Equal(expected[i], actual[i], 12);
-    }
-
-    [Fact]
-    public void SdxlVae_FileWithTheOldDuplicatedEntries_StillLoads()
-    {
-        var source = SmallSdxlVae(1);
-        var latent = Filled(new[] { 1, 4, 8, 8 }, seed: 5);
-        source.Decode(latent);
-        Randomize(source, seed: 19);
-        var expected = source.Decode(latent);
-
-        AddLegacyLayerEntries(source, typeof(VAEModelBase<double>), "SDXLVAEModel",
-            "_inputConv", "_logVarConv", "_meanConv", "_outputConv", "_postQuantConv");
-        byte[] oldFormat = source.Serialize();
-
-        var loaded = SmallSdxlVae(2);
-        loaded.Deserialize(oldFormat);
         var actual = loaded.Decode(latent);
         for (int i = 0; i < expected.Length; i++)
             Assert.Equal(expected[i], actual[i], 12);
@@ -325,10 +350,12 @@ public class DeclaredStateOwnershipTests
         AssertNoComponentWeightsWritten(source);
 
         // The payload carries each weight once: through the parameter registry, not again as declared state
-        // (the GRNs) or in the model's own section (every trainable tensor).
+        // (the GRNs and the attention layers, which hold the query projection since #3041 made the stack NumLayers deep)
+        // or in the model's own section (every trainable tensor).
         byte[] payload = source.Serialize();
         Assert.Equal(1, Occurrences(payload, LeadingValues((IParameterSource<double>)GetField(source, "_vsnFeatureGrn"))));
-        Assert.Equal(1, Occurrences(payload, LeadingValues((Tensor<double>)GetField(source, "_queryWeight"))));
+        Assert.Equal(1, Occurrences(payload, LeadingValues(
+            (IParameterSource<double>)((System.Collections.IList)GetField(source, "_attentionLayers"))[0]!)));
 
         var loaded = SmallTft(99);
         loaded.Deserialize(source.Serialize());

@@ -244,7 +244,7 @@ public partial class SpeechT5<T> : TtsModelBase<T>
 
     // ---------------------------------------------------------------- the speaker
 
-    private static double[] Doubles(Tensor<T> audio) => audio.ToArray().Select(v => Ops.ToDouble(v)).ToArray();
+    private static double[] Doubles(Tensor<T> audio) => ConversionsHelper.ToDoubles<T>(audio.ToArray());
 
     /// <summary>The speechbrain x-vector <c>[SpeakerDim]</c> of audio at <see cref="TtsModelOptions.SampleRate"/>, its
     /// pooling noise drawn from <paramref name="random"/>.</summary>

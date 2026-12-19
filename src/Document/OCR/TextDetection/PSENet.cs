@@ -265,7 +265,7 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
         var startTime = DateTime.UtcNow;
 
         var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
+        var output = UpsampleToInput(_useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed), preprocessed);
 
         var regions = ParsePSENetOutput(output, confidenceThreshold);
 
@@ -294,12 +294,33 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
     {
         ValidateImageShape(image);
         var preprocessed = PreprocessDocument(image);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
+        var output = UpsampleToInput(_useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed), preprocessed);
 
         // The sigmoid of the largest kernel (the complete text map) of the first image: the network emits logits.
         var (maps, outH, outW) = KernelMaps(output);
         return Engine.Reshape(Engine.Sigmoid(
             Engine.TensorSlice(maps, new[] { _numKernels - 1, 0 }, new[] { 1, outH * outW })), new[] { outH, outW });
+    }
+
+    /// <summary>
+    /// Resizes the head's kernel logits to the page size, as the reference PSENet does before the
+    /// expansion (<c>self._upsample(out, imgs.size())</c>: bilinear, <c>align_corners=False</c>).
+    /// </summary>
+    /// <remarks>
+    /// The backbone emits the kernel maps at a fraction of the page (1/16 for the default stack).
+    /// Labelling that map directly put every box and polygon in map indices, so a 224 x 224 page got
+    /// boxes inside [0, 13] (#2985). Preprocessing does not resize the page, so after this the pixel
+    /// indices are page pixels.
+    /// </remarks>
+    internal Tensor<T> UpsampleToInput(Tensor<T> output, Tensor<T> preprocessed)
+    {
+        if (output.Rank != 4 || preprocessed.Rank < 3)
+            return output;
+        int height = preprocessed.Shape[preprocessed.Rank - 2];
+        int width = preprocessed.Shape[preprocessed.Rank - 1];
+        if (output.Shape[2] == height && output.Shape[3] == width)
+            return output;
+        return Engine.Interpolate(output, new[] { height, width }, InterpolateMode.Bilinear, alignCorners: false);
     }
 
     /// <summary>The first image's kernel logits as <c>[kernels, H * W]</c>, with the map height and width.</summary>
@@ -412,7 +433,7 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
             var instance = pixels[sized[k]];
             T mean = means[k];
 
-            var polygon = ExtractConvexHull(instance);
+            var polygon = MinAreaRectangle(instance);
             T[] box = DocumentTensorOps.ToT<T>(new[] { instance.Min(p => p.x), instance.Min(p => p.y), instance.Max(p => p.x), instance.Max(p => p.y) });
             T[] corners = polygon.SelectMany(c => new[] { c.x, c.y }).Select(NumOps.FromDouble).ToArray();
             regions.Add(new TextRegion<T>
@@ -447,26 +468,87 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
     }
 
     /// <summary>
-    /// Extracts convex hull from pixel coordinates (simplified algorithm).
+    /// The minimum-area enclosing rectangle of an instance's pixels, as its four corners: the reference
+    /// PSENet's rect output (<c>cv2.boxPoints(cv2.minAreaRect(points))</c>).
     /// </summary>
-    private static List<(double x, double y)> ExtractConvexHull(List<(int y, int x)> pixels)
+    /// <remarks>
+    /// Rotating calipers over the convex hull (Freeman and Shapira 1975): the minimum-area rectangle has a
+    /// side collinear with a hull edge, so every edge direction is tried and the smallest box kept. The
+    /// previous "hull" took the extreme pixels of the top and bottom rows, which for any tilted text line
+    /// are single pixels, so a 45 degree line became a zero-area quadrilateral (#2985). Multi-oriented text
+    /// is what PSENet is for. The corners run counter-clockwise in image coordinates (y down) from the
+    /// edge that gave the minimum.
+    /// </remarks>
+    internal static List<(double x, double y)> MinAreaRectangle(IReadOnlyList<(int y, int x)> pixels)
     {
-        if (pixels.Count < 3) return pixels.Select(p => ((double)p.x, (double)p.y)).ToList();
+        var hull = ConvexHull(pixels);
+        if (hull.Count == 0) return [];
+        if (hull.Count == 1) return [hull[0], hull[0], hull[0], hull[0]];
 
-        // Find extreme points
-        var topLeft = pixels.OrderBy(p => p.y).ThenBy(p => p.x).First();
-        var topRight = pixels.OrderBy(p => p.y).ThenByDescending(p => p.x).First();
-        var bottomRight = pixels.OrderByDescending(p => p.y).ThenByDescending(p => p.x).First();
-        var bottomLeft = pixels.OrderByDescending(p => p.y).ThenBy(p => p.x).First();
+        double bestArea = double.PositiveInfinity;
+        List<(double x, double y)> best = [];
+        for (int i = 0; i < hull.Count; i++)
+        {
+            var a = hull[i];
+            var b = hull[(i + 1) % hull.Count];
+            double dx = b.x - a.x, dy = b.y - a.y;
+            double length = Math.Sqrt((dx * dx) + (dy * dy));
+            if (length == 0) continue;
+            double ux = dx / length, uy = dy / length;   // along the edge
+            double vx = -uy, vy = ux;                    // normal to it
 
-        // Return quadrilateral approximation of hull
-        return
-        [
-            (topLeft.x, topLeft.y),
-            (topRight.x, topRight.y),
-            (bottomRight.x, bottomRight.y),
-            (bottomLeft.x, bottomLeft.y)
-        ];
+            double minU = double.PositiveInfinity, maxU = double.NegativeInfinity;
+            double minV = double.PositiveInfinity, maxV = double.NegativeInfinity;
+            foreach (var p in hull)
+            {
+                double u = (p.x * ux) + (p.y * uy), v = (p.x * vx) + (p.y * vy);
+                minU = Math.Min(minU, u); maxU = Math.Max(maxU, u);
+                minV = Math.Min(minV, v); maxV = Math.Max(maxV, v);
+            }
+
+            double area = (maxU - minU) * (maxV - minV);
+            if (area < bestArea)
+            {
+                bestArea = area;
+                best =
+                [
+                    ((minU * ux) + (minV * vx), (minU * uy) + (minV * vy)),
+                    ((maxU * ux) + (minV * vx), (maxU * uy) + (minV * vy)),
+                    ((maxU * ux) + (maxV * vx), (maxU * uy) + (maxV * vy)),
+                    ((minU * ux) + (maxV * vx), (minU * uy) + (maxV * vy)),
+                ];
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Convex hull of the pixel centres (Andrew's monotone chain), counter-clockwise in a y-up frame,
+    /// collinear points removed: the vertices <c>scipy.spatial.ConvexHull</c> reports.
+    /// </summary>
+    internal static List<(double x, double y)> ConvexHull(IReadOnlyList<(int y, int x)> pixels)
+    {
+        var points = pixels.Select(p => (x: (long)p.x, y: (long)p.y)).Distinct()
+            .OrderBy(p => p.x).ThenBy(p => p.y).ToList();
+        if (points.Count < 3) return points.Select(p => ((double)p.x, (double)p.y)).ToList();
+
+        static long Cross((long x, long y) o, (long x, long y) a, (long x, long y) b)
+            => ((a.x - o.x) * (b.y - o.y)) - ((a.y - o.y) * (b.x - o.x));
+
+        var hull = new (long x, long y)[2 * points.Count];
+        int k = 0;
+        foreach (var p in points)
+        {
+            while (k >= 2 && Cross(hull[k - 2], hull[k - 1], p) <= 0) k--;
+            hull[k++] = p;
+        }
+        for (int i = points.Count - 2, lower = k + 1; i >= 0; i--)
+        {
+            var p = points[i];
+            while (k >= lower && Cross(hull[k - 2], hull[k - 1], p) <= 0) k--;
+            hull[k++] = p;
+        }
+        return hull.Take(k - 1).Select(p => ((double)p.x, (double)p.y)).ToList();
     }
 
     #endregion

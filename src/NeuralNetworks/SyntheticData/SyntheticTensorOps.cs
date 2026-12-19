@@ -18,6 +18,34 @@ internal static class SyntheticTensorOps<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    /// <summary>
+    /// The additive causal attention mask, [batchHeads, length, length]: 0 where key j &lt;= query i, -1e9 (in a
+    /// narrow T, -infinity) where j is a later position.
+    /// </summary>
+    /// <remarks>
+    /// Built on the host as a constant, so a traced training objective sees one data-independent leaf. Built from
+    /// engine ops (arange, reshape, compare, cast) inside the objective, the cast read the traced reshape back on the
+    /// host, and the compiled-step guard refused to replay the objective after the fused steps had already run.
+    /// </remarks>
+    internal static Tensor<T> CausalAttentionMask(int batchHeads, int length)
+    {
+        T blocked = NumOps.FromDouble(-1e9);
+        var data = new T[checked(batchHeads * length * length)];
+        for (int b = 0; b < batchHeads; b++)
+        {
+            int offset = b * length * length;
+            for (int i = 0; i < length; i++)
+            {
+                for (int j = 0; j < length; j++)
+                {
+                    data[offset + i * length + j] = j > i ? blocked : NumOps.Zero;
+                }
+            }
+        }
+
+        return new Tensor<T>(data, new[] { batchHeads, length, length });
+    }
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private static bool IsDirectCpu()

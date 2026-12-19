@@ -89,6 +89,19 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private readonly List<UNetBlock> _decoderBlocks;
 
     /// <summary>
+    /// The block lists exactly as the caller passed them to the constructor (null when the caller passed none).
+    /// </summary>
+    /// <remarks>
+    /// These, not <see cref="_encoderBlocks"/>/<see cref="_middleBlocks"/>/<see cref="_decoderBlocks"/>, are what a
+    /// clone replays into the constructor. The built lists always hold blocks, so replaying them turned every
+    /// default-architecture U-Net into a "caller-supplied blocks" one on clone, which switches the decoder to the
+    /// residual-blocks-only skip policy (see <see cref="KeepsSkip"/>) that the default decoder was not built for.
+    /// </remarks>
+    private readonly List<UNetBlock>? _suppliedEncoderBlocks;
+    private readonly List<UNetBlock>? _suppliedMiddleBlocks;
+    private readonly List<UNetBlock>? _suppliedDecoderBlocks;
+
+    /// <summary>
     /// Input convolution.
     /// </summary>
     private ConvolutionalLayer<T>? _inputConv;
@@ -239,7 +252,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <param name="attentionResolutions">
     /// The downsampling factors at which the U-Net attends, as LDM's <c>attention_resolutions</c>: level l of the
     /// encoder and decoder (feature maps 2^l times smaller than the input) has self- and cross-attention when 2^l is
-    /// in the list. Default [4, 2, 1]: Stable Diffusion's attention at levels 0, 1 and 2 and none at the lowest level.
+    /// in the list. Default [4, 2, 1]: Stable Diffusion's attention at levels 0, 1 and 2 and none at the lowest level; a U-Net with fewer levels keeps the factors it reaches.
     /// Each factor must be a power of two that one of the U-Net's levels reaches.
     /// </param>
     /// <param name="contextDim">Context dimension for cross-attention (default: 768 for CLIP).</param>
@@ -316,7 +329,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers ?? [1, 2, 4, 4];
         _numResBlocks = numResBlocks;
-        _attentionResolutions = attentionResolutions ?? [4, 2, 1];
+        _attentionResolutions = attentionResolutions ?? DefaultAttentionResolutions(_channelMultipliers.Length);
         ValidateAttentionResolutions(_attentionResolutions, _channelMultipliers.Length);
         _contextDim = contextDim;
         _numHeads = numHeads;
@@ -338,6 +351,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _encoderBlocks = new List<UNetBlock>();
         _middleBlocks = new List<UNetBlock>();
         _decoderBlocks = new List<UNetBlock>();
+        // Private copies: a caller that later clears its list must not change what a clone replays.
+        _suppliedEncoderBlocks = encoderBlocks is null ? null : new List<UNetBlock>(encoderBlocks);
+        _suppliedMiddleBlocks = middleBlocks is null ? null : new List<UNetBlock>(middleBlocks);
+        _suppliedDecoderBlocks = decoderBlocks is null ? null : new List<UNetBlock>(decoderBlocks);
 
         bool hasCustomBlocks =
             encoderBlocks is { Count: > 0 } &&
@@ -458,6 +475,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// silently dropped.
     /// </summary>
     private bool AttendsAtLevel(int level) => Array.IndexOf(_attentionResolutions, 1 << level) >= 0;
+
+    /// <summary>
+    /// Stable Diffusion's attention factors [4, 2, 1], keeping those this U-Net has: all three with four or more levels,
+    /// [2, 1] with two levels and [1] with one, so a shallower U-Net built without explicit factors still attends at
+    /// every level SD's configuration would give it.
+    /// </summary>
+    private static int[] DefaultAttentionResolutions(int levels)
+    {
+        int deepest = 1 << Math.Max(0, levels - 1);
+        return new[] { 4, 2, 1 }.Where(factor => factor <= deepest).ToArray();
+    }
 
     private static void ValidateAttentionResolutions(int[] resolutions, int levels)
     {
@@ -1180,7 +1208,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             var inputs = conditioning is not null
                 ? new[] { sampleNoisy, timeEmbed, conditioning }
                 : new[] { sampleNoisy, timeEmbed };
-            _ = PredictCompiledMulti(inputs, () => ForwardUNet(sampleNoisy, timeEmbed, conditioning));
+            _ = PredictCompiledMulti(inputs, x => ForwardUNet(x[0], x[1], x.Count > 2 ? x[2] : null));
             return true;
         }
         catch (Exception ex) when (
@@ -1213,7 +1241,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         var inputs = conditioning is not null
             ? new[] { noisySample, timeEmbed, conditioning }
             : new[] { noisySample, timeEmbed };
-        return PredictCompiledMulti(inputs, () => ForwardUNet(noisySample, timeEmbed, conditioning));
+        return PredictCompiledMulti(inputs, x => ForwardUNet(x[0], x[1], x.Count > 2 ? x[2] : null));
     }
 
     /// <inheritdoc />

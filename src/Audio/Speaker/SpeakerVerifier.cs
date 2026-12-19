@@ -254,7 +254,9 @@ public partial class SpeakerVerifier<T> : SpeakerRecognitionBase<T>, ISpeakerVer
                 SampleRate = _options.SampleRate,
                 EmbeddingDimension = _options.EmbeddingDimension,
                 HiddenDim = _options.HiddenDim,
-                NumEncoderLayers = _options.NumEncoderLayers
+                NumEncoderLayers = _options.NumEncoderLayers,
+                // The extractor owns the weights, so the seed has to reach it (as SpeakerDiarizer passes it).
+                Seed = _options.Seed
             });
 
         // Initialize enrolled speakers

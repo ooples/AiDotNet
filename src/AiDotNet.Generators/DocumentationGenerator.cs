@@ -96,6 +96,11 @@ public class DocumentationGenerator : IIncrementalGenerator
         var symbol = ctx.SemanticModel.GetDeclaredSymbol(ctx.Node) as INamedTypeSymbol;
         if (symbol is null || symbol.IsAbstract)
             return null;
+        // A non-public nested model (such as a model's private sub-network) is an implementation detail the guide
+        // cannot reference, and inside a generic outer type its typeof(Outer.Inner) form does not compile.
+        if (symbol.ContainingType is { } outer
+            && (symbol.DeclaredAccessibility != Accessibility.Public || outer.IsGenericType))
+            return null;
         foreach (var iface in symbol.AllInterfaces)
         {
             if (iface.IsGenericType &&

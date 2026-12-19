@@ -152,9 +152,10 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         if (ConditionsOnFirstLatentFrame && Scheduler.Timesteps.Length > 0)
         {
             // A predictor that denoises frames separately cannot carry the image from the first frame to the others,
@@ -163,13 +164,19 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
             latents = NoiseImageLatentIntoEveryFrame(latents, imageEmbedding, Scheduler.Timesteps[0]);
             latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
         }
+        else
+        {
+            // Sigma-space schedulers start from noise of standard deviation sigma_max
+            latents = ScaleInitialNoise(latents);
+        }
 
         // Denoising loop with temporal conditioning
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise for all frames conditioned on image and motion
             var noisePrediction = PredictVideoNoise(
-                latents,
+                modelInput,
                 timestep,
                 imageEmbedding,
                 motionEmbedding);
@@ -231,25 +238,28 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
-        // Set up scheduler
-        Scheduler.SetTimesteps(numInferenceSteps);
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
                 // Classifier-free guidance
-                var condPred = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
-                var uncondPred = PredictVideoNoiseWithText(latents, timestep, negativeEmbedding);
+                var condPred = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
+                var uncondPred = PredictVideoNoiseWithText(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
-                noisePrediction = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
+                noisePrediction = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
             }
 
             // Scheduler step
@@ -301,28 +311,30 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         }
 
         // Calculate starting timestep based on strength
-        Scheduler.SetTimesteps(numInferenceSteps);
+        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         var startStep = (int)(numInferenceSteps * (1.0 - strength));
         var startTimestep = Scheduler.Timesteps.Skip(startStep).First();
 
         // Add noise to latents at starting timestep
         var rng = CreateInferenceRng(seed);
         latents = AddNoiseToVideoLatents(latents, startTimestep, rng);
+        using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
         {
+            var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
             if (useCFG && negativeEmbedding != null)
             {
-                var condPred = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
-                var uncondPred = PredictVideoNoiseWithText(latents, timestep, negativeEmbedding);
+                var condPred = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
+                var uncondPred = PredictVideoNoiseWithText(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidanceVideo(uncondPred, condPred, guidanceScale);
             }
             else
             {
-                noisePrediction = PredictVideoNoiseWithText(latents, timestep, promptEmbedding);
+                noisePrediction = PredictVideoNoiseWithText(modelInput, timestep, promptEmbedding);
             }
 
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
@@ -536,7 +548,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
                 $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
         var image = Engine.TensorBroadcastTo(
             Engine.Reshape(imageLatent.Contiguous(), new[] { shape[0], 1, shape[2], shape[3], shape[4] }), shape).Contiguous();
-        return new Tensor<T>(shape, Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep));
+        return NoiseToTimestep(image, noise.Contiguous(), timestep);
     }
 
     /// <summary>
@@ -772,9 +784,9 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// <returns>Noisy latents.</returns>
     protected virtual Tensor<T> AddNoiseToVideoLatents(Tensor<T> latents, int timestep, Random rng)
     {
+        // In the scheduler's sampling coordinates (x0 + sigma eps for sigma-space schedulers)
         var noise = DiffusionNoiseHelper<T>.SampleGaussian(latents._shape, rng);
-        var noisyLatents = Scheduler.AddNoise(latents.ToVector(), noise.ToVector(), timestep);
-        return new Tensor<T>(latents._shape, noisyLatents);
+        return NoiseToTimestep(latents, noise, timestep);
     }
 
     /// <summary>
@@ -784,12 +796,61 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// <param name="noisePrediction">Predicted noise.</param>
     /// <param name="timestep">Current timestep.</param>
     /// <returns>Updated latents.</returns>
+    /// <remarks>
+    /// An ancestral scheduler (<see cref="EulerAncestralDiscreteScheduler{T}"/>) inside a generation that supplies its
+    /// seeded generator takes its ancestral step (eta = 1) with fresh Gaussian noise from that generator, as diffusers'
+    /// pipelines draw it from their <c>generator</c>; every other scheduler steps deterministically (eta = 0).
+    /// </remarks>
     protected virtual Tensor<T> SchedulerStepVideo(Tensor<T> latents, Tensor<T> noisePrediction, int timestep)
     {
         var latentVector = latents.ToVector();
         var noiseVector = noisePrediction.ToVector();
-        latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+        if (Scheduler is EulerAncestralDiscreteScheduler<T> && _ancestralStepRng is { } rng)
+        {
+            var stepNoise = DiffusionNoiseHelper<T>.SampleGaussian(latents._shape, rng);
+            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.One, stepNoise.ToVector());
+        }
+        else
+        {
+            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+        }
         return new Tensor<T>(latents._shape, latentVector);
+    }
+
+    /// <summary>
+    /// The seeded generator of the generation in progress, from which <see cref="SchedulerStepVideo"/> draws an
+    /// ancestral scheduler's step noise; null outside a generation that supplies one.
+    /// </summary>
+    private Random? _ancestralStepRng;
+
+    /// <summary>
+    /// Makes <paramref name="rng"/> the source of ancestral step noise until the returned scope is disposed, which
+    /// restores the previous source so a failed or nested generation never leaks its generator into the next one.
+    /// </summary>
+    private protected IDisposable UseAncestralStepNoise(Random rng)
+    {
+        var previous = _ancestralStepRng;
+        _ancestralStepRng = rng;
+        return new AncestralStepNoiseScope(this, previous);
+    }
+
+    private sealed class AncestralStepNoiseScope : IDisposable
+    {
+        private VideoDiffusionModelBase<T>? _owner;
+        private readonly Random? _previous;
+
+        public AncestralStepNoiseScope(VideoDiffusionModelBase<T> owner, Random? previous)
+        {
+            _owner = owner;
+            _previous = previous;
+        }
+
+        public void Dispose()
+        {
+            if (_owner is null) return;
+            _owner._ancestralStepRng = _previous;
+            _owner = null;
+        }
     }
 
     /// <summary>

@@ -85,12 +85,12 @@ public class SimpleNeuralNetwork<T>
     /// </summary>
     private PrototypeVector<T> CreateRandomVector(int length, double scale)
     {
-        var data = new T[length];
+        var draws = new double[length];
         for (int i = 0; i < length; i++)
         {
-            data[i] = _numOps.FromDouble(_random.NextGaussian() * scale);
+            draws[i] = _random.NextGaussian() * scale;
         }
-        return new PrototypeVector<T>(data);
+        return new PrototypeVector<T>(ConversionsHelper.FromDoubles<T>(draws));
     }
 
     /// <summary>
@@ -197,65 +197,34 @@ public class SimpleNeuralNetwork<T>
     /// Matrix-vector multiplication: result = matrix @ vector
     /// </summary>
     private PrototypeVector<T> MatrixVectorMultiply(PrototypeVector<T> matrix, PrototypeVector<T> vector, int rows, int cols)
-    {
-        var result = new T[rows];
-        for (int i = 0; i < rows; i++)
-        {
-            var sum = _numOps.Zero;
-            for (int j = 0; j < cols; j++)
-            {
-                sum = _numOps.Add(sum, _numOps.Multiply(matrix[i * cols + j], vector[j]));
-            }
-            result[i] = sum;
-        }
-        return new PrototypeVector<T>(result);
-    }
+        => PrototypeMath.MatVec(matrix, vector, rows, cols);
 
     /// <summary>
     /// Matrix-vector multiplication with transposed matrix: result = matrix^T @ vector
     /// Matrix is (rows, cols), transpose is (cols, rows), result is (cols)
     /// </summary>
     private PrototypeVector<T> MatrixVectorMultiplyTranspose(PrototypeVector<T> matrix, PrototypeVector<T> vector, int rows, int cols)
-    {
-        var result = new T[cols];
-        for (int i = 0; i < cols; i++)
-        {
-            var sum = _numOps.Zero;
-            for (int j = 0; j < rows; j++)
-            {
-                sum = _numOps.Add(sum, _numOps.Multiply(matrix[j * cols + i], vector[j]));
-            }
-            result[i] = sum;
-        }
-        return new PrototypeVector<T>(result);
-    }
+        => PrototypeMath.MatTVec(matrix, vector, rows, cols);
 
     /// <summary>
     /// Outer product: result = a @ b^T (flattened)
     /// </summary>
     private PrototypeVector<T> OuterProduct(PrototypeVector<T> a, PrototypeVector<T> b)
-    {
-        var result = new T[a.Length * b.Length];
-        int idx = 0;
-        for (int i = 0; i < a.Length; i++)
-        {
-            for (int j = 0; j < b.Length; j++)
-            {
-                result[idx++] = _numOps.Multiply(a[i], b[j]);
-            }
-        }
-        return new PrototypeVector<T>(result);
-    }
+        => PrototypeMath.OuterProduct(a, b);
 
     /// <summary>
     /// Applies ReLU activation: max(0, x)
     /// </summary>
     private PrototypeVector<T> ApplyReLU(PrototypeVector<T> input)
     {
-        var result = new T[input.Length];
-        for (int i = 0; i < input.Length; i++)
+        // Positive test on one double image; kept elements are copied exactly.
+        var source = input.ToArray();
+        var values = ConversionsHelper.ToDoubles<T>(source);
+        var zero = _numOps.Zero;
+        var result = new T[source.Length];
+        for (int i = 0; i < source.Length; i++)
         {
-            result[i] = _numOps.ToDouble(input[i]) > 0 ? input[i] : _numOps.Zero;
+            result[i] = values[i] > 0 ? source[i] : zero;
         }
         return new PrototypeVector<T>(result);
     }
@@ -265,10 +234,13 @@ public class SimpleNeuralNetwork<T>
     /// </summary>
     private PrototypeVector<T> ApplyReLUDerivative(PrototypeVector<T> gradient, PrototypeVector<T> input)
     {
-        var result = new T[gradient.Length];
-        for (int i = 0; i < gradient.Length; i++)
+        var gradients = gradient.ToArray();
+        var inputs = ConversionsHelper.ToDoubles<T>(input.ToArray());
+        var zero = _numOps.Zero;
+        var result = new T[gradients.Length];
+        for (int i = 0; i < gradients.Length; i++)
         {
-            result[i] = _numOps.ToDouble(input[i]) > 0 ? gradient[i] : _numOps.Zero;
+            result[i] = inputs[i] > 0 ? gradients[i] : zero;
         }
         return new PrototypeVector<T>(result);
     }
@@ -283,11 +255,7 @@ public class SimpleNeuralNetwork<T>
         var diff = predicted.Subtract(target);
         var squared = diff.Multiply(diff);
 
-        var sum = _numOps.Zero;
-        for (int i = 0; i < squared.Length; i++)
-        {
-            sum = _numOps.Add(sum, squared[i]);
-        }
+        var sum = PrototypeMath.Sum(squared);
 
         return _numOps.Divide(sum, _numOps.FromDouble(squared.Length));
     }

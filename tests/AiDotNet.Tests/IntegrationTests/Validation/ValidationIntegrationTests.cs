@@ -714,6 +714,32 @@ public class ValidationIntegrationTests
             RegressionValidator.ValidateDataValues(x, y));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task RegressionValidator_ValidateDataValues_Complex_UsesNativeFiniteness()
+    {
+        // Finite complex values with nonzero imaginary parts have no double image (the conversion throws); validation
+        // must use the complex type's own IsNaN/IsInfinity for both the matrix and the vector.
+        var x = new Matrix<Complex<double>>(3, 2);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 2; j++)
+                x[i, j] = new Complex<double>(i + 1, j + 2);
+        var y = new Vector<Complex<double>>(new[]
+        {
+            new Complex<double>(1.0, 2.0), new Complex<double>(3.0, -4.0), new Complex<double>(5.0, 6.0)
+        });
+
+        RegressionValidator.ValidateDataValues(x, y);
+
+        x[1, 0] = new Complex<double>(1.0, double.NaN);
+        var matrixError = Assert.Throws<InvalidDataValueException>(() => RegressionValidator.ValidateDataValues(x, y));
+        Assert.Contains("(1, 0)", matrixError.Message);
+
+        x[1, 0] = new Complex<double>(1.0, 1.0);
+        y[2] = new Complex<double>(double.PositiveInfinity, 1.0);
+        var vectorError = Assert.Throws<InvalidDataValueException>(() => RegressionValidator.ValidateDataValues(x, y));
+        Assert.Contains("position 2", vectorError.Message);
+    }
+
     #endregion
 
     #region SerializationValidator Tests
