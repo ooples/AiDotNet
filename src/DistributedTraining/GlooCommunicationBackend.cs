@@ -192,9 +192,10 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
     internal (string? Address, string? Port) ResolvedRendezvous => (ResolveMasterAddress(), ResolveMasterPort());
 
     /// <summary>
-    /// How long any single blocking wait (rendezvous accept, socket send and receive, the background send worker) may
-    /// take before it throws, so a hung or dead peer surfaces as an exception on every rank instead of a hang
-    /// (PyTorch's process-group timeout). Set it before <c>Initialize</c>.
+    /// How long any single blocking wait (socket send and receive, the background send worker) may take before it
+    /// throws, so a hung or dead peer surfaces as an exception on every rank instead of a hang (PyTorch's
+    /// process-group timeout). The rendezvous is bounded by it too, but never by less than
+    /// 10 s, so ranks that start at different times still connect. Set it before <c>Initialize</c>.
     /// </summary>
     public int TimeoutMilliseconds
     {
@@ -229,6 +230,16 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
             TimeoutMilliseconds = Read("AIDOTNET_COLLECTIVE_TIMEOUT_MS", "AIDOTNET_COLLECTIVE_TIMEOUT_MS", DefaultTimeoutMilliseconds),
         };
     }
+
+    /// <summary>
+    /// The shortest window the TCP rendezvous allows for every rank to connect, however short
+    /// <see cref="TimeoutMilliseconds"/> is. A short timeout is for noticing a peer that dies mid-collective; ranks
+    /// starting up (process launch, JIT, a loaded machine's thread pool) are not peers that died, and a connect to a
+    /// rank not yet listening costs about 2 s on Windows before it is refused.
+    /// </summary>
+    private const int MinimumRendezvousTimeoutMilliseconds = 10_000;
+
+    private int RendezvousTimeoutMilliseconds => Math.Max(TimeoutMilliseconds, MinimumRendezvousTimeoutMilliseconds);
 
     // Every socket's send and receive give up after the timeout: a read from a peer that hangs throws IOException
     // (SocketError.TimedOut) instead of blocking forever.
@@ -580,10 +591,14 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
         _tcpListener.Start();
         Console.WriteLine($"Rank {_rank}: TCP listener started on port {myPort}");
 
-        // Connect to all ranks with lower rank numbers (they are already listening)
+        // One deadline for the whole rendezvous, shared by the connects and the accepts. A lower rank may not be
+        // listening yet (ranks start in any order), so a connect retries until that deadline rather than a fixed count.
+        var rendezvous = Stopwatch.StartNew();
+
+        // Connect to all ranks with lower rank numbers
         for (int otherRank = 0; otherRank < _rank; otherRank++)
         {
-            ConnectToRank(otherRank, masterAddr, basePort);
+            ConnectToRank(otherRank, masterAddr, basePort, rendezvous);
         }
 
         // Accept connections from all ranks with higher rank numbers
@@ -592,7 +607,7 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
         int numExpectedConnections = _worldSize - _rank - 1;
         for (int i = 0; i < numExpectedConnections; i++)
         {
-            AcceptConnectionFromAnyRank();
+            AcceptConnectionFromAnyRank(rendezvous);
         }
 
         _sendWorker?.Dispose();
@@ -642,24 +657,42 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
     /// <summary>
     /// Connects to a specific rank (active connection).
     /// </summary>
-    private void ConnectToRank(int targetRank, string masterAddr, int basePort)
+    private void ConnectToRank(int targetRank, string masterAddr, int basePort, Stopwatch rendezvous)
     {
         int targetPort = basePort + targetRank;
-        int maxRetries = 10;
-        int retryDelayMs = 1000;
+        int budgetMs = RendezvousTimeoutMilliseconds;
+        int retryDelayMs = 10;
+        Exception? lastError = null;
 
-        for (int attempt = 0; attempt < maxRetries; attempt++)
+        // Retry until the rendezvous deadline, backing off from 10 ms to 250 ms: the target may start listening at
+        // any moment, and a fixed 1 s pause after Windows' ~2 s refusal let the target's accept window close first.
+        while (true)
         {
-            TcpClient? client = null;
+            long remainingMs = budgetMs - rendezvous.ElapsedMilliseconds;
+            if (remainingMs <= 0)
+            {
+                throw new TimeoutException(
+                    $"Rank {_rank}: could not connect to rank {targetRank} at {masterAddr}:{targetPort} within {budgetMs} ms during rendezvous.",
+                    lastError);
+            }
+
+            var client = new TcpClient
+            {
+                NoDelay = true,
+            };
             try
             {
-                client = new TcpClient
-                {
-                    NoDelay = true,
-                };
                 ApplyTimeouts(client);
                 TryConfigureSocketBuffers(client.Client);
-                client.Connect(masterAddr, targetPort);
+                // Connect has no timeout of its own; bound each attempt by what remains of the rendezvous.
+                var connect = client.ConnectAsync(masterAddr, targetPort);
+                if (!connect.Wait((int)Math.Min(int.MaxValue, remainingMs)))
+                {
+                    client.Close();
+                    // Observe the abandoned attempt's fault so it is not reported as unobserved.
+                    connect.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    continue;
+                }
 
                 // Send handshake: my rank (4-byte little-endian int32, without BinaryWriter stream buffering)
                 var stream = client.GetStream();
@@ -676,18 +709,17 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
                 Console.WriteLine($"Rank {_rank}: Connected to rank {targetRank} at {masterAddr}:{targetPort}");
                 return;
             }
-            catch (SocketException)
+            catch (Exception ex) when (ex is SocketException
+                || (ex is AggregateException agg && agg.GetBaseException() is SocketException))
             {
-                client?.Close();
-                if (attempt < maxRetries - 1)
+                lastError = ex is AggregateException a ? a.GetBaseException() : ex;
+                client.Close();
+                long left = budgetMs - rendezvous.ElapsedMilliseconds;
+                if (left > 0)
                 {
-                    Thread.Sleep(retryDelayMs);
+                    Thread.Sleep((int)Math.Min(retryDelayMs, left));
                 }
-                else
-                {
-                    throw new InvalidOperationException(
-                        $"Rank {_rank}: Failed to connect to rank {targetRank} at {masterAddr}:{targetPort} after {maxRetries} attempts");
-                }
+                retryDelayMs = Math.Min(retryDelayMs * 2, 250);
             }
         }
     }
@@ -697,20 +729,21 @@ public class GlooCommunicationBackend<T> : CommunicationBackendBase<T>
     /// The actual rank is determined from the handshake, not predetermined.
     /// This avoids connection-order race conditions where ranks connect in unpredictable order.
     /// </summary>
-    private void AcceptConnectionFromAnyRank()
+    private void AcceptConnectionFromAnyRank(Stopwatch rendezvous)
     {
         if (_tcpListener == null)
         {
             throw new InvalidOperationException("TCP listener not initialized");
         }
 
-        // Accept incoming connection from ANY rank, within the timeout: a rank that never starts fails rendezvous.
-        var acceptDeadline = Stopwatch.StartNew();
+        // Accept incoming connection from ANY rank, within the rendezvous deadline: a rank that never starts fails
+        // rendezvous, but a rank that is merely slow to start (or whose first connect was refused) still joins.
+        int budgetMs = RendezvousTimeoutMilliseconds;
         while (!_tcpListener.Pending())
         {
-            if (acceptDeadline.ElapsedMilliseconds >= TimeoutMilliseconds)
+            if (rendezvous.ElapsedMilliseconds >= budgetMs)
                 throw new TimeoutException(
-                    $"Rank {_rank}: no connection from a higher rank within {TimeoutMilliseconds} ms during rendezvous.");
+                    $"Rank {_rank}: no connection from a higher rank within {budgetMs} ms during rendezvous.");
             Thread.Sleep(5);
         }
         var client = _tcpListener.AcceptTcpClient();

@@ -20,15 +20,52 @@ public sealed class CollectiveFailureTimeoutTests
     private const int SchedulingSlackMs = 20_000;
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(30);
 
-    // A free loopback port for an explicit rendezvous. Not the process-wide AIDOTNET_MASTER_* variables: tests in
+    // A free base port for an explicit rendezvous. Not the process-wide AIDOTNET_MASTER_* variables: tests in
     // parallel collections set them too, and a port changed between one test's set and its Initialize hung that test.
-    private static int FreeLoopbackPort()
+    // Rank r listens on base + r, so every port of the range must be free, and the range sits below the ephemeral
+    // ports (49152+): Windows hands those out in sequence, so the port after a just-released ephemeral one is the next
+    // any outgoing connection takes, and rank 1 then failed to bind while rank 0 waited out its rendezvous.
+    private static int FreeRendezvousPort(int worldSize = 2)
     {
-        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        var random = new Random();
+        for (int attempt = 0; attempt < 1000; attempt++)
+        {
+            int port = random.Next(20000, 40000);
+            bool free = true;
+            for (int r = 0; r < worldSize && free; r++) free = PortFree(port + r);
+            if (free) return port;
+        }
+        throw new InvalidOperationException("no free rendezvous port range");
+    }
+
+    private static bool PortFree(int port)
+    {
+        try
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException) { return false; }
+    }
+
+    // Initializes the ranks together and, if any fails, reports every rank's failure: awaiting Task.WhenAll rethrows
+    // only the first, which hid a rank that failed to start behind rank 0's rendezvous timeout.
+    private static async Task InitializeAll(params Func<Task>[] ranks)
+    {
+        var tasks = Array.ConvertAll(ranks, r => r());
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch (Exception)
+        {
+            var errors = new System.Collections.Generic.List<Exception>();
+            foreach (var t in tasks)
+                if (t.Exception is not null) errors.AddRange(t.Exception.InnerExceptions);
+            throw new AggregateException("rendezvous failed", errors);
+        }
     }
 
     // Runs the surviving rank's collective and returns what it threw, failing if it is still blocked after the guard.
@@ -46,12 +83,12 @@ public sealed class CollectiveFailureTimeoutTests
     [Fact(Timeout = 120000)]
     public async Task Gloo_APeerThatHangs_FailsTheCollectiveWithinTheTimeout()
     {
-        int port = FreeLoopbackPort();
+        int port = FreeRendezvousPort();
         var g0 = new GlooCommunicationBackend<float>(0, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
         var g1 = new GlooCommunicationBackend<float>(1, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
         try
         {
-            await Task.WhenAll(Task.Run(() => g0.Initialize()), Task.Run(() => g1.Initialize()));
+            await InitializeAll(() => Task.Run(() => g0.Initialize()), () => Task.Run(() => g1.Initialize()));
             // Rank 1 stays connected but never joins the all-reduce.
             var error = Surfaced(() => g0.AllReduce(new Vector<float>(new float[1024]), ReductionOperation.Sum), out var took);
             Assert.True(error is TimeoutException or System.IO.IOException, $"unexpected {error.GetType().Name}: {error.Message}");
@@ -67,12 +104,12 @@ public sealed class CollectiveFailureTimeoutTests
     [Fact(Timeout = 120000)]
     public async Task Gloo_APeerThatDies_FailsTheCollective()
     {
-        int port = FreeLoopbackPort();
+        int port = FreeRendezvousPort();
         var g0 = new GlooCommunicationBackend<float>(0, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
         var g1 = new GlooCommunicationBackend<float>(1, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
         try
         {
-            await Task.WhenAll(Task.Run(() => g0.Initialize()), Task.Run(() => g1.Initialize()));
+            await InitializeAll(() => Task.Run(() => g0.Initialize()), () => Task.Run(() => g1.Initialize()));
             g1.Shutdown();   // its sockets close, as a killed process's do
             var error = Surfaced(() => g0.AllReduce(new Vector<float>(new float[1024]), ReductionOperation.Sum), out _);
             Assert.True(error is TimeoutException or System.IO.IOException or System.Net.Sockets.SocketException or InvalidOperationException,
@@ -84,10 +121,39 @@ public sealed class CollectiveFailureTimeoutTests
         }
     }
 
+    // A rank that starts later than the collective timeout is slow to start, not dead: the rendezvous still completes.
+    // Rank 0 used to stop accepting after TimeoutMilliseconds, and a connect refused before a peer listened waited a
+    // fixed second after Windows' ~2 s refusal, so a rank joining late failed the rendezvous.
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Gloo_ARankThatJoinsLate_StillRendezvouses(int lateRank)
+    {
+        int port = FreeRendezvousPort();
+        var g0 = new GlooCommunicationBackend<float>(0, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
+        var g1 = new GlooCommunicationBackend<float>(1, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
+        try
+        {
+            await InitializeAll(
+                () => Task.Run(() => (lateRank == 0 ? g1 : g0).Initialize()),
+                async () => { await Task.Delay(TimeoutMs + 1500); await Task.Run(() => (lateRank == 0 ? g0 : g1).Initialize()); });
+            var a = new Vector<float>(new float[] { 1f, 2f });
+            var b = new Vector<float>(new float[] { 3f, 4f });
+            await Task.WhenAll(Task.Run(() => g0.AllReduce(a, ReductionOperation.Sum)), Task.Run(() => g1.AllReduce(b, ReductionOperation.Sum)));
+            Assert.Equal(4f, a[0]);
+            Assert.Equal(6f, b[1]);
+        }
+        finally
+        {
+            try { g0.Shutdown(); } catch (Exception) { /* already broken */ }
+            try { g1.Shutdown(); } catch (Exception) { /* already broken */ }
+        }
+    }
+
     [Fact]
     public void Gloo_ARankThatNeverStarts_FailsRendezvous()
     {
-        int port = FreeLoopbackPort();
+        int port = FreeRendezvousPort();
         var g0 = new GlooCommunicationBackend<float>(0, 2) { TimeoutMilliseconds = TimeoutMs, MasterAddress = "127.0.0.1", MasterPort = port };
         try
         {
