@@ -21,7 +21,7 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
     {
         NumClasses = 150;   // ADE20K
         NumQueries = 100;
-        DropRate = 0.1;
+        DropRate = 0.3;     // Swin drop_path_rate of the official configs
         ModelSize = Mask2FormerModelSize.SwinTiny;
     }
 
@@ -43,6 +43,7 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         MaxGradientNorm = other.MaxGradientNorm;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -99,5 +100,10 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
+    /// <summary>
+    /// A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
     public void Validate() => ValidateCore();
 }

@@ -6,6 +6,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -88,6 +89,10 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     private readonly int _decoderDim;
     private readonly int[] _depths;
     private readonly double _dropRate;
+
+    private UPerNetHead<T>? _head;
+    private int[] _stageEnds = Array.Empty<int>();
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     #endregion
 
@@ -228,28 +233,63 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
             InternImageModelSize.Tiny => ([64, 128, 256, 512], [4, 4, 18, 4], 512),
             InternImageModelSize.Small => ([80, 160, 320, 640], [4, 4, 21, 4], 512),
             InternImageModelSize.Base => ([112, 224, 448, 896], [4, 4, 21, 4], 512),
-            InternImageModelSize.XL => ([192, 384, 768, 1536], [4, 4, 21, 4], 1024),
-            InternImageModelSize.Huge => ([320, 640, 1280, 2560], [6, 6, 32, 6], 1024),
+            // OpenGVLab/InternImage segmentation/configs/ade20k/upernet_internimage_{xl,h}: every UperNet head is
+            // mmseg's default 512 channels; XL's stage depths are [5, 5, 24, 5].
+            InternImageModelSize.XL => ([192, 384, 768, 1536], [5, 5, 24, 5], 512),
+            InternImageModelSize.Huge => ([320, 640, 1280, 2560], [6, 6, 32, 6], 512),
             _ => ([64, 128, 256, 512], [4, 4, 18, 4], 512)
         };
+    }
+
+    /// <summary>
+    /// The exclusive end index of each stage in the encoder layer list: the stem (two convolutions, each followed by
+    /// GELU) and stage 1's blocks, then per later stage a stride-2 downsampling convolution and its blocks.
+    /// </summary>
+    internal static int[] StageEnds(int[] depths)
+    {
+        var ends = new int[4];
+        int end = 4;
+        for (int stage = 0; stage < 4; stage++)
+        {
+            end += (stage == 0 ? 0 : 1) + depths[stage];
+            ends[stage] = end;
+        }
+        return ends;
+    }
+
+    /// <summary>The stage widths and decode-head width of a size.</summary>
+    internal static (int[] ChannelDims, int DecoderDim) HeadConfig(InternImageModelSize size)
+    {
+        var (dims, _, decoder) = GetModelConfig(size);
+        return (dims, decoder);
     }
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
+        if (_head is null) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            features = Layers[i].Forward(features);
-
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        // The four encoder stage outputs (1/4 ... 1/32) feed the UperNet decode head.
+        var stages = StagedEncoder.Run(Layers, _stageEnds, input);
+        var logits = _head.Forward(stages, IsTrainingMode, _trainingRandom);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The decode head reads every encoder stage, so the training forward runs the same graph as prediction.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_head is null) base.ResolveLazyLayerShapes();
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _head is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -307,22 +347,19 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         {
             var encoderLayers = LayerHelper<T>.CreateInternImageEncoderLayers(
                 _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
+            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
+            _stageEnds = StageEnds(_depths);
 
-            int[] patchKernels = [7, 3, 3, 3];
-            int[] patchStrides = [4, 2, 2, 2];
-            int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height, featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
-
-            Layers.AddRange(LayerHelper<T>.CreateInternImageDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW));
+            // UperNet decode head of the reference mmseg configs: PPM (pool scales 1, 2, 3, 6) on the last stage,
+            // FPN laterals on the others, 3x3 fusion, dropout (DropRate, the reference 0.1) and a 1x1 classifier, all at 512 channels.
+            var headLayers = new List<LayerBase<T>>();
+            _head = new UPerNetHead<T>(Engine, headLayers, _channelDims, _decoderDim, _numClasses, new[] { 1, 2, 3, 6 }, _dropRate);
+            int seed = _options.Seed ?? 42;
+            _head.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+            Layers.AddRange(headLayers);
         }
     }
 

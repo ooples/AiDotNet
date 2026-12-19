@@ -1,10 +1,11 @@
-using System.IO;
+﻿using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -85,7 +86,8 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
     private readonly int[] _channelDims;
-    private readonly int _decoderDim;
+    private int[] _stageEnds = Array.Empty<int>();
+    private bool _paperDecoder;
     private readonly int[] _depths;
     private readonly double _dropRate;
 
@@ -127,7 +129,6 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
         _channelDims = [64, 128, 256, 512];
         _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
 
         InitializeLayers();
     }
@@ -157,7 +158,6 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
         _channelDims = [64, 128, 256, 512];
         _depths = [2, 2, 2, 2];
-        _decoderDim = 256;
 
         InitializeLayers();
     }
@@ -197,14 +197,30 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
+        if (!_paperDecoder) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+        // DiffSeg has no learned decoder: the self-attention of the 1/8, 1/16 and 1/32 stages is aggregated,
+        // iteratively merged and refined, and the merged maps are upsampled to the input resolution.
+        var stages = StagedEncoder.Run(Layers, _stageEnds, input);
+        var maps = DiffSegAttentionMerging.Forward(Engine, stages.Skip(1).ToList(), _numClasses, input.Shape[2], input.Shape[3]);
+        return hasBatch ? maps : RemoveBatchDimension(maps);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The segmentation step reads the encoder's features directly, so training runs the prediction graph.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (!_paperDecoder) base.ResolveLazyLayerShapes();
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => !_paperDecoder ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -230,12 +246,18 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     #region Abstract Implementation
 
     /// <summary>
-    /// Initializes the diffusion attention encoder and segment classification decoder.
+    /// Initializes the feature encoder. DiffSeg has no learned decoder.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Creates layers that extract and merge self-attention maps from
-    /// diffusion model representations, then classify the resulting segments.
+    /// <b>For Beginners:</b> Creates the layers that extract features. Their self-attention maps are aggregated,
+    /// merged by KL divergence and read by non-maximum suppression (Tian et al. 2024), which needs no weights.
+    /// </para>
+    /// <para>
+    /// The paper reads the self-attention probabilities of a frozen Stable Diffusion U-Net (16 attention layers at
+    /// 1/8 to 1/64 resolution). The library has no such pretrained U-Net and this convolutional encoder has no
+    /// attention layers, so the maps are the parameter-free self-attention softmax(FᵀF/√C) of its 1/8, 1/16 and 1/32
+    /// stage features.
     /// </para>
     /// </remarks>
     protected override void InitializeLayers()
@@ -252,18 +274,24 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
                 _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
-
-            int[] patchKernels = [7, 3, 3, 3]; int[] patchStrides = [4, 2, 2, 2]; int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height, featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
-
-            Layers.AddRange(LayerHelper<T>.CreateDiffSegDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW));
+            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
+            _stageEnds = StageEnds(_depths);
+            // No decoder layers: the paper's attention aggregation, merging and NMS have no weights.
+            _paperDecoder = true;
         }
+    }
+
+    /// <summary>The exclusive end index of each stage: a patch-embedding convolution, then three layers per block.</summary>
+    internal static int[] StageEnds(int[] depths)
+    {
+        var ends = new int[4];
+        int end = 0;
+        for (int stage = 0; stage < 4; stage++)
+        {
+            end += 1 + 3 * depths[stage];
+            ends[stage] = end;
+        }
+        return ends;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -285,7 +313,7 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
             {
                 { "ModelName", "DiffSeg" }, { "Description", "DiffSeg Unsupervised Semantic Segmentation" },
                 { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-                { "NumClasses", _numClasses }, { "DecoderDim", _decoderDim }, { "DropRate", _dropRate },
+                { "NumClasses", _numClasses }, { "DropRate", _dropRate },
                 { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()

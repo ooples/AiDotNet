@@ -2,6 +2,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -36,6 +37,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// - Only 70M trainable parameters with frozen backbone
 /// </para>
 /// <para>
+/// <b>Architecture:</b> the native model builds the official lxtGH/OMG-Seg network (close-set config
+/// <c>omg_convl_coco_vid_ade_yt19_yt21_vip_city.py</c>): the CLIP ConvNeXt trunk (ConvNeXt-L 192-384-768-1536, depths
+/// 3-3-27-3; ConvNeXt-B for the Base size), mmdet's MSDeformAttn pixel decoder (6 layers, 256 wide, FFN 1024), the
+/// 9-layer masked-attention decoder (300 queries, FFN 2048) and the CLIP-space classifier (mask-pooled features plus
+/// the query, a 3-layer projection, cosine similarity to fixed class embeddings at logit scale 100). Without CLIP's
+/// text tower the class embeddings are the reference's fixed orthogonal fallback rather than encoded class names.
+/// It trains with the Mask2Former set-prediction loss unless a loss function is supplied.
+/// </para>
+/// <para>
 /// <b>Reference:</b> Li et al., "OMG-Seg: Is One Model Good Enough For All Segmentation?", CVPR 2024.
 /// </para>
 /// </remarks>
@@ -62,49 +72,27 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
 {
     private readonly OMGSegOptions _options;
 
-    #region Fields
-
     // Only OMG-Seg's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly int _numQueries;
-    private readonly OMGSegModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    private readonly bool _usesSetPredictionLoss;
+    private OMGSegNetwork<T>? _network;
+    private bool _lazyShapesResolved;
 
-    #endregion
-
-    #region Properties
-
-    // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
-    // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
-    internal OMGSegModelSize ModelSize => _modelSize;
+    internal OMGSegModelSize ModelSize => _options.ModelSize;
 
-    #endregion
-
-    #region Constructors
+    /// <summary>The native network, or null for custom layers or ONNX.</summary>
+    internal OMGSegNetwork<T>? Network => _network;
 
     /// <summary>
     /// Initializes OMG-Seg in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW as in the paper).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="numClasses">Number of output classes (default: 150 for ADE20K).</param>
-    /// <param name="numQueries">Number of task-specific queries (default: 200).</param>
-    /// <param name="modelSize">Model size variant (default: Base).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
+    /// <param name="optimizer">Gradient-based optimizer.</param>
+    /// <param name="lossFunction">Loss function. When omitted the model trains with the Mask2Former set-prediction loss
+    /// OMG-Seg uses.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable OMG-Seg model. The 200 queries are divided among
-    /// different task types. Each task type uses its own subset of queries, allowing the model to
-    /// handle 10+ segmentation tasks simultaneously.
-    /// </para>
-    /// </remarks>
     public OMGSeg(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -121,40 +109,23 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         ILossFunction<T>? lossFunction)
 
         // The base resolves height/width/channels/options.NumClasses/native-mode from the architecture, and
-        // defaults `optimizer` LAZILY via CreateDefaultOptimizer() - which is why null is passed
-        // straight through instead of `optimizer ?? new AdamWOptimizer<...>(this)`, an expression
-        // that cannot appear in a constructor initializer.
+        // defaults `optimizer` LAZILY via CreateDefaultOptimizer().
         : base(architecture, optimizer, Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses), options.NumClasses,
                Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
-
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
+        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
     /// <summary>
     /// Initializes OMG-Seg in ONNX (inference-only) mode.
     /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="numClasses">Number of output classes (default: 150).</param>
-    /// <param name="numQueries">Number of task-specific queries (default: 200).</param>
-    /// <param name="modelSize">Model size for metadata (default: Base).</param>
+    /// <param name="architecture">Neural network architecture configuration.</param>
+    /// <param name="onnxModelPath">Path to the ONNX model file.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained OMG-Seg from ONNX for fast multi-task inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public OMGSeg(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -167,55 +138,41 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         OMGSegOptions options,
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath)
-
-        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
-        // geometry and opens the InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, options.NumClasses,
                Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         options.Validate();
         _options = options;
         Options = _options;
-        _numQueries = options.NumQueries;
-        _modelSize = options.ModelSize;
-        _dropRate = options.DropRate;
-
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
-
         InitializeLayers();
     }
 
-    #endregion
-
-    #region Public Methods
+    /// <summary>The width of the CLIP text space the classifier compares with (ConvNeXt-B: 640, ConvNeXt-L: 768).</summary>
+    internal static int TextDim(OMGSegModelSize size) => size == OMGSegModelSize.Large ? 768 : 640;
 
     /// <summary>
-    /// Runs a forward pass through OMG-Seg for multi-task segmentation.
+    /// The paper configuration (seg/configs/m2_train_close_set/omg_convl_*.py): the CLIP ConvNeXt trunk (ConvNeXt-B 128 or
+    /// ConvNeXt-L 192, depths 3-3-27-3), mmdet's MSDeformAttn pixel decoder (bias-free input projections) and the 9-layer
+    /// masked-attention decoder (300 queries) without a linear class head.
     /// </summary>
-    /// <param name="input">The input image tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Per-pixel segmentation logits tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pass an image to get segmentation predictions for the configured task.
-    /// </para>
-    /// </remarks>
+    internal static Common.Mask2FormerNetworkConfiguration PaperConfiguration(OMGSegModelSize size, int classes, int queries, int channels = 3)
+        => new()
+        {
+            Backbone = Common.MultiScaleBackboneConfiguration.ConvNeXt(size == OMGSegModelSize.Large ? 192 : 128, new[] { 3, 3, 27, 3 }, channels),
+            Classes = classes,
+            Queries = queries,
+            LinearClassHead = false,
+            InputProjectionBias = false,
+        };
+
+    private Common.Mask2FormerNetworkConfiguration Configuration()
+        => (_options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels))
+            with { Classes = _numClasses, LinearClassHead = false, InputProjectionBias = false };
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return _useNativeMode ? Forward(input) : PredictOnnx(input);
-    }
-
-    #endregion
-
-    #region Private Methods
-
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(OMGSegModelSize modelSize)
-    {
-        return modelSize switch
-        {
-            OMGSegModelSize.Base => ([96, 192, 384, 768], [2, 2, 6, 2], 256),
-            OMGSegModelSize.Large => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
-            _ => ([96, 192, 384, 768], [2, 2, 6, 2], 256)
-        };
     }
 
     /// <inheritdoc />
@@ -223,15 +180,41 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
+        Tensor<T> output;
+        if (_network is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _network.Forward(input);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
+    }
 
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            features = Layers[i].Forward(features);
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
-        if (!hasBatch) features = RemoveBatchDimension(features);
-        return features;
+    /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>The set-prediction loss of one training batch.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
     }
 
     /// <inheritdoc />
@@ -239,14 +222,11 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
     {
         if (_onnxSession is null)
             throw new InvalidOperationException("ONNX session is not initialized.");
-
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-
         var onnxInput = CvTensorOps<T>.ToOnnxFloat(input);
         string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "pixel_values";
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
-
         using var results = _onnxSession.Run(inputs);
         var outputTensor = results.First().AsTensor<float>();
         var result = CvTensorOps<T>.FromOnnxFloat(outputTensor);
@@ -254,56 +234,54 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         return result;
     }
 
-    // AddBatchDimension and RemoveBatchDimension come from SegmentationModelBase.
-
-    #endregion
-
-    #region Abstract Implementation
-
-    /// <summary>
-    /// Initializes the encoder and decoder layers for OMG-Seg.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the shared backbone encoder and task-query decoder.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
+    /// <summary>Builds the ConvNeXt backbone, the pixel decoder, the transformer decoder and the CLIP-space classifier.</summary>
     protected override void InitializeLayers()
     {
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            Layers.AddRange(Architecture.Layers);
+            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
             _encoderLayerEnd = Architecture.Layers.Count / 2;
+            return;
         }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateOMGSegEncoderLayers(
-                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count;
-            Layers.AddRange(encoderLayers);
 
-            int featureH = _height / 32;
-            int featureW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateOMGSegDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW);
-            Layers.AddRange(decoderLayers);
-        }
+        var layers = new List<LayerBase<T>>();
+        int seed = _options.Seed ?? 42;
+        _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), _options.TextDimOverride ?? TextDim(_options.ModelSize),
+            Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects metadata describing this OMG-Seg model's configuration.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
+    /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("omgseg-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.Image.PixelDecoder.EncoderLayers;
+
+    /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_lazyShapesResolved) return;
+        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using (InferenceMode.Enter())
+        {
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+        }
+        _lazyShapesResolved = true;
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -312,27 +290,123 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
             {
                 { "ModelName", "OMGSeg" }, { "InputHeight", _height }, { "InputWidth", _width },
                 { "InputChannels", _channels }, { "NumClasses", _numClasses },
-                { "NumQueries", _numQueries }, { "ModelSize", _modelSize.ToString() },
-                { "DecoderDim", _decoderDim }, { "UseNativeMode", _useNativeMode },
+                { "NumQueries", _options.NumQueries }, { "ModelSize", _options.ModelSize.ToString() },
+                { "DecoderDim", _network?.Image.Configuration.Dim ?? 256 }, { "UseNativeMode", _useNativeMode },
                 { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
 
-    // Dispose is inherited: SegmentationModelBase already disposes _onnxSession and sets _disposed,
-    // and OMG-Seg owns no further unmanaged resources.
-
-    #endregion
-
-    #region IPanopticSegmentation Implementation
-
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, NumStuffClasses and NumThingClasses
-    // are all supplied by SegmentationModelBase / PanopticSegmentationBase.
-
-    /// <inheritdoc/>
+    /// <inheritdoc />
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
         => SegmentPanopticFromSemanticPrediction(image);
+}
 
-    #endregion
+/// <summary>
+/// OMG-Seg's network (lxtGH/OMG-Seg <c>Mask2FormerVideoHead</c> with <c>sphere_cls</c>): the Mask2Former network without
+/// a linear class head, and the CLIP-space classifier. Each query's embedding is the mask-pooled mask feature
+/// (<c>mask_pool</c> under its detached binary mask, then <c>mask_pooling_proj</c>: LayerNorm + Linear) plus the
+/// normalized query, mapped by <c>cls_proj</c> (a 3-layer MLP) to the CLIP text space; the class logits are
+/// <c>exp(4.6052)</c> times its cosine similarity to the fixed class embeddings, with an all-zero background embedding.
+/// </summary>
+internal sealed class OMGSegNetwork<T>
+{
+    /// <summary>The fixed logit scale <c>exp(log(1 / 0.01))</c>.</summary>
+    internal const double LogitScale = 100.0;
+
+    private readonly IEngine _engine;
+    private readonly LayerNormalizationLayer<T> _poolNorm;
+    private readonly DenseLayer<T> _poolProjection;
+    private readonly DenseLayer<T> _class1;
+    private readonly DenseLayer<T> _class2;
+    private readonly DenseLayer<T> _class3;
+
+    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random)
+    {
+        _engine = engine;
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random);
+        if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
+        int d = configuration.Dim;
+        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        IActivationFunction<T> relu = new AiDotNet.ActivationFunctions.ReLUActivation<T>();
+        _poolNorm = Own(new LayerNormalizationLayer<T>(d));
+        _poolProjection = Own(new DenseLayer<T>(d));
+        _class1 = Own(new DenseLayer<T>(d, relu));
+        _class2 = Own(new DenseLayer<T>(d, relu));
+        _class3 = Own(new DenseLayer<T>(textDim));
+        ClassEmbeddings = FixedClassEmbeddings(configuration.Classes, textDim, random);
+    }
+
+    public Common.Mask2FormerNetwork<T> Image { get; }
+
+    /// <summary>
+    /// The class embeddings <c>[E, K + 1]</c>, unit columns for the classes and a zero background column. OMG-Seg reads
+    /// them from CLIP's text encoder on the class names; without a text encoder they are the reference's fallback, a
+    /// fixed orthogonal set (<c>torch.nn.init.orthogonal_</c> when no classifier file is named).
+    /// </summary>
+    internal Tensor<T> ClassEmbeddings { get; }
+
+    /// <summary>OMG-Seg's parameter count: the network plus the mask-pooling projection and the class projection.</summary>
+    internal static long ParameterCount(Common.Mask2FormerNetworkConfiguration configuration, int textDim)
+    {
+        long d = configuration.Dim;
+        return configuration.ParameterCount() + 2 * d + (d * d + d) + 2 * (d * d + d) + (d * textDim + textDim);
+    }
+
+    public IReadOnlyList<Common.Mask2FormerPrediction<T>> Forward(Tensor<T> image)
+    {
+        var (maskFeatures, levels) = Image.Encode(image);
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], hw = maskFeatures.Shape[2] * maskFeatures.Shape[3];
+        var pixels = _engine.TensorPermute(_engine.Reshape(maskFeatures, new[] { b, d, hw }), new[] { 0, 2, 1 }); // [B, HW, D]
+        return Image.Decode(maskFeatures, levels).Select(prediction => Classify(prediction, pixels)).ToList();
+    }
+
+    private Common.Mask2FormerPrediction<T> Classify(Common.Mask2FormerPrediction<T> prediction, Tensor<T> pixels)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var detached = _engine.StopGradient(prediction.MaskLogits);
+        var binary = _engine.TensorGreaterThan(detached, Tensor<T>.CreateDefault(detached.Shape.ToArray(), ops.Zero));
+        var area = _engine.TensorAddScalar(_engine.ReduceSum(binary, new[] { 2 }, true), ops.FromDouble(1e-8));
+        var weights = _engine.TensorDivide(binary, _engine.TensorBroadcastTo(area, binary.Shape.ToArray()));
+        var pooled = _engine.TensorMatMul(weights, pixels);                                           // [B, N, D]
+        var projected = Rows(_poolProjection, Rows(_poolNorm, pooled));
+        var embedding = Rows(_class3, Rows(_class2, Rows(_class1, _engine.TensorAdd(projected, prediction.Queries))));
+        var logits = _engine.TensorMultiplyScalar(
+            _engine.TensorMatMul(Common.MaskClassificationOps.NormalizeAxis(embedding, 2), ClassEmbeddings), ops.FromDouble(LogitScale));
+        return prediction.WithClassLogits(logits);
+    }
+
+    private static Tensor<T> Rows(ILayer<T> layer, Tensor<T> x) => Common.KMaXTransformerDecoder.Rows(layer, x);
+
+    private static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
+    {
+        var rows = new double[classes][];
+        for (int k = 0; k < classes; k++)
+        {
+            var v = new double[dim];
+            for (int i = 0; i < dim; i++)
+            {
+                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+                v[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            }
+            for (int j = 0; j < Math.Min(k, dim); j++)
+            {
+                double dot = 0;
+                for (int i = 0; i < dim; i++) dot += v[i] * rows[j][i];
+                for (int i = 0; i < dim; i++) v[i] -= dot * rows[j][i];
+            }
+            double norm = Math.Sqrt(v.Sum(x => x * x));
+            for (int i = 0; i < dim; i++) v[i] /= norm;
+            rows[k] = v;
+        }
+        var table = new double[dim * (classes + 1)];
+        for (int k = 0; k < classes; k++)
+            for (int i = 0; i < dim; i++) table[i * (classes + 1) + k] = rows[k][i];
+        return new Tensor<double>(new[] { dim, classes + 1 }, new Vector<double>(table)).Cast<T>();
+    }
 }
