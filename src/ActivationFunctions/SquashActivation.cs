@@ -1,5 +1,11 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -329,10 +335,84 @@ public class SquashActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Rank >= 1 && input.Length > 0)
+        {
+            int cols = input._shape[input.Rank - 1];
+            if (cols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    return ActivateTensorDouble(input, cols);
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    return ActivateTensorFloat(input, cols);
+                }
+            }
+        }
+
         // Capsule squash: y = v * ||v||^2 / ((1 + ||v||^2) * ||v||). AiDotNet.Tensors
         // ships a native tape-tracked TensorSquash with a matching TensorSquashBackward
         // grad node, so delegate directly instead of hand-decomposing the formula.
         return Engine.TensorSquash(input, axis: input.Shape.Length - 1);
+    }
+
+    private static Tensor<T> ActivateTensorDouble(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            double normSq = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, offset + c);
+                normSq += v * v;
+            }
+
+            double norm = Math.Sqrt(normSq);
+            double scale = normSq / ((1.0 + normSq) * (norm + CapsuleSquashEpsilon));
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) = Unsafe.Add(ref src, offset + c) * scale;
+            }
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> ActivateTensorFloat(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        float eps = (float)CapsuleSquashEpsilon;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            float normSq = 0f;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, offset + c);
+                normSq += v * v;
+            }
+
+            float norm = (float)Math.Sqrt(normSq);
+            float scale = normSq / ((1f + normSq) * (norm + eps));
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) = Unsafe.Add(ref src, offset + c) * scale;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>
@@ -386,8 +466,103 @@ public class SquashActivation<T> : ActivationFunctionBase<T>
         }
 
         int batchElements = input.Length / vectorLength;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return SquashJacobiansDouble(input, outputShape, batchElements, vectorLength);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return SquashJacobiansFloat(input, outputShape, batchElements, vectorLength);
+            }
+        }
+
         var flatOutput = SquashJacobians(Engine.Reshape(input, new[] { batchElements, vectorLength }));
         return Engine.Reshape(flatOutput, outputShape);
+    }
+
+    private static Tensor<T> SquashJacobiansDouble(Tensor<T> input, int[] outputShape, int batch, int n)
+    {
+        var result = TensorAllocator.Rent<T>(outputShape);
+        ref double x = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double cells = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        const double twoEps = 2.0 * CapsuleSquashEpsilon;
+
+        for (int row = 0; row < batch; row++)
+        {
+            int xBase = row * n;
+            double normSq = 0.0;
+            for (int c = 0; c < n; c++)
+            {
+                double v = Unsafe.Add(ref x, xBase + c);
+                normSq += v * v;
+            }
+
+            double norm = Math.Sqrt(normSq);
+            double onePlusNormSq = 1.0 + normSq;
+            double normPlusEps = norm + CapsuleSquashEpsilon;
+            double a = normSq / (onePlusNormSq * normPlusEps);
+            double b = (norm - normSq * norm + twoEps) / ((onePlusNormSq * onePlusNormSq) * (normPlusEps * normPlusEps));
+
+            int jBase = row * n * n;
+            for (int i = 0; i < n; i++)
+            {
+                double scaled = b * Unsafe.Add(ref x, xBase + i);
+                int cellRow = jBase + i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    Unsafe.Add(ref cells, cellRow + j) = scaled * Unsafe.Add(ref x, xBase + j);
+                }
+
+                Unsafe.Add(ref cells, cellRow + i) += a;
+            }
+        }
+
+        return result;
+    }
+
+    private static Tensor<T> SquashJacobiansFloat(Tensor<T> input, int[] outputShape, int batch, int n)
+    {
+        var result = TensorAllocator.Rent<T>(outputShape);
+        ref float x = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float cells = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        float eps = (float)CapsuleSquashEpsilon;
+        float twoEps = 2f * eps;
+
+        for (int row = 0; row < batch; row++)
+        {
+            int xBase = row * n;
+            float normSq = 0f;
+            for (int c = 0; c < n; c++)
+            {
+                float v = Unsafe.Add(ref x, xBase + c);
+                normSq += v * v;
+            }
+
+            float norm = (float)Math.Sqrt(normSq);
+            float onePlusNormSq = 1f + normSq;
+            float normPlusEps = norm + eps;
+            float a = normSq / (onePlusNormSq * normPlusEps);
+            float b = (norm - normSq * norm + twoEps) / ((onePlusNormSq * onePlusNormSq) * (normPlusEps * normPlusEps));
+
+            int jBase = row * n * n;
+            for (int i = 0; i < n; i++)
+            {
+                float scaled = b * Unsafe.Add(ref x, xBase + i);
+                int cellRow = jBase + i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    Unsafe.Add(ref cells, cellRow + j) = scaled * Unsafe.Add(ref x, xBase + j);
+                }
+
+                Unsafe.Add(ref cells, cellRow + i) += a;
+            }
+        }
+
+        return result;
     }
 
 }

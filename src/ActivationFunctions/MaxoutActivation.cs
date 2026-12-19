@@ -1,5 +1,11 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -100,6 +106,19 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
             return new Vector<T>(0);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int outputSize = input.Length / _numPieces;
+            if (typeof(T) == typeof(double))
+            {
+                return ActivateVectorDouble(input, outputSize, _numPieces);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return ActivateVectorFloat(input, outputSize, _numPieces);
+            }
+        }
+
         // Same grouping as the tensor overload: [outputSize, numPieces], maximum over the pieces
         // ReduceMax skips a NaN that is not the first piece of its group; the scalar fold this replaces returned
         // NaN for a group that holds one. Each group's NaN-or-zero sum puts it back.
@@ -107,6 +126,70 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
         var values = Tensor<T>.FromVector(input);
         var groups = engine.Reshape(NaNOrZero(values), new[] { input.Length / _numPieces, _numPieces });
         return engine.TensorAdd(Activate(values), engine.ReduceSum(groups, new[] { 1 }, keepDims: false)).ToVector();
+    }
+
+    private static Vector<T> ActivateVectorDouble(Vector<T> input, int outputSize, int numPieces)
+    {
+        var result = new Vector<T>(outputSize);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int g = 0; g < outputSize; g++)
+        {
+            int start = g * numPieces;
+            double best = Unsafe.Add(ref src, start);
+            if (!double.IsNaN(best))
+            {
+                for (int j = 1; j < numPieces; j++)
+                {
+                    double v = Unsafe.Add(ref src, start + j);
+                    if (double.IsNaN(v))
+                    {
+                        best = double.NaN;
+                        break;
+                    }
+                    if (v > best)
+                    {
+                        best = v;
+                    }
+                }
+            }
+            Unsafe.Add(ref dst, g) = best;
+        }
+
+        return result;
+    }
+
+    private static Vector<T> ActivateVectorFloat(Vector<T> input, int outputSize, int numPieces)
+    {
+        var result = new Vector<T>(outputSize);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int g = 0; g < outputSize; g++)
+        {
+            int start = g * numPieces;
+            float best = Unsafe.Add(ref src, start);
+            if (!float.IsNaN(best))
+            {
+                for (int j = 1; j < numPieces; j++)
+                {
+                    float v = Unsafe.Add(ref src, start + j);
+                    if (float.IsNaN(v))
+                    {
+                        best = float.NaN;
+                        break;
+                    }
+                    if (v > best)
+                    {
+                        best = v;
+                    }
+                }
+            }
+            Unsafe.Add(ref dst, g) = best;
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -127,6 +210,26 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
 
         int outputSize = lastDim / _numPieces;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Length > 0)
+        {
+            int[] outShape = new int[rank];
+            for (int d = 0; d < rank - 1; d++)
+            {
+                outShape[d] = input._shape[d];
+            }
+            outShape[rank - 1] = outputSize;
+
+            if (typeof(T) == typeof(double))
+            {
+                return ActivateTensorDouble(input, outShape, _numPieces);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return ActivateTensorFloat(input, outShape, _numPieces);
+            }
+        }
+
         // Build reshape target: leading dims unchanged, last dim split into (outputSize, numPieces).
         int[] splitShape = new int[rank + 1];
         for (int d = 0; d < rank - 1; d++)
@@ -136,6 +239,56 @@ public class MaxoutActivation<T> : ActivationFunctionBase<T>
 
         var split = Engine.Reshape(input, splitShape);
         return Engine.ReduceMax(split, new[] { rank }, keepDims: false, out _);
+    }
+
+    private static Tensor<T> ActivateTensorDouble(Tensor<T> input, int[] outShape, int numPieces)
+    {
+        var output = TensorAllocator.Rent<T>(outShape);
+        int totalGroups = output.Length;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int g = 0; g < totalGroups; g++)
+        {
+            int start = g * numPieces;
+            double best = Unsafe.Add(ref src, start);
+            for (int j = 1; j < numPieces; j++)
+            {
+                double v = Unsafe.Add(ref src, start + j);
+                if (v > best)
+                {
+                    best = v;
+                }
+            }
+            Unsafe.Add(ref dst, g) = best;
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> ActivateTensorFloat(Tensor<T> input, int[] outShape, int numPieces)
+    {
+        var output = TensorAllocator.Rent<T>(outShape);
+        int totalGroups = output.Length;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int g = 0; g < totalGroups; g++)
+        {
+            int start = g * numPieces;
+            float best = Unsafe.Add(ref src, start);
+            for (int j = 1; j < numPieces; j++)
+            {
+                float v = Unsafe.Add(ref src, start + j);
+                if (v > best)
+                {
+                    best = v;
+                }
+            }
+            Unsafe.Add(ref dst, g) = best;
+        }
+
+        return output;
     }
 
     /// <summary>

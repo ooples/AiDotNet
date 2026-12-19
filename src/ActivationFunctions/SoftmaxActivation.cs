@@ -1,6 +1,12 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -56,6 +62,25 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Vector<T> Activate(Vector<T> input)
     {
+        int n = input.Length;
+        if (n > 0 && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                if (TryActivateVectorDouble(input, out var fastDouble))
+                {
+                    return fastDouble;
+                }
+            }
+            else if (typeof(T) == typeof(float))
+            {
+                if (TryActivateVectorFloat(input, out var fastFloat))
+                {
+                    return fastFloat;
+                }
+            }
+        }
+
         // Use TensorPrimitivesHelper for SIMD-optimized Exp (5-10x speedup for float)
         var expVector = TensorPrimitivesHelper<T>.Exp(input);
 
@@ -69,6 +94,98 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
         return TensorPrimitivesHelper<T>.Divide(expVector, sumVector);
     }
 
+    private static bool TryActivateVectorDouble(Vector<T> input, out Vector<T> output)
+    {
+        int n = input.Length;
+        var inSpan = input.AsSpan();
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+
+        double max = src;
+        if (double.IsNaN(max) || double.IsInfinity(max))
+        {
+            output = input;
+            return false;
+        }
+        for (int i = 1; i < n; i++)
+        {
+            double v = Unsafe.Add(ref src, i);
+            if (double.IsNaN(v) || double.IsInfinity(v))
+            {
+                output = input;
+                return false;
+            }
+            if (v > max)
+            {
+                max = v;
+            }
+        }
+
+        var result = new Vector<T>(n);
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double e = Math.Exp(Unsafe.Add(ref src, i) - max);
+            Unsafe.Add(ref dst, i) = e;
+            sum += e;
+        }
+
+        double invSum = 1.0 / sum;
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+
+        output = result;
+        return true;
+    }
+
+    private static bool TryActivateVectorFloat(Vector<T> input, out Vector<T> output)
+    {
+        int n = input.Length;
+        var inSpan = input.AsSpan();
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+
+        float max = src;
+        if (float.IsNaN(max) || float.IsInfinity(max))
+        {
+            output = input;
+            return false;
+        }
+        for (int i = 1; i < n; i++)
+        {
+            float v = Unsafe.Add(ref src, i);
+            if (float.IsNaN(v) || float.IsInfinity(v))
+            {
+                output = input;
+                return false;
+            }
+            if (v > max)
+            {
+                max = v;
+            }
+        }
+
+        var result = new Vector<T>(n);
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        float sum = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            float e = (float)Math.Exp(Unsafe.Add(ref src, i) - max);
+            Unsafe.Add(ref dst, i) = e;
+            sum += e;
+        }
+
+        float invSum = 1f / sum;
+        for (int i = 0; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) *= invSum;
+        }
+
+        output = result;
+        return true;
+    }
+
     /// <summary>
     /// Applies the Softmax activation function to each element in a tensor.
     /// </summary>
@@ -80,7 +197,100 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Rank >= 1 && input.Length > 0)
+        {
+            int cols = input._shape[input.Rank - 1];
+            if (cols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    return ActivateTensorDouble(input, cols);
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    return ActivateTensorFloat(input, cols);
+                }
+            }
+        }
+
         return Engine.Softmax(input);
+    }
+
+    private static Tensor<T> ActivateTensorDouble(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            double max = Unsafe.Add(ref src, offset);
+            for (int c = 1; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, offset + c);
+                if (v > max)
+                {
+                    max = v;
+                }
+            }
+
+            double sum = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                double e = Math.Exp(Unsafe.Add(ref src, offset + c) - max);
+                Unsafe.Add(ref dst, offset + c) = e;
+                sum += e;
+            }
+
+            double invSum = 1.0 / sum;
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) *= invSum;
+            }
+        }
+
+        return output;
+    }
+
+    private static Tensor<T> ActivateTensorFloat(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            float max = Unsafe.Add(ref src, offset);
+            for (int c = 1; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, offset + c);
+                if (v > max)
+                {
+                    max = v;
+                }
+            }
+
+            float sum = 0f;
+            for (int c = 0; c < cols; c++)
+            {
+                float e = (float)Math.Exp(Unsafe.Add(ref src, offset + c) - max);
+                Unsafe.Add(ref dst, offset + c) = e;
+                sum += e;
+            }
+
+            float invSum = 1f / sum;
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) *= invSum;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

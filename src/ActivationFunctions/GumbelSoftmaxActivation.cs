@@ -1,5 +1,11 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -135,12 +141,121 @@ public class GumbelSoftmaxActivation<T> : ActivationFunctionBase<T>
 
         int lastAxis = input.Shape.Length - 1;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Length > 0)
+        {
+            int cols = input._shape[lastAxis];
+            if (cols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    return ActivateTensorDouble(input, cols);
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    return ActivateTensorFloat(input, cols);
+                }
+            }
+        }
+
         // Sample Gumbel noise g = -log(-log(u)) with u ~ U(0, 1).
         var noise = StandardGumbel(input._shape);
 
         var withNoise = Engine.TensorAdd(input, noise);
         var scaled = Engine.TensorMultiplyScalar(withNoise, NumOps.Divide(NumOps.One, _temperature));
         return Engine.Softmax(scaled, axis: lastAxis);
+    }
+
+    private Tensor<T> ActivateTensorDouble(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        double invTemp = 1.0 / NumOps.ToDouble(_temperature);
+        double eps = NumericalStabilityHelper.DefaultEpsilon;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            double max = double.NegativeInfinity;
+            for (int c = 0; c < cols; c++)
+            {
+                double u = _random.NextDouble();
+                double uClamped = u < eps ? eps : u;
+                double inner = -Math.Log(uClamped);
+                double innerClamped = inner < eps ? eps : inner;
+                double g = -Math.Log(innerClamped);
+                double v = (Unsafe.Add(ref src, offset + c) + g) * invTemp;
+                Unsafe.Add(ref dst, offset + c) = v;
+                if (v > max)
+                {
+                    max = v;
+                }
+            }
+
+            double sum = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                double e = Math.Exp(Unsafe.Add(ref dst, offset + c) - max);
+                Unsafe.Add(ref dst, offset + c) = e;
+                sum += e;
+            }
+
+            double invSum = 1.0 / sum;
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) *= invSum;
+            }
+        }
+
+        return output;
+    }
+
+    private Tensor<T> ActivateTensorFloat(Tensor<T> input, int cols)
+    {
+        var output = TensorAllocator.Rent<T>(input._shape);
+        int rows = input.Length / cols;
+        float invTemp = 1f / (float)NumOps.ToDouble(_temperature);
+        float eps = (float)NumericalStabilityHelper.DefaultEpsilon;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int offset = r * cols;
+            float max = float.NegativeInfinity;
+            for (int c = 0; c < cols; c++)
+            {
+                float u = (float)_random.NextDouble();
+                float uClamped = u < eps ? eps : u;
+                float inner = -(float)Math.Log(uClamped);
+                float innerClamped = inner < eps ? eps : inner;
+                float g = -(float)Math.Log(innerClamped);
+                float v = (Unsafe.Add(ref src, offset + c) + g) * invTemp;
+                Unsafe.Add(ref dst, offset + c) = v;
+                if (v > max)
+                {
+                    max = v;
+                }
+            }
+
+            float sum = 0f;
+            for (int c = 0; c < cols; c++)
+            {
+                float e = (float)Math.Exp(Unsafe.Add(ref dst, offset + c) - max);
+                Unsafe.Add(ref dst, offset + c) = e;
+                sum += e;
+            }
+
+            float invSum = 1f / sum;
+            for (int c = 0; c < cols; c++)
+            {
+                Unsafe.Add(ref dst, offset + c) *= invSum;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>
