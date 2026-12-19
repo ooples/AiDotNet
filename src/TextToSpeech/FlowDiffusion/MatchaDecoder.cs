@@ -29,11 +29,17 @@ internal static class KaimingInit
         var ops = MathHelper.GetNumericOperations<T>();
         var gradients = layer.GetParameterGradients();
         if (gradients.Length != weight.Length + bias.Length) return;
+        var gradientValues = gradients.ToArray();
         int k = 0;
         foreach (var tensor in new[] { weight, bias })
         {
-            for (int i = 0; i < tensor.Length; i++, k++)
-                tensor[i] = ops.Subtract(tensor[i], ops.Multiply(learningRate, gradients[k]));
+            // θ ← θ − lr · g, element by element in T, written into the parameter tensor itself.
+            if (!tensor.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+            var values = tensor.AsWritableSpan();
+            var step = new T[tensor.Length];
+            ops.MultiplyScalar(gradientValues.AsSpan(k, tensor.Length), learningRate, step);
+            ops.Subtract(values, step, values);
+            k += tensor.Length;
             AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
         }
     }
@@ -103,12 +109,16 @@ internal sealed partial class KaimingLinearLayer<T> : LayerBase<T>, IShapeContra
     {
         int inputs = _weight.Shape[0], outputs = _weight.Shape[1];
         if (weight.Length != inputs * outputs) throw new ArgumentException($"Expected {inputs * outputs} weights, got {weight.Length}.", nameof(weight));
+        // The torch weight is [out, in]; ours is [in, out]. Both are written into the layer's own tensors.
+        if (!_weight.IsContiguous || !_bias.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+        var transposed = new double[inputs * outputs];
         for (int o = 0; o < outputs; o++)
-            for (int i = 0; i < inputs; i++) _weight[i, o] = NumOps.FromDouble(weight[o * inputs + i]);
+            for (int i = 0; i < inputs; i++) transposed[i * outputs + o] = weight[o * inputs + i];
+        ConversionsHelper.FromDoubles<T>(transposed, _weight.AsWritableSpan());
         if (bias is not null)
         {
             if (bias.Length != outputs) throw new ArgumentException($"Expected {outputs} biases, got {bias.Length}.", nameof(bias));
-            for (int o = 0; o < outputs; o++) _bias[o] = NumOps.FromDouble(bias[o]);
+            ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan().Slice(0, outputs));
         }
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
@@ -205,8 +215,9 @@ internal sealed partial class KaimingConv1DLayer<T> : LayerBase<T>, IShapeContra
     {
         if (weight.Length != _weight.Length) throw new ArgumentException($"Expected {_weight.Length} weights, got {weight.Length}.", nameof(weight));
         if (bias.Length != _out) throw new ArgumentException($"Expected {_out} biases, got {bias.Length}.", nameof(bias));
-        for (int i = 0; i < weight.Length; i++) _weight[i] = NumOps.FromDouble(weight[i]);
-        for (int o = 0; o < _out; o++) _bias[o] = NumOps.FromDouble(bias[o]);
+        if (!_weight.IsContiguous || !_bias.IsContiguous) throw new InvalidOperationException("The parameters are contiguous tensors.");
+        ConversionsHelper.FromDoubles<T>(weight, _weight.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan().Slice(0, _out));
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
     }
@@ -279,11 +290,9 @@ internal sealed partial class SnakeBetaLayer<T> : LayerBase<T>, IShapeContract
     internal void LoadTorch(double[] weight, double[] bias, double[] alpha, double[] beta)
     {
         _projection.LoadTorch(weight, bias);
-        for (int c = 0; c < _outFeatures; c++)
-        {
-            _logAlpha[c] = NumOps.FromDouble(alpha[c]);
-            _logBeta[c] = NumOps.FromDouble(beta[c]);
-        }
+        if (!_logAlpha.IsContiguous || !_logBeta.IsContiguous) throw new InvalidOperationException("The Snake parameters are contiguous tensors.");
+        ConversionsHelper.FromDoubles<T>(alpha.AsSpan(0, _outFeatures), _logAlpha.AsWritableSpan().Slice(0, _outFeatures));
+        ConversionsHelper.FromDoubles<T>(beta.AsSpan(0, _outFeatures), _logBeta.AsWritableSpan().Slice(0, _outFeatures));
         Engine.InvalidatePersistentTensor(_logAlpha);
         Engine.InvalidatePersistentTensor(_logBeta);
     }
@@ -554,14 +563,14 @@ internal sealed class MatchaDecoder<T>
     {
         int half = _inChannels / 2;
         double step = Math.Log(10000) / (half - 1);
-        var embedding = new Tensor<T>(new[] { 1, _inChannels });
+        var embedding = new double[_inChannels];
         for (int i = 0; i < half; i++)
         {
             double angle = 1000.0 * t * Math.Exp(-step * i);
-            embedding[0, i] = NumOps.FromDouble(Math.Sin(angle));
-            embedding[0, half + i] = NumOps.FromDouble(Math.Cos(angle));
+            embedding[i] = Math.Sin(angle);
+            embedding[half + i] = Math.Cos(angle);
         }
-        return embedding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(embedding), new[] { 1, _inChannels });
     }
 
     // A convolution, left-padded by kernel − 1 first when it is causal (CausalConv1d).
@@ -578,9 +587,10 @@ internal sealed class MatchaDecoder<T>
     private static Tensor<T> Every2nd(Tensor<T> mask)
     {
         int half = (mask.Length + 1) / 2;
-        var result = new Tensor<T>(new[] { half });
-        for (int i = 0; i < half; i++) result[i] = mask[2 * i];
-        return result;
+        var source = mask.ToArray();
+        var result = new T[half];
+        for (int i = 0; i < half; i++) result[i] = source[2 * i];
+        return new Tensor<T>(result, new[] { half });
     }
 
     /// <summary>Conv(3) → GroupNorm(8) → Mish, with the input and output masked; causal (<c>CausalBlock1D</c>), a
@@ -730,13 +740,16 @@ internal sealed class MatchaDecoder<T>
             {
                 // add_optional_chunk_mask: key j is visible to query i when it is a real frame and j < (i / chunk + 1)·chunk;
                 // mask_to_bias then puts −1e10 on every hidden key.
-                additiveMask = new Tensor<T>(new[] { frames, frames });
+                var real = ConversionsHelper.ToDoubles<T>(mask.ToArray().AsSpan(0, frames));
+                var biasValues = new T[frames * frames];
+                var hidden = NumOps.FromDouble(-1e10);
                 for (int i = 0; i < frames; i++)
                 {
                     int end = Math.Min(frames, (i / chunk + 1) * chunk);
                     for (int j = 0; j < frames; j++)
-                        if (j >= end || NumOps.ToDouble(mask[j]) == 0) additiveMask[i, j] = NumOps.FromDouble(-1e10);
+                        if (j >= end || real[j] == 0) biasValues[i * frames + j] = hidden;
                 }
+                additiveMask = new Tensor<T>(biasValues, new[] { frames, frames });
             }
             var heads = new Tensor<T>[_heads];
             for (int i = 0; i < _heads; i++)

@@ -75,6 +75,9 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private GatedResidualNetwork<T>? _vsnFeatureGrn; // processes embedded features
     private GatedResidualNetwork<T>? _vsnSelectGrn;  // produces selection logits
 
+    // The number of input variables the selection network weighs: the model reads one series.
+    private const int NumInputVariables = 1;
+
     // Static-enrichment GRN.
     private GatedResidualNetwork<T> _enrichmentGrn;
 
@@ -170,7 +173,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         if (_options.UseVariableSelection)
         {
             _vsnFeatureGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
-            _vsnSelectGrn = new GatedResidualNetwork<T>(d, d, d, seed: _random.Next());
+            // One selection logit per input variable (Lim et al. 2021, Eq. 6); this model has one variable.
+            _vsnSelectGrn = new GatedResidualNetwork<T>(d, d, NumInputVariables, seed: _random.Next());
         }
 
         // Static enrichment.
@@ -283,7 +287,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                 var batchInput = new Tensor<T>([b, lookback], new Vector<T>(inputData));
                 var batchTarget = new Tensor<T>([b, horizon], new Vector<T>(targetData));
 
-                // Variable selection, LSTM encoder, interpretable multi-head attention, quantile head, the pinball
+                // Variable selection, positional encoding, interpretable multi-head attention, quantile head, the pinball
                 // loss, the backward and the update: one fused compiled plan when it applies (CPU or GPU), the eager
                 // tape otherwise (TrainTapeBatch). Dropout is active only inside this call.
                 T lossValue;
@@ -394,13 +398,15 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
             peRows.CopyTo(posSpan.Slice(bi * seq * d, seq * d));
         emb = Engine.TensorAdd(emb, new Tensor<T>([batch * seq, d], posData));
 
-        // 2. Variable selection: softmax-gated combination of processed features (skipped when disabled).
+        // 2. Variable selection (Lim et al. 2021, Eqs. 6-8): v = Softmax(GRN_v(Xi)) over the INPUT VARIABLES, each
+        // variable processed by its own GRN, and the selected input sum_j v_j xi~_j. With this model's one variable
+        // the weight is softmax over a single logit, exactly 1 (skipped when disabled).
         var selected = emb;
         if (_vsnSelectGrn is not null && _vsnFeatureGrn is not null)
         {
-            var selectionWeights = Engine.Softmax(_vsnSelectGrn.Forward(emb, Drop), 1); // [B*L, d]
+            var selectionWeights = Engine.Softmax(_vsnSelectGrn.Forward(emb, Drop), 1); // [B*L, variables]
             var processed = _vsnFeatureGrn.Forward(emb, Drop);                          // [B*L, d]
-            selected = Engine.TensorMultiply(processed, selectionWeights);
+            selected = Engine.TensorMultiply(processed, Engine.TensorBroadcastTo(selectionWeights, [batch * seq, d]));
         }
 
         // 3. Static enrichment.

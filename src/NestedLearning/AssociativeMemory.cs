@@ -76,13 +76,17 @@ public class AssociativeMemory<T> : NestedLearningBase<T>, IAssociativeMemory<T>
         // Softmax is computed in double for numerical stability — the exp/log operations
         // in softmax benefit from double precision regardless of T. This matches PyTorch's
         // F.softmax which upcasts to float32 even for float16 inputs.
-        var scores = new double[_memories.Count];
-        double maxScore = double.NegativeInfinity;
-
+        var dots = new T[_memories.Count];
         for (int m = 0; m < _memories.Count; m++)
         {
-            T dot = Engine.DotProduct(_memories[m].Input, query);
-            scores[m] = _inverseTemperature * NumOps.ToDouble(dot);
+            dots[m] = Engine.DotProduct(_memories[m].Input, query);
+        }
+
+        var scores = ConversionsHelper.ToDoubles<T>(dots);
+        double maxScore = double.NegativeInfinity;
+        for (int m = 0; m < scores.Length; m++)
+        {
+            scores[m] *= _inverseTemperature;
             if (scores[m] > maxScore) maxScore = scores[m];
         }
 
@@ -99,18 +103,16 @@ public class AssociativeMemory<T> : NestedLearningBase<T>, IAssociativeMemory<T>
         int M = _memories.Count;
         if (_cachedValuesTensor == null || _cachedValuesTensor.Shape[0] != M)
         {
-            _cachedValuesTensor = new Tensor<T>([M, _dimension]);
+            var values = new T[M * _dimension];
             for (int m = 0; m < M; m++)
             {
-                var target = _memories[m].Target;
-                for (int d = 0; d < _dimension; d++)
-                    _cachedValuesTensor[m, d] = target[d];
+                _memories[m].Target.AsSpan().Slice(0, _dimension).CopyTo(values.AsSpan(m * _dimension, _dimension));
             }
+
+            _cachedValuesTensor = new Tensor<T>(values, new[] { M, _dimension });
         }
 
-        var weights = new Tensor<T>([1, M]);
-        for (int m = 0; m < M; m++)
-            weights[0, m] = NumOps.FromDouble(scores[m]);
+        var weights = new Tensor<T>(ConversionsHelper.FromDoubles<T>(scores), new[] { 1, M });
 
         var resultTensor = Engine.TensorMatMul(weights, _cachedValuesTensor); // [1, D]
         return resultTensor.Reshape([_dimension]).ToVector();
@@ -190,11 +192,7 @@ public class AssociativeMemory<T> : NestedLearningBase<T>, IAssociativeMemory<T>
                 result = Engine.TensorAdd(result, outer);
             }
 
-            var matrix = new Matrix<T>(_dimension, _dimension);
-            for (int i = 0; i < _dimension; i++)
-                for (int j = 0; j < _dimension; j++)
-                    matrix[i, j] = result[i, j];
-            _cachedAssociationMatrix = matrix;
+            _cachedAssociationMatrix = result.ToMatrix();
         }
 
         // Return a copy so callers can't mutate the cache

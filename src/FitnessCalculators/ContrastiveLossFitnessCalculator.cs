@@ -94,14 +94,18 @@ public class ContrastiveLossFitnessCalculator<T, TInput, TOutput> : FitnessCalcu
     {
         var (output1, output2) = SplitOutputs(ConversionsHelper.ConvertToVector<T, TOutput>(dataSet.Predicted));
         var (actual1, actual2) = SplitOutputs(ConversionsHelper.ConvertToVector<T, TOutput>(dataSet.Actual));
-        T totalLoss = _numOps.Zero;
+        // One loss per pair, reduced with a single engine sum.
+        var firstLabels = actual1.AsSpan();
+        var secondLabels = actual2.AsSpan();
+        var pairLosses = new T[output1.Length];
 
-        for (int i = 0; i < output1.Length; i++)
+        for (int i = 0; i < pairLosses.Length; i++)
         {
-            T similarityLabel = CalculateSimilarityLabel(actual1[i], actual2[i]);
-            T pairLoss = new ContrastiveLoss<T>(Convert.ToDouble(_margin)).CalculateLoss(output1, output2, similarityLabel);
-            totalLoss = _numOps.Add(totalLoss, pairLoss);
+            T similarityLabel = CalculateSimilarityLabel(firstLabels[i], secondLabels[i]);
+            pairLosses[i] = new ContrastiveLoss<T>(Convert.ToDouble(_margin)).CalculateLoss(output1, output2, similarityLabel);
         }
+
+        T totalLoss = AiDotNetEngine.Current.Sum(new Vector<T>(pairLosses));
 
         // Return average loss
         return _numOps.Divide(totalLoss, _numOps.FromDouble(output1.Length));
@@ -130,16 +134,9 @@ public class ContrastiveLossFitnessCalculator<T, TInput, TOutput> : FitnessCalcu
     private static (Vector<T> Output1, Vector<T> Output2) SplitOutputs(Vector<T> predicted)
     {
         int halfLength = predicted.Length / 2;
-        var output1 = new Vector<T>(halfLength);
-        var output2 = new Vector<T>(halfLength);
-
-        for (int i = 0; i < halfLength; i++)
-        {
-            output1[i] = predicted[i];
-            output2[i] = predicted[i + halfLength];
-        }
-
-        return (output1, output2);
+        var values = predicted.AsSpan();
+        return (new Vector<T>(values.Slice(0, halfLength).ToArray()),
+            new Vector<T>(values.Slice(halfLength, halfLength).ToArray()));
     }
 
     /// <summary>

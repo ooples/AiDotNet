@@ -341,13 +341,13 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         var waveform = griffinLim.Reconstruct(magnitude);
         // Undo the 0.97 pre-emphasis: x[n] = y[n] + k x[n - 1].
         double k0 = _options.PreEmphasis, previous = 0;
-        for (int n = 0; n < waveform.Length; n++)
+        var samples = ConversionsHelper.ToDoubles<T>(waveform.ToArray());
+        for (int n = 0; n < samples.Length; n++)
         {
-            double value = NumOps.ToDouble(waveform[n]) + k0 * previous;
-            waveform[n] = NumOps.FromDouble(value);
-            previous = value;
+            samples[n] += k0 * previous;
+            previous = samples[n];
         }
-        return waveform;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), waveform.Shape.ToArray());
     }
 
     /// <summary>A periodic Hann window of the analysis length, centred and zero-padded to the FFT size, as

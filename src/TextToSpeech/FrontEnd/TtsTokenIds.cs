@@ -8,11 +8,11 @@ internal static class TtsTokenIds
         Validation.Guard.NotNull(input);
         if (input.Length == 0 || input.Length > maximumLength)
             throw new ArgumentException($"{component} needs between 1 and {maximumLength} token IDs.", nameof(input));
-        var ops = MathHelper.GetNumericOperations<T>();
+        var values = ConversionsHelper.ToDoubles<T>(input.ToArray());
         var ids = new int[input.Length];
         for (int i = 0; i < ids.Length; i++)
         {
-            double value = ops.ToDouble(input.GetFlat(i));
+            double value = values[i];
             if (double.IsNaN(value) || double.IsInfinity(value) || value != Math.Truncate(value) || value < 0 || value >= vocabulary)
                 throw new ArgumentException($"{component} token {i} must be an integer ID in [0, {vocabulary}).", nameof(input));
             ids[i] = (int)value;

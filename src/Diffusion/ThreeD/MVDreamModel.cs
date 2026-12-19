@@ -1131,7 +1131,12 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
     /// <param name="contextDim">Cross-attention (text embedding) width.</param>
     /// <param name="seed">Optional weight-initialization seed.</param>
     /// <param name="numResBlocks">Residual blocks per U-Net level (2, Stable Diffusion's, which MVDream fine-tunes).</param>
-    /// <param name="numHeads">Attention heads in the U-Net's transformer blocks (8, Stable Diffusion's).</param>
+    /// <param name="numHeads">
+    /// Attention heads in the U-Net's attention sites. Null (the default) uses Stable Diffusion's 8 heads, reduced to
+    /// the largest head count that divides <paramref name="baseChannels"/> when the U-Net is narrower than paper scale
+    /// (the same fallback the U-Net's GroupNorm applies to its 32 groups). Every level's width is a multiple of
+    /// <paramref name="baseChannels"/>, so that count divides every attention site. An explicit value is used as given.
+    /// </param>
     public MultiViewUNet(
         int inputChannels,
         int outputChannels,
@@ -1140,7 +1145,7 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
         int contextDim,
         int? seed = null,
         int numResBlocks = 2,
-        int numHeads = 8)
+        int? numHeads = null)
         : this(
             inputChannels,
             outputChannels,
@@ -1156,13 +1161,21 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
                 attentionResolutions: new[] { 4, 2, 1 },
                 contextDim: contextDim,
                 seed: seed,
-                numHeads: numHeads),
+                numHeads: numHeads ?? DefaultHeads(baseChannels)),
             new MultiViewAttention<T>(
                 channels: outputChannels, // Applied to the per-view predictions
                 numViews: numViews,
                 seed: seed))
     {
     }
+
+    /// <summary>
+    /// Stable Diffusion's 8 heads, or the largest smaller count that divides <paramref name="baseChannels"/>. Since
+    /// LDM's attention_resolutions [4, 2, 1] includes the first level (factor 1), its width, baseChannels, must split
+    /// evenly into heads.
+    /// </summary>
+    private static int DefaultHeads(int baseChannels) =>
+        baseChannels > 0 ? DiffusionResBlock<T>.ComputeNumGroups(baseChannels, 8) : 8;
 
     // Sole field-initialization path: the public constructor delegates here after
     // building its base U-Net and multi-view attention, and Clone() calls it directly

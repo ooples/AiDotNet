@@ -76,17 +76,21 @@ internal sealed class KokoroCore<T>
         var probabilities = _engine.Sigmoid(logits);
         var operations = MathHelper.GetNumericOperations<T>();
         var durations = new int[length];
+        var binProbabilities = ConversionsHelper.ToDoubles<T>(probabilities.ToArray());
+        int width = probabilities.Shape[1];
         for (int i = 0; i < length; i++)
         {
             double sum = 0;
-            for (int bin = 0; bin < 50; bin++) sum += operations.ToDouble(probabilities[i, bin]);
+            for (int bin = 0; bin < 50; bin++) sum += binProbabilities[i * width + bin];
             durations[i] = Math.Max(1, checked((int)Math.Round(sum / speed, MidpointRounding.ToEven)));
         }
         int frames = checked(durations.Sum());
-        var alignment = new Tensor<T>(new[] { length, frames });
+        var alignmentValues = new T[length * frames];
+        T one = operations.One;
         int frame = 0;
         for (int token = 0; token < length; token++)
-            for (int i = 0; i < durations[token]; i++) alignment[token, frame++] = operations.One;
+            for (int i = 0; i < durations[token]; i++) alignmentValues[token * frames + frame++] = one;
+        var alignment = new Tensor<T>(alignmentValues, new[] { length, frames });
         var aligned = _engine.Reshape(_engine.TensorMatMul(_engine.TensorTranspose(encoded), alignment),
             new[] { 1, 640, frames });
         var (pitch, energy) = _prosody.Prosody(aligned, prosodic, training, random);

@@ -110,10 +110,12 @@ internal sealed class SpeechT5SpeechEncoderPrenet<T>
         if (mask is not null)
         {
             if (mask.Length != count) throw new ArgumentException($"The mask covers {mask.Length} frames, the features {count}.", nameof(mask));
-            var unmasked = new Tensor<T>(new[] { count, d });
-            var put = new Tensor<T>(new[] { count, d });
-            for (int t = 0; t < count; t++)
-                for (int k = 0; k < d; k++) (mask[t] ? put : unmasked)[t, k] = NumOps.One;
+            var unmaskedValues = new T[count * d];
+            var putValues = new T[count * d];
+            T one = NumOps.One;
+            for (int t = 0; t < count; t++) (mask[t] ? putValues : unmaskedValues).AsSpan(t * d, d).Fill(one);
+            var unmasked = new Tensor<T>(unmaskedValues, new[] { count, d });
+            var put = new Tensor<T>(putValues, new[] { count, d });
             var emb = _engine.TensorBroadcastTo(_engine.Reshape(IndexTtsOps.Value(MaskEmbedding), new[] { 1, d }), new[] { count, d });
             x = _engine.TensorAdd(_engine.TensorMultiply(x, unmasked), _engine.TensorMultiply(emb, put));
         }
@@ -216,13 +218,16 @@ internal sealed class SpeechT5HubertPostnet<T>
             var rawDenom = _engine.TensorMatMul(xn, _engine.TensorTranspose(en));
             var denominator = _engine.TensorAddScalar(_engine.ReLU(_engine.TensorSubtractScalar(rawDenom, eps)), eps);
             var cosine = _engine.TensorMultiplyScalar(_engine.TensorDivide(dots, denominator), NumOps.FromDouble(1.0 / _c.LogitTemperature));
-            var target = new Tensor<int>(new[] { rows.Length });
-            var hide = new Tensor<T>(new[] { rows.Length, classes });
+            var picks = new int[rows.Length];
+            var hideValues = new T[rows.Length * classes];
+            var hidden = NumOps.FromDouble(double.NegativeInfinity);
             for (int m = 0; m < rows.Length; m++)
             {
-                target[m] = m * classes + targets[set][rows[m]];
-                hide[m, targets[set][rows[m]]] = NumOps.FromDouble(double.NegativeInfinity);
+                picks[m] = m * classes + targets[set][rows[m]];
+                hideValues[picks[m]] = hidden;
             }
+            var target = new Tensor<int>(picks, new[] { rows.Length });
+            var hide = new Tensor<T>(hideValues, new[] { rows.Length, classes });
             var positive = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(cosine, new[] { rows.Length * classes, 1 }), target, 0), new[] { rows.Length, 1 });
             result.Add(_engine.TensorConcatenate(new[] { positive, _engine.TensorAdd(cosine, hide) }, 1));
         }
@@ -283,8 +288,9 @@ internal sealed class SpeechT5Quantizer<T>
         if (training && random is not null)
         {
             // F.gumbel_softmax(hard=True): the argmax of the noised soft sample, with its gradient (y_hard − sg(y) + y).
-            var noise = new Tensor<T>(new[] { t * _groups, _vars });
-            for (int i = 0; i < noise.Length; i++) noise[i] = NumOps.FromDouble(-Math.Log(-Math.Log(Math.Max(random.NextDouble(), 1e-300))));
+            var draws = new double[t * _groups * _vars];
+            for (int i = 0; i < draws.Length; i++) draws[i] = -Math.Log(-Math.Log(Math.Max(random.NextDouble(), 1e-300)));
+            var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), new[] { t * _groups, _vars });
             var soft = _engine.Softmax(_engine.TensorMultiplyScalar(_engine.TensorAdd(logits, noise), NumOps.FromDouble(1.0 / Temperature)), axis: 1);
             var hard = OneHot(soft);
             onehot = _engine.TensorAdd(_engine.TensorSubtract(hard, _engine.StopGradient(soft)), soft);
@@ -306,15 +312,17 @@ internal sealed class SpeechT5Quantizer<T>
     private Tensor<T> OneHot(Tensor<T> scores)
     {
         int rows = scores.Shape[0], cols = scores.Shape[1];
-        var onehot = new Tensor<T>(new[] { rows, cols });
+        var values = ConversionsHelper.ToDoubles<T>(scores.ToArray());
+        var onehot = new T[rows * cols];
+        T one = NumOps.One;
         for (int r = 0; r < rows; r++)
         {
             int best = 0;
             for (int c = 1; c < cols; c++)
-                if (NumOps.ToDouble(scores[r, c]) > NumOps.ToDouble(scores[r, best])) best = c;
-            onehot[r, best] = NumOps.One;
+                if (values[r * cols + c] > values[r * cols + best]) best = c;
+            onehot[r * cols + best] = one;
         }
-        return onehot;
+        return new Tensor<T>(onehot, new[] { rows, cols });
     }
 
     /// <summary>The diversity term <c>(GV − perplexity) / GV</c>.</summary>

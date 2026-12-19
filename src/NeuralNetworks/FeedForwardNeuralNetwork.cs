@@ -451,15 +451,35 @@ public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBa
         return true;
     }
 
+    // Input shapes the first layer accepts besides the architecture's, declared by the model that owns this network
+    // (a class-conditional generator takes [latent] noise or [latent + classes] noise and one-hot class).
+    private readonly List<int[]> _additionalInputShapes = new();
+
     /// <summary>
-    /// Accepts either an unbatched input matching <c>Architecture.GetInputShape()</c>
-    /// or a batched input <c>[B, ...expectedShape]</c> whose trailing dims match
-    /// each axis exactly. Throws via <see cref="TensorValidator"/> otherwise.
+    /// Declares one more unbatched input shape this network's first layer accepts, so prediction does not reject it.
+    /// </summary>
+    internal void AcceptAdditionalInputShape(int[] shape)
+    {
+        if (shape is null) throw new ArgumentNullException(nameof(shape));
+        if (shape.Length == 0 || !Array.TrueForAll(shape, d => d > 0))
+            throw new ArgumentException("An input shape needs at least one axis, every one positive.", nameof(shape));
+        _additionalInputShapes.Add((int[])shape.Clone());
+    }
+
+    /// <summary>
+    /// Accepts either an unbatched input matching <c>Architecture.GetInputShape()</c> (or a shape declared through
+    /// <see cref="AcceptAdditionalInputShape"/>) or a batched input <c>[B, ...expectedShape]</c> whose trailing dims
+    /// match each axis exactly. Throws via <see cref="TensorValidator"/> otherwise.
     /// </summary>
     private void ValidateInputShape(Tensor<T> input, string operationName)
     {
         if (input is null)
             throw new ArgumentNullException(nameof(input));
+
+        foreach (var additional in _additionalInputShapes)
+        {
+            if (MatchesInputShape(input, additional)) return;
+        }
 
         var expectedShape = Architecture.GetInputShape();
         if (input.Rank == expectedShape.Length + 1)
@@ -477,6 +497,19 @@ public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBa
         }
         TensorValidator.ValidateShape(input, expectedShape,
             nameof(FeedForwardNeuralNetwork<T>), operationName);
+    }
+
+    // Whether input is expected (unbatched) or [B, ...expected] (batched), axis for axis.
+    private static bool MatchesInputShape(Tensor<T> input, int[] expected)
+    {
+        int offset = input.Rank == expected.Length + 1 ? 1 : input.Rank == expected.Length ? 0 : -1;
+        if (offset < 0) return false;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (input.Shape[i + offset] != expected[i]) return false;
+        }
+
+        return true;
     }
 
     /// <summary>

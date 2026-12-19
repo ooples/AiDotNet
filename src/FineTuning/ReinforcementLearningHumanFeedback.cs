@@ -232,6 +232,7 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
     /// <summary>
     /// Collects experience (states, actions, rewards) from the policy.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Per-sample orchestration: each iteration runs model predictions and gradient steps; the numeric work is one scalar per sample.")]
     private List<PPOExperience> CollectExperience(
         IFullModel<T, TInput, TOutput> policyModel,
         FineTuningData<T, TInput, TOutput> batch)
@@ -330,6 +331,7 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
     /// <summary>
     /// Computes PPO loss and updates model parameters.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Per-sample orchestration: each iteration runs model predictions and gradient steps; the numeric work is one scalar per sample.")]
     private async Task<double> ComputePPOLossAndUpdateAsync(
         IFullModel<T, TInput, TOutput> policyModel,
         FineTuningData<T, TInput, TOutput> batch,
@@ -433,13 +435,14 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
         }
 
         // Convert to probabilities using softmax
-        var maxVal = outputVector.Max();
-        var expValues = new double[outputVector.Length];
+        double maxVal = NumOps.ToDouble(outputVector.Max());
+        var outputValues = ConversionsHelper.ToDoubles<T>(outputVector.AsSpan());
+        var expValues = new double[outputValues.Length];
         double sumExp = 0.0;
 
-        for (int i = 0; i < outputVector.Length; i++)
+        for (int i = 0; i < outputValues.Length; i++)
         {
-            var val = NumOps.ToDouble(outputVector[i]) - NumOps.ToDouble(maxVal);
+            var val = outputValues[i] - maxVal;
             expValues[i] = Math.Exp(val);
             sumExp += expValues[i];
         }

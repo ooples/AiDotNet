@@ -194,4 +194,36 @@ public class MixedPrecisionFacadeBuildAsyncTests
         var ctx = built.GetMixedPrecisionContext();
         Assert.NotNull(ctx);
     }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false, MixedPrecisionType.BF16)]
+    [InlineData(true, MixedPrecisionType.FP16)]
+    public async Task ConfigureMixedPrecision_OnTheCpu_DefaultsToBf16_AndAnExplicitConfigurationIsUsedAsGiven(
+        bool explicitFp16, MixedPrecisionType expected)
+    {
+        // Without a configuration the CPU build takes BF16 without loss scaling (torch.autocast's CPU default; the CPU
+        // engine multiplies in BF16 only). An explicit configuration opts out of that choice and is used as given.
+        var network = BuildTinyNetwork();
+        var (x, y) = BuildSyntheticData();
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y))
+            .ConfigureModel(network)
+            .ConfigureGpuAcceleration(new AiDotNet.Engines.GpuAccelerationConfig
+            {
+                DeviceType = AiDotNet.Engines.GpuDeviceType.CPU,
+                UsageLevel = AiDotNet.Engines.GpuUsageLevel.AlwaysCpu,
+            });
+        builder = explicitFp16
+            ? builder.ConfigureMixedPrecision(new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.FP16 })
+            : builder.ConfigureMixedPrecision();
+
+        var result = await builder.BuildAsync();
+        var built = Assert.IsAssignableFrom<NeuralNetworkBase<float>>(result.Model);
+        var ctx = built.GetMixedPrecisionContext();
+        Assert.NotNull(ctx);
+        Assert.Equal(expected, ctx.Config.PrecisionType);
+        Assert.Equal(expected == MixedPrecisionType.FP16, ctx.Config.EnableDynamicScaling);
+        Assert.True(result.MixedPrecisionEngaged, result.MixedPrecisionStatus);
+        Assert.StartsWith($"engaged: {expected}", result.MixedPrecisionStatus, System.StringComparison.Ordinal);
+    }
 }

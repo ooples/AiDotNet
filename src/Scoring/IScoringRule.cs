@@ -97,11 +97,15 @@ public abstract class ScoringRuleBase<T> : IScoringRule<T>
         if (distributions.Length == 0)
             throw new ArgumentException("At least one observation is required.");
 
-        T sum = NumOps.Zero;
+        // Score each pair, then reduce the scores with one engine sum.
+        var observationValues = observations.AsSpan();
+        var scores = new T[distributions.Length];
         for (int i = 0; i < distributions.Length; i++)
         {
-            sum = NumOps.Add(sum, Score(distributions[i], observations[i]));
+            scores[i] = Score(distributions[i], observationValues[i]);
         }
+
+        T sum = AiDotNetEngine.Current.Sum(new Vector<T>(scores));
 
         return NumOps.Divide(sum, NumOps.FromDouble(distributions.Length));
     }

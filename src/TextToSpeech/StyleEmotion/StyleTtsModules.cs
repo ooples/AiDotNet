@@ -106,12 +106,10 @@ internal static class StyleTtsOps
     /// <summary>Loads an affine normalization's scale and shift.</summary>
     public static void LoadAffine<T>(IEngine engine, Tensor<T> gamma, Tensor<T> beta, double[] weight, double[] bias)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < weight.Length; i++)
-        {
-            gamma[i] = ops.FromDouble(weight[i]);
-            beta[i] = ops.FromDouble(bias[i]);
-        }
+        // Written into the affine parameters themselves, which their layer holds.
+        if (!gamma.IsContiguous || !beta.IsContiguous) throw new InvalidOperationException("The affine parameters are contiguous tensors.");
+        ConversionsHelper.FromDoubles<T>(weight, gamma.AsWritableSpan().Slice(0, weight.Length));
+        ConversionsHelper.FromDoubles<T>(bias.AsSpan(0, weight.Length), beta.AsWritableSpan().Slice(0, weight.Length));
         engine.InvalidatePersistentTensor(gamma);
         engine.InvalidatePersistentTensor(beta);
     }

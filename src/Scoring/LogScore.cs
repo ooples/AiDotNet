@@ -49,10 +49,7 @@ public class LogScore<T> : ScoringRuleBase<T>
         var gradLogPdf = distribution.GradLogPdf(observation);
         var gradients = new Vector<T>(gradLogPdf.Length);
 
-        for (int i = 0; i < gradients.Length; i++)
-        {
-            gradients[i] = NumOps.Negate(gradLogPdf[i]);
-        }
+        NumOps.Negate(gradLogPdf.AsSpan(), gradients.AsWritableSpan());
 
         return gradients;
     }

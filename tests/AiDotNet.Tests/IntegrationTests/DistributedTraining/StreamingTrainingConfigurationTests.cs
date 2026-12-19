@@ -43,7 +43,8 @@ public sealed partial class StreamingTrainingConfigurationTests
 
     /// <summary>
     /// A dense layer that records, on every training forward pass, whether each of its weights is a value FP16 can
-    /// hold exactly. That is true only while mixed precision has the low-precision working copy in place.
+    /// hold exactly (true only while mixed precision has a low-precision working copy in place), and whether its
+    /// product multiplied BF16-rounded operands (true only inside a BF16 matmul autocast scope).
     /// </summary>
     private sealed class PrecisionProbeDenseLayer : DenseLayer<float>
     {
@@ -60,7 +61,25 @@ public sealed partial class StreamingTrainingConfigurationTests
 
         public int ForwardCallsWithEveryWeightInBFloat16 { get; private set; }
 
+        public int ForwardCallsWithBFloat16Products { get; private set; }
+
         protected override Tensor<float> ForwardTraced(Tensor<float> input)
+        {
+            if (Recording)
+            {
+                var output = ForwardRecorded(input);
+                if (IsBFloat16Product(input, GetWeights(), GetBiases(), output))
+                {
+                    ForwardCallsWithBFloat16Products++;
+                }
+
+                return output;
+            }
+
+            return base.ForwardTraced(input);
+        }
+
+        private Tensor<float> ForwardRecorded(Tensor<float> input)
         {
             if (Recording)
             {
@@ -78,6 +97,44 @@ public sealed partial class StreamingTrainingConfigurationTests
 
             return base.ForwardTraced(input);
         }
+    }
+
+    private static float RoundToBFloat16(float value)
+    {
+        uint bits = BitConverter.ToUInt32(BitConverter.GetBytes(value), 0);
+        bits += 0x7FFFu + ((bits >> 16) & 1u);
+        return BitConverter.ToSingle(BitConverter.GetBytes(bits & 0xFFFF0000u), 0);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="output"/> is ReLU(x W + b) with x and W rounded to BF16 and the sum in FP32 (to FP32
+    /// accumulation order), and not the product of the unrounded operands.
+    /// </summary>
+    private static bool IsBFloat16Product(Tensor<float> input, Tensor<float> weights, Tensor<float> biases, Tensor<float> output)
+    {
+        float[] x = input.ToArray(), w = weights.ToArray(), b = biases.ToArray(), y = output.ToArray();
+        int inDim = weights.Shape[0], outDim = weights.Shape[1], rows = x.Length / inDim;
+        double toBf16 = 0, fp32ToBf16 = 0, scale = 0;
+        for (int r = 0; r < rows; r++)
+        {
+            for (int j = 0; j < outDim; j++)
+            {
+                double rounded = b[j], exact = b[j];
+                for (int k = 0; k < inDim; k++)
+                {
+                    rounded += (double)RoundToBFloat16(x[r * inDim + k]) * RoundToBFloat16(w[k * outDim + j]);
+                    exact += (double)x[r * inDim + k] * w[k * outDim + j];
+                }
+
+                rounded = Math.Max(0.0, rounded);
+                exact = Math.Max(0.0, exact);
+                scale = Math.Max(scale, Math.Abs(rounded));
+                toBf16 = Math.Max(toBf16, Math.Abs(y[r * outDim + j] - rounded));
+                fp32ToBf16 = Math.Max(fp32ToBf16, Math.Abs(exact - rounded));
+            }
+        }
+
+        return toBf16 <= 1e-5 * (1.0 + scale) && fp32ToBf16 > 100 * toBf16;
     }
 
     private static bool IsHeldExactlyByHalf(Tensor<float> tensor)
@@ -502,20 +559,30 @@ public sealed partial class StreamingTrainingConfigurationTests
         Assert.StartsWith("engaged:", mixedResult.MixedPrecisionStatus, StringComparison.Ordinal);
         Assert.True(mixedModel.IsMixedPrecisionEnabled);
 
-        // Every forward pass ran on weights of the configured precision, checked by bit pattern for both.
-        Assert.True(mixedProbe.ForwardCalls >= steps, $"The probe saw {mixedProbe.ForwardCalls} forward passes for {steps} steps.");
+        // Every forward pass ran in the configured precision. FP16, which has no CPU product kernel, runs the eager step
+        // on FP16 working weights (checked by bit pattern on every step). BF16 runs as the CPU engine's matmul autocast
+        // on the fused compiled plan, as the FP32 run does: the weights stay the FP32 masters, and every forward the
+        // probe sees (the plan's trace and its replay-agreement check; the replays keep the traced precision)
+        // multiplies BF16-rounded operands, checked against an explicit BF16 product.
         if (precision == MixedPrecisionType.FP16)
         {
+            Assert.Equal("eager tape", mixedModel.LastTrainingRoute);
+            Assert.True(mixedProbe.ForwardCalls >= steps, $"The probe saw {mixedProbe.ForwardCalls} forward passes for {steps} steps.");
             Assert.Equal(mixedProbe.ForwardCalls, mixedProbe.ForwardCallsWithEveryWeightInHalfPrecision);
+            Assert.Equal(0, mixedProbe.ForwardCallsWithBFloat16Products);
         }
         else
         {
-            Assert.Equal(mixedProbe.ForwardCalls, mixedProbe.ForwardCallsWithEveryWeightInBFloat16);
+            Assert.Equal("compiled fused plan", mixedModel.LastTrainingRoute);
+            Assert.True(mixedProbe.ForwardCalls >= 1, "The probe saw no forward pass.");
+            Assert.Equal(mixedProbe.ForwardCalls, mixedProbe.ForwardCallsWithBFloat16Products);
+            Assert.Equal(0, mixedProbe.ForwardCallsWithEveryWeightInBFloat16);
         }
 
-        // Without the configuration no forward pass ever sees low-precision weights.
+        // Without the configuration no forward pass ever sees low-precision weights or products.
         Assert.Equal(0, fullProbe.ForwardCallsWithEveryWeightInHalfPrecision);
         Assert.Equal(0, fullProbe.ForwardCallsWithEveryWeightInBFloat16);
+        Assert.Equal(0, fullProbe.ForwardCallsWithBFloat16Products);
 
         // The loss scaler was updated on every optimizer step and grew on schedule, and nothing overflowed. That the
         // loss is actually multiplied by the scale is shown by MixedPrecision_OnStreaming_BackpropagatesTheScaledLoss.
@@ -530,7 +597,7 @@ public sealed partial class StreamingTrainingConfigurationTests
             "The trained weights are all FP16 values, so the FP32 masters were not restored before the update.");
 
         // Gradients were unscaled again and the reported loss is the unscaled one: the run tracks the FP32 run
-        // closely, and differs from it only by the rounding of the working weights.
+        // closely, and differs from it only by the rounding of the working weights or the products' operands.
         Vector<float> initialWeights = startingWeights
             ?? throw new InvalidOperationException("The training helper did not record the starting weights.");
         double moved = MaxAbsDiff(initialWeights, fullModel.GetParameters());

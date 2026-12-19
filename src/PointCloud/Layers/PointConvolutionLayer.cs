@@ -112,7 +112,6 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>He initialization: weights ~ N(0, sqrt(2 / inputDim)).</summary>
     private void InitializeWeights()
     {
-        var numOps = NumOps;
         // LayerBase assigns the architecture-scoped initialization seed before
         // this derived constructor runs. Using the process-shared RNG here
         // discarded that contract, so identically seeded DGCNN/PointNet models
@@ -127,8 +126,10 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
         // through the tensor's writable-storage contract or the registered live
         // parameter can remain all zeros (most visibly in seeded DGCNN builds).
         var span = _weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-            span[i] = numOps.FromDouble(random.NextGaussian(0, stddev));
+        var draws = new double[span.Length];
+        for (int i = 0; i < draws.Length; i++)
+            draws[i] = random.NextGaussian(0, stddev);
+        ConversionsHelper.FromDoubles<T>(draws, span);
     }
 
     /// <inheritdoc />

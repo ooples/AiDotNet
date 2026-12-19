@@ -593,7 +593,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, bool explicitlyConfigured)
     {
         if (explicitlyConfigured) network.SetBaseTrainOptimizer(optimizer);
-        else network.AdoptConfiguredOptimizer(optimizer);
+        // The GAN's default (Adam 2e-4 / 0.5) replaces the network's own constructor default: a
+        // ConvolutionalNeuralNetwork builds an AMSGrad Adam at 1e-3 / 0.9 for itself, and first-wins adoption kept that
+        // one, so DCGAN never stepped with its documented optimizer (#3088). It stays a defaulted optimizer.
+        else network.ReplaceDefaultedOptimizer(optimizer);
     }
 
     /// <summary>

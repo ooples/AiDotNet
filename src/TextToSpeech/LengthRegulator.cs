@@ -33,10 +33,11 @@ public static class LengthRegulator
         }
         if (total == 0) throw new ArgumentException("The durations expand to zero frames.", nameof(durations));
 
-        var indices = new Tensor<int>(new[] { total });
+        var sources = new int[total];
         int k = 0;
         for (int i = 0; i < durations.Length; i++)
-            for (int r = 0; r < durations[i]; r++) indices[k++] = i;
+            for (int r = 0; r < durations[i]; r++) sources[k++] = i;
+        var indices = new Tensor<int>(sources, new[] { total });
         var frames = engine.TensorIndexSelect(rows, indices, 0);
         return batched ? engine.Reshape(frames, new[] { 1, total, rows.Shape[1] }) : frames;
     }

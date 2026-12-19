@@ -270,12 +270,13 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
 
         // z = mu + T * eps, with a fixed sampling seed so that synthesis is repeatable.
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
-        var noise = new Tensor<T>(prior._shape);
-        for (int i = 0; i < noise.Length; i++)
+        var draws = new double[prior.Length];
+        for (int i = 0; i < draws.Length; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            noise[i] = NumOps.FromDouble(_options.Temperature * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+            draws[i] = _options.Temperature * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(draws), prior._shape);
         return Flow(Engine.TensorAdd(prior, noise), reverse: true).Output;
     }
 
