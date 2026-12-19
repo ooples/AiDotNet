@@ -428,6 +428,7 @@ public class LayerStateGenerator : IIncrementalGenerator
                         type.Name, p.Name, Pascal(p.Name), p.Type.ToDisplayString()));
                     return model;
                 }
+                info.OwnedAliasMember = p.IsOptional ? OwnedAliasTarget(type, info.BackingMember) : null;
 
             }
             else if (IsActivation(p.Type, out var vector))
@@ -1189,8 +1190,9 @@ public class LayerStateGenerator : IIncrementalGenerator
             {
                 // A null component is ABSENT state, not an empty type name. Keeping an empty key
                 // made HasAll succeed and selected a vector-activation constructor for a scalar
-                // layer, which then failed while resolving the empty component.
-                sb.AppendLine($"        if (this.{p.BackingMember} is not null)");
+                // layer, which then failed while resolving the empty component. So is a component the
+                // layer built itself and reads through a [ParameterAlias] (see OwnedAliasTarget).
+                sb.AppendLine($"        if (this.{p.BackingMember} is not null{NotOwnedAlias(p)})");
                 sb.AppendLine("        {");
                 string componentFormatter = p.Kind == ValueKind.CloneObject
                     ? "FormatCloneObject"
@@ -1302,7 +1304,7 @@ public class LayerStateGenerator : IIncrementalGenerator
         {
             if (p.Kind is ValueKind.Component or ValueKind.JsonObject or ValueKind.CloneObject)
             {
-                sb.AppendLine($"        if (this.{p.BackingMember} is object __component_{p.Name})");
+                sb.AppendLine($"        if (this.{p.BackingMember} is object __component_{p.Name}{NotOwnedAlias(p)})");
                 sb.AppendLine("        {");
                 sb.AppendLine($"            __values[\"{p.Key}\"] = __component_{p.Name};");
                 sb.AppendLine("        }");
@@ -1486,14 +1488,14 @@ public class LayerStateGenerator : IIncrementalGenerator
                     if (slot.DefaultExpression is null)
                         required.Add(slot.UseBackedActivation
                             ? $"state.Has(\"{slot.Key}\")"
-                            : "scalarActivation is not null || state.Has(\"__aidotnet_scalar_activation_0\")");
+                            : "(scalarActivation is not null || state.Has(\"__aidotnet_scalar_activation_0\"))");
                 }
                 else if (vector)
                 {
                     if (typeTakesScalar) required.Add("scalarActivation is null");
                     var slot = model.Parameters.First(p => p.IsActivation && p.IsVectorActivation);
                     if (slot.DefaultExpression is null)
-                        required.Add("vectorActivation is not null || state.Has(\"__aidotnet_vector_activation_0\")");
+                        required.Add("(vectorActivation is not null || state.Has(\"__aidotnet_vector_activation_0\"))");
                 }
                 else
                 {
@@ -1511,6 +1513,9 @@ public class LayerStateGenerator : IIncrementalGenerator
                     break;
                 }
 
+                // Every clause is a complete boolean operand: an activation alternative is emitted parenthesized,
+                // because `a && b && x is not null || state.Has(k)` parses as `(a && b && x is not null) || state.Has(k)`
+                // and let a saved activation alone select a constructor whose other required state was missing.
                 string condition = string.Join(" && ", required);
                 sb.AppendLine($"            if ({condition})");
                 sb.AppendLine("            {");
@@ -1535,6 +1540,11 @@ public class LayerStateGenerator : IIncrementalGenerator
         sb.AppendLine("}");
         return sb.ToString();
     }
+
+    private static string NotOwnedAlias(ParamModel p)
+        => p.OwnedAliasMember is null
+            ? string.Empty
+            : $" && !global::System.Object.ReferenceEquals(this.{p.BackingMember}, this.{p.OwnedAliasMember})";
 
     private static string Argument(ParamModel p)
     {
@@ -1747,6 +1757,31 @@ public class LayerStateGenerator : IIncrementalGenerator
             ? model.BaseFqn
             : model.BaseFqn + "`" + model.TypeParameters.Count;
 
+    /// <summary>
+    /// The owned member a backing field aliases through [ParameterAlias], or null when it has none.
+    /// </summary>
+    /// <remarks>
+    /// A layer that either borrows an object from its argument or builds its own (FeatureTransformerLayer's shared
+    /// blocks) keeps the one it reads in an alias of the owned member. Writing that alias as construction state when it
+    /// is the layer's own object rebuilt the layer as a BORROWER of a detached copy: the clone stopped owning (and
+    /// counting) those parameters, so it had half the original's. The argument was omitted in that case, so the state
+    /// must be too.
+    /// </remarks>
+    private static string? OwnedAliasTarget(INamedTypeSymbol type, string backingMember)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            var member = current.GetMembers(backingMember).FirstOrDefault(m => m is IFieldSymbol or IPropertySymbol);
+            if (member is null) continue;
+            var alias = member.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "ParameterAliasAttribute");
+            if (alias is null || alias.ConstructorArguments.Length != 1
+                || alias.ConstructorArguments[0].Value is not string target) return null;
+            return current.GetMembers(target).Any(m => m is IFieldSymbol or IPropertySymbol) ? target : null;
+        }
+
+        return null;
+    }
+
     /// <summary>Renders an optional parameter's declared default as a C# expression.</summary>
     /// <remarks>
     /// Returns null when the default cannot be rendered faithfully rather than guessing: a
@@ -1806,6 +1841,9 @@ public class LayerStateGenerator : IIncrementalGenerator
         public string TypeFqn = string.Empty;
         public string Key = string.Empty;
         public string? BackingMember;
+        // The member a [ParameterAlias] backing member points at when the layer built the object itself. The argument
+        // was null exactly when the backing member still references that owned object.
+        public string? OwnedAliasMember;
         public bool IsState;
         /// <summary>Whether an inferred/declared state slot has a constructor default.</summary>
         public bool IsOptionalState;

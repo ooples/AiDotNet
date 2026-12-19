@@ -157,7 +157,12 @@ public class VarianceReductionTests
         };
         var copy = new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>(source);
         var copied = Assert.IsType<VarianceReductionOptions>(copy.VarianceReduction);
-        Assert.Same(source.VarianceReduction, copied);
+        // The copy owns its own settings: changing it must not change the source optimizer's schedule.
+        Assert.NotSame(source.VarianceReduction, copied);
+        Assert.Equal(250, copied.StartEpoch);
+        Assert.Equal(5, copied.RefreshEveryEpochs);
+        copied.StartEpoch = 7;
+        Assert.Equal(250, source.VarianceReduction.StartEpoch);
         Assert.Null(new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>().VarianceReduction);
     }
 

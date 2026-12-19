@@ -218,9 +218,26 @@ public class OptimizerOptionsCopyTests
         Assert.NotSame(source, copy);
         foreach (var property in WritableProperties(typeof(TOptions)))
         {
-            Assert.True(Equals(property.GetValue(source), property.GetValue(copy)),
+            object? sourceValue = property.GetValue(source);
+            object? copyValue = property.GetValue(copy);
+            if (sourceValue is not null && DeepCopiedProperties.Contains(property.Name))
+            {
+                // A deep-copied nested options object: the copy must own a separate instance (mutating it must not
+                // reach the source) that carries every setting.
+                Assert.True(copyValue is not null && !ReferenceEquals(sourceValue, copyValue),
+                    $"{typeof(TOptions).Name}.{property.Name} was not deep-copied: the copy shares the source's instance.");
+                foreach (var nested in WritableProperties(property.PropertyType))
+                {
+                    Assert.True(Equals(nested.GetValue(sourceValue), nested.GetValue(copyValue)),
+                        $"{typeof(TOptions).Name}.{property.Name}.{nested.Name} was not copied: source has " +
+                        $"{nested.GetValue(sourceValue) ?? "null"}, copy has {nested.GetValue(copyValue) ?? "null"}.");
+                }
+                continue;
+            }
+
+            Assert.True(Equals(sourceValue, copyValue),
                 $"{typeof(TOptions).Name}.{property.Name} was not copied: source has " +
-                $"{property.GetValue(source) ?? "null"}, copy has {property.GetValue(copy) ?? "null"}.");
+                $"{sourceValue ?? "null"}, copy has {copyValue ?? "null"}.");
         }
 
         var unexpected = unmutated.Where(name => !KnownUncoverableProperties.Contains(name)).ToList();
@@ -229,6 +246,15 @@ public class OptimizerOptionsCopyTests
             $"defaults, so the copy is unverified for them: {string.Join(", ", unexpected)}. Add a case to " +
             "Populate for the type, or add the property to KnownUncoverableProperties with a reason.");
     }
+
+    /// <summary>
+    /// Nested options objects the copy constructors deep-copy, so the copy can be changed without changing the
+    /// source. Every other reference-typed option is shared and verified by reference identity.
+    /// </summary>
+    private static readonly HashSet<string> DeepCopiedProperties = new HashSet<string>
+    {
+        nameof(GradientBasedOptimizerOptions<double, double[], double>.VarianceReduction),
+    };
 
     private static IEnumerable<PropertyInfo> WritableProperties(Type type)
         => type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
