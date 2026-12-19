@@ -648,6 +648,20 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// <inheritdoc />
 
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The column count is adapted to the data (or set by <see cref="Fit"/>), so a fresh instance's constructor graph
+    /// can differ from the saved one: ten default columns against the four a trained model used. Rebinding the typed
+    /// lists by canonical slot then handed a feed-forward layer to the attention query ("Cannot reshape tensor with
+    /// 512 elements to shape [4, 8, 4]"). Once the restored column layout is in place, the lists are re-derived from
+    /// the restored Layers in build order.
+    /// </remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        ExtractLayerReferences();
+    }
+
     /// <summary>
     /// Re-binds the typed layer-reference lists (embeddings, per-block Q/K/V +
     /// FFN + norms, decoders) from the shared <see cref="NeuralNetworkBase{T}.Layers"/>

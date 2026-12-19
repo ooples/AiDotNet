@@ -230,10 +230,9 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
         return string.Join(",", parts);
     }
 
+    /// <summary>The one-hot action's index, or -1 when no entry is positive (the action selects nothing).</summary>
     private int GetActionIndex(Vector<T> action)
     {
-        // -1 when no element is positive, so StoreExperience rejects an all-zero action instead of reading it as
-        // action 0 (FirstPositiveIndex returns 0 for "none").
         int index = RLTensorOps.FirstPositiveIndex(action, NumOps.Zero, out bool found);
         return found ? index : -1;
     }

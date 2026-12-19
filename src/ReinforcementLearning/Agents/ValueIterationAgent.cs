@@ -112,15 +112,7 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         // Tally the transition in the count-based empirical model: p(s', done | s, a) = n(s, a, s', done) / n(s, a).
-        string stateKey = GetStateKey(state);
-        _model.Add(stateKey, ArgMax(action), reward, GetStateKey(nextState), done);
-
-        // Train sweeps the value table's states, so a state seen only through stored experience (never passed to
-        // SelectAction) must join it; otherwise its value, and every bootstrap through it, stayed 0.
-        if (!_valueTable.ContainsKey(stateKey))
-        {
-            _valueTable[stateKey] = NumOps.Zero;
-        }
+        _model.Add(GetStateKey(state), ArgMax(action), reward, GetStateKey(nextState), done);
     }
 
     /// <inheritdoc />
@@ -130,6 +122,9 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
         {
             return NumOps.Zero;
         }
+
+        // The sweep covers every state the model has observed, not only those an action was selected in.
+        _model.SeedPlanningStates(_valueTable);
 
         T delta;
         int iterations = 0;

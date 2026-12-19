@@ -1818,6 +1818,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseValidatorTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingTelemetryCollectorTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.ModelPersistenceGuardTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseFileTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseHardeningTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseRenewalAndRevocationTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineValidationAttestationTests.|
       FullyQualifiedName~AiDotNet.Tests.MergedPRBugFixTests.|
       FullyQualifiedName~AiDotNet.Tests.MetaLearning.iMAMLAlgorithmTests.|

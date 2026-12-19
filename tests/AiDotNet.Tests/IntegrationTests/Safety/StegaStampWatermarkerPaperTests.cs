@@ -47,6 +47,24 @@ public class StegaStampWatermarkerPaperTests
     }
 
     /// <summary>
+    /// The secret's dense layer is 3 x (S / f)^2 ReLUs upsampled f times. The reference's f = 8 is kept wherever that
+    /// layer holds at least two units per bit (7500 units for 100 bits at 400 x 400); a small side would otherwise pass
+    /// the payload through a layer narrower than itself (48 units for 64 bits at 32 x 32), which stalled training near
+    /// 0.67 bit accuracy (#3141).
+    /// </summary>
+    [Theory]
+    [InlineData(400, 100, 8)]
+    [InlineData(32, 16, 8)]
+    [InlineData(32, 64, 4)]
+    [InlineData(16, 100, 1)]
+    public void SecretDenseLayer_IsWiderThanThePayload(int imageSize, int secretBits, int expectedFactor)
+    {
+        int f = StegaStampWatermarker<float>.SecretUpsampleFactorFor(imageSize, secretBits);
+        Assert.Equal(expectedFactor, f);
+        Assert.True(3 * (imageSize / f) * (imageSize / f) >= 2 * secretBits);
+    }
+
+    /// <summary>
     /// An untrained network hides nothing readable, so it is not ready; one training step makes it ready, and the step
     /// count is model state, so a deserialized copy stays ready.
     /// </summary>
