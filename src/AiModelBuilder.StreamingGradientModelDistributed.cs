@@ -359,15 +359,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Ends an epoch for a model the streaming loop updates itself, so a scheduler stepping per epoch advances.
+    /// Ends a streaming epoch, so a learning-rate scheduler stepping per epoch advances.
     /// </summary>
-    private void EndStreamingGradientModelEpoch()
+    /// <remarks>
+    /// This covers neural networks too. A network ends its batches inside its own optimizer step, but nothing in
+    /// that step marks an epoch, so without this a per-epoch schedule (cosine annealing over epochs, step decay)
+    /// stayed at its initial rate for the whole streaming run. Distillation trains at a fixed rate.
+    /// </remarks>
+    /// <param name="epochLoss">The epoch's mean training loss, which a metric-driven schedule (reduce-on-plateau) steps
+    /// on; null when the epoch trained no batch. Step- and epoch-count schedules ignore it.</param>
+    private void EndStreamingGradientModelEpoch(double? epochLoss)
     {
-        if (_model is not INeuralNetwork<T>
-            && _knowledgeDistillationOptions is null
+        if (_knowledgeDistillationOptions is null
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
-            gradientOptimizer.OnEpochEnd();
+            if (epochLoss is double metric) gradientOptimizer.OnEpochEnd(metric);
+            else gradientOptimizer.OnEpochEnd();
         }
     }
 

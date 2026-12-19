@@ -68,6 +68,7 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
         AuxiliaryBeta2 = other.AuxiliaryBeta2;
         Epsilon = other.Epsilon;
         MaxOrthogonalizedVocabDim = other.MaxOrthogonalizedVocabDim;
+        OrthogonalizeEmbeddingAndHead = other.OrthogonalizeEmbeddingAndHead;
     }
 
     /// <summary>
@@ -141,6 +142,34 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// Matrices exceeding this threshold (such as large token embedding or vocabulary readout tables) are routed through auxiliary AdamW (default <c>8192</c>).
     /// </summary>
     public int MaxOrthogonalizedVocabDim { get; set; } = 8192;
+
+    /// <summary>
+    /// Gets or sets whether token-embedding tables and the output head take the orthogonalized Muon update too
+    /// (default <c>false</c>: they take the auxiliary AdamW step).
+    /// </summary>
+    /// <value>
+    /// <c>true</c> to orthogonalize the embedding and output-head tables as well; <c>false</c> (the default) to step them
+    /// with the auxiliary AdamW update.
+    /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Muon's orthogonalized step suits weight matrices that mix all of their inputs, such as
+    /// the matrices inside attention and feed-forward blocks. An embedding table is different: each training step only
+    /// touches the rows of the tokens in the batch. Leave this off unless you are reproducing a reference run that
+    /// orthogonalizes every matrix.</para>
+    /// <para>
+    /// By default Muon orthogonalizes hidden matrices only and steps the embedding and output head with AdamW, as Jordan
+    /// et al. and Liu et al. recommend: their rows are looked up or read out one at a time. Setting this to <c>true</c>
+    /// orthogonalizes every two-dimensional parameter that fits <see cref="MaxOrthogonalizedVocabDim"/>, the embedding
+    /// and head included, as the original Muon reference implementations that orthogonalize "every 2-D parameter" do.
+    /// A tied embedding/head table is then one orthogonalized matrix.
+    /// </para>
+    /// <para>
+    /// Learned positional tables keep the AdamW step either way: they are indexed by position, not by token. These are
+    /// layers whose type name contains "Positional", and the position-indexed tables a composite embedding declares
+    /// (LayoutLM's 1-D position and 2-D box-coordinate tables).
+    /// </para>
+    /// </remarks>
+    public bool OrthogonalizeEmbeddingAndHead { get; set; }
 
     /// <summary>
     /// Validates all option values and throws when any setting is out of range.

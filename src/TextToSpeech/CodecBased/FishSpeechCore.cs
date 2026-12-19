@@ -418,9 +418,10 @@ internal static class FishSpeechObjective<T>
         return engine.TensorAdd(LogProbabilities(engine, tokenLogits, tokenLabels).Sum, LogProbabilities(engine, flat, codebookLabels).Sum);
     }
 
-    // The negative log-sigmoid of x, softplus(-x), written on the tape as log(1 + exp(-x)).
+    // The negative log-sigmoid of x, softplus(-x). The engine's log-sigmoid uses min(x, 0) - log1p(exp(-|x|)), so a
+    // confidently wrong margin (x below about -88 in float) gives a finite loss and gradient instead of log(exp(-x)) = +inf.
     private static Tensor<T> NegativeLogSigmoid(IEngine engine, Tensor<T> x) =>
-        engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(engine.TensorNegate(x)), NumOps.One));
+        engine.TensorNegate(engine.TensorLogSigmoid(x));
 
     /// <summary>Standard DPO (Rafailov et al. 2023): <c>-log sigmoid(beta ((pi_c - ref_c) - (pi_r - ref_r)))</c> with the
     /// reference's log-probabilities fixed.</summary>

@@ -1526,6 +1526,70 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return MathHelper.GetNumericOperations<T>().ToDouble(value);
     }
 
+    /// <summary>
+    /// Adds a step's loss, still on the device, to a running device sum without reading either: one small kernel. Takes
+    /// ownership of <paramref name="loss"/> and of the previous sum.
+    /// </summary>
+    private static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
+    {
+        if (sum is null) return loss;
+        using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        Tensor<T> total;
+        try
+        {
+            total = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(sum, loss);
+        }
+        catch
+        {
+            // The previous sum stays the caller's (its slot is unchanged); the incoming loss was handed over, so release it.
+            loss.Dispose();
+            throw;
+        }
+        sum.Dispose();
+        loss.Dispose();
+        return total;
+    }
+
+    /// <summary>
+    /// <paramref name="total"/> plus the device-held loss sum, read once (the one wait for the device this costs), and
+    /// releases the sum. <paramref name="total"/> unchanged when nothing is deferred.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one read of a one-element device loss sum, once per epoch")]
+    private static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
+    {
+        if (deferredSum is null) return total;
+        var sum = deferredSum;
+        deferredSum = null;
+        T value;
+        try
+        {
+            value = sum.GetFlat(0);
+        }
+        finally
+        {
+            // The slot was cleared above, so a failed read must release the detached sum here.
+            sum.Dispose();
+        }
+        return MathHelper.GetNumericOperations<T>().Add(total, value);
+    }
+
+    /// <summary>Runs an action once when disposed: releases an epoch's unsettled device loss sum on any exit.</summary>
+    private sealed class DeferredLossRelease : IDisposable
+    {
+        private Action? _release;
+
+        public DeferredLossRelease(Action release) => _release = release;
+
+        public void Dispose()
+        {
+            var release = _release;
+            _release = null;
+            release?.Invoke();
+        }
+    }
+
     private static T AddLossScalars(T a, T b)
     {
         return MathHelper.GetNumericOperations<T>().Add(a, b);

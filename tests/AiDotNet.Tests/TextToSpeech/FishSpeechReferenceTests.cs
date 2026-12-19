@@ -264,4 +264,21 @@ public class FishSpeechReferenceTests
             for (int t = 0; t < tail.GetLength(1); t++) tail[r, t] = generated[r, total + t];
         Same(expected, tail, "generated");
     }
+
+    [Fact]
+    public void Dpo_ConfidentlyWrongMargin_GivesFiniteLossAndGradient()
+    {
+        // A margin of -200 used to be written as log(1 + exp(200)), which is +inf in float, with a NaN gradient.
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var chosen = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 2 }, new AiDotNet.Tensors.LinearAlgebra.Vector<float>(new[] { -200f, 300f }));
+        var rejected = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 2 }, new AiDotNet.Tensors.LinearAlgebra.Vector<float>(new[] { 0f, 0f }));
+        using var tape = new GradientTape<float>();
+        var loss = FishSpeechObjective<float>.Dpo(engine, chosen, rejected, 0.0, 0.0, 1.0);
+        var grads = tape.ComputeGradients(engine.ReduceSum(loss, null), new[] { chosen });
+        Assert.Equal(200f, loss[0], 3);
+        Assert.Equal(0f, loss[1], 3);
+        var g = grads[chosen];
+        Assert.Equal(-1f, g[0], 4);
+        Assert.Equal(0f, g[1], 4);
+    }
 }

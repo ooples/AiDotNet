@@ -2827,7 +2827,7 @@ public static partial class CompiledTapeTrainingStep<T>
             }));
     }
 
-    private static void KeepRegisteredBuffers(IReadOnlyList<ITrainableLayer<T>> layers, AiDotNet.Tensors.Engines.TensorScope scope)
+    internal static void KeepRegisteredBuffers(IReadOnlyList<ITrainableLayer<T>> layers, AiDotNet.Tensors.Engines.TensorScope scope)
     {
         var visited = new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
         for (int i = 0; i < layers.Count; i++)
@@ -2995,7 +2995,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// through host spans downloaded the whole batch every step, waiting for the device to produce it, only for the
     /// plan to upload it again.
     /// </summary>
-    private static void CopyStepData(Tensor<T> source, Tensor<T> destination)
+    internal static void CopyStepData(Tensor<T> source, Tensor<T> destination)
     {
         if ((source.IsGpuResident || source.HasPendingGpuData)
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine engine)

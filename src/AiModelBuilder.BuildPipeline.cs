@@ -3110,6 +3110,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The streaming path previously skipped this, so ConfigureLossFunction / ConfigureLearningRateScheduler
         // were silently ignored whenever a streaming loader was used.
         PromoteStreamingOptimizerForRegularization();
+        // The optimizer steps this model, as the in-memory path binds it (SetModel). An optimizer constructed without a
+        // model was left unbound here, so whatever reads the model at step time saw none: Muon then orthogonalized the
+        // embedding tables and the output head it routes to AdamW.
+        if (_optimizer is not null && _model is { } streamingModel
+            && !(_optimizer is Optimizers.OptimizerBase<T, TInput, TOutput> boundOptimizer && ReferenceEquals(boundOptimizer.Model, streamingModel)))
+        {
+            _optimizer.SetModel(streamingModel);
+        }
         EnsureStreamingCheckpointsCanBeWritten();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
@@ -3520,6 +3528,43 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
                     startEpoch,
                     cursorSamplesInEpoch);
+                // Variance reduction (SVRG, GradientBasedOptimizerOptions.VarianceReduction): the network's eager tape step
+                // applies the correction, so only the plain per-batch neural-network step supports it.
+                // Detected through the options first: a Matrix/Vector optimizer with VarianceReduction set is not a
+                // Tensor/Tensor optimizer, and treating it as unconfigured would train it without the correction.
+                bool varianceReductionRequested =
+                    _optimizer?.GetOptions() is GradientBasedOptimizerOptions<T, TInput, TOutput> { VarianceReduction: not null };
+                var varianceReductionOptimizer = _optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+                if (varianceReductionOptimizer is not { VarianceReductionConfigured: true })
+                {
+                    varianceReductionOptimizer = null;
+                }
+                var varianceReductionNetwork = _model as NeuralNetworks.NeuralNetworkBase<T>;
+                // An update computed from each rank's own layer statistics (ExactWrite) differs between data-parallel
+                // replicas even though their gradients are reduced.
+                if ((distBackend is { WorldSize: > 1 } || distCoordinator is not null)
+                    && _optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { UsesLayerStatistics: true } statisticsOptimizer)
+                {
+                    throw new NotSupportedException(
+                        $"{statisticsOptimizer.GetType().Name} computes its update from each rank's own layer statistics, so "
+                        + "data-parallel replicas would apply different updates; it does not support distributed training.");
+                }
+                if ((varianceReductionRequested || varianceReductionOptimizer is not null)
+                    && (varianceReductionOptimizer is null || varianceReductionNetwork is null
+                        || typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
+                        || gradientAccumulationSteps > 1
+                        || distBackend is { WorldSize: > 1 } || distCoordinator is not null
+                        || distillationStep is not null || rankInvariant
+                        // QAT installs fake-quantized weights for the live forward, while the anchor pass swaps in
+                        // unconditioned anchor weights: the two gradients come from different objectives.
+                        || streamingQat is not null))
+                {
+                    throw new NotSupportedException(
+                        "Variance reduction on the streaming path needs a gradient-based Tensor optimizer and a NeuralNetworkBase "
+                        + "model with Tensor inputs and targets, trained one batch per step: no gradient accumulation, data "
+                        + "parallelism, distillation, rank-invariant gradients or quantization-aware training.");
+                }
+
                 if (_quantizer is not null
                     && _quantizer.Configuration.Mode != QuantizationMode.None
                     && _quantizer.Configuration.Mode != QuantizationMode.Float32
@@ -3531,8 +3576,63 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
+                    if (varianceReductionOptimizer is not null && varianceReductionNetwork is not null
+                        && varianceReductionOptimizer.BeginVarianceReductionEpoch(epoch))
+                    {
+                        // Anchor refresh: the full-training-set mean gradient at the current parameters, one unshuffled
+                        // pass over the loader at its batch size with the training step's preprocessing, no step taken.
+                        // The unwrapped loader: the full training set, never the resume wrapper whose pending sample skip
+                        // belongs to the resumed training pass (the refresh would consume it and miss those samples).
+                        if (!rawLoader.IsLoaded)
+                            await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                        using var refresh = varianceReductionNetwork.BeginVarianceReductionRefresh(varianceReductionOptimizer);
+                        await foreach (var (refreshInputs, refreshOutputs) in rawLoader.GetBatchesAsync(shuffle: false, seed: null, cancellationToken: cancellationToken).ConfigureAwait(false))
+                        {
+                            if (refreshInputs.Length == 0) continue;
+                            using var refreshCompilation = new SuspendableCompilationScope(PushCompilationSettings);
+                            FitStreamingPipelines(refreshInputs, refreshOutputs);
+                            var refreshTargets = new Tensor<T>[refreshOutputs.Length];
+                            var refreshFeatures = new Tensor<T>[refreshInputs.Length];
+                            for (int i = 0; i < refreshInputs.Length; i++)
+                            {
+                                TInput sample = refreshInputs[i];
+                                if (_preprocessingPipeline is not null && pipelineFitted
+                                    && _preprocessingPipeline.Transform(sample) is TInput transformed)
+                                {
+                                    sample = transformed;
+                                }
+                                TOutput label = _targetPipeline is not null ? _targetPipeline.Transform(refreshOutputs[i]) : refreshOutputs[i];
+                                refreshFeatures[i] = sample as Tensor<T>
+                                    ?? throw new NotSupportedException("Variance reduction needs Tensor inputs.");
+                                refreshTargets[i] = label as Tensor<T>
+                                    ?? throw new NotSupportedException("Variance reduction needs Tensor targets.");
+                            }
+                            if (!TryStackTensorBatch(refreshFeatures, out var refreshBatchInput)
+                                || !TryStackTensorBatch(refreshTargets, out var refreshBatchTarget)
+                                || refreshBatchInput is null || refreshBatchTarget is null)
+                            {
+                                throw new NotSupportedException(
+                                    "Variance reduction needs batches whose samples share one shape (they are stacked into one tensor).");
+                            }
+                            refresh.Accumulate(refreshBatchInput, refreshBatchTarget, refreshInputs.Length);
+                        }
+                        refresh.Complete();
+                    }
+
                     streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
+                    // Step losses of this epoch still on the device (owned copies of compiled steps' losses), summed into
+                    // epochLoss when something reads it. Reading each as its step finished made the host wait for the
+                    // device every step, so the next step could not be prepared while the device ran this one.
+                    Tensor<T>? deferredEpochLossSum = null;
+                    void SettleDeferredEpochLosses() => epochLoss = SettleDeferredLoss(epochLoss, ref deferredEpochLossSum);
+                    // Settlement clears the slot, so this releases only a sum an abnormal exit (a loader or step that
+                    // throws, a cancellation) left unread; it never reads it.
+                    using var unsettledEpochLoss = new DeferredLossRelease(() =>
+                    {
+                        deferredEpochLossSum?.Dispose();
+                        deferredEpochLossSum = null;
+                    });
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -3565,6 +3665,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         batchInEpoch++;
                         T stepLoss = streamingLastLoss;
+                        // The step's loss when it is still on the device (an owned copy, handed to the reporter).
+                        Tensor<T>? deferredStepLoss = null;
                         bool stepHasLoss = false;
                         // Optimizer updates this step applied: one, except when a batch that cannot be stacked is trained
                         // one sample at a time (each sample its own update); the reporter then works in update units.
@@ -3815,9 +3917,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                         streamingQat?.CommitStep(_model, stackedQatStep);
                                     }
 
-                                    var lastLoss = nn.GetLastLoss();
-                                    epochLoss = numOps.Add(epochLoss, lastLoss);
-                                    stepLoss = lastLoss;
+                                    if (nn is NeuralNetworks.NeuralNetworkBase<T> deferringNn)
+                                    {
+                                        // A compiled step leaves its loss on the device: keep it there (one copy each for
+                                        // the epoch sum and the reporter) until something reads it.
+                                        deferringNn.CaptureLastLoss(out var capturedLoss, out var epochCopy);
+                                        if (epochCopy is not null)
+                                        {
+                                            deferredEpochLossSum = AddDeferredLoss(deferredEpochLossSum, epochCopy);
+                                            if (stepReporter is not null)
+                                                deferringNn.CaptureLastLoss(out _, out deferredStepLoss);
+                                        }
+                                        else
+                                        {
+                                            epochLoss = numOps.Add(epochLoss, capturedLoss);
+                                            stepLoss = capturedLoss;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        var lastLoss = nn.GetLastLoss();
+                                        epochLoss = numOps.Add(epochLoss, lastLoss);
+                                        stepLoss = lastLoss;
+                                    }
                                     stepHasLoss = true;
                                     epochBatches++;
                                 }
@@ -3955,7 +4077,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             stepReporter.TotalSteps,
                             epoch + 1,
                             monitorEpochs,
-                            stepUpdates);
+                            stepUpdates,
+                            deferredStepLoss);
+                        // Only a checkpoint reads the running loss; without a checkpoint manager the step losses stay
+                        // on the device until the epoch ends.
+                        if (_checkpointManager is not null) SettleDeferredEpochLosses();
                         T runningEpochLoss = epochBatches > 0
                             ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                             : numOps.Zero;
@@ -3999,6 +4125,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             break;
                         }
                     }
+
+                    // The epoch's step losses, left on the device as they ran, are read once here.
+                    SettleDeferredEpochLosses();
 
                     // Flush any partial gradient-accumulation buffer collected at the tail of the epoch.
                     if (!stepBudgetReached
@@ -4117,7 +4246,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         continue;
                     }
 
-                    EndStreamingGradientModelEpoch();
                     totalLoss = numOps.Add(totalLoss, epochLoss);
                     totalBatches += epochBatches;
 
@@ -4125,6 +4253,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     T avgEpochLoss = epochBatches > 0
                         ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                         : numOps.Zero;
+                    // The epoch's mean training loss is the metric a metric-driven schedule (reduce-on-plateau) steps on.
+                    EndStreamingGradientModelEpoch(epochBatches > 0 ? numOps.ToDouble(avgEpochLoss) : null);
                     streamingLastEpoch = epoch;
                     streamingLastLoss = avgEpochLoss;
                     _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
@@ -4204,6 +4334,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
                 restoreGradNormFlag?.Invoke();
+                // A window that had not reported when training stopped still holds device losses.
+                stepReporter?.Dispose();
 
                 // Notify callbacks that training has ended once OnTrainBegin succeeded, then close the monitor
                 // session — always, even on throw. Isolate the two so a throwing OnTrainEnd can't leak the session.
@@ -4489,11 +4621,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
+        var varianceReductionOptimizer = effectiveOpt as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            if (varianceReductionOptimizer is { VarianceReductionConfigured: true }
+                && varianceReductionOptimizer.BeginVarianceReductionEpoch(epoch))
+            {
+                // Anchor refresh: the full-training-set mean gradient at the current parameters, at the training batch size.
+                var refreshNetwork = neuralNetwork as NeuralNetworks.NeuralNetworkBase<T>
+                    ?? throw new NotSupportedException("Variance reduction needs a NeuralNetworkBase model.");
+                using var refresh = refreshNetwork.BeginVarianceReductionRefresh(varianceReductionOptimizer);
+                for (int start = 0; start < rows; start += batchSize)
+                {
+                    int end = Math.Min(start + batchSize, rows);
+                    var refreshRows = new int[end - start];
+                    for (int j = 0; j < refreshRows.Length; j++) refreshRows[j] = start + j;
+                    refresh.Accumulate(GatherRows(xTrain, refreshRows), GatherRows(yTrain, refreshRows), refreshRows.Length);
+                }
+                refresh.Complete();
+            }
+
             for (int start = 0; start < rows; start += batchSize)
             {
                 int end = Math.Min(start + batchSize, rows);

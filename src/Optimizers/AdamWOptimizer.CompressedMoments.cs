@@ -328,6 +328,9 @@ public partial class AdamWOptimizer<T, TInput, TOutput>
         ClearPackedCompressedState();
     }
 
+    /// <summary>Whether a derived optimizer writes its own extension section after AdamW's header.</summary>
+    private protected virtual bool SubclassExtensionDataFollows => false;
+
     /// <inheritdoc />
     private protected override void SerializeExtensionData(BinaryWriter writer)
     {
@@ -339,7 +342,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput>
     private protected override Action StageExtensionData(BinaryReader reader, out bool hasFallibleCommit)
     {
         var applyBaseState = base.StageExtensionData(reader, out hasFallibleCommit);
-        AdamWMomentFormatHeader.Validate(reader, _options.MomentStorage, _options.Int8MomentBlockSize, _options.Int8MinQuantizedLength);
+        AdamWMomentFormatHeader.Validate(reader, _options.MomentStorage, _options.Int8MomentBlockSize, _options.Int8MinQuantizedLength,
+            SubclassExtensionDataFollows);
         return () =>
         {
             applyBaseState();

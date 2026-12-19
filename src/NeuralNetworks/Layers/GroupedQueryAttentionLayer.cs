@@ -88,10 +88,14 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Role = PersistentTensorRole.Weights,
         Shape = "_numHeads * _headDimension, _embeddingDimension")]
     private Tensor<T> _outputWeights;
+    // Output-projection bias. Zero-length when the layer is built without it (LLaMA / Qwen2 / Mistral o_proj), so
+    // it is absent from the parameter count, the gradients and checkpoints rather than a bias frozen at zero.
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
-        Shape = "_embeddingDimension")]
+        Shape = "_embeddingDimension",
+        Condition = nameof(_useOutputBias))]
     private Tensor<T> _outputBias;
+    private readonly bool _useOutputBias;
     // Optional projection biases (StarCoder2-style attention). Zero-length when unused, so the parameter
     // layout is byte-identical to the bias-free default; Optional=true also omits them from the
     // source-generated trainable-parameter set when zero-sized.
@@ -195,6 +199,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// Standard LLaMA-family models leave this off.
     /// </summary>
     public bool UsesProjectionBias => _useProjectionBias;
+
+    /// <summary>Whether the output projection adds a bias (false for LLaMA / Qwen2 / Mistral-style <c>o_proj</c>).</summary>
+    internal bool UsesOutputBias => _useOutputBias;
 
     // OLMoE's RMSNorm over the whole query and key projections (q_norm, k_norm), before the heads split and the
     // rotary embedding. Frozen pretrained constants: not trainable parameters, so they are absent from the
@@ -301,6 +308,8 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <paramref name="slidingWindowSize"/> most recent keys, its own position included (Mistral, Samba and
     /// Griffin local attention). Requires <paramref name="useCausalMask"/>. 0 (default) disables the window.
     /// </param>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider required-argument one.
+#pragma warning disable RS0027
     public GroupedQueryAttentionLayer(
         int sequenceLength,
         int embeddingDimension,
@@ -314,6 +323,42 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         double attnLogitSoftcap = 0.0,
         bool useCausalMask = false,
         int slidingWindowSize = 0)
+        : this(sequenceLength, embeddingDimension, numHeads, numKVHeads, activationFunction, initializationStrategy,
+            deferAllocation, headDimension, useProjectionBias, attnLogitSoftcap, useCausalMask, slidingWindowSize, useOutputBias: true)
+    {
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Creates a new Grouped-Query Attention layer, choosing whether the output projection adds a bias.
+    /// </summary>
+    /// <param name="sequenceLength">Maximum sequence length.</param>
+    /// <param name="embeddingDimension">Embedding dimension (must be divisible by numHeads).</param>
+    /// <param name="numHeads">Total number of query heads.</param>
+    /// <param name="numKVHeads">Number of key/value heads (must divide numHeads evenly).</param>
+    /// <param name="activationFunction">Activation function, or null for identity.</param>
+    /// <param name="initializationStrategy">Weight initialization strategy, or null for the default.</param>
+    /// <param name="deferAllocation">Whether to defer weight allocation until first use.</param>
+    /// <param name="headDimension">Per-head dimension, or null for <paramref name="embeddingDimension"/> / <paramref name="numHeads"/>.</param>
+    /// <param name="useProjectionBias">Whether the Q/K/V projections add a bias.</param>
+    /// <param name="attnLogitSoftcap">Attention logit soft cap; 0 disables it.</param>
+    /// <param name="useCausalMask">Whether attention is causal.</param>
+    /// <param name="slidingWindowSize">Causal local-attention window; 0 disables it. Requires <paramref name="useCausalMask"/>.</param>
+    /// <param name="useOutputBias">Whether the output projection adds a bias (false for LLaMA/Qwen2-style checkpoints).</param>
+    public GroupedQueryAttentionLayer(
+        int sequenceLength,
+        int embeddingDimension,
+        int numHeads,
+        int numKVHeads,
+        IActivationFunction<T>? activationFunction,
+        IInitializationStrategy<T>? initializationStrategy,
+        bool deferAllocation,
+        int? headDimension,
+        bool useProjectionBias,
+        double attnLogitSoftcap,
+        bool useCausalMask,
+        int slidingWindowSize,
+        bool useOutputBias)
         : base(
             [sequenceLength, embeddingDimension],
             [sequenceLength, embeddingDimension],
@@ -346,6 +391,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         _embeddingDimension = embeddingDimension;
         _headsPerGroup = numHeads / numKVHeads;
         _useProjectionBias = useProjectionBias;
+        _useOutputBias = useOutputBias;
         if (attnLogitSoftcap < 0.0)
         {
             throw new ArgumentException(
@@ -396,7 +442,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _valueWeights = new Tensor<T>([embeddingDimension, numKVHeads * _headDimension]);
             // Output projection: [numHeads * headDim, embDim]
             _outputWeights = new Tensor<T>([numHeads * _headDimension, embeddingDimension]);
-            _outputBias = new Tensor<T>([embeddingDimension]);
+            _outputBias = new Tensor<T>([useOutputBias ? embeddingDimension : 0]);
             // Projection biases: zero-length unless enabled (StarCoder2-style).
             _queryBias = new Tensor<T>([useProjectionBias ? numHeads * _headDimension : 0]);
             _keyBias = new Tensor<T>([useProjectionBias ? numKVHeads * _headDimension : 0]);
@@ -438,7 +484,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                     _valueWeights, _embeddingDimension, _numKVHeads * _headDimension)
                 && WeightsAlreadyAllocated(
                     _outputWeights, _numHeads * _headDimension, _embeddingDimension)
-                && WeightsAlreadyAllocated(_outputBias, _embeddingDimension)
+                && (!_useOutputBias || WeightsAlreadyAllocated(_outputBias, _embeddingDimension))
                 && (!_useProjectionBias
                     || (WeightsAlreadyAllocated(_queryBias, _numHeads * _headDimension)
                         && WeightsAlreadyAllocated(_keyBias, _numKVHeads * _headDimension)
@@ -456,7 +502,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _keyWeights = new Tensor<T>([_embeddingDimension, _numKVHeads * _headDimension]);
             _valueWeights = new Tensor<T>([_embeddingDimension, _numKVHeads * _headDimension]);
             _outputWeights = new Tensor<T>([_numHeads * _headDimension, _embeddingDimension]);
-            _outputBias = new Tensor<T>([_embeddingDimension]);
+            _outputBias = new Tensor<T>([_useOutputBias ? _embeddingDimension : 0]);
             _queryBias = new Tensor<T>([_useProjectionBias ? _numHeads * _headDimension : 0]);
             _keyBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
             _valueBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
@@ -565,7 +611,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         InitializeLayerWeights(_keyWeights, _keyWeights.Shape[0], _keyWeights.Shape[1]);
         InitializeLayerWeights(_valueWeights, _valueWeights.Shape[0], _valueWeights.Shape[1]);
         InitializeLayerWeights(_outputWeights, _outputWeights.Shape[0], _outputWeights.Shape[1]);
-        InitializeLayerBiases(_outputBias);
+        if (_useOutputBias) InitializeLayerBiases(_outputBias);
         AllocateSinkFreeGateWeights();
     }
 
@@ -803,8 +849,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         // Add bias â€” reshape bias fresh each call so the tape has a live GradFn
         // chain from _outputBias on every training step (a cached reshape primed
         // during inference would dead-end backward at the cached handle).
-        var biasBroadcast = Engine.Reshape(_outputBias, new[] { 1, 1, _embeddingDimension });
-        var outputWithBias = Engine.TensorAdd(output3D, biasBroadcast);
+        var outputWithBias = _useOutputBias
+            ? Engine.TensorAdd(output3D, Engine.Reshape(_outputBias, new[] { 1, 1, _embeddingDimension }))
+            : output3D;
         var result = ApplyActivation(outputWithBias);
 
         // Reshape back to original rank â€” via Engine for tape recording.
@@ -978,7 +1025,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         EnsureWeightsMaterialized();
         if (_queryWeightsGradient == null || _keyWeightsGradient == null ||
             _valueWeightsGradient == null || _outputWeightsGradient == null ||
-            _outputBiasGradient == null)
+            (_useOutputBias && _outputBiasGradient == null))
         {
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
         }
@@ -988,7 +1035,8 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Engine.TensorAddInPlace(_keyWeights, Engine.TensorMultiplyScalar(_keyWeightsGradient, negLR));
         Engine.TensorAddInPlace(_valueWeights, Engine.TensorMultiplyScalar(_valueWeightsGradient, negLR));
         Engine.TensorAddInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGradient, negLR));
-        Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
+        if (_useOutputBias && _outputBiasGradient is not null)
+            Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
     }
 
     /// <inheritdoc />
@@ -1032,6 +1080,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["EmbeddingDimension"] = _embeddingDimension.ToString();
         metadata["NumHeads"] = _numHeads.ToString();
         metadata["NumKVHeads"] = _numKVHeads.ToString();
+        metadata["UseOutputBias"] = _useOutputBias.ToString();
         metadata["HeadsPerGroup"] = _headsPerGroup.ToString();
         metadata["Variant"] = Variant.ToString();
         metadata["PositionalEncoding"] = PositionalEncoding.ToString();

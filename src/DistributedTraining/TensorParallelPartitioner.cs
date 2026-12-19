@@ -244,7 +244,10 @@ internal static class TensorParallelPartitioner<T>
                 return;
             case GroupedQueryAttentionLayer<T> gqa:
                 qW = gqa.GetQueryWeights(); kW = gqa.GetKeyWeights(); vW = gqa.GetValueWeights(); oW = gqa.GetOutputWeights();
-                oBias = ParamTail(gqa.GetParameters(), gqa.GetOutputWeights().Shape[1]);
+                // A bias-free output projection has no tail to read: the shards carry a zero bias.
+                oBias = gqa.UsesOutputBias
+                    ? ParamTail(gqa.GetParameters(), gqa.GetOutputWeights().Shape[1])
+                    : Zeros(gqa.GetOutputWeights().Shape[1]);
                 return;
             default:
                 throw new System.ArgumentException($"Unsupported attention type {attention.GetType().Name}.");

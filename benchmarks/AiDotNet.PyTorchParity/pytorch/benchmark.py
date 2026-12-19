@@ -2054,6 +2054,70 @@ def synthetic_batch(batch_size: int, shape: tuple[int, ...], device: torch.devic
     return x, y
 
 
+class MuonWithAdamW:
+    """torch.optim.Muon and fused AdamW, split and configured as the AiDotNet MuonOptimizer row splits them.
+
+    AiDotNet orthogonalizes every parameter of rank 2 or more (a convolution kernel flattened to [out, in*k*k]) whose
+    sides are both at least 2 and at most 8192, except token embeddings and the output head (the last layer that has
+    parameters), and steps everything else with its auxiliary AdamW at the same learning rate (0.02), the same
+    decoupled weight decay (0.01), betas (0.9, 0.95) and epsilon 1e-7. torch.optim.Muon takes 2-D parameters only, so a higher-rank weight is handed to it
+    as a 2-D view sharing the weight's storage, with its gradient viewed the same way before every step.
+    """
+
+    LEARNING_RATE = 0.02
+    WEIGHT_DECAY = 0.01
+    MAX_ORTHOGONALIZED_DIM = 8192
+
+    def __init__(self, model: nn.Module) -> None:
+        embeddings = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+        head: set[int] = set()
+        for module in model.modules():
+            own = [p for p in module.parameters(recurse=False) if p.requires_grad]
+            if own:
+                head = {id(p) for p in own}
+        params = [p for p in model.parameters() if p.requires_grad]
+
+        def orthogonalized(p: torch.Tensor) -> bool:
+            if p.ndim < 2 or id(p) in embeddings or id(p) in head:
+                return False
+            rows = p.shape[0]
+            cols = p.numel() // rows
+            return rows >= 2 and cols >= 2 and max(rows, cols) <= self.MAX_ORTHOGONALIZED_DIM
+
+        self._views: list[tuple[torch.Tensor, nn.Parameter]] = []
+        muon_params: list[torch.Tensor] = []
+        for p in params:
+            if not orthogonalized(p):
+                continue
+            if p.ndim == 2:
+                muon_params.append(p)
+            else:
+                view = nn.Parameter(p.detach().view(p.shape[0], -1))
+                self._views.append((p, view))
+                muon_params.append(view)
+        rest = [p for p in params if not orthogonalized(p)]
+        # AiDotNet scales the orthogonalized update by 0.2 * sqrt(max(rows, cols)) (Moonlight's RMS matching), which is
+        # torch's "match_rms_adamw"; its auxiliary AdamW uses betas (0.9, 0.95) and epsilon 1e-7.
+        self.optimizers = ([torch.optim.Muon(muon_params, lr=self.LEARNING_RATE, weight_decay=self.WEIGHT_DECAY,
+                                             adjust_lr_fn="match_rms_adamw")]
+                           if muon_params else [])
+        if rest:
+            self.optimizers.append(torch.optim.AdamW(rest, lr=self.LEARNING_RATE, betas=(0.9, 0.95), eps=1e-7,
+                                                     weight_decay=self.WEIGHT_DECAY, fused=True))
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for optimizer in self.optimizers:
+            optimizer.zero_grad(set_to_none=set_to_none)
+        for _, view in self._views:
+            view.grad = None
+
+    def step(self) -> None:
+        for weight, view in self._views:
+            view.grad = None if weight.grad is None else weight.grad.reshape(view.shape)
+        for optimizer in self.optimizers:
+            optimizer.step()
+
+
 def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.device, epochs: int, batches: int, batch_size: int, breakdown: bool = False,
                        optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "") -> TrainingResult:
     criterion = nn.CrossEntropyLoss()
@@ -2061,9 +2125,10 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # A row whose step updates several networks (the GAN) owns its optimizers and its whole step (train_step).
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
     # (foreach on CUDA).
-    adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
+    adamw_options = {"fused": True} if optimizer_impl in ("fused", "muon") else {}
     optimizer = (None if hasattr(model, "train_step")
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
+                 else MuonWithAdamW(model) if optimizer_impl == "muon"
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
     epoch_seconds: list[float] = []
     gradient_seconds: list[float] = []
@@ -2335,7 +2400,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
     if args.compile:
         torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 8 + 2 * len(inference_batches))
     # CUDA graphs only exist on a CUDA device; reduce-overhead on the CPU runs the default Inductor code.
-    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode == "reduce-overhead"
+    # max-autotune captures CUDA graphs as reduce-overhead does (max-autotune-no-cudagraphs is the mode without them).
+    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode in ("reduce-overhead", "max-autotune")
 
     model_results: list[ModelResult] = []
     dataset = None
@@ -2391,8 +2457,12 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             else:
                 model = torch.compile(model, **compile_options)
         if dataset is not None:
-            adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
-            optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
+            # The same optimizer construction as synthetic training: --optimizer-impl muon must measure Muon here too.
+            if args.optimizer_impl == "muon":
+                optimizer = MuonWithAdamW(model)
+            else:
+                adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
+                optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",
@@ -2486,8 +2556,9 @@ def main() -> None:
                                        "dataset and score its test split after each epoch, instead of synthetic batches.")
     parser.add_argument("--compile-rnn", action="store_true",
                         help="Under --compile, also trace nn.LSTM/nn.GRU (torch._dynamo.config.allow_rnn); otherwise they run eagerly.")
-    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused"],
-                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel.")
+    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused", "muon"],
+                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel; "
+                             "muon uses torch.optim.Muon on matrices and fused AdamW elsewhere.")
     parser.add_argument("--output", type=Path, default=Path("../results/pytorch.json"))
     parser.add_argument("--hifigan-fixture", type=Path)
     parser.add_argument("--hifigan-workload-receipt", type=Path)

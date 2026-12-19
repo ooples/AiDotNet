@@ -3071,6 +3071,8 @@ public static class DeserializationHelper
             // which would silently turn a local-attention layer into full attention.
             int slidingWindowG = OptionalInt(additionalParams, "SlidingWindowSize", genericDef.Name) ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
+            // Payloads written before the output bias became optional always had one.
+            bool useOutputBiasG = TryGetBool(additionalParams, "UseOutputBias") ?? true;
             double softcapG = TryGetDouble(additionalParams, "AttnLogitSoftcap") ?? 0.0;
 
             var ctorG = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault() ?? throw new MissingLayerCtorException($"Cannot find any public constructor for {layerType} during deserialization.");
@@ -3090,6 +3092,7 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(bool) && n == "usecausalmask" => useCausalMaskG,
                     (Type t, _) when t == typeof(int) && n == "slidingwindowsize" => slidingWindowG,
                     (Type t, _) when t == typeof(bool) && n == "useprojectionbias" => useProjBiasG,
+                    (Type t, _) when t == typeof(bool) && n == "useoutputbias" => useOutputBiasG,
                     (Type t, _) when t == typeof(double) && n == "attnlogitsoftcap" => softcapG,
                     (Type t, _) when t == typeof(int) && n.Contains("layerindex") => 0,
                     (Type t, _) when t == typeof(int) => 1,
@@ -3163,8 +3166,10 @@ public static class DeserializationHelper
             // Payloads written before the epsilon was persisted used the RMSNorm default.
             double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")
                 ?? NeuralNetworks.Layers.PreLNTransformerBlock<T>.DefaultNormEpsilon;
+            // Payloads written before the FFN bias became optional had biases (Auto).
+            var ffnBiasModePln = TryGetEnum<BiasMode>(additionalParams, "FfnBiasMode") ?? BiasMode.Auto;
             instance = new NeuralNetworks.Layers.PreLNTransformerBlock<T>(
-                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln);
+                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln, ffnBiasModePln);
         }
         else if (genericDef.Name == "MesaNetLayer`1")
         {

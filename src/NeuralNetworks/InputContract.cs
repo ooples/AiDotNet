@@ -590,6 +590,39 @@ public static class InputContractValidator
         ValidateValues(input, port.ValueDomain, ownerName, port.Name);
     }
 
+    // The last tensor a replayed contract node checked as integer indices, and the range it checked: the node's own
+    // output, a copy of the host values it just checked. A layer the copy feeds directly (an embedding lookup) can skip
+    // its own check of the same values, which on a device-resident copy read the values back, a stream
+    // synchronization every step. Per thread, like the replay; replaced by the next node that checks indices.
+    [ThreadStatic] private static WeakReference<object>? t_validatedIndices;
+    [ThreadStatic] private static double t_validatedMinInclusive;
+    [ThreadStatic] private static double t_validatedMaxExclusive;
+
+    private static void MarkValidatedIndices(object tensor, double minInclusive, double maxExclusive)
+    {
+        t_validatedIndices = new WeakReference<object>(tensor);
+        t_validatedMinInclusive = minInclusive;
+        t_validatedMaxExclusive = maxExclusive;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tensor"/> is the output of the input-contract node that last ran on this thread, which
+    /// checked its values as integers in a range inside [<paramref name="minInclusive"/>, <paramref name="maxExclusive"/>).
+    /// </summary>
+    /// <remarks>The mark is consumed: a later use of the same tensor (after its values may have changed) checks again.</remarks>
+    internal static bool WasValidatedAsIndicesWithin(object tensor, double minInclusive, double maxExclusive)
+    {
+        if (t_validatedIndices is not { } reference
+            || !reference.TryGetTarget(out var target)
+            || !ReferenceEquals(target, tensor))
+        {
+            return false;
+        }
+
+        t_validatedIndices = null;
+        return t_validatedMinInclusive >= minInclusive && t_validatedMaxExclusive <= maxExclusive;
+    }
+
     internal static Tensor<T> ValidateForGraph<T>(Tensor<T> input, LayerPort port, string ownerName)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -630,6 +663,11 @@ public static class InputContractValidator
             {
                 ValidateValues(capturedInput, capturedDomain, capturedOwner, capturedPort);
                 AiDotNet.Tensors.Engines.DirectGpuTensorEngine.CopyResultInto(replayEngine, capturedInput, result);
+                if (capturedDomain.Kind == LayerInputDomainKind.IntegerIndices
+                    && capturedInput.LazySource is not { IsRealized: false })
+                {
+                    MarkValidatedIndices(result, capturedDomain.MinInclusive, capturedDomain.MaxExclusive);
+                }
             },
             propagateGrad
                 ? static (gradOut, inputs, _, _, eng, grads) =>
