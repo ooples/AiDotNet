@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -71,6 +77,16 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int p = data.Columns;
 
         var engine = Engine;
+        if (n > 0 && p > 0 &&
+            engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
 
         // Distance correlation dCor = sqrt(dCov^2 / sqrt(dVar^2(x) dVar^2(y))) (Szekely, Rizzo and Bakirov 2007),
         // 0 when the denominator is not above 1e-10. The statistics are computed and normalized in double and only
@@ -119,7 +135,267 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (_selectedIndices is null)
             throw new InvalidOperationException("DistanceCorrelation has not been fitted.");
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int nn = n * n;
+        double invN = 1.0 / n;
+        double invNN = 1.0 / ((double)n * n);
+
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] rowMeans = ArrayPool<double>.Shared.Rent(n);
+        double[] centeredY = ArrayPool<double>.Shared.Rent(nn);
+        double[] xCol = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            var ySpan = target.AsSpan();
+            bool isDouble = typeof(T) == typeof(double);
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref yRef, i);
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref yRef, i);
+            }
+
+            Array.Clear(rowMeans, 0, n);
+            double totalSum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double yi = yVals[i];
+                double acc = 0.0;
+                for (int j = i + 1; j < n; j++)
+                {
+                    double d = Math.Abs(yi - yVals[j]);
+                    acc += d;
+                    rowMeans[j] += d;
+                }
+                rowMeans[i] += acc;
+                totalSum += rowMeans[i];
+            }
+
+            for (int i = 0; i < n; i++) rowMeans[i] *= invN;
+            double grandMeanY = totalSum * invNN;
+
+            double yVarSum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double rmi = rowMeans[i];
+                double yi = yVals[i];
+                int rowOff = i * n;
+                double bii = -2.0 * rmi + grandMeanY;
+                centeredY[rowOff + i] = bii;
+                yVarSum += bii * bii;
+                for (int j = i + 1; j < n; j++)
+                {
+                    double bij = Math.Abs(yi - yVals[j]) - rmi - rowMeans[j] + grandMeanY;
+                    centeredY[rowOff + j] = bij;
+                    yVarSum += 2.0 * bij * bij;
+                }
+            }
+
+            double yVariance = yVarSum * invNN;
+            double sqrtYVar = Math.Sqrt(yVariance);
+            Array.Clear(scores, 0, p);
+            int candCount = 0;
+
+            if (sqrtYVar > 0.0)
+            {
+                var dataSpan = data.AsSpan();
+                for (int f = 0; f < p; f++)
+                {
+                    if (isDouble)
+                    {
+                        ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++) xCol[i] = Unsafe.Add(ref dRef, i * p + f);
+                    }
+                    else
+                    {
+                        ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++) xCol[i] = Unsafe.Add(ref dRef, i * p + f);
+                    }
+
+                    Array.Clear(rowMeans, 0, n);
+                    double sumX = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xi = xCol[i];
+                        double acc = 0.0;
+                        for (int j = i + 1; j < n; j++)
+                        {
+                            double d = Math.Abs(xi - xCol[j]);
+                            acc += d;
+                            rowMeans[j] += d;
+                        }
+                        rowMeans[i] += acc;
+                        sumX += rowMeans[i];
+                    }
+
+                    for (int i = 0; i < n; i++) rowMeans[i] *= invN;
+                    double grandMeanX = sumX * invNN;
+
+                    double xVarSum = 0.0;
+                    double dcovSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double rmi = rowMeans[i];
+                        double xi = xCol[i];
+                        int rowOff = i * n;
+                        double aii = -2.0 * rmi + grandMeanX;
+                        xVarSum += aii * aii;
+                        dcovSum += aii * centeredY[rowOff + i];
+                        for (int j = i + 1; j < n; j++)
+                        {
+                            double aij = Math.Abs(xi - xCol[j]) - rmi - rowMeans[j] + grandMeanX;
+                            xVarSum += 2.0 * aij * aij;
+                            dcovSum += 2.0 * aij * centeredY[rowOff + j];
+                        }
+                    }
+
+                    double xVariance = xVarSum * invNN;
+                    double denom = Math.Sqrt(xVariance) * sqrtYVar;
+                    double score = 0.0;
+                    if (denom > 1e-10)
+                    {
+                        double dcov2 = dcovSum * invNN;
+                        double ratio = dcov2 / denom;
+                        score = ratio > 0.0 ? Math.Sqrt(ratio) : 0.0;
+                    }
+                    scores[f] = score;
+                    if (score >= _minCorrelation) candCount++;
+                }
+            }
+            else if (0.0 >= _minCorrelation)
+            {
+                candCount = p;
+            }
+
+            var corrVec = new Vector<T>(p);
+            var corrSpan = corrVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = scores[f];
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = (float)scores[f];
+            }
+
+            _distanceCorrelations = corrVec;
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (candCount >= _nFeaturesToSelect)
+            {
+                int[] order = ArrayPool<int>.Shared.Rent(candCount);
+                try
+                {
+                    int idx = 0;
+                    for (int f = 0; f < p; f++)
+                        if (scores[f] >= _minCorrelation) order[idx++] = f;
+                    Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = scores[b].CompareTo(scores[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    var selected = new int[numToSelect];
+                    Array.Copy(order, 0, selected, 0, numToSelect);
+                    Array.Sort(selected);
+                    _selectedIndices = selected;
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(order);
+                }
+            }
+            else
+            {
+                _selectedIndices = SelectTopKIndicesSorted(scores, p, numToSelect);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(rowMeans);
+            ArrayPool<double>.Shared.Return(centeredY);
+            ArrayPool<double>.Shared.Return(xCol);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            for (int i = 0; i < p; i++) order[i] = i;
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(order, 0, selected, 0, k);
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

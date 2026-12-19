@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -69,6 +75,18 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 1 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         // pair counts and sign sums run in double, as master did: they pass 2048 (n > 45) in Half, and the 1e-10
         // tie tolerance is 0 in Half, which made no pair tied
         var x = FilterStatisticTensorOps.AsTensor(data).Cast<double>();
@@ -131,7 +149,259 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         if (_selectedIndices is null)
             throw new InvalidOperationException("KendallTau has not been fitted.");
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        const double tolerance = 1e-10;
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] xCol = ArrayPool<double>.Shared.Rent(n);
+        double[] corrs = ArrayPool<double>.Shared.Rent(p);
+        double[] absCorrs = ArrayPool<double>.Shared.Rent(p);
+        sbyte[]? ySigns = n <= 1024 ? ArrayPool<sbyte>.Shared.Rent(n * n) : null;
+
+        try
+        {
+            var ySpan = target.AsSpan();
+            bool isDouble = typeof(T) == typeof(double);
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref yRef, i);
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref yRef, i);
+            }
+
+            long yTies = 0;
+            if (ySigns is not null)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double yi = yVals[i];
+                    int rowOff = i * n;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        double dy = yVals[j] - yi;
+                        if (Math.Abs(dy) < tolerance)
+                        {
+                            ySigns[rowOff + j] = 0;
+                            yTies++;
+                        }
+                        else
+                        {
+                            ySigns[rowOff + j] = dy > 0.0 ? (sbyte)1 : (sbyte)-1;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double yi = yVals[i];
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        if (Math.Abs(yVals[j] - yi) < tolerance) yTies++;
+                    }
+                }
+            }
+
+            double pairs = (double)n * (n - 1) * 0.5;
+            double sqrtUntiedY = Math.Sqrt(pairs - yTies);
+            var dataSpan = data.AsSpan();
+            int candCount = 0;
+
+            for (int f = 0; f < p; f++)
+            {
+                if (isDouble)
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++) xCol[i] = Unsafe.Add(ref dRef, i * p + f);
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++) xCol[i] = Unsafe.Add(ref dRef, i * p + f);
+                }
+
+                long signSum = 0;
+                long xTies = 0;
+                if (ySigns is not null)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xi = xCol[i];
+                        int rowOff = i * n;
+                        for (int j = i + 1; j < n; j++)
+                        {
+                            double dx = xCol[j] - xi;
+                            if (Math.Abs(dx) < tolerance)
+                            {
+                                xTies++;
+                            }
+                            else
+                            {
+                                sbyte ys = ySigns[rowOff + j];
+                                if (ys != 0)
+                                    signSum += dx > 0.0 ? ys : -ys;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xi = xCol[i];
+                        double yi = yVals[i];
+                        for (int j = i + 1; j < n; j++)
+                        {
+                            double dx = xCol[j] - xi;
+                            if (Math.Abs(dx) < tolerance)
+                            {
+                                xTies++;
+                            }
+                            else
+                            {
+                                double dy = yVals[j] - yi;
+                                if (Math.Abs(dy) >= tolerance)
+                                    signSum += (dx > 0.0) == (dy > 0.0) ? 1 : -1;
+                            }
+                        }
+                    }
+                }
+
+                double denom = Math.Sqrt(pairs - xTies) * sqrtUntiedY;
+                double tau = denom > 1e-10 ? signSum / denom : 0.0;
+                corrs[f] = tau;
+                double absTau = Math.Abs(tau);
+                absCorrs[f] = absTau;
+                if (absTau >= _minCorrelation) candCount++;
+            }
+
+            var cVec = new Vector<T>(p);
+            var cSpan = cVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = corrs[f];
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cSpan));
+                for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = (float)corrs[f];
+            }
+
+            _correlations = cVec;
+            int k = Math.Min(_nFeaturesToSelect, p);
+            if (candCount >= k)
+            {
+                int[] order = ArrayPool<int>.Shared.Rent(candCount);
+                try
+                {
+                    int idx = 0;
+                    for (int f = 0; f < p; f++)
+                        if (absCorrs[f] >= _minCorrelation) order[idx++] = f;
+                    Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = absCorrs[b].CompareTo(absCorrs[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    var selected = new int[k];
+                    Array.Copy(order, 0, selected, 0, k);
+                    Array.Sort(selected);
+                    _selectedIndices = selected;
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(order);
+                }
+            }
+            else
+            {
+                _selectedIndices = SelectTopKIndicesSorted(absCorrs, p, k);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(xCol);
+            ArrayPool<double>.Shared.Return(corrs);
+            ArrayPool<double>.Shared.Return(absCorrs);
+            if (ySigns is not null) ArrayPool<sbyte>.Shared.Return(ySigns);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            for (int i = 0; i < p; i++) order[i] = i;
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(order, 0, selected, 0, k);
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
