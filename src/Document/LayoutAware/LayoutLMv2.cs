@@ -480,7 +480,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         var prepared = PreprocessDocument(input);
-        var (tokens, image) = prepared.Rank <= 2 ? (prepared, (Tensor<T>?)null) : ((Tensor<T>?)null, prepared);
+        var (tokens, image) = IsTokenSequenceInput(prepared) ? (AsTokenGrid(prepared), (Tensor<T>?)null) : ((Tensor<T>?)null, prepared);
         return RunMultimodal(tokens, image);
     }
 
@@ -495,7 +495,7 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
             return activations;
 
         var prepared = PreprocessDocument(input);
-        var (tokens, image) = prepared.Rank <= 2 ? (prepared, (Tensor<T>?)null) : ((Tensor<T>?)null, prepared);
+        var (tokens, image) = IsTokenSequenceInput(prepared) ? (AsTokenGrid(prepared), (Tensor<T>?)null) : ((Tensor<T>?)null, prepared);
 
         int idx = 0;
         RunMultimodal(tokens, image, (layer, layerOutput) =>
@@ -728,6 +728,9 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
     #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
+    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         var preprocessed = PreprocessDocument(input);
@@ -736,8 +739,9 @@ public partial class LayoutLMv2<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
 
         // Route through the real two-stream forward (RunMultimodal) instead of the base linear walk,
         // which would feed the visual conv backbone the text tokens (or vice versa). A single input is
-        // disambiguated by rank: rank <= 2 = token IDs (text-only), rank >= 3 = document image.
-        var (tokens, image) = preprocessed.Rank <= 2 ? (preprocessed, (Tensor<T>?)null) : ((Tensor<T>?)null, preprocessed);
+        // disambiguated by rank: rank <= 2 = token IDs (text-only), a packed [batch, seq, 5] layout tensor
+        // = batched token rows, otherwise rank >= 3 = document image.
+        var (tokens, image) = IsTokenSequenceInput(preprocessed) ? (AsTokenGrid(preprocessed), (Tensor<T>?)null) : ((Tensor<T>?)null, preprocessed);
         return RunMultimodal(tokens, image);
     }
 
