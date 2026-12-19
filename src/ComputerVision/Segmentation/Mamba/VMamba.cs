@@ -36,15 +36,19 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 /// <b>Reference:</b> Liu et al., "VMamba: Visual State Space Model", NeurIPS 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Architecture:</b> the official segmentation model (MzeroMiko/VMamba, segmentation/configs/vssm1/upernet_vssm_*),
+/// built by <c>VMambaNetwork</c>: the channel-first VSSM backbone (a two-convolution stem to 1/4, four stages of VSS
+/// blocks whose SS2D mixer runs the 2D selective scan in four directions, stride-2 convolution downsampling, a LayerNorm
+/// on each stage's output), mmseg's UperNet decode head (512 wide, pyramid pooling 1, 2, 3, 6) on the four stages and its
+/// FCN auxiliary head (256 wide) on the third. <see cref="VMambaModelSize"/> selects VMamba-T (96 wide, depths
+/// 2-2-8-2, SSM ratio 1), -S (96, 2-2-15-2, ratio 2) or -B (128, 2-2-15-2, ratio 2), with the configs' drop-path rates
+/// 0.2, 0.3 and 0.6; with 150 classes these are 61.9M, 81.8M and 122.1M parameters (published: 62M, 82M, 122M).
+/// <see cref="Models.Options.SegmentationModelOptions.DropRate"/> is the heads' dropout (0.1 in the configs). The decode
+/// head predicts at 1/4 of the image and <see cref="Common.SegmentationModelBase{T}.Predict"/> resizes the logits to it.
+/// </para>
+/// <para>
+/// <b>Training:</b> without a loss passed to the constructor, a step minimizes the decode head's pixel cross-entropy
+/// plus 0.4 times the auxiliary head's, both on logits resized to the target (mmseg's loss weights).
 /// </para>
 /// </remarks>
 /// <example>
@@ -80,21 +84,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
                 Source = "Liu et al. 2024: downstream training sets the learning rate to 6e-5.")]
 public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
 {
-    /// <summary>Keeps this model's own optimizer and has the declaration verify it.</summary>
-    /// <remarks>
-    /// The paper trains for 300 epochs at 1e-3 with a batch of 1024. Neither form of that rate
-    /// suits a short run: applied as stated it diverges, and scaled linearly to a small batch it
-    /// is 3.1e-5, which moves the weights too little to register over ten steps. The record keeps
-    /// both numbers because they are what the paper says; the run keeps a rate that trains, and
-    /// the report states the difference rather than the declaration being trimmed to match.
-    /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
         => PaperOptimizerFactory.VerifyHandBuilt(
             this, CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay));
     private readonly VMambaOptions _options;
-    /// <inheritdoc />
     protected override double DefaultLearningRate => _options.LearningRate;
-    /// <inheritdoc />
     protected override double DefaultWeightDecay => _options.WeightDecay;
 
     #region Fields
@@ -102,10 +96,10 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
     private readonly VMambaModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    // True when no loss was passed to the constructor: a step then trains both heads as mmseg does.
+    private readonly bool _paperObjective;
+    private VMambaNetwork<T>? _network;
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     #endregion
 
     #region Properties
@@ -113,6 +107,9 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
     internal VMambaModelSize ModelSize => _modelSize;
+
+    internal VMambaNetwork<T> Network
+        => _network ?? throw new InvalidOperationException("The native network is not initialized (ONNX mode has none).");
     #endregion
 
     #region Constructors
@@ -120,47 +117,30 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     /// Initializes VMamba in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: AdamW with the options' learning rate and weight decay).</param>
+    /// <param name="lossFunction">Loss on the decode head's logits; by default a step trains both heads with
+    /// mmseg's weighted cross-entropies.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable VMamba model.
-    /// </para>
-    /// </remarks>
     public VMamba(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         VMambaOptions? options = null)
-        // The base resolves height/width/channels/numClasses/native-mode from the architecture and
-        // defaults the loss to CrossEntropyWithLogitsLoss - exactly what the deleted lines did by
-        // hand. `optimizer` is passed straight through INCLUDING null; the base's lazy
-        // CreateDefaultOptimizer() produces the same `new AdamWOptimizer<...>(this)` default, which
-        // could never be written as a base-constructor argument because `this` is unavailable there.
-        : base(architecture, optimizer, lossFunction, (options ??= new VMambaOptions()).NumClasses)
+        : base(architecture, optimizer, lossFunction, ValidatedClasses(options ??= new VMambaOptions()))
     {
         _options = options; Options = _options;
+        _paperObjective = lossFunction is null;
         ApplyVMambaInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
 
     /// <summary>
-    /// Re-applies VMamba's 224x224 fallback for architectures that carry no input geometry.
+    /// Restores VMamba's own 512x512 fallback for unspecified input geometry: the segmentation configs' crop.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SegmentationModelBase falls back to 512x512 when the architecture supplies no input height
-    /// or width. VMamba's documented fallback is 224x224 (the ImageNet resolution the paper trains
-    /// at), so it is restored here for that unset case only - when the architecture does specify
-    /// dimensions, the base's value already matches and nothing changes.
-    /// </para>
-    /// </remarks>
     private void ApplyVMambaInputFallback(NeuralNetworkArchitecture<T> architecture)
     {
-        if (architecture.InputHeight <= 0) _height = 224;
-        if (architecture.InputWidth <= 0) _width = 224;
+        if (architecture.InputHeight <= 0) _height = 512;
+        if (architecture.InputWidth <= 0) _width = 512;
     }
 
     /// <summary>
@@ -169,53 +149,89 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained VMamba from ONNX for inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public VMamba(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         VMambaOptions? options = null)
         // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
         // geometry and opens the InferenceSession - the same lines this used to repeat.
-        : base(architecture, onnxModelPath, (options ??= new VMambaOptions()).NumClasses)
+        : base(architecture, onnxModelPath, ValidatedClasses(options ??= new VMambaOptions()))
     {
         _options = options; Options = _options;
         ApplyVMambaInputFallback(architecture);
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
         InitializeLayers();
     }
-    #endregion
 
-    #region Public Methods
-    // PredictCore is inherited from SegmentationModelBase and dispatches to Forward / PredictOnnx
-    // exactly as the deleted override did.
-
+    // Validates the options while the base initializer runs, so invalid options fail before anything is built.
+    private static int ValidatedClasses(VMambaOptions options)
+    {
+        options.Validate();
+        return options.NumClasses;
+    }
     #endregion
 
     #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(VMambaModelSize modelSize) => modelSize switch
-    {
-        VMambaModelSize.Tiny => ([96, 192, 384, 768], [2, 2, 9, 2], 256),
-        VMambaModelSize.Small => ([96, 192, 384, 768], [2, 2, 27, 2], 256),
-        VMambaModelSize.Base => ([128, 256, 512, 1024], [2, 2, 27, 2], 256),
-        _ => ([96, 192, 384, 768], [2, 2, 9, 2], 256)
-    };
-
     /// <inheritdoc />
+    /// <remarks>The decode head's class logits at 1/4 of the image; <c>Predict</c> resizes them to the image.</remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        var logits = Network.Forward(input, IsTrainingMode, _trainingRandom, withAuxiliary: false).Logits;
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// One step on the decode head's pixel cross-entropy plus 0.4 of the auxiliary head's (mmseg's loss weights), both on
+    /// logits resized to the target, against class labels <c>[B, H, W]</c> or class maps <c>[B, classes, H, W]</c>
+    /// (one-hot or soft) at the image's size. With a loss passed to the constructor, the standard step trains the decode
+    /// head's logits on it instead.
+    /// </summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (!_paperObjective) return false;
+        if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
+        var (image, labels) = PrepareTrainingPair(input, expectedOutput, 0);
+        if (labels is null) throw new ArgumentNullException(nameof(expectedOutput));
+        if (image.Rank != 4) throw new ArgumentException($"Training requires rank 3 [C,H,W] or 4 [B,C,H,W], got rank {input.Shape.Length}.", nameof(input));
+        int batch = image.Shape[0], height = image.Shape[2], width = image.Shape[3];
+        if (labels.Shape[0] != batch) throw new ArgumentException($"Batch size mismatch: input has {batch} but the target has {labels.Shape[0]}.", nameof(expectedOutput));
+        if (labels.Rank == 2 && batch == 1) labels = Engine.Reshape(labels, new[] { 1, labels.Shape[0], labels.Shape[1] });
+        if (_numClasses > 1 && Common.SegmentationTargets.IsClassLabels(labels, 2, _numClasses))
+            Common.SegmentationTargets.ValidateClassLabels(labels, _numClasses, nameof(expectedOutput));
+        var target = Common.SegmentationTargets.OneHot(Engine, new[] { batch, _numClasses, height, width }, labels);
+        var network = Network;
+        SetTrainingMode(true);
+        try
+        {
+            TrainWithCustomObjective(image, target, (stepImage, stepTarget) =>
+            {
+                var (logits, auxiliary) = network.Forward(stepImage, training: true, _trainingRandom, withAuxiliary: true);
+                var auxTensor = auxiliary ?? throw new InvalidOperationException("VMamba's training forward must emit auxiliary logits.");
+                int h = stepTarget.Shape[2], w = stepTarget.Shape[3];
+                return Engine.TensorAdd(
+                    Common.SegmentationTargets.MeanCrossEntropy(Engine, SpatialResampling.Resize(Engine, logits, h, w), stepTarget, null, 1.0),
+                    Common.SegmentationTargets.MeanCrossEntropy(Engine, SpatialResampling.Resize(Engine, auxTensor, h, w), stepTarget, null,
+                        network.Configuration.AuxiliaryWeight));
+            }, Optimizer);
+        }
+        finally
+        {
+            SetTrainingMode(false);
+        }
+        return true;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -236,27 +252,25 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
 
     #region Abstract Implementation
     /// <summary>
-    /// Initializes the encoder and decoder layers.
+    /// Builds the official VMamba UperNet segmenter for the selected size.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateVMambaEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateVMambaDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("VMamba builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        var configuration = _options.NetworkConfiguration is { } custom
+            ? custom with { Channels = _channels, Classes = _numClasses }
+            : VMambaConfiguration.For(_options.ModelSize, _channels, _numClasses, _options.DropRate);
+        _network = new VMambaNetwork<T>(Engine, layers, configuration);
+        int seed = _options.Seed ?? 42;
+        _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.IndexOf(_network.Head.PoolConvs[0].Conv);
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -265,11 +279,6 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     /// Collects metadata describing this model's configuration.
     /// </summary>
     /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
         AdditionalInfo = new Dictionary<string, object> { { "ModelName", "VMamba" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
@@ -278,14 +287,5 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
 
     // Dispose is inherited from SegmentationModelBase, which already disposes the ONNX session.
     // VMamba owns no further unmanaged resources.
-    #endregion
-
-    #region ISemanticSegmentation Implementation
-
-    // NumClasses, InputHeight, InputWidth, IsOnnxMode and Segment come from SegmentationModelBase.
-    // GetClassMap and GetProbabilityMap come from SemanticSegmentationBase, which computes
-    // ArgmaxAlongClassDim / SoftmaxAlongClassDim over Segment(image) - i.e. over Predict(image),
-    // the identical computation these explicit implementations performed.
-
     #endregion
 }

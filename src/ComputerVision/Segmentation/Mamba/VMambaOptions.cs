@@ -36,6 +36,7 @@ public class VMambaOptions : SegmentationModelOptions
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        NetworkConfiguration = other.NetworkConfiguration;
     }
 
     /// <summary>Gets or sets the AdamW learning rate used by the ADE20K recipe.</summary>
@@ -66,6 +67,12 @@ public class VMambaOptions : SegmentationModelOptions
     /// </para>
     /// </remarks>
     public VMambaModelSize ModelSize { get; set; }
+
+    /// <summary>
+    /// The network to build in place of <see cref="ModelSize"/>'s official configuration (its channels and classes are
+    /// the model's), so tests can train the same architecture at a small width; null builds the official one.
+    /// </summary>
+    internal VMambaConfiguration? NetworkConfiguration { get; set; }
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
