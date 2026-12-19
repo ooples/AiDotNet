@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -207,6 +213,17 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (_outputDistribution == OutputDistributionType.Uniform
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return MapColumnsUniformDouble(data, fitted, inverse);
+            if (typeof(T) == typeof(float))
+                return MapColumnsUniformFloat(data, fitted, inverse);
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var columns = new List<Tensor<T>>(numColumns);
@@ -218,6 +235,276 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private Matrix<T> MapColumnsUniformDouble(Matrix<T> data, List<T[]> fitted, bool inverse)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int col = 0; col < numCols; col++)
+        {
+            if (!processSet.Contains(col) || col >= fitted.Count || fitted[col].Length == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            T[] qArrT = fitted[col];
+            int m = qArrT.Length;
+            ref double qRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(qArrT.AsSpan()));
+
+            double[] refs = ArrayPool<double>.Shared.Rent(m);
+            double[] negQRev = inverse ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(m);
+            double[] negRRev = inverse ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(m);
+            try
+            {
+                if (m == 1)
+                {
+                    refs[0] = 0.0;
+                }
+                else
+                {
+                    double step = 1.0 / (m - 1);
+                    for (int k = 0; k < m - 1; k++) refs[k] = k * step;
+                    refs[m - 1] = 1.0;
+                }
+
+                ref double rRef = ref MemoryMarshal.GetReference(refs.AsSpan());
+                double q0 = Unsafe.Add(ref qRef, 0);
+                double qLast = Unsafe.Add(ref qRef, m - 1);
+
+                if (inverse)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + col;
+                        double x = Unsafe.Add(ref src, pos);
+                        if (double.IsNaN(x))
+                        {
+                            Unsafe.Add(ref dst, pos) = x;
+                        }
+                        else if (x == 0.0)
+                        {
+                            Unsafe.Add(ref dst, pos) = q0;
+                        }
+                        else if (x == 1.0)
+                        {
+                            Unsafe.Add(ref dst, pos) = qLast;
+                        }
+                        else
+                        {
+                            Unsafe.Add(ref dst, pos) = InterpDouble(x, ref rRef, ref qRef, m);
+                        }
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < m; k++)
+                    {
+                        negQRev[k] = -Unsafe.Add(ref qRef, m - 1 - k);
+                        negRRev[k] = -refs[m - 1 - k];
+                    }
+                    ref double nqRef = ref MemoryMarshal.GetReference(negQRev.AsSpan());
+                    ref double nrRef = ref MemoryMarshal.GetReference(negRRev.AsSpan());
+
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + col;
+                        double x = Unsafe.Add(ref src, pos);
+                        if (double.IsNaN(x))
+                        {
+                            Unsafe.Add(ref dst, pos) = x;
+                        }
+                        else if (x == q0)
+                        {
+                            Unsafe.Add(ref dst, pos) = 0.0;
+                        }
+                        else if (x == qLast)
+                        {
+                            Unsafe.Add(ref dst, pos) = 1.0;
+                        }
+                        else
+                        {
+                            double fwd = InterpDouble(x, ref qRef, ref rRef, m);
+                            double bwd = InterpDouble(-x, ref nqRef, ref nrRef, m);
+                            Unsafe.Add(ref dst, pos) = 0.5 * (fwd - bwd);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(refs);
+                if (!inverse)
+                {
+                    ArrayPool<double>.Shared.Return(negQRev);
+                    ArrayPool<double>.Shared.Return(negRRev);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> MapColumnsUniformFloat(Matrix<T> data, List<T[]> fitted, bool inverse)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int col = 0; col < numCols; col++)
+        {
+            if (!processSet.Contains(col) || col >= fitted.Count || fitted[col].Length == 0)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            T[] qArrT = fitted[col];
+            int m = qArrT.Length;
+            ref float qRefT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(qArrT.AsSpan()));
+
+            double[] qBuf = ArrayPool<double>.Shared.Rent(m);
+            double[] refs = ArrayPool<double>.Shared.Rent(m);
+            double[] negQRev = inverse ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(m);
+            double[] negRRev = inverse ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(m);
+            try
+            {
+                for (int k = 0; k < m; k++) qBuf[k] = Unsafe.Add(ref qRefT, k);
+                if (m == 1)
+                {
+                    refs[0] = 0.0;
+                }
+                else
+                {
+                    double step = 1.0 / (m - 1);
+                    for (int k = 0; k < m - 1; k++) refs[k] = k * step;
+                    refs[m - 1] = 1.0;
+                }
+
+                ref double qRef = ref MemoryMarshal.GetReference(qBuf.AsSpan());
+                ref double rRef = ref MemoryMarshal.GetReference(refs.AsSpan());
+                double q0 = qBuf[0];
+                double qLast = qBuf[m - 1];
+
+                if (inverse)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + col;
+                        float fx = Unsafe.Add(ref src, pos);
+                        if (float.IsNaN(fx))
+                        {
+                            Unsafe.Add(ref dst, pos) = fx;
+                        }
+                        else if (fx == 0.0f)
+                        {
+                            Unsafe.Add(ref dst, pos) = (float)q0;
+                        }
+                        else if (fx == 1.0f)
+                        {
+                            Unsafe.Add(ref dst, pos) = (float)qLast;
+                        }
+                        else
+                        {
+                            Unsafe.Add(ref dst, pos) = (float)InterpDouble(fx, ref rRef, ref qRef, m);
+                        }
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < m; k++)
+                    {
+                        negQRev[k] = -qBuf[m - 1 - k];
+                        negRRev[k] = -refs[m - 1 - k];
+                    }
+                    ref double nqRef = ref MemoryMarshal.GetReference(negQRev.AsSpan());
+                    ref double nrRef = ref MemoryMarshal.GetReference(negRRev.AsSpan());
+
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + col;
+                        float fx = Unsafe.Add(ref src, pos);
+                        if (float.IsNaN(fx))
+                        {
+                            Unsafe.Add(ref dst, pos) = fx;
+                        }
+                        else if (fx == q0)
+                        {
+                            Unsafe.Add(ref dst, pos) = 0.0f;
+                        }
+                        else if (fx == qLast)
+                        {
+                            Unsafe.Add(ref dst, pos) = 1.0f;
+                        }
+                        else
+                        {
+                            double fwd = InterpDouble(fx, ref qRef, ref rRef, m);
+                            double bwd = InterpDouble(-fx, ref nqRef, ref nrRef, m);
+                            Unsafe.Add(ref dst, pos) = (float)(0.5 * (fwd - bwd));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(qBuf);
+                ArrayPool<double>.Shared.Return(refs);
+                if (!inverse)
+                {
+                    ArrayPool<double>.Shared.Return(negQRev);
+                    ArrayPool<double>.Shared.Return(negRRev);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static double InterpDouble(double x, ref double xp, ref double fp, int m)
+    {
+        if (m == 1 || x < Unsafe.Add(ref xp, 0)) return Unsafe.Add(ref fp, 0);
+        if (x >= Unsafe.Add(ref xp, m - 1)) return Unsafe.Add(ref fp, m - 1);
+
+        // Upper-bound binary search: first index with xp[idx] > x
+        int lo = 0;
+        int hi = m;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (Unsafe.Add(ref xp, mid) <= x) lo = mid + 1;
+            else hi = mid;
+        }
+
+        int lower = lo - 1;
+        if (lower < 0) lower = 0;
+        else if (lower > m - 2) lower = m - 2;
+        int upper = lower + 1;
+
+        double x0 = Unsafe.Add(ref xp, lower);
+        double x1 = Unsafe.Add(ref xp, upper);
+        double f0 = Unsafe.Add(ref fp, lower);
+        double f1 = Unsafe.Add(ref fp, upper);
+        double dx = x1 - x0;
+        return dx == 0.0 ? f0 : f0 + ((f1 - f0) / dx) * (x - x0);
     }
 
     /// <summary>

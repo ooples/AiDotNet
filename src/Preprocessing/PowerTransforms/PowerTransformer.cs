@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -375,6 +380,14 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return MapColumnsDouble(data, lambdaVector, inverse);
+            if (typeof(T) == typeof(float))
+                return MapColumnsFloat(data, lambdaVector, inverse);
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var lambdas = lambdaVector.ToArray();
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
@@ -386,6 +399,209 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private Matrix<T> MapColumnsDouble(Matrix<T> data, Vector<T> lambdaVector, bool inverse)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double lamRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lambdaVector.AsSpan()));
+        int lamLen = lambdaVector.Length;
+
+        bool standardize = _standardize && _mean is not null && _stdDev is not null;
+        ref double meanRef = ref (standardize && _mean is not null
+            ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_mean.AsSpan()))
+            : ref lamRef);
+        ref double stdRef = ref (standardize && _stdDev is not null
+            ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_stdDev.AsSpan()))
+            : ref lamRef);
+        bool isBoxCox = _method == PowerTransformMethod.BoxCox;
+
+        for (int col = 0; col < numCols; col++)
+        {
+            if (!processSet.Contains(col) || col >= lamLen)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            double lam = Unsafe.Add(ref lamRef, col);
+            double mean = standardize ? Unsafe.Add(ref meanRef, col) : 0.0;
+            double std = standardize ? Unsafe.Add(ref stdRef, col) : 1.0;
+
+            if (!inverse)
+            {
+                double invStd = standardize ? 1.0 / std : 1.0;
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    double v = Unsafe.Add(ref src, pos);
+                    if (!double.IsNaN(v))
+                    {
+                        v = isBoxCox ? BoxCoxScalar(v, lam) : YeoJohnsonScalar(v, lam);
+                        if (standardize) v = (v - mean) * invStd;
+                    }
+                    Unsafe.Add(ref dst, pos) = v;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    double v = Unsafe.Add(ref src, pos);
+                    if (!double.IsNaN(v))
+                    {
+                        if (standardize) v = v * std + mean;
+                        v = isBoxCox ? InverseBoxCoxScalar(v, lam) : InverseYeoJohnsonScalar(v, lam);
+                    }
+                    Unsafe.Add(ref dst, pos) = v;
+                }
+            }
+        }
+        return result;
+    }
+
+    private Matrix<T> MapColumnsFloat(Matrix<T> data, Vector<T> lambdaVector, bool inverse)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float lamRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lambdaVector.AsSpan()));
+        int lamLen = lambdaVector.Length;
+
+        bool standardize = _standardize && _mean is not null && _stdDev is not null;
+        ref float meanRef = ref (standardize && _mean is not null
+            ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_mean.AsSpan()))
+            : ref lamRef);
+        ref float stdRef = ref (standardize && _stdDev is not null
+            ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_stdDev.AsSpan()))
+            : ref lamRef);
+        bool isBoxCox = _method == PowerTransformMethod.BoxCox;
+
+        for (int col = 0; col < numCols; col++)
+        {
+            if (!processSet.Contains(col) || col >= lamLen)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            double lam = Unsafe.Add(ref lamRef, col);
+            double mean = standardize ? Unsafe.Add(ref meanRef, col) : 0.0;
+            double std = standardize ? Unsafe.Add(ref stdRef, col) : 1.0;
+
+            if (!inverse)
+            {
+                double invStd = standardize ? 1.0 / std : 1.0;
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    float fv = Unsafe.Add(ref src, pos);
+                    if (float.IsNaN(fv))
+                    {
+                        Unsafe.Add(ref dst, pos) = fv;
+                        continue;
+                    }
+                    double v = isBoxCox ? BoxCoxScalar(fv, lam) : YeoJohnsonScalar(fv, lam);
+                    if (standardize) v = (v - mean) * invStd;
+                    Unsafe.Add(ref dst, pos) = (float)v;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + col;
+                    float fv = Unsafe.Add(ref src, pos);
+                    if (float.IsNaN(fv))
+                    {
+                        Unsafe.Add(ref dst, pos) = fv;
+                        continue;
+                    }
+                    double v = standardize ? fv * std + mean : fv;
+                    v = isBoxCox ? InverseBoxCoxScalar(v, lam) : InverseYeoJohnsonScalar(v, lam);
+                    Unsafe.Add(ref dst, pos) = (float)v;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static double Log1pScalar(double x)
+    {
+        if (Math.Abs(x) < 1e-4)
+        {
+            return x * (1.0 - x * (0.5 - x * ((1.0 / 3.0) - 0.25 * x)));
+        }
+        return Math.Log(1.0 + x);
+    }
+
+    private static double Expm1Scalar(double x)
+    {
+        if (Math.Abs(x) < 1e-4)
+        {
+            return x * (1.0 + x * (0.5 + x * ((1.0 / 6.0) + (1.0 / 24.0) * x)));
+        }
+        return Math.Exp(x) - 1.0;
+    }
+
+    private static double BoxCoxScalar(double x, double lam)
+    {
+        double logX = Math.Log(x);
+        if (Math.Abs(lam) < BoxCoxZero) return logX;
+        return Expm1Scalar(lam * logX) / lam;
+    }
+
+    private static double InverseBoxCoxScalar(double y, double lam)
+    {
+        if (Math.Abs(lam) < BoxCoxZero) return Math.Exp(y);
+        return Math.Exp(Log1pScalar(lam * y) / lam);
+    }
+
+    private static double YeoJohnsonScalar(double x, double lam)
+    {
+        if (x >= 0.0)
+        {
+            return Math.Abs(lam) < Float64Spacing
+                ? Log1pScalar(x)
+                : (Math.Pow(x + 1.0, lam) - 1.0) / lam;
+        }
+        double twoMinusLam = 2.0 - lam;
+        return Math.Abs(lam - 2.0) > Float64Spacing
+            ? -(Math.Pow(1.0 - x, twoMinusLam) - 1.0) / twoMinusLam
+            : -Log1pScalar(-x);
+    }
+
+    private static double InverseYeoJohnsonScalar(double y, double lam)
+    {
+        if (y >= 0.0)
+        {
+            return Math.Abs(lam) < Float64Spacing
+                ? Expm1Scalar(y)
+                : Math.Pow(y * lam + 1.0, 1.0 / lam) - 1.0;
+        }
+        double twoMinusLam = 2.0 - lam;
+        return Math.Abs(lam - 2.0) > Float64Spacing
+            ? 1.0 - Math.Pow(1.0 - twoMinusLam * y, 1.0 / twoMinusLam)
+            : 1.0 - Math.Exp(-y);
     }
 
     /// <summary>Transforms then standardizes one column, or un-standardizes then inverts it.</summary>

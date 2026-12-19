@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -106,6 +112,15 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         ScalerTensorOps.EnsureColumnCount(data, _fitData.Columns);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data, _fitData);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data, _fitData);
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var fit = Tensor<T>.FromMatrix(_fitData);
         var missing = MissingMask(x);
@@ -141,6 +156,365 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
     }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, Matrix<T> fitData)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int nFit = fitData.Rows;
+        var result = new Matrix<T>(numRows, numCols);
+        data.AsSpan().CopyTo(result.AsWritableSpan());
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        for (int c = 0; c < numCols; c++) isProcessed[c] = processSet.Contains(c);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double fit = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fitData.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        bool missingIsNaN = double.IsNaN(_missingValue);
+        double missingVal = _missingValue;
+        int kMax = _nNeighbors;
+        bool distanceWeighted = _weights == KNNWeights.Distance;
+
+        double[] colMeans = ArrayPool<double>.Shared.Rent(numCols);
+        double[] dists = nFit > 0 ? ArrayPool<double>.Shared.Rent(nFit) : Array.Empty<double>();
+        double[] topDists = ArrayPool<double>.Shared.Rent(kMax);
+        double[] topVals = ArrayPool<double>.Shared.Rent(kMax);
+        try
+        {
+            for (int c = 0; c < numCols; c++)
+            {
+                double sum = 0.0;
+                int cnt = 0;
+                for (int f = 0; f < nFit; f++)
+                {
+                    double fv = Unsafe.Add(ref fit, f * numCols + c);
+                    if (!IsMissingDouble(fv, missingIsNaN, missingVal))
+                    {
+                        sum += fv;
+                        cnt++;
+                    }
+                }
+                colMeans[c] = cnt > 0 ? sum / cnt : 0.0;
+            }
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int rowOff = r * numCols;
+                bool hasMissing = false;
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (isProcessed[c] && IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                    {
+                        hasMissing = true;
+                        break;
+                    }
+                }
+                if (!hasMissing) continue;
+
+                if (nFit == 0)
+                {
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        if (isProcessed[c] && IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                            Unsafe.Add(ref dst, rowOff + c) = 0.0;
+                    }
+                    continue;
+                }
+
+                // Compute nan_euclidean distances from query row r to all training rows
+                for (int f = 0; f < nFit; f++)
+                {
+                    int fOff = f * numCols;
+                    double sumSq = 0.0;
+                    int overlap = 0;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        double qv = Unsafe.Add(ref src, rowOff + c);
+                        double fv = Unsafe.Add(ref fit, fOff + c);
+                        if (!IsMissingDouble(qv, missingIsNaN, missingVal) && !IsMissingDouble(fv, missingIsNaN, missingVal))
+                        {
+                            double diff = qv - fv;
+                            sumSq += diff * diff;
+                            overlap++;
+                        }
+                    }
+                    dists[f] = overlap == 0 ? double.NaN : Math.Sqrt((numCols * sumSq) / overlap);
+                }
+
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (!isProcessed[c] || !IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                        continue;
+
+                    int found = 0;
+                    for (int f = 0; f < nFit; f++)
+                    {
+                        double d = dists[f];
+                        if (double.IsNaN(d)) continue;
+                        double fv = Unsafe.Add(ref fit, f * numCols + c);
+                        if (IsMissingDouble(fv, missingIsNaN, missingVal)) continue;
+
+                        if (found < kMax)
+                        {
+                            int pos = found;
+                            while (pos > 0 && d < topDists[pos - 1])
+                            {
+                                topDists[pos] = topDists[pos - 1];
+                                topVals[pos] = topVals[pos - 1];
+                                pos--;
+                            }
+                            topDists[pos] = d;
+                            topVals[pos] = fv;
+                            found++;
+                        }
+                        else if (d < topDists[kMax - 1])
+                        {
+                            int pos = kMax - 1;
+                            while (pos > 0 && d < topDists[pos - 1])
+                            {
+                                topDists[pos] = topDists[pos - 1];
+                                topVals[pos] = topVals[pos - 1];
+                                pos--;
+                            }
+                            topDists[pos] = d;
+                            topVals[pos] = fv;
+                        }
+                    }
+
+                    if (found == 0)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = colMeans[c];
+                    }
+                    else if (!distanceWeighted)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < found; i++) sum += topVals[i];
+                        Unsafe.Add(ref dst, rowOff + c) = sum / found;
+                    }
+                    else
+                    {
+                        if (topDists[0] == 0.0)
+                        {
+                            double sum = 0.0;
+                            int zCnt = 0;
+                            for (int i = 0; i < found && topDists[i] == 0.0; i++)
+                            {
+                                sum += topVals[i];
+                                zCnt++;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = sum / zCnt;
+                        }
+                        else
+                        {
+                            double num = 0.0;
+                            double den = 0.0;
+                            for (int i = 0; i < found; i++)
+                            {
+                                double w = 1.0 / topDists[i];
+                                num += w * topVals[i];
+                                den += w;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = num / den;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colMeans);
+            if (nFit > 0) ArrayPool<double>.Shared.Return(dists);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<double>.Shared.Return(topVals);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, Matrix<T> fitData)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int nFit = fitData.Rows;
+        var result = new Matrix<T>(numRows, numCols);
+        data.AsSpan().CopyTo(result.AsWritableSpan());
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        for (int c = 0; c < numCols; c++) isProcessed[c] = processSet.Contains(c);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float fit = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fitData.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        bool missingIsNaN = double.IsNaN(_missingValue);
+        float missingVal = (float)_missingValue;
+        int kMax = _nNeighbors;
+        bool distanceWeighted = _weights == KNNWeights.Distance;
+
+        double[] colMeans = ArrayPool<double>.Shared.Rent(numCols);
+        double[] dists = nFit > 0 ? ArrayPool<double>.Shared.Rent(nFit) : Array.Empty<double>();
+        double[] topDists = ArrayPool<double>.Shared.Rent(kMax);
+        double[] topVals = ArrayPool<double>.Shared.Rent(kMax);
+        try
+        {
+            for (int c = 0; c < numCols; c++)
+            {
+                double sum = 0.0;
+                int cnt = 0;
+                for (int f = 0; f < nFit; f++)
+                {
+                    float fv = Unsafe.Add(ref fit, f * numCols + c);
+                    if (!IsMissingFloat(fv, missingIsNaN, missingVal))
+                    {
+                        sum += fv;
+                        cnt++;
+                    }
+                }
+                colMeans[c] = cnt > 0 ? sum / cnt : 0.0;
+            }
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int rowOff = r * numCols;
+                bool hasMissing = false;
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (isProcessed[c] && IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                    {
+                        hasMissing = true;
+                        break;
+                    }
+                }
+                if (!hasMissing) continue;
+
+                if (nFit == 0)
+                {
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        if (isProcessed[c] && IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                            Unsafe.Add(ref dst, rowOff + c) = 0.0f;
+                    }
+                    continue;
+                }
+
+                for (int f = 0; f < nFit; f++)
+                {
+                    int fOff = f * numCols;
+                    double sumSq = 0.0;
+                    int overlap = 0;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        float qv = Unsafe.Add(ref src, rowOff + c);
+                        float fv = Unsafe.Add(ref fit, fOff + c);
+                        if (!IsMissingFloat(qv, missingIsNaN, missingVal) && !IsMissingFloat(fv, missingIsNaN, missingVal))
+                        {
+                            double diff = (double)qv - (double)fv;
+                            sumSq += diff * diff;
+                            overlap++;
+                        }
+                    }
+                    dists[f] = overlap == 0 ? double.NaN : Math.Sqrt((numCols * sumSq) / overlap);
+                }
+
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (!isProcessed[c] || !IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                        continue;
+
+                    int found = 0;
+                    for (int f = 0; f < nFit; f++)
+                    {
+                        double d = dists[f];
+                        if (double.IsNaN(d)) continue;
+                        float fv = Unsafe.Add(ref fit, f * numCols + c);
+                        if (IsMissingFloat(fv, missingIsNaN, missingVal)) continue;
+
+                        if (found < kMax)
+                        {
+                            int pos = found;
+                            while (pos > 0 && d < topDists[pos - 1])
+                            {
+                                topDists[pos] = topDists[pos - 1];
+                                topVals[pos] = topVals[pos - 1];
+                                pos--;
+                            }
+                            topDists[pos] = d;
+                            topVals[pos] = fv;
+                            found++;
+                        }
+                        else if (d < topDists[kMax - 1])
+                        {
+                            int pos = kMax - 1;
+                            while (pos > 0 && d < topDists[pos - 1])
+                            {
+                                topDists[pos] = topDists[pos - 1];
+                                topVals[pos] = topVals[pos - 1];
+                                pos--;
+                            }
+                            topDists[pos] = d;
+                            topVals[pos] = fv;
+                        }
+                    }
+
+                    if (found == 0)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = (float)colMeans[c];
+                    }
+                    else if (!distanceWeighted)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < found; i++) sum += topVals[i];
+                        Unsafe.Add(ref dst, rowOff + c) = (float)(sum / found);
+                    }
+                    else
+                    {
+                        if (topDists[0] == 0.0)
+                        {
+                            double sum = 0.0;
+                            int zCnt = 0;
+                            for (int i = 0; i < found && topDists[i] == 0.0; i++)
+                            {
+                                sum += topVals[i];
+                                zCnt++;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = (float)(sum / zCnt);
+                        }
+                        else
+                        {
+                            double num = 0.0;
+                            double den = 0.0;
+                            for (int i = 0; i < found; i++)
+                            {
+                                double w = 1.0 / topDists[i];
+                                num += w * topVals[i];
+                                den += w;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = (float)(num / den);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colMeans);
+            if (nFit > 0) ArrayPool<double>.Shared.Return(dists);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<double>.Shared.Return(topVals);
+        }
+
+        return result;
+    }
+
+    private static bool IsMissingDouble(double value, bool missingIsNaN, double missingVal) =>
+        double.IsNaN(value) || (!missingIsNaN && value == missingVal);
+
+    private static bool IsMissingFloat(float value, bool missingIsNaN, float missingVal) =>
+        float.IsNaN(value) || (!missingIsNaN && value == missingVal);
 
     /// <summary>
     /// The imputed values of column <paramref name="col"/> for the <paramref name="receivers"/> rows.
