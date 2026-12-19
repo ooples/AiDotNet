@@ -148,4 +148,49 @@ public class ModelTypeRegistryTests
         // Clean up: remove the factory so other tests aren't affected
         ModelTypeRegistry.RegisterFactory(typeName, null);
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task CreateInstance_ModelWithoutAParameterlessConstructor_DeserializesAndPredicts()
+    {
+        // RidgeRegression has no parameterless constructor, only (options = null, regularization = null). The
+        // registry must run that constructor: an uninitialized instance has no state registry, numeric ops or
+        // options, and Deserialize threw on them.
+        await Task.Yield();
+        var trained = new AiDotNet.Regression.RidgeRegression<double>();
+        var x = new AiDotNet.Tensors.LinearAlgebra.Matrix<double>(6, 1);
+        var y = new AiDotNet.Tensors.LinearAlgebra.Vector<double>(6);
+        for (int i = 0; i < 6; i++) { x[i, 0] = i; y[i] = 3 * i + 1; }
+        trained.Train(x, y);
+        byte[] bytes;
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            bytes = trained.Serialize();
+        }
+
+        var created = ModelTypeRegistry.CreateInstance<double>(typeof(AiDotNet.Regression.RidgeRegression<>));
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            created.Deserialize(bytes);
+        }
+
+        var restored = Assert.IsType<AiDotNet.Regression.RidgeRegression<double>>(created);
+        Assert.Equal(trained.Predict(x).ToArray(), restored.Predict(x).ToArray());
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CreateInstance_TypeThatIsNotAModel_IsRejectedWithoutBeingConstructed()
+    {
+        await Task.Yield();
+        ConstructionProbe.Constructed = 0;
+        var ex = Assert.Throws<InvalidOperationException>(() => ModelTypeRegistry.CreateInstance<double>(typeof(ConstructionProbe)));
+        Assert.Contains("does not implement IModelSerializer", ex.Message);
+        Assert.Equal(0, ConstructionProbe.Constructed);
+    }
+
+    private sealed class ConstructionProbe
+    {
+        public static int Constructed;
+
+        public ConstructionProbe() => Constructed++;
+    }
 }

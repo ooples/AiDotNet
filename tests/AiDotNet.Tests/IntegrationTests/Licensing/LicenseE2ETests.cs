@@ -65,7 +65,7 @@ public class LicenseE2ETests : IDisposable
     {
         // Step 1: Simulate receiving a community license key from the register-community-license
         // Edge Function. The response shape is: { success: true, license_key: "aidn.xxx.yyy", tier: "community" }
-        var communityKey = LicenseTestSupport.SignedKey("comm12345678");
+        var communityKey = LicenseTestSupport.ValidOfflineKey("comm12345678");
 
         // Step 2: Set the key via environment variable (one of the three resolution methods)
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", communityKey);
@@ -109,7 +109,7 @@ public class LicenseE2ETests : IDisposable
         ClearAllLicenseSources();
 
         // Step 1: Simulate writing a community key to the license file (as the website would instruct)
-        var communityKey = LicenseTestSupport.SignedKey("filekey12345");
+        var communityKey = LicenseTestSupport.ValidOfflineKey("filekey12345");
 
         string dir = (Path.GetDirectoryName(_licenseFilePath) ?? throw new InvalidOperationException("Path.GetDirectoryName(_licenseFilePath) is null where it is required."));
         if (!Directory.Exists(dir))
@@ -145,7 +145,7 @@ public class LicenseE2ETests : IDisposable
         ClearAllLicenseSources();
 
         // Step 1: Create an explicit license key object (as a paid customer would)
-        var licenseKey = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("pro123456789"))
+        var licenseKey = new AiDotNetLicenseKey(LicenseTestSupport.ValidOfflineKey("pro123456789"))
         {
             ServerUrl = string.Empty, // offline-only for test
         };
@@ -232,7 +232,7 @@ public class LicenseE2ETests : IDisposable
                     builder.SerializeModel(result));
 
                 // Step 5: Add a license key — should immediately unblock
-                Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.SignedKey("rescue12345"));
+                Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", LicenseTestSupport.ValidOfflineKey("rescue12345"));
 
                 byte[] serialized2 = builder.SerializeModel(result);
                 Assert.True(serialized2.Length > 0, "Licensed serialize should succeed after trial exhaustion");
@@ -290,12 +290,12 @@ public class LicenseE2ETests : IDisposable
     public async Task E2E_ValidKeyFormat_AcceptedByOfflineValidator()
     {
         // Post-fail-closed: a valid FORMAT alone is no longer accepted offline — the signature must
-        // verify against the embedded build key. These are genuinely signed keys, so they're accepted.
+        // verify against the embedded public key. These are genuinely signed aidn2 tokens, so they're accepted.
         var validKeys = new[]
         {
-            LicenseTestSupport.SignedKey("abc123def456"),
-            LicenseTestSupport.SignedKey("community123"),
-            LicenseTestSupport.SignedKey("anothervalidid"),
+            LicenseTestSupport.ValidOfflineKey("abc123def456"),
+            LicenseTestSupport.ValidOfflineKey("community123"),
+            LicenseTestSupport.ValidOfflineKey("anothervalidid"),
         };
 
         foreach (var key in validKeys)
@@ -383,12 +383,12 @@ public class LicenseE2ETests : IDisposable
 
     /// <summary>
     /// Asserts the correct offline validation status depending on whether this is
-    /// an official build (with HMAC enforcement) or a dev/CI build (format-only).
+    /// an official build or a dev/CI build: both verify aidn2 signatures against the embedded public key.
     /// </summary>
     private static void AssertOfflineValidationStatus(LicenseValidationResult result)
     {
-        // Tests now pass genuinely HMAC-signed keys (LicenseTestSupport.SignedKey) and the License
-        // collection fixture injects the build key, so offline validation verifies the signature and
+        // Tests pass genuinely signed aidn2 tokens (LicenseTestSupport.ValidOfflineKey) and the License
+        // collection fixture injects the test public key, so offline validation verifies the signature and
         // returns Active. (Pre-fail-closed this branched on IsOfficialBuild because the keys were unsigned.)
         Assert.Equal(LicenseKeyStatus.Active, result.Status);
     }

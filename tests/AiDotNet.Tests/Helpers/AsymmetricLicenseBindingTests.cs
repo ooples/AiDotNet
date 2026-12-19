@@ -97,6 +97,7 @@ public class AsymmetricLicenseBindingTests
     public async Task Aidn2_Revocation_RevokedJtiIsRejected()
     {
         await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
         try
         {
             LicenseRevocationProvider.OverrideForTesting(
@@ -115,6 +116,7 @@ public class AsymmetricLicenseBindingTests
     public async Task Aidn2_Revocation_NonRevokedJtiIsActive()
     {
         await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
         try
         {
             LicenseRevocationProvider.OverrideForTesting(
@@ -133,6 +135,7 @@ public class AsymmetricLicenseBindingTests
     public async Task Aidn2_Revocation_SameSecondCrlsAreMerged_NotDiscarded()
     {
         await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
         try
         {
             // Two additive CRLs issued in the SAME second (identical iat): the second must NOT be discarded
@@ -160,6 +163,7 @@ public class AsymmetricLicenseBindingTests
     public async Task Aidn2_Revocation_ExpiredCrlIsIgnored_TokenStaysActive()
     {
         await Task.Yield();
+        using var cache = LicenseTestSupport.WithTempLicenseCache();
         try
         {
             // A CRL that expired yesterday is stale → not enforced (fail-open); the token stays Active.

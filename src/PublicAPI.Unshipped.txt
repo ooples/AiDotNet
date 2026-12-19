@@ -29627,3 +29627,4 @@ virtual AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateWithControl(s
 virtual AiDotNet.Diffusion.Control.ControlNetUnionModel<T>.GenerateWithMultiControl(string! prompt, AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! controlImages, AiDotNet.Diffusion.Control.ControlType[]! controlTypes, string? negativePrompt = null, int width = 1024, int height = 1024, int numInferenceSteps = 25, double? guidanceScale = null, double conditioningStrength = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(out long count) -> bool
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
+static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!

@@ -92,7 +92,7 @@ internal static class ModelPayloadEncryption
 
         try
         {
-            key = DeriveKey(licenseKey, salt);
+            key = DeriveKey(ModelKeyMaterial(licenseKey), salt);
             var aad = string.IsNullOrEmpty(aadText)
                 ? Array.Empty<byte>()
                 : Encoding.UTF8.GetBytes(aadText);
@@ -127,6 +127,11 @@ internal static class ModelPayloadEncryption
     /// <exception cref="CryptographicException">Thrown when the key is wrong or data has been tampered with.</exception>
     /// <exception cref="PlatformNotSupportedException">Thrown on the net462, net471 and netstandard2.0 builds.</exception>
     public static byte[] Decrypt(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
+    {
+        return DecryptCore(ciphertext, ModelKeyMaterial(licenseKey), salt, nonce, tag, aadText);
+    }
+
+    private static byte[] DecryptCore(byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag, string aadText)
     {
         if (ciphertext is null)
         {
@@ -177,6 +182,51 @@ internal static class ModelPayloadEncryption
             CryptographicOperations.ZeroMemory(key);
         }
 #endif
+    }
+
+    /// <summary>
+    /// Returns the string a model file's encryption key is derived from. For a signed <c>aidn2</c> license
+    /// token that carries a model-key secret (<c>mk</c>), this is derived from the license id and that
+    /// secret, so a renewed token for the same license (new expiry, issuance id and signature, same
+    /// <c>mk</c>) still opens models saved under the previous one. Any other key, an aidn2 token without
+    /// <c>mk</c>, and an aidn2 token whose signature this build cannot verify, is used as-is.
+    /// </summary>
+    /// <remarks>
+    /// The secret is a random 256-bit value only present inside genuine signed tokens for the license, so
+    /// the model key cannot be reconstructed from public data such as the license id. Only this derivation
+    /// is accepted when reading: the model file format is internal until v1, so files keyed any other way
+    /// are not opened.
+    /// </remarks>
+    internal static string ModelKeyMaterial(string licenseKey)
+    {
+        // Left to the caller's argument validation, which reports a missing key.
+        if (string.IsNullOrWhiteSpace(licenseKey)) return licenseKey;
+
+        string trimmed = licenseKey.Trim();
+        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(trimmed)
+            && AsymmetricLicenseVerifier.TryVerifySignature(trimmed, out LicenseClaims claims, out _)
+            && claims.Sub is { Length: > 0 } sub
+            && IsModelKeySecret(claims.Mk))
+        {
+            return "aidn2-model-key:v1:" + sub + ":" + claims.Mk;
+        }
+
+        return licenseKey;
+    }
+
+    // A model-key secret is exactly 32 random bytes in canonical unpadded base64url (43 characters).
+    private static bool IsModelKeySecret(string? mk)
+    {
+        if (mk is null || mk.Length != 43) return false;
+        try
+        {
+            byte[] bytes = Base64UrlHelper.Decode(mk);
+            return bytes.Length == 32 && string.Equals(Base64UrlHelper.Encode(bytes), mk, StringComparison.Ordinal);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -238,7 +288,7 @@ internal static class ModelPayloadEncryption
 
         try
         {
-            key = DeriveSignedKey(licenseKey, salt, decryptionToken);
+            key = DeriveSignedKey(ModelKeyMaterial(licenseKey), salt, decryptionToken);
             var aad = string.IsNullOrEmpty(aadText)
                 ? Array.Empty<byte>()
                 : Encoding.UTF8.GetBytes(aadText);
@@ -262,6 +312,13 @@ internal static class ModelPayloadEncryption
     public static byte[] DecryptSigned(
         byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag,
         string aadText, byte[]? decryptionToken = null)
+    {
+        return DecryptSignedCore(ciphertext, ModelKeyMaterial(licenseKey), salt, nonce, tag, aadText, decryptionToken);
+    }
+
+    private static byte[] DecryptSignedCore(
+        byte[] ciphertext, string licenseKey, byte[] salt, byte[] nonce, byte[] tag,
+        string aadText, byte[]? decryptionToken)
     {
         if (ciphertext is null)
         {

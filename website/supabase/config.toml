@@ -47,6 +47,9 @@ verify_jwt = false
 [functions.admin-resend-license-email]
 verify_jwt = false
 
+[functions.admin-issue-offline-license]
+verify_jwt = false
+
 [functions.billing-portal]
 verify_jwt = false
 

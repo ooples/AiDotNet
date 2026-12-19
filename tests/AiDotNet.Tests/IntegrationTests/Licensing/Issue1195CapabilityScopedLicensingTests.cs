@@ -294,7 +294,9 @@ public class Issue1195CapabilityScopedLicensingTests
         // expects a real key would silently exercise the trial
         // fallback path instead).
         string? originalLicenseEnv = Environment.GetEnvironmentVariable("AIDOTNET_LICENSE_KEY");
+        string? originalLicenseFileEnv = Environment.GetEnvironmentVariable(LicenseKeyResolver.FileEnvVarName);
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", null);
+        Environment.SetEnvironmentVariable(LicenseKeyResolver.FileEnvVarName, null);
 
         string tempDir = Path.Combine(Path.GetTempPath(), "aidotnet-issue1195-counter-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -302,6 +304,9 @@ public class Issue1195CapabilityScopedLicensingTests
 
         try
         {
+            // No license from the machine running the test either: a real ~/.aidotnet/license.key would
+            // license the save and the trial counter would (correctly) not tick.
+            using (LicenseKeyResolver.OverrideHomeLicensePathForTesting(Path.Combine(tempDir, "no-license.key")))
             using (ModelPersistenceGuard.SetTestTrialFilePathOverride(trialPath))
             {
                 var manager = new TrialStateManager(trialPath);
@@ -358,6 +363,7 @@ public class Issue1195CapabilityScopedLicensingTests
         finally
         {
             Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", originalLicenseEnv);
+            Environment.SetEnvironmentVariable(LicenseKeyResolver.FileEnvVarName, originalLicenseFileEnv);
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
             catch { /* best effort */ }
         }
