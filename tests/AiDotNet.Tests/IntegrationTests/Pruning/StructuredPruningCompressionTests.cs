@@ -11,6 +11,7 @@ using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
+using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.LossFunctions;
 using AiDotNet.ModelCompression;
 using AiDotNet.Models;
@@ -752,5 +753,117 @@ public class StructuredPruningCompressionTests
         encoderClone.SetTrainingMode(false);
         AssertFinite(encoderClone.Forward(x));
         return Task.CompletedTask;
+    });
+
+    private sealed class BestTrackingAdam : AdamOptimizer<float, Tensor<float>, Tensor<float>>
+    {
+        public BestTrackingAdam(NeuralNetwork<float> network)
+            : base(network, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { MaxIterations = 1 })
+        {
+        }
+
+        public void Evaluate(IFullModel<float, Tensor<float>, Tensor<float>> solution, float fitness,
+            ref OptimizationStepData<float, Tensor<float>, Tensor<float>> best)
+            => UpdateBestSolution(new OptimizationStepData<float, Tensor<float>, Tensor<float>> { Solution = solution, FitnessScore = fitness }, ref best);
+    }
+
+    [Fact(Timeout = 120000)]
+    public Task A_diverged_step_after_the_last_pruning_never_becomes_the_best() => WithCpuEngine(() =>
+    {
+        var network = Chain(1);
+        var optimizer = new BestTrackingAdam(network);
+        var best = new OptimizationStepData<float, Tensor<float>, Tensor<float>>();
+        var beforePruning = Chain(2);
+        optimizer.Evaluate(beforePruning, 1f, ref best);
+        Assert.Same(beforePruning, best.Solution);
+
+        // The restart takes the next finite step only: a NaN step keeps the finite best and leaves the restart pending.
+        optimizer.RestartBestSolutionTracking();
+        optimizer.Evaluate(Chain(3), float.NaN, ref best);
+        Assert.Same(beforePruning, best.Solution);
+        Assert.False(float.IsNaN(best.FitnessScore));
+        Assert.True(optimizer.RestartRefusedNonFiniteCandidate);
+        var afterPruning = Chain(4);
+        optimizer.Evaluate(afterPruning, 5f, ref best);
+        Assert.Same(afterPruning, best.Solution);
+        Assert.False(optimizer.RestartRefusedNonFiniteCandidate);
+
+        // No finite step after the last pruning: the build completes the pruning and then fails explicitly rather than
+        // returning the stale (unpruned) best.
+        optimizer.RestartBestSolutionTracking();
+        optimizer.Evaluate(Chain(5), float.PositiveInfinity, ref best);
+        var schedule = NeuronPruning(taylor: false).CreateSchedule();
+        schedule.Attach(network);
+        var finish = typeof(AiModelBuilder<float, Tensor<float>, Tensor<float>>).GetMethod("FinishConfiguredPruning",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => finish.Invoke(
+            new AiModelBuilder<float, Tensor<float>, Tensor<float>>(), new object?[] { schedule, network, best.Solution, optimizer }));
+        var failure = Assert.IsType<InvalidOperationException>(error.InnerException);
+        Assert.Contains("diverged", failure.Message);
+        AssertHalfPruned(network);
+        return Task.CompletedTask;
+    });
+
+    private const int Vocab = 11, Sequence = 7, Sequences = 8;
+
+    private static NeuralNetwork<float> TokenModel()
+    {
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            complexity: NetworkComplexity.Simple,
+            inputSize: Sequence,
+            outputSize: Vocab,
+            layers: new List<ILayer<float>>
+            {
+                new EmbeddingLayer<float>(Vocab, 8),
+                new DenseLayer<float>(8, activationFunction: new SiLUActivation<float>()),
+                new DenseLayer<float>(Vocab, activationFunction: new IdentityActivation<float>()),
+            });
+        return new NeuralNetwork<float>(arch, lossFunction: new CrossEntropyLoss<float>());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Failed_auxiliary_objective_setup_leaves_no_multi_token_heads(bool streaming) => WithCpuEngine(async () =>
+    {
+        var rng = RandomHelper.CreateSeededRandom(11);
+        var x = new Tensor<float>(new[] { Sequences, Sequence });
+        for (int b = 0; b < Sequences; b++)
+            for (int t = 0; t < Sequence; t++) x[b, t] = rng.Next(Vocab);
+        var y = new Tensor<float>(new[] { Sequences, Sequence, Vocab });
+        var teacher = TokenModel();
+        var student = TokenModel();
+        _ = teacher.Predict(x);
+        _ = student.Predict(x);
+        int ownParameters = student.GetParameters().Length;
+
+        Task Build(IDistillationStrategy<float> strategy)
+        {
+            var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(student)
+                .ConfigureOptimizer(new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(student,
+                    new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.02, MaxIterations = 1 }))
+                .ConfigureCompilation(CompilationOptions.Eager)
+                .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    TeacherModel = teacher, Strategy = strategy, BatchSize = 4, Epochs = 1, FreezeTeacher = true,
+                    ValidateAfterEpoch = false, UseEarlyStopping = false,
+                    MultiTokenLookaheadSteps = 2, MultiTokenLossWeight = 0.3, DiscardAuxiliaryHeadsOnExport = true,
+                });
+            return streaming ? builder.ConfigureDataLoader(Streaming(x, y, 4)).BuildAsync() : builder.BuildAsync(x, y);
+        }
+
+        // The prompt-in-the-loop objective needs a SAM-family student: its setup fails after the heads are attached.
+        await Assert.ThrowsAsync<NotSupportedException>(() => Build(new PromptInTheLoopDistillationStrategy<float>()));
+        Assert.Empty(student.AttachedAuxiliaryTrainingHeads);
+        Assert.Equal(ownParameters, student.GetParameters().Length);
+        Assert.All(student.Layers.OfType<LayerBase<float>>(), layer => Assert.Null(layer.ForwardTap));
+
+        // The student is as it was: a second build attaches, trains and discards the heads again.
+        await Build(new TaidAdaptiveDistillationStrategy<float>());
+        Assert.Empty(student.AttachedAuxiliaryTrainingHeads);
+        Assert.Equal(ownParameters, student.GetParameters().Length);
     });
 }
