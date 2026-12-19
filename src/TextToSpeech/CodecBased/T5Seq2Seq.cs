@@ -250,6 +250,24 @@ internal sealed class T5Seq2Seq<T>
         }
     }
 
+    /// <summary>
+    /// The number of parameters the constructor allocates for <paramref name="c"/>, without allocating them. Kept beside the
+    /// constructor (and <see cref="T5Block{T}"/>'s) so the two describe the same layers.
+    /// </summary>
+    internal static long ParameterCount(T5Configuration c)
+    {
+        long d = c.ModelDim;
+        long attention = 4 * d * c.Heads * c.KeyValueDim;                       // q, k, v, o
+        long Block(bool decoder) => d + attention + (decoder ? d + attention : 0) + d
+            + (c.GatedGelu ? 2 : 1) * d * c.FeedForwardDim + (long)c.FeedForwardDim * d;
+        long count = (c.SeparateEncoderEmbedding ? 2 : 1) * (long)c.VocabularySize * d
+            + c.EncoderLayers * Block(false) + (long)c.RelativeBuckets * c.Heads + d;
+        if (c.DecoderLayers > 0)
+            count += c.DecoderLayers * Block(true) + (long)c.RelativeBuckets * c.Heads + d
+                + (c.TieWordEmbeddings ? 0 : d * c.VocabularySize);
+        return count;
+    }
+
     /// <summary>The untied output projection <c>lm_head</c> (T5 v1.1); null when the logits reuse the shared
     /// embedding.</summary>
     public BiasFreeLinearLayer<T>? LanguageModelHead { get; }
@@ -685,12 +703,8 @@ internal sealed class T5Seq2Seq<T>
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
             return std * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         }
-        void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, double std)
-        {
-            var values = new double[inputs * outputs];
-            for (int i = 0; i < values.Length; i++) values[i] = Normal(factor * std);
-            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(values)));
-        }
+        // Draws straight into the weights rather than staging each matrix in a double[] and a T[] first.
+        void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, double std) => layer.Reinitialize(() => Normal(factor * std));
         void Attention(T5Attention<T> attention)
         {
             Fill(attention.Query, c.ModelDim, inner, Math.Pow((double)c.ModelDim * c.KeyValueDim, -0.5));

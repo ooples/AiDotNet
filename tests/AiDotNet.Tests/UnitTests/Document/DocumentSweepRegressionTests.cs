@@ -142,6 +142,57 @@ public sealed class DocumentSweepRegressionTests
         Assert.All(before.Zip(after, (b, a) => (b, a)), p => Assert.Equal(p.b.Confidence, p.a.Confidence, 10));
     }
 
+    private static DocBank<double> SmallPixelOnlyDocBank() => new(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 0),
+        options: new DocBankOptions { ImageSize = 64, BackboneChannels = 16, HiddenDim = 16 });
+
+    [Fact]
+    public void DocBank_ThatNeverClassifiedTokens_CountsReturnsAndSavesOnlyItsPageSegmentationWeights()
+    {
+        // Issue #3075: the lazily built token classifier was read through its building accessor by every parameter
+        // surface, so a pixel-only DocBank reported 112,111,881 parameters (a LayoutLM-base it never used beside its
+        // 95,997) and serialized all of them. The classifier is built on first use, not by being counted.
+        using var model = SmallPixelOnlyDocBank();
+        Assert.Equal(95_997, model.GetParameterCount());
+        var input = new Tensor<double>(new[] { 1, 3, 64, 64 });
+        var prediction = model.Predict(input);
+        Assert.Equal(95_997, model.GetParameters().Length);
+        byte[] bytes = model.Serialize();
+        Assert.True(bytes.Length < 4 * 1024 * 1024, $"a 95,997 parameter DocBank serialized to {bytes.Length:N0} bytes");
+
+        using var restored = SmallPixelOnlyDocBank();
+        restored.Deserialize(bytes);
+        Assert.Equal(95_997, restored.GetParameterCount());
+        Assert.Equal(model.GetParameters().ToArray(), restored.GetParameters().ToArray());
+        Assert.Equal(prediction.ToArray(), restored.Predict(input).ToArray());
+    }
+
+    [Fact]
+    public void DocBank_SerializeRoundTrip_CarriesTheTokenClassifierOnceItHasBeenBuilt()
+    {
+        var options = new DocBankOptions
+        {
+            ImageSize = 64, BackboneChannels = 16, HiddenDim = 16,
+            TokenClassifierOptions = new LayoutLMOptions { MaxSequenceLength = 16, HiddenDim = 16, NumLayers = 1, NumHeads = 2, VocabSize = 50 }
+        };
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 0);
+        using var model = new DocBank<double>(architecture, options: options);
+        var packed = new Tensor<double>(new[] { 3, 5 }, new Vector<double>(new[] { 5.0, 10, 10, 200, 40, 6.0, 210, 10, 400, 40, 7.0, 10, 60, 300, 90 }));
+        var before = model.ClassifyTokens(packed);
+        byte[] bytes = model.Serialize();
+
+        using var restored = new DocBank<double>(architecture, options: options);
+        restored.Deserialize(bytes);
+        var after = restored.ClassifyTokens(packed);
+
+        Assert.Equal(model.GetParameterCount(), restored.GetParameterCount());
+        Assert.Equal(before.Select(p => p.Label).ToArray(), after.Select(p => p.Label).ToArray());
+        Assert.All(before.Zip(after, (b, a) => (b, a)), p => Assert.Equal(p.b.Confidence, p.a.Confidence, 10));
+    }
+
     private static PICK<double> SmallPick() => new(
         new NeuralNetworkArchitecture<double>(
             inputType: InputType.TwoDimensional,

@@ -3120,6 +3120,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         get
         {
+            // A model that builds its networks on first use can answer the count from its configuration until then.
+            // The layout below runs EnsureParametersReady, which builds them: counting a paper-size MusicGen
+            // allocated all 1.5 B of its weights (#3075). Every value surface still builds.
+            if (TryCountParametersBeforeBuild(out long unbuilt))
+                return unbuilt;
+
             // A network read is an explicit value boundary: GetParameters materializes every slot
             // whose shape is already known. Report that restorable projection up front so count and
             // the vector it sizes cannot disagree. LayerBase.ParameterCount remains the lower-level
@@ -3135,6 +3141,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // one disjoint subtotal (ConformerFP lost 384 values; InternImage lost 59,392).
             return layout.RestorableParameterCount;
         }
+    }
+
+    /// <summary>
+    /// Lets a model whose networks are built on first use (see <see cref="EnsureParametersReady"/>) report its
+    /// parameter count without building them. Return <c>true</c> with the count the built model will report, only
+    /// while the networks are not built; the default declines, so the count is read from the parameter layout.
+    /// </summary>
+    /// <param name="count">The count of the built model.</param>
+    protected virtual bool TryCountParametersBeforeBuild(out long count)
+    {
+        count = 0;
+        return false;
     }
 
     /// <summary>
@@ -27445,17 +27463,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// example, converted a waveform to log-mel in <c>PrepareInputForTraining</c> and then treated that
     /// log-mel tensor as another waveform in its override. Models that inherit the base forward keep
     /// using <see cref="PrepareInputForTraining"/> exactly once.
+    /// <para>The override owns the conversion only when it is declared BELOW the preparation hook. A class that
+    /// declares both (DocumentNeuralNetworkBase: a training forward that threads the key-padding mask, beside the
+    /// document preprocessing) wrote its forward for the prepared input, and skipping the hook handed Donut's Swin
+    /// patch embedding an unbatched page.</para>
     /// </remarks>
     private bool ForwardForTrainingOwnsPublicInputPreparation()
     {
         if (_forwardForTrainingOwnsPublicInputPreparation.HasValue)
             return _forwardForTrainingOwnsPublicInputPreparation.Value;
 
-        var method = GetType().GetMethod(
-            nameof(ForwardForTraining),
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
-        bool ownsPreparation = method is not null
-            && method.DeclaringType != typeof(NeuralNetworkBase<T>);
+        const System.Reflection.BindingFlags Instance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var forward = GetType().GetMethod(nameof(ForwardForTraining), Instance, null, new[] { typeof(Tensor<T>) }, null);
+        var prepare = GetType().GetMethod(nameof(PrepareInputForTraining), Instance, null, new[] { typeof(Tensor<T>) }, null);
+        var forwardOwner = forward?.DeclaringType == typeof(NeuralNetworkBase<T>) ? null : forward?.DeclaringType;
+        var prepareOwner = prepare?.DeclaringType == typeof(NeuralNetworkBase<T>) ? null : prepare?.DeclaringType;
+        bool ownsPreparation = forwardOwner is not null
+            && (prepareOwner is null || forwardOwner.IsSubclassOf(prepareOwner));
         _forwardForTrainingOwnsPublicInputPreparation = ownsPreparation;
         return ownsPreparation;
     }
