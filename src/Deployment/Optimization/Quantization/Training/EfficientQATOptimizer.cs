@@ -307,8 +307,9 @@ public class EfficientQATOptimizer<T>
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            ApplyBlockWiseQuantizationDirectCpu(weights.AsSpan(), result, blockState.BlockScales, blockState.BlockZeroPoints, blockSize, numBlocks, qMin, qMax);
-            return new Vector<T>(result);
+            var direct = new T[weights.Length];
+            ApplyBlockWiseQuantizationDirectCpu(weights.AsSpan(), direct, blockState.BlockScales, blockState.BlockZeroPoints, blockSize, numBlocks, qMin, qMax);
+            return new Vector<T>(direct);
         }
 
         // Process each block independently
@@ -375,8 +376,9 @@ public class EfficientQATOptimizer<T>
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            ComputeGradDirectCpu(gradOutput.AsSpan(), result, blockState.BlockScales, blockSize, numBlocks, n);
-            return new Vector<T>(result);
+            var direct = new T[weights.Length];
+            ComputeGradDirectCpu(gradOutput.AsSpan(), direct, blockState.BlockScales, blockSize, numBlocks, n);
+            return new Vector<T>(direct);
         }
 
         for (int b = 0; b < numBlocks; b++)

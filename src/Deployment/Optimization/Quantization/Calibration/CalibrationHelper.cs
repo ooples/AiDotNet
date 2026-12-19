@@ -361,7 +361,7 @@ public class CalibrationHelper<T, TInput, TOutput>
         {
             for (int i = 0; i < n; i++)
             {
-                double val = Convert.ToDouble(parameters[i]);
+                double val = values[i];
                 double absVal = Math.Abs(val);
 
                 paramStats.MinValue = Math.Min(paramStats.MinValue, val);
@@ -620,6 +620,74 @@ public class CalibrationHelper<T, TInput, TOutput>
         }
 
         return null;
+    }
+
+    private static Dictionary<ILayer<T>, int>? BuildLayerIndexMap(object model)
+    {
+        if (model is not ILayeredModel<T> layeredModel)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<ILayer<T>, int>(LayerReferenceComparer.Instance);
+        foreach (var info in layeredModel.GetAllLayerInfo())
+        {
+            if (info.Layer is not null && !map.ContainsKey(info.Layer))
+            {
+                map[info.Layer] = info.Index;
+            }
+        }
+
+        return map.Count > 0 ? map : null;
+    }
+
+    private static void AccumulateObservedLayerGrams(
+        LayerForwardObserver<T> observer,
+        Dictionary<ILayer<T>, int> layerToIndex,
+        ActivationStatistics<T> stats)
+    {
+        var calls = observer.Calls;
+        for (int i = 0; i < calls.Count; i++)
+        {
+            var (layer, layerInput, _) = calls[i];
+            if (!layerToIndex.TryGetValue(layer, out int layerIndex))
+            {
+                continue;
+            }
+
+            // Only layers the full-Hessian path can use: collecting a Gram matrix for any other layer is wasted work.
+            if (!Strategies.GPTQQuantizer<T, TInput, TOutput>.SupportsFullHessian(layer))
+            {
+                continue;
+            }
+
+            var weights = layer.GetWeights();
+            if (weights is null || weights.Rank != 2)
+            {
+                continue;
+            }
+
+            if (!stats.LayerStatsByIndex.TryGetValue(layerIndex, out var indexedStats))
+            {
+                indexedStats = new LayerActivationStats<T>
+                {
+                    LayerIndex = layerIndex,
+                    LayerName = layer.LayerName
+                };
+                stats.LayerStatsByIndex[layerIndex] = indexedStats;
+            }
+
+            indexedStats.AccumulateInputGram(layerInput);
+        }
+    }
+
+    private sealed class LayerReferenceComparer : IEqualityComparer<ILayer<T>>
+    {
+        public static readonly LayerReferenceComparer Instance = new();
+
+        public bool Equals(ILayer<T>? x, ILayer<T>? y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(ILayer<T> obj) => RuntimeHelpers.GetHashCode(obj);
     }
 
     private static bool CanUseDirectCpu()

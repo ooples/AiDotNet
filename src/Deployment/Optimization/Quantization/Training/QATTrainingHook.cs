@@ -971,9 +971,8 @@ public class QATTrainingHook<T>
         }
         else
         {
-            for (int i = 0; i < weights.Length; i++)
+            foreach (double val in ConversionsHelper.ToDoubles<T>(weights.AsSpan()))
             {
-                double val = Convert.ToDouble(weights[i]);
                 minVal = Math.Min(minVal, val);
                 maxVal = Math.Max(maxVal, val);
             }
@@ -1496,8 +1495,9 @@ public class QATTrainingHook<T>
             && GradientTape<T>.Current is null
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            FakeQuantizeDirectCpu(input.AsSpan(), result, scale, zeroPoint, qMin, qMax);
-            return new Vector<T>(result);
+            var direct = new T[input.Length];
+            FakeQuantizeDirectCpu(input.AsSpan(), direct, scale, zeroPoint, qMin, qMax);
+            return new Vector<T>(direct);
         }
 
         for (int i = 0; i < n; i++)
