@@ -164,7 +164,7 @@ public class LicenseKeyTests
     {
         // Use empty ServerUrl for explicit offline-only mode.
         // Null ServerUrl now means "use DefaultServerUrl" (online validation).
-        var license = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("test123"))
+        var license = new AiDotNetLicenseKey(LicenseTestSupport.ValidOfflineKey("test123"))
         {
             ServerUrl = ""  // Explicit offline mode
         };
@@ -178,7 +178,7 @@ public class LicenseKeyTests
     [Fact(Timeout = 60000)]
     public async Task LicenseValidator_ExplicitOffline_SetsOfflineMessage()
     {
-        var license = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("test123"))
+        var license = new AiDotNetLicenseKey(LicenseTestSupport.ValidOfflineKey("test123"))
         {
             ServerUrl = ""  // Explicit offline mode
         };

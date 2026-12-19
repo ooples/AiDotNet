@@ -43,22 +43,203 @@ internal static class LicenseRevocationProvider
     private static readonly object _lock = new();
     private static bool _embeddedLoaded;
     private static bool _diskCacheLoaded;
+    private static DateTime _diskCacheStamp;
     private static Crl? _embedded;   // release-embedded CRL (verified once)
     private static Crl? _fetched;    // newer CRL installed from an online refresh (verified on install)
 
     /// <summary>
-    /// Returns true when a valid (signature-verified, unexpired) CRL revokes this token by its
-    /// <paramref name="kid"/> or <paramref name="jti"/>. The most recent valid CRL among the embedded and
-    /// the online-fetched copies is consulted. Fails open (returns false) when no valid CRL is present.
+    /// The environment variable naming a signed CRL file to load, for air-gapped hosts that never fetch one.
+    /// The file has the same signed envelope as the online CRL (verified against the embedded public key) and
+    /// is typically issued with a longer lifetime by the admin revocation-list export.
     /// </summary>
-    internal static bool IsRevoked(string? kid, string? jti)
-    {
-        var crl = Effective();
-        if (crl is null) return false;
+    internal const string CrlFileEnvVarName = "AIDOTNET_LICENSE_CRL_FILE";
 
-        if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid)) return true;
-        if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti)) return true;
-        return false;
+    /// <summary>Upper bound on a CRL file. A real list is kilobytes; anything far larger is rejected unread.</summary>
+    private const long MaxCrlFileBytes = 16L * 1024 * 1024;
+
+    // CRL loaded from AIDOTNET_LICENSE_CRL_FILE (verified on load), and the file state it was loaded from.
+    // Guarded by _fileGate, never by _lock, so file I/O and verification never block other revocation checks.
+    private static readonly object _fileGate = new();
+    private static string? _fileCrlPath;
+    private static DateTime _fileCrlWriteTimeUtc;
+    private static long _fileCrlLength = -1;
+    private static Crl? _fileCrl;
+
+    /// <summary>
+    /// Returns true when this token is revoked: a valid (signature-verified, unexpired) CRL denies its
+    /// <paramref name="kid"/> or <paramref name="jti"/>, or one did earlier on this machine. Every currently
+    /// valid CRL is consulted (the release-embedded copy, the online-fetched copy and the
+    /// AIDOTNET_LICENSE_CRL_FILE copy); revocation is additive, so a denial in any of them applies.
+    /// </summary>
+    /// <remarks>
+    /// A denial is recorded durably by token id (<c>jti</c>, until the token's own <paramref name="exp"/>) or by
+    /// signing-key id (<c>kid</c>, permanently), never by the token's text, so it outlives the list that
+    /// announced it and cannot be escaped by presenting the same signed claims in a different encoding.
+    /// </remarks>
+    internal static bool IsRevoked(string? kid, string? jti, long exp)
+    {
+        foreach (var crl in Effective())
+        {
+            if (kid is { Length: > 0 } && crl.RevokedKids.Contains(kid))
+            {
+                RecordDenial("kid", kid, 0);
+                return true;
+            }
+
+            if (jti is { Length: > 0 } && crl.RevokedJti.Contains(jti))
+            {
+                RecordDenial("jti", jti, exp);
+                return true;
+            }
+        }
+
+        return IsRecordedDenial(kid, jti);
+    }
+
+    // ───────────── durable denials (revoked-tokens.txt: "kind<TAB>id<TAB>exp" per line) ─────────────
+
+    private static readonly object _denialGate = new();
+    private static string? _denialPath;
+    private static DateTime _denialWriteTimeUtc;
+    private static Dictionary<string, long> _denials = new(StringComparer.Ordinal);
+    // False when the file on disk could not be read completely (too large, unreadable): it is then never
+    // rewritten, so a partial view can't overwrite denials recorded earlier.
+    private static bool _denialsComplete = true;
+    // Denials seen by this process, per recorded-revocations file. They hold even when persisting them fails.
+    private static readonly HashSet<string> _sessionDenials = new(StringComparer.Ordinal);
+
+    private static string SessionKey(string denialKey) => OnlineLicenseServices.RevokedTokensPath + "\n" + denialKey;
+
+    private static bool IsRecordedDenial(string? kid, string? jti)
+    {
+        lock (_denialGate)
+        {
+            string? kidKey = kid is { Length: > 0 } ? "kid\t" + kid : null;
+            string? jtiKey = jti is { Length: > 0 } ? "jti\t" + jti : null;
+            if ((kidKey is not null && _sessionDenials.Contains(SessionKey(kidKey)))
+                || (jtiKey is not null && _sessionDenials.Contains(SessionKey(jtiKey))))
+            {
+                return true;
+            }
+
+            var denials = LoadDenialsNoLock();
+            return (kidKey is not null && denials.ContainsKey(kidKey)) || (jtiKey is not null && denials.ContainsKey(jtiKey));
+        }
+    }
+
+    private static Dictionary<string, long> LoadDenialsNoLock()
+    {
+        string path = OnlineLicenseServices.RevokedTokensPath;
+        try
+        {
+            var info = new FileInfo(path);
+            DateTime stamp = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            if (string.Equals(path, _denialPath, StringComparison.Ordinal) && stamp == _denialWriteTimeUtc) return _denials;
+
+            var loaded = new Dictionary<string, long>(StringComparer.Ordinal);
+            bool complete = true;
+            if (info.Exists && info.Length > MaxCrlFileBytes)
+            {
+                complete = false;
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: the recorded-revocations file is over its size limit and is ignored.");
+            }
+            else if (info.Exists)
+            {
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    string[] parts = line.Split('\t');
+                    if (parts.Length != 3 || (parts[0] != "jti" && parts[0] != "kid") || parts[1].Length == 0) continue;
+                    if (!long.TryParse(parts[2], System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out long exp)) continue;
+                    loaded[parts[0] + "\t" + parts[1]] = exp;
+                }
+            }
+
+            _denialPath = path;
+            _denialWriteTimeUtc = stamp;
+            _denials = loaded;
+            _denialsComplete = complete;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Keep the previous view, but never rewrite the file from it.
+            _denialsComplete = false;
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: failed to read recorded revocations: " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        return _denials;
+    }
+
+    private static void RecordDenial(string kind, string id, long exp)
+    {
+        string key = kind + "\t" + id;
+        lock (_denialGate)
+        {
+            _sessionDenials.Add(SessionKey(key));
+        }
+
+        // An id that would corrupt the line format is held for this process only. Signed ids are UUIDs or
+        // short key names in practice.
+        if (id.IndexOfAny(new[] { '\t', '\n', '\r' }) >= 0) return;
+        string? temp = null;
+        try
+        {
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-denials");
+            lock (_denialGate)
+            {
+                // Force a fresh read so a denial another process just recorded is not lost.
+                _denialPath = null;
+                var denials = new Dictionary<string, long>(LoadDenialsNoLock(), StringComparer.Ordinal);
+                if (!_denialsComplete) return;
+                if (denials.TryGetValue(key, out long existing) && (existing == 0 || existing >= exp)) return;
+                denials[key] = exp;
+
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                long skew = (long)AsymmetricLicenseVerifier.ClockSkew.TotalSeconds;
+                var sb = new System.Text.StringBuilder();
+                foreach (var entry in denials)
+                {
+                    // Drop jti denials whose token is no longer accepted anyway: the verifier accepts a token
+                    // until exp + ClockSkew, so the denial is kept until then. Kid denials (exp 0) are kept.
+                    if (entry.Value > 0 && entry.Value + skew < now) continue;
+                    sb.Append(entry.Key).Append('\t')
+                      .Append(entry.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+                }
+
+                string path = OnlineLicenseServices.RevokedTokensPath;
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temp, sb.ToString());
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+                temp = null;
+                _denialPath = null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                                       or TimeoutException)
+        {
+            // The denial still holds for this process (_sessionDenials); only persisting it failed.
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: failed to record a revocation: " + ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("LicenseRevocationProvider: failed to remove a temporary file: " + ex.Message);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -113,26 +294,124 @@ internal static class LicenseRevocationProvider
             // Also mark the disk cache as "handled" so a test's explicit CRL isn't silently overridden by a
             // real ~/.aidotnet/revocations.crl left on the machine — tests must be deterministic.
             _diskCacheLoaded = true;
+            _diskCacheStamp = OnlineLicenseServices.CachedCrlWriteTimeUtc();
             _embedded = null;
             _fetched = crlJson is null ? null : ParseAndVerify(crlJson, nowUtc);
         }
+
+        lock (_fileGate)
+        {
+            // Re-read AIDOTNET_LICENSE_CRL_FILE on next use (normally unset in tests).
+            _fileCrlPath = null;
+            _fileCrlLength = -1;
+            _fileCrl = null;
+        }
     }
 
-    /// <summary>The most recent CURRENTLY-VALID CRL among the embedded and fetched copies (or null). A CRL
-    /// whose <c>exp</c> has since passed is excluded here (not only at install time), so a CRL that was valid
-    /// when loaded does not remain authoritative forever — the client is expected to refetch a fresh one.</summary>
-    private static Crl? Effective()
+    /// <summary>The CURRENTLY-VALID CRLs among the embedded, fetched and file copies. A CRL whose <c>exp</c>
+    /// has since passed is excluded here (not only at install time), so a CRL that was valid when loaded does
+    /// not remain authoritative forever. Tokens it denied while valid stay denied: the validator records
+    /// each denial durably (see LicenseValidator).</summary>
+    private static List<Crl> Effective()
     {
+        var now = DateTimeOffset.UtcNow;
+        Crl? fileCrl = CurrentFileCrl(now);
         lock (_lock)
         {
             EnsureEmbeddedLoadedNoLock();
             EnsureDiskCacheLoadedNoLock();
-            var now = DateTimeOffset.UtcNow;
-            var emb = IsCurrentlyValid(_embedded, now) ? _embedded : null;
-            var fet = IsCurrentlyValid(_fetched, now) ? _fetched : null;
-            if (emb is null) return fet;
-            if (fet is null) return emb;
-            return fet.Iat >= emb.Iat ? fet : emb;
+            var result = new List<Crl>(3);
+            if (IsCurrentlyValid(_embedded, now) && _embedded is not null) result.Add(_embedded);
+            if (IsCurrentlyValid(_fetched, now) && _fetched is not null) result.Add(_fetched);
+            if (IsCurrentlyValid(fileCrl, now) && fileCrl is not null) result.Add(fileCrl);
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Returns the CRL named by <see cref="CrlFileEnvVarName"/>, re-reading the file whenever the variable, the
+    /// file's write time or its length changes (so a replaced list takes effect without a restart, and a file
+    /// that was missing or invalid is retried once it changes). A missing, oversized, unreadable, unsigned or
+    /// expired file revokes nothing and is reported as a trace warning.
+    /// </summary>
+    private static Crl? CurrentFileCrl(DateTimeOffset now)
+    {
+        string? path;
+        try
+        {
+            path = Environment.GetEnvironmentVariable(CrlFileEnvVarName)?.Trim();
+        }
+        catch (System.Security.SecurityException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicenseRevocationProvider: unable to read " + CrlFileEnvVarName + ": " + ex.Message);
+            path = null;
+        }
+
+        lock (_fileGate)
+        {
+            if (path is null || path.Length == 0)
+            {
+                _fileCrlPath = null;
+                _fileCrlLength = -1;
+                _fileCrl = null;
+                return null;
+            }
+
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                {
+                    if (_fileCrlLength != -2 || !string.Equals(path, _fileCrlPath, StringComparison.Ordinal))
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            "LicenseRevocationProvider: " + CrlFileEnvVarName + " names a file that does not exist.");
+                    }
+
+                    _fileCrlPath = path;
+                    _fileCrlLength = -2;
+                    _fileCrl = null;
+                    return null;
+                }
+
+                if (string.Equals(path, _fileCrlPath, StringComparison.Ordinal)
+                    && info.LastWriteTimeUtc == _fileCrlWriteTimeUtc
+                    && info.Length == _fileCrlLength)
+                {
+                    return _fileCrl;
+                }
+
+                _fileCrlPath = path;
+                _fileCrlWriteTimeUtc = info.LastWriteTimeUtc;
+                _fileCrlLength = info.Length;
+                _fileCrl = null;
+                if (info.Length > MaxCrlFileBytes)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is too large to be a revocation list.");
+                    return null;
+                }
+
+                _fileCrl = ParseAndVerify(File.ReadAllText(path), now);
+                if (_fileCrl is null)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        "LicenseRevocationProvider: the " + CrlFileEnvVarName + " file is not a valid, unexpired, signed revocation list.");
+                }
+
+                return _fileCrl;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                                           or ArgumentException or NotSupportedException)
+            {
+                // Forget the file state so the next check retries the read.
+                _fileCrlLength = -1;
+                _fileCrl = null;
+                System.Diagnostics.Trace.TraceWarning(
+                    "LicenseRevocationProvider: failed to read the " + CrlFileEnvVarName + " file: " + ex.GetType().Name + ": " + ex.Message);
+                return null;
+            }
         }
     }
 
@@ -142,21 +421,29 @@ internal static class LicenseRevocationProvider
         c is not null && (c.Exp <= 0 || DateTimeOffset.FromUnixTimeSeconds(c.Exp) >= now);
 
     /// <summary>
-    /// Loads the last online-fetched CRL cached on disk (by <see cref="OnlineLicenseServices"/>) once per
-    /// process, so revocation is enforced even on a fully-offline start that never refreshes. A later live
-    /// refresh via <see cref="TryInstallFetched"/> supersedes it (newer iat wins). Fail-open on any error.
+    /// Loads the last online-fetched CRL cached on disk (by <see cref="OnlineLicenseServices"/>), so revocation
+    /// is enforced even on a fully-offline start that never refreshes, and reloads it whenever the file changes,
+    /// so a list another process fetched reaches this one too. A newer iat wins over what is in memory, and a
+    /// same-iat list is merged with it.
+    /// Fail-open on any error.
     /// </summary>
     private static void EnsureDiskCacheLoadedNoLock()
     {
-        if (_diskCacheLoaded) return;
+        DateTime stamp = OnlineLicenseServices.CachedCrlWriteTimeUtc();
+        if (_diskCacheLoaded && stamp == _diskCacheStamp) return;
         _diskCacheLoaded = true;
+        _diskCacheStamp = stamp;
         try
         {
             string? json = OnlineLicenseServices.ReadCachedCrl();
             if (json is null) return;
             var candidate = ParseAndVerify(json, DateTimeOffset.UtcNow);
             if (candidate is null) return;
+            // Same rule as TryInstallFetched: a newer list replaces, a same-second list (iat has one-second
+            // precision, and another process may have cached an additive list in the same second) is merged,
+            // and an older one is ignored.
             if (_fetched is null || candidate.Iat > _fetched.Iat) _fetched = candidate;
+            else if (candidate.Iat == _fetched.Iat) _fetched = Merge(_fetched, candidate);
         }
         catch (Exception ex)
         {

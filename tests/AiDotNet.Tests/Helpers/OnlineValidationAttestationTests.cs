@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using AiDotNet.Helpers;
 using Xunit;
 
@@ -72,5 +74,41 @@ public sealed class OnlineValidationAttestationTests : IDisposable
         // Garbage content is also rejected.
         File.WriteAllText(_path, "not-a-valid-envelope");
         Assert.False(OnlineValidationAttestation.HasValidWithin("aidn.abc.def", TimeSpan.FromDays(30)));
+    }
+
+    [Fact]
+    public void Receipt_without_the_capabilities_field_is_rejected()
+    {
+        // A correctly signed receipt in the earlier two-field layout (key hash | time). Only the current layout
+        // (key hash | time | capabilities) is read, so it grants nothing.
+        const string key = "aidn.abc.def";
+        string keyHash = Convert.ToBase64String(Sha256(Encoding.UTF8.GetBytes("license-attest:" + key)));
+        string data = keyHash + "|" + DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        byte[] signingKey = Sha256(Encoding.UTF8.GetBytes("AiDotNet.OnlineValidation.v1:" + MachineFingerprint.GetMachineId()));
+        string signature;
+        using (var hmac = new HMACSHA256(signingKey))
+        {
+            signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(data)));
+        }
+
+        File.WriteAllText(_path, data + "\n" + signature);
+        Assert.False(OnlineValidationAttestation.HasValidWithin(key, TimeSpan.FromDays(30)));
+
+        // The same receipt with the capabilities field (empty) is the current layout and is honoured, so the
+        // rejection above comes from the layout alone.
+        data += "|";
+        using (var hmac = new HMACSHA256(signingKey))
+        {
+            signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(data)));
+        }
+
+        File.WriteAllText(_path, data + "\n" + signature);
+        Assert.True(OnlineValidationAttestation.HasValidWithin(key, TimeSpan.FromDays(30)));
+    }
+
+    private static byte[] Sha256(byte[] bytes)
+    {
+        using var sha = SHA256.Create();
+        return sha.ComputeHash(bytes);
     }
 }
