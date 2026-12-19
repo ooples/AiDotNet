@@ -66166,6 +66166,27 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -66187,11 +66208,53 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
+</Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Agentic.Models.Local.TokenizerGenerationAdapter.#ctor(AiDotNet.Tokenization.Interfaces.ITokenizer)</Target>
@@ -66213,6 +66276,20 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
+</Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+</Suppression>
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>P:AiDotNet.Agentic.Models.Local.IGenerationTokenizer.StopTokenIds</Target>
@@ -66262,6 +66339,13 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+      <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
+</Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double,System.Double)</Target>
@@ -69940,90 +70024,6 @@
   <Suppression>
     <DiagnosticId>CP0008</DiagnosticId>
     <Target>T:AiDotNet.Diffusion.VAE.SDXLVAEModel`1</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.SurvivalAnalysis.CoxProportionalHazards`1.#ctor(System.Double,System.Int32,System.Double,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.get_NumNeighbors</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0,`0)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector`1.#ctor(System.Int32,System.Int32,System.Double,System.Int32)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Clustering.Options.OnlineKMeansOptions`1.get_LearningRate</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(`0,`0,`0)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.PhysicsInformed.PDEs.AdvectionDiffusionEquation`1.#ctor(System.Double,System.Double,System.Double)</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

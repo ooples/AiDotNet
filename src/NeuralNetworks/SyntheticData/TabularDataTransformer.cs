@@ -298,7 +298,6 @@ public class TabularDataTransformer<T> : IModelSerializer
     /// <summary>
     /// Restores transformer state previously written by <see cref="Serialize"/>.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("reads one stored discrete flag per continuous column while deserializing, not per element")]
     public void Deserialize(System.IO.BinaryReader reader)
     {
         _continuousColumnInfos.Clear();
