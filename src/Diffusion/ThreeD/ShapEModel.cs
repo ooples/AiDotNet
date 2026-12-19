@@ -318,6 +318,21 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         return new StandardVAE<T>();
     }
 
+    /// <summary>
+    /// Returns the denoised sample unchanged: it is not an image latent, so the image VAE cannot decode it.
+    /// </summary>
+    /// <remarks>
+    /// Shap-E (Jun &amp; Nichol, 2023) diffuses the parameters of an implicit function, which the implicit decoder turns
+    /// into a mesh or point cloud (<see cref="GenerateMesh"/>, <see cref="GeneratePointCloud"/>); they are not an
+    /// image latent. The <see cref="VAE"/> only encodes conditioning images, and it reads 4-channel latents, so routing a
+    /// 1024-channel sample through it (as the generic pixel-shape <c>Generate</c> does) would fail.
+    /// </remarks>
+    public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
+    {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        return latent;
+    }
+
     #region Generation Methods
 
     /// <summary>

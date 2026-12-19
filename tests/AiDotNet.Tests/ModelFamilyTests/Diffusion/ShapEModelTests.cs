@@ -21,4 +21,17 @@ public class ShapEModelTests : DiffusionModelTestBase<float>
             latentPredictor: new DiTNoisePredictor<float>(
                 inputChannels: 1024, hiddenSize: 128, numLayers: 2, numHeads: 4,
                 patchSize: 1, contextDim: 1024, latentSpatialSize: 1, seed: 42));
+
+    // #2576: a pixel-shape Generate decoded the 1024-channel sample through the 4-channel image VAE, which (since
+    // the VAE rejects latents of another width) threw "This VAE decodes 4-channel latents; got 1024 channels".
+    // The sample is the model's own output, so it comes back undecoded.
+    [Xunit.Fact]
+    public void Generate_WithAPixelShape_ReturnsTheSampleWithoutTheImageVae()
+    {
+        using var model = (AiDotNet.Diffusion.DiffusionModelBase<float>)CreateModel();
+        var result = model.Generate([1, 3, 8, 8], numInferenceSteps: 2, seed: 1);
+        Xunit.Assert.Equal(1024, result.Shape[1]);
+        for (int i = 0; i < result.Length; i++)
+            Xunit.Assert.True(float.IsFinite(result[i]), $"Non-finite value at {i}.");
+    }
 }
