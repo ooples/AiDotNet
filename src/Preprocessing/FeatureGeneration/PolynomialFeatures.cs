@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -183,6 +188,23 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numRows = data.Rows;
         var columnsToProcess = GetColumnsToProcess(data.Columns);
 
+        if (numRows == 0 || _powers.Count == 0)
+        {
+            return new Matrix<T>(numRows, _powers.Count);
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, columnsToProcess, _powers);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, columnsToProcess, _powers);
+            }
+        }
+
         // Relevant feature columns and, lazily, their powers x_j^e
         var features = new Tensor<T>[_nInputFeatures];
         var powers = new Dictionary<(int Feature, int Exponent), Tensor<T>>();
@@ -219,6 +241,125 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[] columnsToProcess, List<int[]> powers)
+    {
+        int rows = data.Rows;
+        int inCols = data.Columns;
+        int outCols = powers.Count;
+        int nFeat = columnsToProcess.Length;
+
+        // Compact non-zero (colIndex, exp) descriptors per term to avoid inner zero-exponent branches
+        var termCols = new int[outCols][];
+        var termExps = new int[outCols][];
+        for (int p = 0; p < outCols; p++)
+        {
+            var pw = powers[p];
+            int count = 0;
+            for (int j = 0; j < nFeat; j++) if (pw[j] != 0) count++;
+            var colsArr = new int[count];
+            var expsArr = new int[count];
+            int k = 0;
+            for (int j = 0; j < nFeat; j++)
+            {
+                if (pw[j] != 0)
+                {
+                    colsArr[k] = columnsToProcess[j];
+                    expsArr[k] = pw[j];
+                    k++;
+                }
+            }
+            termCols[p] = colsArr;
+            termExps[p] = expsArr;
+        }
+
+        var result = new Matrix<T>(rows, outCols);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * inCols;
+            int dstRow = r * outCols;
+            for (int p = 0; p < outCols; p++)
+            {
+                var cArr = termCols[p];
+                var eArr = termExps[p];
+                double prod = 1.0;
+                for (int k = 0; k < cArr.Length; k++)
+                {
+                    double v = Unsafe.Add(ref src, srcRow + cArr[k]);
+                    int e = eArr[k];
+                    if (e == 1) prod *= v;
+                    else if (e == 2) prod *= v * v;
+                    else if (e == 3) prod *= v * v * v;
+                    else prod *= Math.Pow(v, e);
+                }
+                Unsafe.Add(ref dst, dstRow + p) = prod;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[] columnsToProcess, List<int[]> powers)
+    {
+        int rows = data.Rows;
+        int inCols = data.Columns;
+        int outCols = powers.Count;
+        int nFeat = columnsToProcess.Length;
+
+        var termCols = new int[outCols][];
+        var termExps = new int[outCols][];
+        for (int p = 0; p < outCols; p++)
+        {
+            var pw = powers[p];
+            int count = 0;
+            for (int j = 0; j < nFeat; j++) if (pw[j] != 0) count++;
+            var colsArr = new int[count];
+            var expsArr = new int[count];
+            int k = 0;
+            for (int j = 0; j < nFeat; j++)
+            {
+                if (pw[j] != 0)
+                {
+                    colsArr[k] = columnsToProcess[j];
+                    expsArr[k] = pw[j];
+                    k++;
+                }
+            }
+            termCols[p] = colsArr;
+            termExps[p] = expsArr;
+        }
+
+        var result = new Matrix<T>(rows, outCols);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * inCols;
+            int dstRow = r * outCols;
+            for (int p = 0; p < outCols; p++)
+            {
+                var cArr = termCols[p];
+                var eArr = termExps[p];
+                float prod = 1f;
+                for (int k = 0; k < cArr.Length; k++)
+                {
+                    float v = Unsafe.Add(ref src, srcRow + cArr[k]);
+                    int e = eArr[k];
+                    if (e == 1) prod *= v;
+                    else if (e == 2) prod *= v * v;
+                    else if (e == 3) prod *= v * v * v;
+                    else prod *= (float)Math.Pow(v, e);
+                }
+                Unsafe.Add(ref dst, dstRow + p) = prod;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
