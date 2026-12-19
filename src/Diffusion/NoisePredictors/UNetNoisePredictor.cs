@@ -160,6 +160,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private readonly int _numHeads;
 
+    // The attention module settings (LDM spatial transformer by default).
+    private readonly UNetAttentionOptions _attention;
+
     /// <summary>
     /// Latent spatial height for the noise predictor (default: 64).
     /// </summary>
@@ -280,7 +283,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         List<UNetBlock>? middleBlocks = null,
         List<UNetBlock>? decoderBlocks = null,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        UNetAttentionOptions? attention = null)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -293,6 +297,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         ValidateAttentionResolutions(_attentionResolutions, _channelMultipliers.Length);
         _contextDim = contextDim;
         _numHeads = numHeads;
+        _attention = attention ?? new UNetAttentionOptions();
+        ValidateAttentionOptions(_attention, _channelMultipliers.Length);
         _timeEmbeddingDim = baseChannels * 4;
         _inputHeight = inputHeight;
 
@@ -392,7 +398,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 _encoderBlocks.Add(new UNetBlock { ResBlock = layer });
             }
             CreateDefaultMiddleBlocks(_middleBlocks, _baseChannels * _channelMultipliers[^1]);
-            CreateDefaultDecoderBlocks();
+            CreateDefaultDecoderBlocks(ldmSkips: false);
             _layersInitialized = true;
             return;
         }
@@ -400,7 +406,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // Priority 3: Create industry-standard layers from the Stable Diffusion paper
         CreateDefaultEncoderBlocks(_encoderBlocks);
         CreateDefaultMiddleBlocks(_middleBlocks, _baseChannels * _channelMultipliers[^1]);
-        CreateDefaultDecoderBlocks();
+        CreateDefaultDecoderBlocks(ldmSkips: true);
         _layersInitialized = true;
     }
 
@@ -410,7 +416,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// so the LDM configurations' [4, 2, 1] gave levels 1 and 2 attention, none at full resolution, and the 4 was
     /// silently dropped.
     /// </summary>
-    private bool AttendsAtLevel(int level) => Array.IndexOf(_attentionResolutions, 1 << level) >= 0;
+    private bool AttendsAtLevel(int level) =>
+        Array.IndexOf(_attentionResolutions, 1 << level) >= 0
+        // A transformer depth of 0 (SDXL's first level) means no attention module at that level.
+        && !(_attention.Kind == UNetAttentionKind.SpatialTransformer
+             && _attention.TransformerDepth is { } depths && depths[level] == 0);
 
     private static void ValidateAttentionResolutions(int[] resolutions, int levels)
     {
@@ -452,10 +462,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.
     /// </summary>
+    /// <remarks>
+    /// The skips follow LDM's <c>input_blocks</c> (diffusers <c>down_block_res_samples</c>): the input convolution's
+    /// output, every res block's output and every downsample's output each reach the decoder. A block with no layers
+    /// passes its input through and records it as a skip, which is how the convolution and downsample outputs are
+    /// recorded. Stable Diffusion's encoder therefore has 12 skips, as diffusers' ControlNet has 12 down residuals.
+    /// </remarks>
     private void CreateDefaultEncoderBlocks(List<UNetBlock> target)
     {
         var inChannels = _baseChannels;
         int spatialSize = _inputHeight;
+        target.Add(new UNetBlock { AttentionChannels = _baseChannels });
         for (int level = 0; level < _channelMultipliers.Length; level++)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
@@ -466,8 +483,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
-                    CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, level) : null,
+                    CrossAttentionBlock = useAttention ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
@@ -481,6 +498,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     Downsample = CreateDownsample(outChannels, spatialSize)
                 });
                 spatialSize = Math.Max(1, spatialSize / 2);
+                target.Add(new UNetBlock { AttentionChannels = outChannels });
             }
         }
     }
@@ -497,8 +515,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial),
-            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial),
-            CrossAttentionBlock = _contextDim > 0 ? CreateCrossAttentionBlock(channels, bottleneckSpatial) : null,
+            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial, _channelMultipliers.Length - 1),
+            CrossAttentionBlock = CreateCrossAttentionBlock(channels, bottleneckSpatial),
             AttentionChannels = channels
         });
         target.Add(new UNetBlock
@@ -510,28 +528,46 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Creates industry-standard decoder blocks (reverse of encoder).
     /// </summary>
-    private void CreateDefaultDecoderBlocks()
+    /// <param name="ldmSkips">
+    /// True for the default encoder's LDM skips: each level has <c>numResBlocks + 1</c> decoder res blocks, each
+    /// concatenating the next skip from the end of the encoder's list (LDM <c>output_blocks</c> popping
+    /// <c>input_block_chans</c>). False for an encoder built from architecture layers, whose skips are one per
+    /// layer: <c>numResBlocks</c> decoder blocks per level, each taking a skip as wide as its output.
+    /// </param>
+    private void CreateDefaultDecoderBlocks(bool ldmSkips)
     {
         var inChannels = _baseChannels * _channelMultipliers[^1];
         int numDownsamples = _channelMultipliers.Length - 1;
         int spatialSize = Math.Max(1, _inputHeight >> numDownsamples);
 
+        // LDM's input_block_chans: the stem, each res block, each downsample.
+        var skipStack = new Stack<int>();
+        if (ldmSkips)
+        {
+            skipStack.Push(_baseChannels);
+            for (int level = 0; level < _channelMultipliers.Length; level++)
+            {
+                int width = _baseChannels * _channelMultipliers[level];
+                for (int block = 0; block < _numResBlocks; block++) skipStack.Push(width);
+                if (level < _channelMultipliers.Length - 1) skipStack.Push(width);
+            }
+        }
+
+        int blocksPerLevel = ldmSkips ? _numResBlocks + 1 : _numResBlocks;
         for (int level = _channelMultipliers.Length - 1; level >= 0; level--)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
             var useAttention = AttendsAtLevel(level);
 
-            // Each level has _numResBlocks decoder blocks that consume skip connections
-            // from the matching encoder level (same spatial resolution)
-            for (int block = 0; block < _numResBlocks; block++)
+            for (int block = 0; block < blocksPerLevel; block++)
             {
-                var skipChannels = outChannels;
+                var skipChannels = ldmSkips ? skipStack.Pop() : outChannels;
 
                 _decoderBlocks.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels + skipChannels, outChannels, spatialSize),
-                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
-                    CrossAttentionBlock = useAttention && _contextDim > 0 ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
+                    AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, level) : null,
+                    CrossAttentionBlock = useAttention ? CreateCrossAttentionBlock(outChannels, spatialSize) : null,
                     AttentionChannels = outChannels
                 });
                 inChannels = outChannels;
@@ -813,7 +849,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             }
 
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+            if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
             if (block.CrossAttentionBlock != null && conditioning != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
             skips.Add(x);
@@ -822,7 +858,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         foreach (var block in middle)
         {
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+            if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
             if (block.CrossAttentionBlock != null && conditioning != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
         }
@@ -1202,7 +1238,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             else
             {
                 x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+                if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
                 if (block.CrossAttentionBlock != null && conditioning != null)
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
                 // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged.
@@ -1216,7 +1252,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         {
             var block = _middleBlocks[i];
             x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+            if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
             if (block.CrossAttentionBlock != null && conditioning != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
         }
@@ -1240,7 +1276,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                     skipIdx--;
                 }
                 x = ApplyResBlock(block.ResBlock, x, timeEmbed);
-                if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+                if (block.AttentionBlock != null) x = ApplyAttention(block.AttentionBlock, x, conditioning);
                 if (block.CrossAttentionBlock != null && conditioning != null)
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
             }
@@ -1312,7 +1348,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 Tick($"enc[{i}].resblock");
                 if (block.AttentionBlock != null)
                 {
-                    x = block.AttentionBlock.Forward(x);
+                    x = ApplyAttention(block.AttentionBlock, x, conditioning);
                     Tick($"enc[{i}].attn");
                 }
                 if (block.CrossAttentionBlock != null && conditioning != null)
@@ -1332,7 +1368,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             Tick($"mid[{i}].resblock");
             if (block.AttentionBlock != null)
             {
-                x = block.AttentionBlock.Forward(x);
+                x = ApplyAttention(block.AttentionBlock, x, conditioning);
                 Tick($"mid[{i}].attn");
             }
             if (block.CrossAttentionBlock != null && conditioning != null)
@@ -1366,7 +1402,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 Tick($"dec[{i}].resblock");
                 if (block.AttentionBlock != null)
                 {
-                    x = block.AttentionBlock.Forward(x);
+                    x = ApplyAttention(block.AttentionBlock, x, conditioning);
                     Tick($"dec[{i}].attn");
                 }
                 if (block.CrossAttentionBlock != null && conditioning != null)
@@ -1618,22 +1654,133 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             timeEmbedDim: _timeEmbeddingDim);
     }
 
-    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize)
+    /// <summary>
+    /// The attention module of a level: an LDM spatial transformer (default) or, for
+    /// <see cref="UNetAttentionKind.SelfThenCrossAttention"/>, the residual self-attention block.
+    /// </summary>
+    private ILayer<T> CreateAttentionBlock(int channels, int spatialSize, int level)
     {
-        return new DiffusionAttention<T>(
-            channels: channels,
-            numHeads: _numHeads,
-            spatialSize: spatialSize,
-            residualGroupNorm: true);
+        if (_attention.Kind == UNetAttentionKind.SelfThenCrossAttention)
+        {
+            return new DiffusionAttention<T>(
+                channels: channels,
+                numHeads: _numHeads,
+                spatialSize: spatialSize,
+                residualGroupNorm: true);
+        }
+
+        return CreateSpatialTransformer(channels, spatialSize, level);
     }
 
-    private ILayer<T> CreateCrossAttentionBlock(int channels, int spatialSize)
+    /// <summary>
+    /// The separate cross-attention block of <see cref="UNetAttentionKind.SelfThenCrossAttention"/>; null when the
+    /// spatial transformer holds the cross-attention or there is no conditioning.
+    /// </summary>
+    private ILayer<T>? CreateCrossAttentionBlock(int channels, int spatialSize)
     {
+        if (_contextDim <= 0 || _attention.Kind != UNetAttentionKind.SelfThenCrossAttention) return null;
         return new DiffusionCrossAttention<T>(
             queryDim: channels,
             contextDim: _contextDim,
             numHeads: _numHeads,
             spatialSize: spatialSize);
+    }
+
+    /// <summary>
+    /// LDM's <c>SpatialTransformer(channels, heads, dim_head, depth, context_dim)</c>: GroupNorm(32, eps 1e-6), a 1x1
+    /// convolution or linear projection in, <c>depth</c> transformer blocks, the projection out (zero-initialised,
+    /// LDM's <c>zero_module</c>) and a residual.
+    /// </summary>
+    private LdmSpatialTransformer<T> CreateSpatialTransformer(int channels, int spatialSize, int level)
+    {
+        int depth = _attention.TransformerDepth is { } depths ? depths[level] : 1;
+        int heads = _attention.HeadDim is int headDim ? Math.Max(1, channels / headDim) : _numHeads;
+        int sequence = spatialSize * spatialSize;
+        int hidden = channels * _attention.FeedForwardMultiplier;
+        bool geglu = _attention.FeedForward == LdmFeedForwardType.Geglu;
+
+        var blocks = new List<LdmTransformerBlock<T>>(depth);
+        for (int b = 0; b < depth; b++)
+        {
+            blocks.Add(new LdmTransformerBlock<T>(
+                channels,
+                hidden,
+                _attention.FeedForward,
+                LazyLayerNorm(channels),
+                new CrossAttentionLayer<T>(queryDim: channels, contextDim: channels, headCount: heads, sequenceLength: sequence),
+                LazyLayerNorm(channels),
+                _contextDim > 0
+                    ? new CrossAttentionLayer<T>(queryDim: channels, contextDim: _contextDim, headCount: heads, sequenceLength: sequence)
+                    : null,
+                LazyLayerNorm(channels),
+                LazyDense(channels, geglu ? 2 * hidden : hidden),
+                LazyDense(hidden, channels)));
+        }
+
+        ILayer<T> projIn, projOut;
+        if (_attention.LinearProjection)
+        {
+            projIn = LazyDense(channels, channels);
+            projOut = LazyDenseZero(channels, channels);
+        }
+        else
+        {
+            projIn = LazyConv2D(channels, spatialSize, spatialSize, channels,
+                kernelSize: 1, stride: 1, padding: 0, activation: new IdentityActivation<T>());
+            projOut = ConvolutionalLayer<T>.WithInputDepth(
+                channels, channels, kernelSize: 1, stride: 1, padding: 0,
+                activationFunction: new IdentityActivation<T>(),
+                initializationStrategy: InitializationStrategies<T>.Zero);
+        }
+
+        return new LdmSpatialTransformer<T>(
+            channels,
+            spatialSize,
+            _attention.LinearProjection,
+            new GroupNormalizationLayer<T>(DiffusionResBlock<T>.ComputeNumGroups(channels, 32), channels, 1e-6),
+            projIn,
+            blocks,
+            projOut);
+    }
+
+    private static void ValidateAttentionOptions(UNetAttentionOptions options, int levels)
+    {
+        if (options.FeedForwardMultiplier <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The feed-forward multiplier must be positive.");
+        if (options.HeadDim is int headDim && headDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The attention head width must be positive.");
+        if (options.TransformerDepth is { } depths)
+        {
+            if (depths.Length != levels)
+                throw new ArgumentException(
+                    $"TransformerDepth needs one entry per U-Net level ({levels}); got {depths.Length}.", nameof(options));
+            foreach (int depth in depths)
+            {
+                if (depth < 0)
+                    throw new ArgumentOutOfRangeException(nameof(options), "Transformer depths cannot be negative.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs a level's attention module: a spatial transformer receives the conditioning (null for an unconditional
+    /// forward, which skips its cross-attention); any other block runs as before. Decorators around a spatial
+    /// transformer are unwrapped so the transformer still gets the conditioning, then applied to its output.
+    /// </summary>
+    private Tensor<T> ApplyAttention(ILayer<T> attention, Tensor<T> x, Tensor<T>? conditioning)
+    {
+        if (attention is IAttentionBlockDecorator<T> decorator && WrapsSpatialTransformer(decorator))
+            return decorator.PostProcess(ApplyAttention(decorator.Inner, x, conditioning));
+        if (attention is LdmSpatialTransformer<T> transformer)
+            return transformer.ForwardWithContext(x, conditioning);
+        return attention.Forward(x);
+    }
+
+    private static bool WrapsSpatialTransformer(IAttentionBlockDecorator<T> decorator)
+    {
+        ILayer<T> inner = decorator.Inner;
+        while (inner is IAttentionBlockDecorator<T> next) inner = next.Inner;
+        return inner is LdmSpatialTransformer<T>;
     }
 
     private ILayer<T> CreateDownsample(int channels, int spatialSize)
