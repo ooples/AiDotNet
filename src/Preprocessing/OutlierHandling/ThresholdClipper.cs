@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -104,6 +110,18 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numColumns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _lowerThreshold, _upperThreshold, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, (float)_lowerThreshold, (float)_upperThreshold, GetColumnsToProcess(numColumns));
+            }
+        }
+
         // Clip to bounds on the processed columns; the other columns pass through.
         var (lower, upper) = Bounds(numColumns);
         var clipped = ScalerTensorOps.ClipColumns(Tensor<T>.FromMatrix(data), lower, upper);
@@ -146,6 +164,18 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new bool[numRows, numColumns];
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return GetOutlierMaskDouble(data, _lowerThreshold, _upperThreshold, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return GetOutlierMaskFloat(data, (float)_lowerThreshold, (float)_upperThreshold, GetColumnsToProcess(numColumns));
+            }
+        }
+
         var (lower, upper) = Bounds(numColumns);
         var outside = ScalerTensorOps.OutsideMask(Tensor<T>.FromMatrix(data), lower, upper);
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
@@ -166,11 +196,241 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return (new int[numColumns], new int[numColumns]);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return CountOutliersDouble(data, _lowerThreshold, _upperThreshold, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return CountOutliersFloat(data, (float)_lowerThreshold, (float)_upperThreshold, GetColumnsToProcess(numColumns));
+            }
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var mask = ScalerTensorOps.BroadcastRow(
             ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns)), numRows);
         var below = Engine.TensorMultiply(Engine.TensorLessThan(x, NumOps.FromDouble(_lowerThreshold)), mask);
         var above = Engine.TensorMultiply(Engine.TensorGreaterThan(x, NumOps.FromDouble(_upperThreshold)), mask);
         return (ScalerTensorOps.CountPerColumn(below), ScalerTensorOps.CountPerColumn(above));
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, double lo, double hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is null || selected[c])
+                    {
+                        if (v > hi) v = hi;
+                        if (v < lo) v = lo;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, float lo, float hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is null || selected[c])
+                    {
+                        if (v > hi) v = hi;
+                        if (v < lo) v = lo;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static bool[,] GetOutlierMaskDouble(Matrix<T> data, double lo, double hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new bool[rows, cols];
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected is not null && !selected[c]) continue;
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    result[r, c] = v < lo || v > hi;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static bool[,] GetOutlierMaskFloat(Matrix<T> data, float lo, float hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new bool[rows, cols];
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected is not null && !selected[c]) continue;
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    result[r, c] = v < lo || v > hi;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static (int[] BelowLower, int[] AboveUpper) CountOutliersDouble(Matrix<T> data, double lo, double hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var below = new int[cols];
+        var above = new int[cols];
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected is not null && !selected[c]) continue;
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (v < lo) below[c]++;
+                    if (v > hi) above[c]++;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return (below, above);
+    }
+
+    private static (int[] BelowLower, int[] AboveUpper) CountOutliersFloat(Matrix<T> data, float lo, float hi, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var below = new int[cols];
+        var above = new int[cols];
+        bool allCols = selectedCols.Length == cols;
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected is not null && !selected[c]) continue;
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (v < lo) below[c]++;
+                    if (v > hi) above[c]++;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return (below, above);
     }
 }
