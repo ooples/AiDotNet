@@ -645,10 +645,10 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
     {
         // input: [B, seqLen, dim]
         // bias: [dim]
-        // Trailing broadcast add straight from the bias. A Reshape view of the bias took a reference on the bias
+        // Broadcast add straight from the bias (as FlashAttentionLayer adds its output bias). A Reshape view of the bias took a reference on the bias
         // storage on every forward and kept it, so a copy-on-write clone (which shares only a storage with a single
         // owner) deep-copied the output bias after the first forward instead of sharing it.
-        return Engine.TensorBroadcastAdd(input, bias);
+        return Engine.TensorAdd(input, bias);
     }
 
     private Tensor<T> TransposeWeights(Tensor<T> weights)

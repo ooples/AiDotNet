@@ -28970,3 +28970,5 @@ override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.SupportsTraining.get 
 override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.UpdateParameters(T learningRate) -> void
 override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.Diffusion.NoisePredictors.LdmUpsample<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+static AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.StableDiffusion2(int? headCount = null) -> AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions!
+static AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions.StableDiffusionXL(int? additionEmbeddingInputDim = null, int? headCount = null) -> AiDotNet.Diffusion.NoisePredictors.UNetArchitectureOptions!

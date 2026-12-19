@@ -117,8 +117,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     {
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_vae);
-        RegisterParameterComponent(_addEmbeddingLinear1);
-        RegisterParameterComponent(_addEmbeddingLinear2);
+        // The add-embedding lives in the U-Net unless a supplied U-Net lacks one; an absent component is not a slot.
+        if (_addEmbeddingLinear1 is not null) RegisterParameterComponent(_addEmbeddingLinear1);
+        if (_addEmbeddingLinear2 is not null) RegisterParameterComponent(_addEmbeddingLinear2);
     }
 
     #region Constants

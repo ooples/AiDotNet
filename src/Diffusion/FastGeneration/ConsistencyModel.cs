@@ -138,7 +138,14 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     /// from ctor) assigns it; <c>[MemberNotNull]</c> on that method tells
     /// the nullable-analysis it will be non-null on return.
     /// </summary>
-    private Lazy<StandardVAE<T>> _vae;
+    private Lazy<StandardVAE<T>> _lazyVae;
+
+    /// <summary>
+    /// The VAE the caller supplied, or null for the default one built on first use. Kept under the constructor
+    /// parameter's name so a configuration clone rebuilds with (a copy of) the same VAE; reading it from the lazy
+    /// field was impossible, and every clone silently got the default 128-channel VAE instead.
+    /// </summary>
+    private readonly StandardVAE<T>? _vae;
 
     /// <summary>
     /// The conditioning module for text encoding.
@@ -183,7 +190,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     public override INoisePredictor<T> NoisePredictor => _noisePredictor;
 
     /// <inheritdoc />
-    public override IVAEModel<T> VAE => _vae.Value;
+    public override IVAEModel<T> VAE => _lazyVae.Value;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
@@ -276,6 +283,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         _isDistilled = isDistilled;
         _conditioner = conditioner;
 
+        _vae = vae;
         InitializeLayers(noisePredictor, vae, seed);
 
         // Precompute sigma schedule
@@ -297,7 +305,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     /// mutable state) and we don't want to pay full-locking ExecutionAndPublication
     /// overhead on every Predict.
     /// </summary>
-    [MemberNotNull(nameof(_noisePredictor), nameof(_vae))]
+    [MemberNotNull(nameof(_noisePredictor), nameof(_lazyVae))]
     private void InitializeLayers(
         UNetNoisePredictor<T>? noisePredictor,
         StandardVAE<T>? vae,
@@ -324,7 +332,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         // multi-MB allocations and avoidable CPU spikes whenever the latent-
         // input fast path is bypassed concurrently. ExecutionAndPublication
         // serialises the factory so the VAE is constructed exactly once.
-        _vae = new Lazy<StandardVAE<T>>(
+        _lazyVae = new Lazy<StandardVAE<T>>(
             () => vae ?? new StandardVAE<T>(
                 inputChannels: 3,
                 latentChannels: CM_LATENT_CHANNELS,
