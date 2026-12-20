@@ -216,6 +216,9 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         public double[] ThroughputSamplesPerSec { get; set; } = Array.Empty<double>();
         public double FirstLoss { get; set; }
         public double LastLoss { get; set; }
+
+        // Global loss of every step, warmup included, so a parity mismatch can be traced to its first step.
+        public double[] Losses { get; set; } = Array.Empty<double>();
     }
 
     public sealed class WorkerResult
@@ -695,6 +698,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 var tput = new double[spec.TimedSteps];
                 double firstLoss = 0.0;
                 double lastLoss = 0.0;
+                var losses = new double[totalIters];
 
                 var asyncBackend = backend as IAsyncCommunicationBackend<float>;
                 backend.Barrier();
@@ -717,6 +721,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     double rawExposedMs = coordinator.LastStepExposedCommunicationMilliseconds;
                     double share = rawStepMs > 0.0 ? rawCommMs / rawStepMs : double.NaN;
                     double samplesPerSec = rawStepMs > 0.0 ? globalBs / (rawStepMs / 1000.0) : double.NaN;
+                    losses[stepIdx] = Convert.ToDouble(model.GetLastLoss());
 
                     if (stepIdx >= spec.WarmupSteps)
                     {
@@ -726,7 +731,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                         exposedMs[recIdx] = rawExposedMs;
                         commShare[recIdx] = share;
                         tput[recIdx] = samplesPerSec;
-                        double lossVal = Convert.ToDouble(model.GetLastLoss());
+                        double lossVal = losses[stepIdx];
                         if (recIdx == 0)
                         {
                             firstLoss = lossVal;
@@ -752,6 +757,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     ThroughputSamplesPerSec = tput,
                     FirstLoss = firstLoss,
                     LastLoss = lastLoss,
+                    Losses = losses,
                 });
             }
         }
