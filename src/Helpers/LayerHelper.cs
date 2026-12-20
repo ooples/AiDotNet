@@ -30271,19 +30271,22 @@ public static partial class LayerHelper<T>
             yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
         }
 
-        // Upsampling layers
-        int numUpsample = scaleFactor == 4 ? 2 : 1;
-        int currentHeight = height;
-        int currentWidth = width;
-        for (int i = 0; i < numUpsample; i++)
+        // Upsampler (mmagic BasicVSRPlusPlus.upsample, Chan et al. 2022): upconv1 (mid -> 4 mid) and upconv2
+        // (mid -> 4 * 64), each followed by pixel shuffle x2 and LeakyReLU(0.1) (elementwise, so applying it before the
+        // shuffle is the same), then conv_hr (64 -> 64, LeakyReLU) and conv_last (64 -> channels). A x2 model has the
+        // second stage only. BasicVSRPlusPlus adds the bilinearly upsampled input frame to conv_last's output.
+        const int hrChannels = 64;
+        if (scaleFactor == 4)
         {
-            int[] inputShape = [1, numFeatures * 4, currentHeight, currentWidth];
+            yield return new ConvolutionalLayer<T>(numFeatures * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
             yield return new PixelShuffleLayer<T>(2);
-            currentHeight *= 2;
-            currentWidth *= 2;
         }
 
-        // Output conv
+        yield return new ConvolutionalLayer<T>(hrChannels * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return new PixelShuffleLayer<T>(2);
+        yield return new ConvolutionalLayer<T>(hrChannels, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+
+        // conv_last
         yield return new ConvolutionalLayer<T>(channels, 3, 1, 1);
     }
 

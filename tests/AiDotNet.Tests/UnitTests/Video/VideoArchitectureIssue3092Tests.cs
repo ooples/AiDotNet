@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Denoising;
+using AiDotNet.Video.Enhancement;
 using AiDotNet.Video.Options;
 using Xunit;
 
@@ -96,5 +97,33 @@ public class VideoArchitectureIssue3092Tests
         m.SetParameters(new Vector<double>(new double[m.ParameterCount]));
         var y = m.DenoiseFrame(frames, 25.0);
         Assert.Equal(frames[2].ToVector().ToArray(), y.ToVector().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task BasicVSRPlusPlus_Upsampler_IsMmagicsWithTheBilinearResidual()
+    {
+        // mmagic basicvsr_plusplus_net.py upsample(): upconv1 (mid -> 4 mid), upconv2 (mid -> 4 * 64), conv_hr
+        // (64 -> 64), conv_last (64 -> 3), plus img_upsample(lq) = Upsample(scale_factor=4, mode="bilinear",
+        // align_corners=False). With every weight zero the output is that bilinear upscale. Reference values:
+        // torch 2.16.0 float64, F.interpolate(clip, scale_factor=4, mode="bilinear", align_corners=False) with
+        // clip.flatten()[i] = 0.5 + 0.5 sin(i), clip [3, 3, 16, 16].
+        using var m = new BasicVSRPlusPlus<double>(Arch(16), new BasicVSRPlusPlusOptions
+        { NumFeatures = 16, NumResidualBlocks = 1, NumPropagations = 1, ScaleFactor = 4 });
+        using var clip = new Tensor<double>(new[] { 3, 3, 16, 16 });
+        for (int i = 0; i < clip.Length; i++)
+            clip.SetFlat(i, 0.5 + 0.5 * Math.Sin(i));
+        m.EnhanceVideo(clip);
+        Assert.Equal(3 * 64 * 9 + 3, m.Layers[m.Layers.Count - 1].ParameterCount);
+        m.SetParameters(new Vector<double>(new double[m.ParameterCount]));
+
+        var y = m.EnhanceVideo(clip);
+        Assert.Equal(new[] { 3, 3, 64, 64 }, y.Shape.ToArray());
+        var expected = new (int N, int C, int Y, int X, double V)[]
+        {
+            (0, 0, 0, 0, 0.5), (1, 2, 17, 33, 0.8113159330880612), (2, 1, 63, 63, 0.01584034404568685),
+            (0, 1, 40, 5, 0.5719625136429998), (2, 0, 9, 58, 0.16529589382039553),
+        };
+        foreach (var e in expected)
+            Assert.True(Math.Abs(y[e.N, e.C, e.Y, e.X] - e.V) <= 1e-12, $"y[{e.N},{e.C},{e.Y},{e.X}] = {y[e.N, e.C, e.Y, e.X]}, torch {e.V}");
     }
 }
