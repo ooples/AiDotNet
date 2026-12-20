@@ -106,6 +106,8 @@ public class SEDOptions : TextQueriedSegmentationOptions
         Require(HiddenDim, nameof(HiddenDim));
         Require(AttentionHeads, nameof(AttentionHeads));
         Require(PoolingSize, nameof(PoolingSize));
+        if (PoolingSize > ClipResolution / 32)
+            throw new ArgumentException($"{nameof(PoolingSize)} ({PoolingSize}) cannot exceed the {ClipResolution / 32}x{ClipResolution / 32} stride-32 CLIP map the first decoder stage pools.", OptionsParameterName);
         Require(DecoderKernelSize, nameof(DecoderKernelSize));
         if (DecoderKernelSize % 2 == 0)
             throw new ArgumentException($"{nameof(DecoderKernelSize)} must be odd.", OptionsParameterName);

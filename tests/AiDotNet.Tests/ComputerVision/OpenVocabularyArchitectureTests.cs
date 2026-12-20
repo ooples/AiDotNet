@@ -134,7 +134,7 @@ public class OpenVocabularyArchitectureTests
         Assert.Equal(new[] { 2, Classes, Size, Size }, batched.Shape.ToArray());
         var single = model.Predict(Image(1, 3, Size, Size));
         Assert.Equal(new[] { Classes, Size, Size }, single.Shape.ToArray());
-        Assert.All(batched.ToArray(), v => Assert.True(float.IsFinite(v)));
+        Assert.All(batched.ToArray(), v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
 
         // Querying other names gives one map per queried name.
         var result = model.SegmentWithText(Image(2, 3, Size, Size), new[] { "a", "b", "c", "d", "e" });
@@ -193,7 +193,7 @@ public class OpenVocabularyArchitectureTests
         var top1 = OpenVocabularyTinyOptions.Sed(Classes);
         top1.EarlyRejectionTopK = 1;
         using var c = new SED<float>(Arch(), Encoder(), options: top1);
-        Assert.All(c.Predict(image).ToArray(), v => Assert.True(float.IsFinite(v)));
+        Assert.All(c.Predict(image).ToArray(), v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
     }
 
     // ---------------------------------------------------------------- training
@@ -211,9 +211,9 @@ public class OpenVocabularyArchitectureTests
         model.Train(image, labels);
 
         var parameters = model.GetParameters().ToArray();
-        Assert.All(parameters, v => Assert.True(float.IsFinite(v)));
+        Assert.All(parameters, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         var after = model.Predict(image).ToArray();
-        Assert.All(after, v => Assert.True(float.IsFinite(v)));
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != after[i]);
         if (frozen is not null) Assert.Equal(frozenBefore, frozen());
     }
@@ -318,7 +318,7 @@ public class OpenVocabularyArchitectureTests
         for (int i = 0; i < Size; i++) labels[0, 0, i] = 255;
         var image = Image(7, 1, 3, Size, Size);
         var loss = model.PaperLoss(image, labels);
-        Assert.True(float.IsFinite(loss[0]));
+        Assert.True(!float.IsNaN(loss[0]) && !float.IsInfinity(loss[0]));
     }
 
     // ---------------------------------------------------------------- forward parity with the official code

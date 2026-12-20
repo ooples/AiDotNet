@@ -176,6 +176,12 @@ public class CATSegOptions : TextQueriedSegmentationOptions
             throw new ArgumentException("Each attention width must divide by its head count.", OptionsParameterName);
         if (ClipResolution % ClipPatchSize != 0)
             throw new ArgumentException($"{nameof(ClipResolution)} must be a multiple of {nameof(ClipPatchSize)}.", OptionsParameterName);
+        // The cost map is the CLIP patch grid; the Swin window shrinks to the grid when larger, and must then tile it.
+        int grid = ClipResolution / ClipPatchSize, window = Math.Min(WindowSize, grid);
+        if (grid % window != 0)
+            throw new ArgumentException($"The {grid}x{grid} CLIP patch grid does not tile into {window}x{window} windows: choose a {nameof(ClipResolution)} / {nameof(ClipPatchSize)} that divides by {nameof(WindowSize)}.", OptionsParameterName);
+        if (PoolingSize > grid)
+            throw new ArgumentException($"{nameof(PoolingSize)} ({PoolingSize}) cannot exceed the {grid}x{grid} CLIP patch grid it pools.", OptionsParameterName);
         if (DecoderDims is not { Length: 2 } || DecoderGuidanceDims is not { Length: 2 } || DecoderGuidanceProjectionDims is not { Length: 2 })
             throw new ArgumentException("CAT-Seg's decoder has two stages: give two widths of each kind.", OptionsParameterName);
         if (DecoderDims.Any(d => d < 16 || d % 16 != 0))

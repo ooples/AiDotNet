@@ -53,10 +53,10 @@ public class SeemFamilyArchitectureTests
         var weightsBefore = parameters();
         train(input, target);
         var weightsAfter = parameters();
-        Assert.All(weightsAfter, v => Assert.True(double.IsFinite(v), "A parameter is not finite after the training step."));
+        Assert.All(weightsAfter, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v), "A parameter is not finite after the training step."));
         Assert.Contains(weightsAfter.Select((v, i) => Math.Abs(v - weightsBefore[i])), d => d > 0);
         var after = predict(input).Contiguous().ToArray();
-        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.True(after.Zip(before, (a, b) => Math.Abs(a - b)).Max() > 0, "The training step did not change the predictions.");
     }
 

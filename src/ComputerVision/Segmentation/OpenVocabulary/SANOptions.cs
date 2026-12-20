@@ -134,8 +134,8 @@ public class SANOptions : TextQueriedSegmentationOptions
         Require(SideAdapterPatchSize, nameof(SideAdapterPatchSize));
         Require(NumQueries, nameof(NumQueries));
         Require(MaskDecoderChannels, nameof(MaskDecoderChannels));
-        if (double.IsNaN(ClipResolutionScale) || ClipResolutionScale <= 0)
-            throw new ArgumentException($"{nameof(ClipResolutionScale)} must be positive.", OptionsParameterName);
+        if (double.IsNaN(ClipResolutionScale) || double.IsInfinity(ClipResolutionScale) || ClipResolutionScale <= 0)
+            throw new ArgumentException($"{nameof(ClipResolutionScale)} must be a positive finite number.", OptionsParameterName);
         if (ClipWidth % ClipHeads != 0 || SideAdapterWidth % SideAdapterHeads != 0)
             throw new ArgumentException("Each transformer width must divide by its head count.", OptionsParameterName);
         if (FeatureLastLayer >= ClipLayers)
