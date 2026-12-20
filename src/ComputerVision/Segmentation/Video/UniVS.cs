@@ -72,8 +72,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 [ResearchPaper("UniVS: Unified and Universal Video Segmentation with Prompts as Queries", "https://arxiv.org/abs/2402.18115", Year = 2024, Authors = "Li et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.00005, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
-                MilestoneFractions = [0.9, 0.95],
-                Source = "UniVS (Li et al. 2024), configs/univs/Base.yaml SOLVER: AdamW with BASE_LR 0.00005 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01, on Mask2Former's solver (Cheng et al. 2022, Sec. 4), whose rate decays by a factor of 10 at 0.9 and 0.95 fractions of the total training steps.")]
+                MilestoneFractions = [0.9661],
+                Source = "UniVS (Li et al. 2024), configs/univs/Base.yaml SOLVER: AdamW with BASE_LR 0.00005 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01; univs_r50_stage1.yaml decays the rate by detectron2's default GAMMA 0.1 at STEPS (342000,) of MAX_ITER 354000 (0.9661 of training).")]
 public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UniVSOptions _options;
