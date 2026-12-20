@@ -206,7 +206,7 @@ internal sealed class CUPSNetwork<T> : ILayerAliasOwner<T>
             }
             sum = sum is null ? x : _engine.TensorAdd(sum, x);
         }
-        var logits = Predictor.Forward(sum!);
+        var logits = Predictor.Forward(sum ?? throw new InvalidOperationException("The semantic head has no pyramid levels."));
         return _engine.Interpolate(logits, new[] { 4 * logits.Shape[2], 4 * logits.Shape[3] }, InterpolateMode.Bilinear, false);
     }
 

@@ -193,7 +193,7 @@ internal sealed class SedNetwork<T> : ILayerAliasOwner<T>
             if (withAuxiliary) auxiliary.Add(aux);
             if (reject)
             {
-                int[] keep = Surviving(aux, c.EarlyRejectionTopK!.Value);
+                int[] keep = Surviving(aux, c.EarlyRejectionTopK ?? 0);
                 if (keep.Length < active.Length)
                 {
                     x = SelectClasses(x, b, active.Length, keep);

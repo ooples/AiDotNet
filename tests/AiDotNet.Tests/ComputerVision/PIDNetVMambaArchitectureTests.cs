@@ -81,8 +81,10 @@ public class PIDNetVMambaArchitectureTests
 
         var (main, detail, boundary) = network.Forward(Pattern(2, 3, 64, 48), withAuxiliary: true);
         Assert.Equal(new[] { 2, 5, 8, 6 }, main.Shape.ToArray());
-        Assert.Equal(new[] { 2, 5, 8, 6 }, detail!.Shape.ToArray());
-        Assert.Equal(new[] { 2, 1, 8, 6 }, boundary!.Shape.ToArray());
+        Assert.NotNull(detail);
+        Assert.NotNull(boundary);
+        Assert.Equal(new[] { 2, 5, 8, 6 }, detail.Shape.ToArray());
+        Assert.Equal(new[] { 2, 1, 8, 6 }, boundary.Shape.ToArray());
         AssertFinite(main.ToArray(), "PIDNet logits");
     }
 
@@ -181,7 +183,8 @@ public class PIDNetVMambaArchitectureTests
 
         var (logits, auxiliary) = network.Forward(Pattern(2, 3, 64, 48), training: false, new Random(1), withAuxiliary: true);
         Assert.Equal(new[] { 2, 5, 16, 12 }, logits.Shape.ToArray());
-        Assert.Equal(new[] { 2, 5, 4, 3 }, auxiliary!.Shape.ToArray());
+        Assert.NotNull(auxiliary);
+        Assert.Equal(new[] { 2, 5, 4, 3 }, auxiliary.Shape.ToArray());
         AssertFinite(logits.ToArray(), "VMamba logits");
     }
 

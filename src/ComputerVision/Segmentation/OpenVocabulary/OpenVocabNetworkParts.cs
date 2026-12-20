@@ -364,7 +364,7 @@ internal sealed class PromptEnsemble<T>
     internal Tensor<T> PerTemplate(IReadOnlyList<string> names)
     {
         Refresh(names);
-        return Owned(_cachedPerTemplate!);
+        return Owned(_cachedPerTemplate ?? throw new InvalidOperationException("The text embeddings were not computed."));
     }
 
     /// <summary>
@@ -373,7 +373,7 @@ internal sealed class PromptEnsemble<T>
     internal Tensor<T> Averaged(IReadOnlyList<string> names)
     {
         Refresh(names);
-        return Owned(_cachedAveraged!);
+        return Owned(_cachedAveraged ?? throw new InvalidOperationException("The text embeddings were not computed."));
     }
 
     // A copy in fresh storage, so neither the cache nor a caller's in-place op can change the other.

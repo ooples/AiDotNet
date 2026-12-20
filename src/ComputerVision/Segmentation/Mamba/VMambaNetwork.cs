@@ -274,7 +274,7 @@ internal sealed class VMambaNetwork<T> : ILayerAliasOwner<T>
     {
         if (random is null) throw new ArgumentNullException(nameof(random));
         var c = Configuration;
-        foreach (var conv in new[] { StemConv1, StemConv2 }.Concat(Stages.Where(s => s.Down is not null).Select(s => s.Down!.Conv)))
+        foreach (var conv in new[] { StemConv1, StemConv2 }.Concat(Stages.Select(s => s.Down?.Conv).OfType<ConvolutionalLayer<T>>()))
             TorchDefault(conv, random);
         for (int s = 0; s < Stages.Count; s++)
         {

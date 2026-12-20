@@ -488,7 +488,7 @@ internal sealed class PixelLMNetwork<T> : ILayerAliasOwner<T>
                 src = Gelu(ChannelNorm(Upsample2xNorm, Upsample2x.Forward(src)));
                 side = src.Shape[2];
                 // (sigmoid(mean over the previous masks) + 1) * src.
-                var gate = _engine.TensorAddScalar(_engine.TensorSigmoid(_engine.ReduceMean(previous!, new[] { 1 }, true)), NumOps.One);
+                var gate = _engine.TensorAddScalar(_engine.TensorSigmoid(_engine.ReduceMean(previous ?? throw new InvalidOperationException("The first scale has no previous mask."), new[] { 1 }, true)), NumOps.One);
                 src = _engine.TensorMultiply(src, _engine.TensorBroadcastTo(gate, src.Shape.ToArray()));
             }
             var dense = _engine.TensorBroadcastTo(_engine.Reshape(Value(NoMask), new[] { 1, p, 1, 1 }), new[] { 1, p, side, side });
@@ -515,6 +515,6 @@ internal sealed class PixelLMNetwork<T> : ILayerAliasOwner<T>
                 NumOps.FromDouble(1.0 / c.Scales));
             total = total is null ? scaled : _engine.TensorAdd(total, scaled);
         }
-        return total!;
+        return total ?? throw new InvalidOperationException("PixelLM's decoder has no scales.");
     }
 }

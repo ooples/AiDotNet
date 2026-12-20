@@ -202,7 +202,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
             embedded = Engine.TensorAdd(embedded, Engine.TensorBroadcastTo(level, new[] { b, g, g, d }));
             sum = sum is null ? embedded : Engine.TensorAdd(sum, embedded);
         }
-        var x = sum!;
+        var x = sum ?? throw new InvalidOperationException("SAM2CLIP has four feature levels.");
         foreach (var block in Blocks) x = RunViTBlock(block, x);
         return Neck(ChannelsFirst(x));
     }
@@ -253,8 +253,8 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
             TorchParameters.LayerNorm(Engine, b.Norm1, source, $"{n}.norm1.weight", $"{n}.norm1.bias");
             TorchParameters.Linear(Engine, b.Qkv, d, 3 * d, source, $"{n}.attn.qkv.weight", $"{n}.attn.qkv.bias");
             TorchParameters.Linear(Engine, b.Projection, d, d, source, $"{n}.attn.proj.weight", $"{n}.attn.proj.bias");
-            TorchParameters.Linear(b.RelativeHeight!, 1, (2 * b.Span - 1) * hd, source, $"{n}.attn.rel_pos_h", new[] { 2 * b.Span - 1, hd });
-            TorchParameters.Linear(b.RelativeWidth!, 1, (2 * b.Span - 1) * hd, source, $"{n}.attn.rel_pos_w", new[] { 2 * b.Span - 1, hd });
+            TorchParameters.Linear(b.RelativeHeight ?? throw new InvalidOperationException($"{n} has no relative positions."), 1, (2 * b.Span - 1) * hd, source, $"{n}.attn.rel_pos_h", new[] { 2 * b.Span - 1, hd });
+            TorchParameters.Linear(b.RelativeWidth ?? throw new InvalidOperationException($"{n} has no relative positions."), 1, (2 * b.Span - 1) * hd, source, $"{n}.attn.rel_pos_w", new[] { 2 * b.Span - 1, hd });
             TorchParameters.LayerNorm(Engine, b.Norm2, source, $"{n}.norm2.weight", $"{n}.norm2.bias");
             TorchParameters.Linear(Engine, b.Mlp1, d, mlp, source, $"{n}.mlp.lin1.weight", $"{n}.mlp.lin1.bias");
             TorchParameters.Linear(Engine, b.Mlp2, mlp, d, source, $"{n}.mlp.lin2.weight", $"{n}.mlp.lin2.bias");

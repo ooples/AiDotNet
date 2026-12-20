@@ -242,7 +242,9 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
             TrainWithCustomObjective(image, target, (stepImage, stepTarget) =>
             {
                 var (main, detail, boundary) = network.Forward(stepImage, withAuxiliary: true);
-                return PIDNetObjective<T>.Compute(Engine, main, detail!, boundary!, stepTarget, valid);
+                if (detail is null || boundary is null)
+                    throw new InvalidOperationException("PIDNet's training forward pass must return its auxiliary P and D heads.");
+                return PIDNetObjective<T>.Compute(Engine, main, detail, boundary, stepTarget, valid);
             }, Optimizer);
         }
         finally

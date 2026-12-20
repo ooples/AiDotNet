@@ -217,16 +217,17 @@ internal sealed class FocalNetBackbone<T>
         Tensor<T> Channels(int start, int count) => _engine.TensorSlice(projected, new[] { 0, start, 0, 0 }, new[] { b, count, h, w });
         var q = Channels(0, d);
         var context = Channels(d, d);
-        Tensor<T>? all = null;
+        Tensor<T>? gatedSum = null;
         for (int l = 0; l < levels; l++)
         {
             context = ActivationHelper.ExactGelu(block.FocalLayers[l].Forward(context), _engine);
             var gated = _engine.TensorMultiply(context, _engine.TensorBroadcastTo(Channels(2 * d + l, 1), context.Shape.ToArray()));
-            all = all is null ? gated : _engine.TensorAdd(all, gated);
+            gatedSum = gatedSum is null ? gated : _engine.TensorAdd(gatedSum, gated);
         }
-        var global = ActivationHelper.ExactGelu(_engine.ReduceMean(context, new[] { 2, 3 }, true), _engine);  // [B, d, 1, 1]
+        var all = gatedSum ?? throw new InvalidOperationException("A focal modulation has at least one level.");
         var shape = new[] { b, d, h, w };
-        all = _engine.TensorAdd(all!, _engine.TensorMultiply(_engine.TensorBroadcastTo(global, shape),
+        var global = ActivationHelper.ExactGelu(_engine.ReduceMean(context, new[] { 2, 3 }, true), _engine);  // [B, d, 1, 1]
+        all = _engine.TensorAdd(all, _engine.TensorMultiply(_engine.TensorBroadcastTo(global, shape),
             _engine.TensorBroadcastTo(Channels(2 * d + levels, 1), shape)));
         all = _engine.TensorMultiplyScalar(all, NumOps.FromDouble(1.0 / (levels + 1)));                  // scaling_modulator
         return Channelwise(block.Proj, _engine.TensorMultiply(q, block.H.Forward(all)));
