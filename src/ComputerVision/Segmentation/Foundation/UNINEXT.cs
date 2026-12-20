@@ -73,7 +73,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Universal Instance Perception as Object Discovery and Retrieval", "https://arxiv.org/abs/2303.06674", Year = 2023, Authors = "Yan et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0002, WeightDecay = 0.05, MaxGradientNorm = 0.1,
-                Source = "Yan et al. 2023, projects/UNINEXT/configs/image_joint_r50.yaml SOLVER: AdamW with BASE_LR 0.0002 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1, LINEAR_PROJ_MULTIPLIER 0.1 (uninext/config.py) and full-model gradient clipping at 0.1.")]
+                Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1, MilestoneFractions = [0.8333],
+                Source = "Yan et al. 2023, projects/UNINEXT/configs/image_joint_r50.yaml SOLVER: AdamW with BASE_LR 0.0002 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1, LINEAR_PROJ_MULTIPLIER 0.1 (uninext/config.py), full-model gradient clipping at 0.1, and the rate decayed by detectron2's default GAMMA 0.1 at STEPS (76658,) of MAX_ITER 91990.")]
 public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UNINEXTOptions _options;
