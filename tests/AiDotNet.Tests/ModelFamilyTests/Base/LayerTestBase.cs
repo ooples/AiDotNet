@@ -683,6 +683,7 @@ public abstract class LayerTestBase<T>
         }
 
         bool anyDifferent = false;
+        bool anyDistinctInputs = false;
         // A single pair is probabilistic for randomly initialized networks with
         // saturating activations: two distinct inputs can both land in the same
         // dead ReLU region even though the implementation uses its input. Several
@@ -696,10 +697,7 @@ public abstract class LayerTestBase<T>
             // cardinality greater than one (unlike arbitrary seeds that can alias modulo N).
             var input2 = CreateConformingInput(layer, InputShape, seed + 1);
 
-            // As with a singleton index domain above: a domain whose synthesizer yields one canonical tensor (a
-            // shape-only input, whose values the layer never reads) has no second conforming input to compare.
-            if (attempt == 0 && SameValues(input1, input2))
-                return;
+            if (!SameValues(input1, input2)) anyDistinctInputs = true;
 
             layer.ResetState();
             var output1 = Run(layer, input1);
@@ -716,6 +714,10 @@ public abstract class LayerTestBase<T>
                 }
             }
         }
+        // As with a singleton index domain above: when the domain's synthesizer gave the same tensor for all eight
+        // seeds (a shape-only input, whose values the layer never reads), no second conforming input exists. Every
+        // pair still ran above, and a layer that saw even one distinct pair is asserted exactly as before.
+        if (!anyDifferent && !anyDistinctInputs) return;
         Assert.True(anyDifferent,
             "Layer produces identical output for several distinct inputs that conform to its declared value domain. " +
             "Forward pass may ignore input values.");
