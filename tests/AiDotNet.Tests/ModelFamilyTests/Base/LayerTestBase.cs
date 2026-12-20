@@ -655,6 +655,14 @@ public abstract class LayerTestBase<T>
     // dead neurons, or input-ignoring forward pass).
     // =========================================================================
 
+    private static bool SameValues(Tensor<T> a, Tensor<T> b)
+    {
+        if (!a.Shape.ToArray().SequenceEqual(b.Shape.ToArray())) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (ToD(a[i]) != ToD(b[i])) return false;
+        return true;
+    }
+
     [ScaledFact(30000)]
     public async Task Forward_DifferentInputs_ShouldProduceDifferentOutputs()
     {
@@ -687,6 +695,11 @@ public abstract class LayerTestBase<T>
             // Adjacent offsets guarantee a different legal ID for every index
             // cardinality greater than one (unlike arbitrary seeds that can alias modulo N).
             var input2 = CreateConformingInput(layer, InputShape, seed + 1);
+
+            // As with a singleton index domain above: a domain whose synthesizer yields one canonical tensor (a
+            // shape-only input, whose values the layer never reads) has no second conforming input to compare.
+            if (attempt == 0 && SameValues(input1, input2))
+                return;
 
             layer.ResetState();
             var output1 = Run(layer, input1);
