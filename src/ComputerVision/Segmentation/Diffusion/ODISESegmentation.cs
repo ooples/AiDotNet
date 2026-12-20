@@ -163,6 +163,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         ODISESegmentationOptions? options = null)
@@ -173,6 +174,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         _options = options; Options = _options;
         InitializeLayers();
     }
+#pragma warning restore RS0027
 
     /// <summary>The network configuration the options describe; the paper's with the default options.</summary>
     /// <param name="o">The options.</param>
@@ -335,9 +337,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("odise-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
         => _network is null
-            ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>()
+            ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>()
             : _network.Mask2Former.PixelDecoder.EncoderLayers;
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
@@ -358,7 +360,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         base.RegisterState(state);
         state.DeclareDoubleVector("ODISENetwork.ClassEmbeddings",
-            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.ToArray().Select(v => NumOps.ToDouble(v)).ToArray()),
+            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.Cast<double>().ToArray()),
             value =>
             {
                 if (value is null) return;

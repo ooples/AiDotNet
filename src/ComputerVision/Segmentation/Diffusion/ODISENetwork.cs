@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -238,7 +238,7 @@ internal sealed class ODISENetwork<T>
         // last tap.
         int t = c.TimeDim, ulevels = c.UNetMultipliers.Length, latent = c.LatentSize;
         UNetIn = Frozen(Conv(c.LatentChannels, c.UNetBase, 3));
-        TimeMlp1 = Frozen(new DenseLayer<T>(t, new SiLUActivation<T>()));
+        TimeMlp1 = Frozen(new DenseLayer<T>(t, (IActivationFunction<T>)new SiLUActivation<T>()));
         TimeMlp2 = Frozen(new DenseLayer<T>(t, identity));
         UNetTransformer2DLayer<T>? Transformer(int level, int ch) => level < c.AttentionLevels
             ? Frozen(new UNetTransformer2DLayer<T>(ch, c.ContextDim, c.UNetHeads)) : null;
@@ -420,8 +420,8 @@ internal sealed class ODISENetwork<T>
     /// <summary>Zero-initializes the captioner gates and sets the logit scale to <c>log(1 / temperature)</c>.</summary>
     public void Initialize()
     {
-        CaptionAlpha.SetParameters(new Vector<T>(CaptionAlpha.ParameterCount));
-        TimeAlpha.SetParameters(new Vector<T>(TimeAlpha.ParameterCount));
+        CaptionAlpha.SetParameters(new Vector<T>((int)CaptionAlpha.ParameterCount));
+        TimeAlpha.SetParameters(new Vector<T>((int)TimeAlpha.ParameterCount));
         LogitScale.SetParameters(new Vector<T>(new[] { NumOps.FromDouble(Math.Log(1.0 / Configuration.Temperature)) }));
     }
 
