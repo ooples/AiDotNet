@@ -29643,3 +29643,8 @@ override AiDotNet.Regression.GradientBoostingRegression<T>.SupportsSoftTree.get 
 override AiDotNet.Regression.NGBoostRegression<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.RandomForestRegression<T>.SupportsSoftTree.get -> bool
 AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
