@@ -144,7 +144,12 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     /// A native model at explicit stage widths, depths and decode-head width, for tests that need the paper's
     /// topology at a size that fits a unit test. Production code uses the <see cref="InternImageModelSize"/> presets.
     /// </summary>
-    internal InternImage(NeuralNetworkArchitecture<T> architecture, InternImageOptions options, int[] channelDims, int[] depths, int decoderDim)
+    /// <remarks>Built through <see cref="WithWidths"/>; private so the clone plan, which rebuilds a model through its
+    /// public and internal constructors, keeps deriving the widths from the options.</remarks>
+    internal static InternImage<T> WithWidths(NeuralNetworkArchitecture<T> architecture, InternImageOptions options, int[] channelDims, int[] depths, int decoderDim)
+        => new(architecture, options, channelDims, depths, decoderDim);
+
+    private InternImage(NeuralNetworkArchitecture<T> architecture, InternImageOptions options, int[] channelDims, int[] depths, int decoderDim)
         : base(architecture, null, null, Validated(options).NumClasses)
     {
         _options = options;

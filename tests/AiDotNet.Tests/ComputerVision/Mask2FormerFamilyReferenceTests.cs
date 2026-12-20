@@ -64,10 +64,10 @@ public class Mask2FormerFamilyReferenceTests
     {
         var x = Image(3);
         var before = predict(x).ToArray();
-        Assert.All(before, v => Assert.True(double.IsFinite(v)));
+        Assert.All(before, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         train(x, Target());
         var after = predict(x).ToArray();
-        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.All(after, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
     }
 
@@ -355,7 +355,7 @@ public class Mask2FormerFamilyReferenceTests
         var before = model.GetParameters().ToArray();
         model.TrainPropagation(frames, masks);
         var after = model.GetParameters().ToArray();
-        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.All(after, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The propagation step left the parameters unchanged.");
 
         // Tracking: the propagation model carries the two objects to the next frame.
@@ -367,6 +367,6 @@ public class Mask2FormerFamilyReferenceTests
         var result = model.PropagateToFrame(Image(10));
         Assert.Equal(new[] { 1, 2 }, result.ObjectIds);
         Assert.Equal(new[] { 2, Size, Size }, result.Masks.Shape.ToArray());
-        Assert.All(result.Masks.ToArray(), v => Assert.True(double.IsFinite(v) && v >= 0 && v <= 1));
+        Assert.All(result.Masks.ToArray(), v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v)) && v >= 0 && v <= 1));
     }
 }
