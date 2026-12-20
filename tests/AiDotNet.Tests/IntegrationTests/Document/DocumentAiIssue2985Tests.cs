@@ -310,4 +310,127 @@ public class DocumentAiIssue2985Tests
         m.SetTrainingMode(false);
         AssertFiveTokenBatchMatchesSingles(m.Predict);
     }
+    // ---- DocBank: ReLU after every BatchNorm, and EncodeDocument runs the same backbone as Predict ----
+
+    private static Tensor<double> DocBankPage()
+    {
+        var page = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < page.Length; i++) page.SetFlat(i, 0.5 + 0.5 * Math.Sin(0.37 * i + 0.2));
+        return page;
+    }
+
+    private static AiDotNet.Document.Analysis.PageSegmentation.DocBank<double> DocBankWithKnownWeights()
+    {
+        var model = new AiDotNet.Document.Analysis.PageSegmentation.DocBank<double>(Arch(32),
+            options: new DocBankOptions { ImageSize = 32, BackboneChannels = 4, HiddenDim = 4, NumClasses = 3 });
+        model.SetTrainingMode(false);
+        using (var warmUp = DocBankPage()) model.Predict(warmUp);
+        int index = 0;
+        foreach (var layer in model.Layers)
+        {
+            index++;
+            int n = (int)layer.ParameterCount;
+            if (n == 0) continue;
+            bool batchNorm = layer is AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<double>;
+            var v = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                // BatchNorm vectors are [gamma, beta, running mean, running variance]; the variance stays positive.
+                v[i] = batchNorm && i >= 3 * n / 4
+                    ? 1 + 0.25 * Math.Sin(0.9 * i + index)
+                    : (batchNorm && i < n / 4 ? 1 : 0) + 0.05 * Math.Sin(0.7 * i + 0.1 * index);
+            }
+
+            layer.SetParameters(new Vector<double>(v));
+        }
+
+        return model;
+    }
+
+    // float64 torch 2.16 rebuild of CreateDefaultDocBankLayers with the same weights: ImageNet normalization,
+    // conv7x7/2 -> BN -> ReLU -> max_pool2d(3, 2), two x + conv3x3(x) -> BN -> ReLU, conv3x3/2 -> BN -> ReLU,
+    // conv3x3 -> BN -> ReLU, conv1x1 (F.conv2d, F.batch_norm(training=False, eps=1e-5), F.relu). DocBank's backbone is a
+    // ResNet (He et al. 2016), which puts a ReLU after every BatchNorm; without them the backbone was one affine map.
+    private static readonly double[] DocBankTorchLogits =
+    {
+        -0.03125353244464404, -0.03125353244464404, -0.03125353244464404, -0.03125353244464404,
+        0.4357785641095805, 0.6787124538707311, 0.5684168633672376, 0.344498965367676,
+        -0.03125353244464404, -0.03125353244464404, -0.03125353244464404, -0.03125353244464404,
+        -0.03125353244464404, 0.1846045167653389, 0.32367119327040306, 0.2732545365489397,
+        -0.04904681150332458, -0.04904681150332458, -0.04904681150332458, -0.04904681150332458,
+        -0.8266787815273796, -1.2742309168026391, -1.0991428370733993, -0.7236479582458978,
+        -0.04904681150332458, -0.04904681150332458, -0.04904681150332458, -0.04904681150332458,
+        -0.04904681150332458, -0.3428732782806879, -0.6053927730137527, -0.5552774714184209,
+        -0.04377260873442143, -0.04377260873442143, -0.04377260873442143, -0.04377260873442143,
+        0.9545997246610443, 1.555053075840515, 1.3354048657326787, 0.8517234364563553,
+        -0.04377260873442143, -0.04377260873442143, -0.04377260873442143, -0.04377260873442143,
+        -0.04377260873442143, 0.29406906461033355, 0.6497058537023531, 0.6056829968788779
+    };
+
+    [Fact(Timeout = 120000)]
+    public async Task DocBank_Predict_MatchesTorchResNetWithReLUs()
+    {
+        using var model = DocBankWithKnownWeights();
+        using var page = DocBankPage();
+        var y = model.Predict(page);
+        Assert.Equal(new[] { 1, 3, 4, 4 }, y.Shape.ToArray());
+        for (int i = 0; i < DocBankTorchLogits.Length; i++)
+            Assert.True(Math.Abs(y.GetFlat(i) - DocBankTorchLogits[i]) < 1e-12, $"logit {i}: {y.GetFlat(i)} vs torch {DocBankTorchLogits[i]}");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task DocBank_EncodeDocumentAndSegmentationMask_RunTheSameNetworkAsPredict()
+    {
+        // EncodeDocument, SegmentPage and GetSegmentationMask went through the base Forward, which reshapes the
+        // [C, H, W] maps for a sequence model and threw "Expected input depth 64, but got 1".
+        using var model = DocBankWithKnownWeights();
+        using var page = DocBankPage();
+        var predicted = model.Predict(page);
+        var encoded = model.EncodeDocument(page);
+        Assert.Equal(predicted.Shape.ToArray(), encoded.Shape.ToArray());
+        for (int i = 0; i < predicted.Length; i++)
+            Assert.Equal(predicted.GetFlat(i), encoded.GetFlat(i), 14);
+        Assert.NotNull(model.GetSegmentationMask(page));
+        Assert.NotNull(model.SegmentPage(page));
+    }
+
+    // ---- DiT: BEiT encoder layers are residual ----
+
+    [Fact(Timeout = 120000)]
+    public async Task DiT_EncoderBlocks_AreResidual()
+    {
+        // DiT (Li et al. 2022) is BEiT: pre-norm layers x + Attn(LN(x)), x + MLP(LN(x)) (transformers BeitLayer).
+        // With every encoder layer's weights at zero each layer is the identity, so the class logits still read the
+        // page. The old stack (MHA -> LN -> Dense -> Dense -> LN, no skip) gave identical logits for every page.
+        using var model = new DiT<double>(Arch(32), new DiTOptions { ImageSize = 32, PatchSize = 16, HiddenDim = 8, NumHeads = 2, NumLayers = 2, NumClasses = 3 });
+        model.SetTrainingMode(false);
+        using var pageA = DocBankPage();
+        using var pageB = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < pageB.Length; i++) pageB.SetFlat(i, 0.5 + 0.5 * Math.Cos(0.23 * i + 1.1));
+        model.Predict(pageA);
+        var p = model.GetParameters();
+        for (int i = 0; i < p.Length; i++) p[i] = 0.2 * Math.Sin(0.31 * i + 0.4);
+        model.SetParameters(p);
+
+        int head = model.Layers.Count - 1, zeroed = 0;
+        for (int i = 0; i < head; i++)
+        {
+            var layer = model.Layers[i];
+            if (layer is AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<double>
+                or AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<double>
+                or AiDotNet.NeuralNetworks.Layers.DenseLayer<double>)
+            {
+                layer.SetParameters(new Vector<double>(new double[layer.ParameterCount]));
+                zeroed++;
+            }
+        }
+
+        Assert.True(zeroed > 0);
+        var a = model.Predict(pageA);
+        var b = model.Predict(pageB);
+        double diff = 0;
+        for (int i = 0; i < a.Length; i++) diff = Math.Max(diff, Math.Abs(a.GetFlat(i) - b.GetFlat(i)));
+        Assert.True(diff > 1e-6, $"DiT with zeroed encoder layers: logits differ by {diff} between two pages.");
+        Assert.DoesNotContain(model.Layers, l => l is AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<double>);
+    }
 }
