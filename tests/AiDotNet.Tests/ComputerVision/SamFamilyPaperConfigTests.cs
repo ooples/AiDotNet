@@ -421,6 +421,35 @@ public class SamFamilyPaperConfigTests
     }
 
     [Fact(Timeout = 300000)]
+    public async Task EoMT_Clone_KeepsTheTrainingObjective_AndASeedBuildsIdenticalWeights()
+    {
+        await Task.Run(() =>
+        {
+            var model = new EoMT<double>(EoMTArchitecture(32), options: TinyEoMT());
+            var twin = new EoMT<double>(EoMTArchitecture(32), options: TinyEoMT());
+            Assert.Equal(model.GetParameters().ToArray(), twin.GetParameters().ToArray());
+
+            // The clone replays the constructor; it must still train with the set-prediction loss, not the base's
+            // resolved per-pixel cross-entropy, and evaluate the same objective on the same batch.
+            var clone = Assert.IsType<EoMT<double>>(model.Clone());
+            Assert.True(model.UsesSetPredictionLoss);
+            Assert.True(clone.UsesSetPredictionLoss);
+            Assert.Equal(model.GetParameters().ToArray(), clone.GetParameters().ToArray());
+            var image = EoMTPicture(32, 32);
+            var labels = EoMTLabels(32, 32);
+            double objective = model.SetPredictionLoss(image, labels).ToArray()[0];
+            double cloned = clone.SetPredictionLoss(image, labels).ToArray()[0];
+            Assert.False(double.IsNaN(objective));
+            Assert.Equal(objective, cloned, 12);
+
+            // A caller's per-pixel loss is kept across the clone too.
+            var perPixel = new EoMT<double>(EoMTArchitecture(32), lossFunction: new AiDotNet.LossFunctions.CrossEntropyLoss<double>(), options: TinyEoMT());
+            Assert.False(perPixel.UsesSetPredictionLoss);
+            Assert.False(Assert.IsType<EoMT<double>>(perPixel.Clone()).UsesSetPredictionLoss);
+        });
+    }
+
+    [Fact(Timeout = 300000)]
     public async Task EoMT_AttentionMaskAnnealing_FollowsTheOfficialPolynomialSchedule()
     {
         await Task.Run(() =>
