@@ -189,6 +189,24 @@ public class AnomalyRoundTwoRegressionTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task DeepSVDD_Center_IsTheMeanOutput_LiftedAwayFromZero()
+    {
+        await Task.Yield();
+        // Deep-SVDD-PyTorch init_center_c: c = mean output; |c_i| < 0.1 becomes -0.1 when negative, +0.1 otherwise.
+        var outputs = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(new[]
+        {
+            0.10, -0.02, 0.0, 0.4, -0.2,
+            0.00, -0.06, 0.0, 0.6, -0.4,
+        }));
+        var center = DeepSVDDDetector<double>.ComputeCenter(outputs);
+        double[] expected = { 0.1, -0.1, 0.1, 0.5, -0.3 };
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i], center[i], 12);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task Threshold_KeepsTheConfiguredContamination()
     {
         await Task.Yield();
