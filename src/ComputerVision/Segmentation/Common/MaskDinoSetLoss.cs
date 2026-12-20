@@ -44,40 +44,73 @@ internal sealed record MaskDinoLossWeights(
 /// box. Every prediction (the two-stage encoder output, the initial queries and each decoder layer) is matched to the
 /// segments by the focal class, mask BCE, Dice, box L1 and negative-GIoU costs, and the matched pairs are supervised with
 /// the sigmoid focal class loss (alpha 0.25, gamma 2, summed over queries and classes), the mask BCE and Dice and the
-/// box L1 and GIoU losses, all divided by the number of segments.
+/// box L1 and GIoU losses, all divided by the number of segments. With denoising (<c>DN: "seg"</c>), every decoder-stage
+/// prediction's denoising part is supervised by the same losses against the segments its copies were built from, without
+/// matching, divided by the number of segments times the number of groups.
 /// </summary>
 /// <remarks>
-/// Deviations: the mask terms use every pixel rather than 12544 importance-sampled points, and contrastive denoising
-/// queries are not trained (no denoising group is built).
+/// Deviation: the mask terms (matching cost and loss) use every pixel at the mask-feature resolution rather than 12544
+/// sampled points (uniform for the matcher, importance-sampled for the loss), as the library's Mask2Former loss does.
 /// </remarks>
 internal static class MaskDinoSetLoss
 {
     private const double FocalAlpha = 0.25;
     private const double FocalGamma = 2.0;
 
-    /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>.</summary>
-    internal static Tensor<T> Loss<T>(IReadOnlyList<MaskDinoPrediction<T>> predictions, Tensor<T> target, int classes, int? ignoreIndex,
+    /// <summary>
+    /// The training loss of <paramref name="network"/> on <paramref name="image"/>: the ground-truth segments are taken
+    /// at the mask-feature resolution, the denoising groups (when the network has a denoising budget) are drawn from
+    /// <see cref="MaskDinoNetwork{T}.DenoisingRandom"/>, and the decoder runs with the encoder output and the denoising
+    /// queries.
+    /// </summary>
+    internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
         MaskDinoLossWeights weights)
     {
+        var (maskFeatures, levels) = network.Encode(image);
+        int batch = maskFeatures.Shape[0], height = maskFeatures.Shape[2], width = maskFeatures.Shape[3];
+        var segments = Mask2FormerNetwork<T>.SemanticSegments(target, classes, batch, height, width, ignoreIndex);
+        var boxes = segments.Select(s => MaskBoxes(s.Masks, height, width)).ToArray();
+        var c = network.Configuration;
+        var random = network.DenoisingRandom;
+        var denoising = c.DenoisingQueries > 0
+            ? MaskDinoDenoising.Create(segments.Select(s => s.Classes).ToArray(), boxes, c.Classes, c.DenoisingQueries,
+                MaskDinoDenoising.DefaultNoiseScale, random.NextDouble, random.Next)
+            : null;
+        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising), segments, boxes, weights, denoising);
+    }
+
+    /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>; the
+    /// predictions' denoising parts are supervised against <paramref name="denoising"/>'s groups.</summary>
+    internal static Tensor<T> Loss<T>(IReadOnlyList<MaskDinoPrediction<T>> predictions, Tensor<T> target, int classes, int? ignoreIndex,
+        MaskDinoLossWeights weights, MaskDinoDenoising? denoising = null)
+    {
         if (predictions is null || predictions.Count == 0) throw new ArgumentException("The decoder produced no prediction.", nameof(predictions));
-        var engine = AiDotNetEngine.Current;
         var final = predictions[predictions.Count - 1];
         int batch = final.MaskLogits.Shape[0];
         var segments = Mask2FormerNetwork<T>.SemanticSegments(target, classes, batch, final.Height, final.Width, ignoreIndex);
         var boxes = segments.Select(s => MaskBoxes(s.Masks, final.Height, final.Width)).ToArray();
+        return Loss(predictions, segments, boxes, weights, denoising);
+    }
+
+    private static Tensor<T> Loss<T>(IReadOnlyList<MaskDinoPrediction<T>> predictions, MaskSetPredictionLoss.Segments<T>[] segments,
+        double[][] boxes, MaskDinoLossWeights weights, MaskDinoDenoising? denoising)
+    {
+        if (predictions.Count == 0) throw new ArgumentException("The decoder produced no prediction.", nameof(predictions));
+        var engine = AiDotNetEngine.Current;
         double count = Math.Max(1, segments.Sum(s => s.Classes.Length));
         Tensor<T>? total = null;
         foreach (var prediction in predictions)
         {
-            var term = PredictionLoss(engine, prediction, segments, boxes, count, weights);
-            total = total is null ? term : engine.TensorAdd(total, term);
+            total = Add(engine, total, PredictionLoss(engine, prediction, segments, boxes, count, weights, null));
+            if (prediction.Denoising is { } known && denoising is not null)
+                total = Add(engine, total, PredictionLoss(engine, known, segments, boxes, count * denoising.Groups, weights, denoising.Pairs));
         }
 
-        return total!;
+        return total ?? throw new InvalidOperationException("The decoder produced no prediction.");
     }
 
     private static Tensor<T> PredictionLoss<T>(IEngine engine, MaskDinoPrediction<T> prediction, MaskSetPredictionLoss.Segments<T>[] segments,
-        double[][] targetBoxes, double count, MaskDinoLossWeights w)
+        double[][] targetBoxes, double count, MaskDinoLossWeights w, Func<int, (int[] Segment, int[] Prediction)>? fixedPairs)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = prediction.ClassLogits.Shape[2];
@@ -90,7 +123,11 @@ internal static class MaskDinoSetLoss
             var box = engine.Reshape(engine.TensorSlice(prediction.Boxes, new[] { i, 0, 0 }, new[] { 1, n, 4 }), new[] { n, 4 });
             int m = segments[i].Classes.Length;
             int[] segment = Array.Empty<int>(), matched = Array.Empty<int>();
-            if (m > 0)
+            if (fixedPairs is not null)
+            {
+                (segment, matched) = fixedPairs(i);
+            }
+            else if (m > 0)
             {
                 Tensor<T> cost;
                 using (new NoGradScope<T>())
@@ -130,13 +167,14 @@ internal static class MaskDinoSetLoss
             giouLoss = Add(engine, giouLoss, engine.ReduceSum(engine.TensorGIoULoss(Corners(engine, predictedBoxes), Corners(engine, truthBoxes)), null));
         }
 
-        var total = engine.TensorMultiplyScalar(classLoss!, ops.FromDouble(w.ClassWeight / count));
-        if (maskLoss is not null)
+        var total = engine.TensorMultiplyScalar(classLoss ?? throw new ArgumentException("The prediction has no image.", nameof(prediction)),
+            ops.FromDouble(w.ClassWeight / count));
+        if (maskLoss is not null && diceLoss is not null && l1Loss is not null && giouLoss is not null)
         {
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(maskLoss, ops.FromDouble(w.MaskWeight / count)));
-            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(diceLoss!, ops.FromDouble(w.DiceWeight / count)));
-            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(l1Loss!, ops.FromDouble(w.BoxWeight / count)));
-            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(giouLoss!, ops.FromDouble(w.GIoUWeight / count)));
+            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(diceLoss, ops.FromDouble(w.DiceWeight / count)));
+            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(l1Loss, ops.FromDouble(w.BoxWeight / count)));
+            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(giouLoss, ops.FromDouble(w.GIoUWeight / count)));
         }
 
         return total;
@@ -240,8 +278,9 @@ internal static class MaskDinoSetLoss
     }
 
     /// <summary>
-    /// Each segment's bounding box as normalized (cx, cy, w, h), <c>[M * 4]</c> (torchvision's <c>masks_to_boxes</c>
-    /// with box_xyxy_to_cxcywh over the image size, as Mask DINO's semantic dataset mapper derives boxes from masks).
+    /// Each segment's bounding box as normalized (cx, cy, w, h), <c>[M * 4]</c>: Mask DINO's dataset mappers set
+    /// <c>gt_boxes = BitMasks.get_bounding_boxes()</c> (x1 = first, x2 = last foreground column + 1, likewise rows) and
+    /// <c>prepare_targets</c> converts them with box_xyxy_to_cxcywh over the image size.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host bounding boxes of the ground-truth masks.")]
     private static double[] MaskBoxes<T>(Tensor<T> masks, int height, int width)
@@ -265,11 +304,11 @@ internal static class MaskDinoSetLoss
             }
 
             if (x2 < 0) continue;
-            // torchvision's masks_to_boxes: the min and max foreground pixel indices as (x1, y1, x2, y2).
-            result[s * 4] = (x1 + x2) / 2.0 / width;
-            result[s * 4 + 1] = (y1 + y2) / 2.0 / height;
-            result[s * 4 + 2] = (x2 - x1) / (double)width;
-            result[s * 4 + 3] = (y2 - y1) / (double)height;
+            // BitMasks.get_bounding_boxes: (x1, y1, x2 + 1, y2 + 1) of the foreground pixel indices.
+            result[s * 4] = (x1 + x2 + 1) / 2.0 / width;
+            result[s * 4 + 1] = (y1 + y2 + 1) / 2.0 / height;
+            result[s * 4 + 2] = (x2 + 1 - x1) / (double)width;
+            result[s * 4 + 3] = (y2 + 1 - y1) / (double)height;
         }
 
         return result;
