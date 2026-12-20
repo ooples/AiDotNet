@@ -2613,6 +2613,16 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         var noisySample = _scheduler.AddNoise(inputVector, noiseVector, timestep);
         var noisySampleTensor = new Tensor<T>(input._shape, noisySample);
 
+        // The same objective as ComputeLoss and Train: the scheduler's prediction-type target, or, for an
+        // EDM-preconditioned scheduler, its preconditioned denoiser input and regression target.
+        var trainingTarget = ComputeTrainingTarget(inputVector, noiseVector, timestep);
+        if (PrepareEdmTrainingPair(inputVector, noiseVector, input._shape, new[] { timestep }) is { } edm)
+        {
+            noisySampleTensor = edm.Input;
+            trainingTarget = edm.Target;
+        }
+        PrepareTrainingTimestepEmbedding();
+
         // Tape-based automatic differentiation. Forward pass runs first so lazy
         // layer initialization (DiTNoisePredictor.EnsureLayersInitialized etc.)
         // fires before we walk for trainable parameters. Every Engine op in the
@@ -2629,7 +2639,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 "LayerBase.RegisterTrainableParameter so the gradient tape can reach them.");
         }
 
-        var noiseTensor = new Tensor<T>(predicted._shape, ComputeTrainingTarget(inputVector, noiseVector, timestep));
+        var noiseTensor = new Tensor<T>(predicted._shape, trainingTarget);
         var diff = Engine.TensorSubtract(predicted, noiseTensor);
         var sq = Engine.TensorMultiply(diff, diff);
         // DDPM training objective (Ho et al. 2020, the simplified loss L_simple =
