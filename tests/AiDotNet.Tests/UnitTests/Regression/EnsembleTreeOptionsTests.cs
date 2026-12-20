@@ -234,4 +234,84 @@ public class EnsembleTreeOptionsTests
         double r2 = ReferenceLcg.RSquared(y.ToArray(), b.ToArray());
         Assert.True(r2 > 0.5, $"Soft-tree AdaBoost.R2 training R^2 {r2:F4}");
     }
+
+    /// <summary>
+    /// The conditional inference tree honors UseSoftTree as documented: on a one-split tree with leaves 0 and 10 the
+    /// soft prediction is 10 * (1 - sigma((t - x) / T)). The threshold t is solved from the prediction at x = 0 and must
+    /// lie between the classes (4 to 5); the prediction at x = 7 must then match the same closed form.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void ConditionalInferenceTree_SoftTree_BlendsTheLeavesBySigmoidGates()
+    {
+        var x = new Matrix<double>(10, 1);
+        var y = new Vector<double>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            x[i, 0] = i;
+            y[i] = i < 5 ? 0 : 10;
+        }
+
+        const double temperature = 2.0;
+        var soft = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = temperature, Seed = 1 });
+        soft.Train(x, y);
+        var hard = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, Seed = 1 });
+        hard.Train(x, y);
+
+        var query = new Matrix<double>(new double[,] { { 0 }, { 7 } });
+        var p = soft.Predict(query);
+        double gate0 = 1 - p[0] / 10;
+        double threshold = temperature * Math.Log(gate0 / (1 - gate0));
+        Assert.InRange(threshold, 4.0 - 1e-9, 5.0 + 1e-9);
+        Assert.Equal(10 * (1 - 1 / (1 + Math.Exp(-(threshold - 7) / temperature))), p[1], 9);
+        Assert.Equal(new[] { 0.0, 10.0 }, hard.Predict(query).ToArray());
+    }
+
+    public static TheoryData<string> SoftTreeEnsembles() => new() { "RandomForest", "GradientBoosting", "ExtremelyRandomizedTrees", "NGBoost" };
+
+    private static AsyncDecisionTreeRegressionBase<double> Ensemble(string name, bool soft) => name switch
+    {
+        "RandomForest" => new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 5, MaxDepth = 3, Seed = 7, UseSoftTree = soft, SoftTreeTemperature = 0.5 }),
+        "GradientBoosting" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { NumberOfTrees = 5, MaxDepth = 3, Seed = 7, UseSoftTree = soft, SoftTreeTemperature = 0.5 }),
+        "ExtremelyRandomizedTrees" => new ExtremelyRandomizedTreesRegression<double>(new ExtremelyRandomizedTreesRegressionOptions { NumberOfTrees = 5, MaxDepth = 3, Seed = 7, UseSoftTree = soft, SoftTreeTemperature = 0.5 }),
+        "NGBoost" => new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 5, MaxDepth = 3, Seed = 7, UseSoftTree = soft, SoftTreeTemperature = 0.5 }),
+        _ => throw new ArgumentException(name)
+    };
+
+    /// <summary>Ensembles of DecisionTreeRegression members predict with soft members when UseSoftTree is set.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(SoftTreeEnsembles))]
+    public void Ensemble_UseSoftTree_ChangesThePredictions(string name)
+    {
+        var (x, y) = Data();
+        var hard = Ensemble(name, soft: false);
+        hard.Train(x, y);
+        var soft = Ensemble(name, soft: true);
+        soft.Train(x, y);
+
+        var a = hard.Predict(x);
+        var b = soft.Predict(x);
+        Assert.True(Enumerable.Range(0, a.Length).Any(i => Math.Abs(a[i] - b[i]) > 1e-6), $"{name}: UseSoftTree gave the hard-tree predictions");
+        Assert.All(b.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
+    /// <summary>
+    /// Models whose predictions do not come from gate-blendable trees (leaf-membership quantiles, model trees) refuse
+    /// UseSoftTree instead of ignoring it.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Models_without_soft_trees_refuse_UseSoftTree()
+    {
+        var (x, y) = Data();
+        var quantile = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 3, UseSoftTree = true, Seed = 7 });
+        Assert.Throws<NotSupportedException>(() => quantile.Train(x, y));
+        var m5 = new M5ModelTree<double>(new M5ModelTreeOptions { UseSoftTree = true });
+        Assert.Throws<NotSupportedException>(() => m5.Train(x, y));
+        var forest = new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 3, Seed = 7 });
+        Assert.Throws<NotSupportedException>(() => new M5ModelTree<double>().UseSoftTree = true);
+        forest.UseSoftTree = true;
+        Assert.True(forest.UseSoftTree);
+    }
 }

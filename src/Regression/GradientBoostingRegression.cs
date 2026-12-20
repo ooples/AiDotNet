@@ -104,6 +104,10 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </remarks>
     public override int NumberOfTrees => _trees.Count;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GradientBoostingRegression{T}"/> class.
     /// </summary>

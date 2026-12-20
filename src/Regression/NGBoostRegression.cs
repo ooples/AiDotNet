@@ -105,6 +105,10 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => _trees.Count * _numParams;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// Gets the distribution type used by this model.
     /// </summary>

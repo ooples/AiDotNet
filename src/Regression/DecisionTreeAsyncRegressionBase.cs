@@ -269,6 +269,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public void Train(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         Task.Run(() => TrainAsync(x, y)).GetAwaiter().GetResult();
     }
 
@@ -1146,7 +1147,28 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     public bool UseSoftTree
     {
         get => Options.UseSoftTree;
-        set => Options.UseSoftTree = value;
+        set
+        {
+            ThrowIfSoftTreeUnsupported(value);
+            Options.UseSoftTree = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether this model predicts with soft trees when <see cref="UseSoftTree"/> is set. Models whose trees cannot
+    /// blend their leaves by sigmoid gates (leaf-membership quantiles, model trees, non-tree models that share this
+    /// base) return false and refuse the option rather than silently ignore it.
+    /// </summary>
+    protected virtual bool SupportsSoftTree => false;
+
+    private void ThrowIfSoftTreeUnsupported(bool useSoftTree)
+    {
+        if (useSoftTree && !SupportsSoftTree)
+        {
+            throw new NotSupportedException(
+                $"{GetType().Name} does not support UseSoftTree: its predictions do not come from trees whose leaves can be "
+                + "blended by sigmoid gates. Leave UseSoftTree false.");
+        }
     }
 
     /// <summary>

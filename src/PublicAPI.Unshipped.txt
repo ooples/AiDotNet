@@ -29634,3 +29634,10 @@ override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnM
 override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.AdaBoostR2Regression<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.GradientBoostingRegression<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.NGBoostRegression<T>.SupportsSoftTree.get -> bool
+override AiDotNet.Regression.RandomForestRegression<T>.SupportsSoftTree.get -> bool
