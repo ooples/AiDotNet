@@ -69,7 +69,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Mask DINO: Towards A Unified Transformer-based Framework for Object Detection and Segmentation", "https://arxiv.org/abs/2206.02777", Year = 2023, Authors = "Feng Li, Hao Zhang, Huaizhe Xu, Shilong Liu, Lei Zhang, Lionel M. Ni, Heung-Yeung Shum")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
-                Source = "Li et al. 2023, Sec. 4 (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml SOLVER): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01.")]
+                Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
+                MilestoneFractions = [0.8889, 0.9630],
+                Source = "Li et al. 2023, Sec. 4 (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml SOLVER): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01, and the rate decayed by detectron2's default GAMMA 0.1 at STEPS (327778, 355092) of MAX_ITER 368750.")]
 public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly MaskDINOOptions _options;
