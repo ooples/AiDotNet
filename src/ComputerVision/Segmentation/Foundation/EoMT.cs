@@ -302,25 +302,25 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
         if (target.Shape[0] != batch || target.Shape[1] != height || target.Shape[2] != width)
             throw new ArgumentException($"The target must be a [{batch}, {height}, {width}] class-index map.", nameof(target));
         int hw = height * width;
-        var labels = target.Contiguous().ToArray();
+        var labels = target.Cast<double>().Contiguous().ToArray();
         var result = new Common.MaskSetPredictionLoss.Segments<T>[batch];
         for (int b = 0; b < batch; b++)
         {
             var present = new SortedSet<int>();
             for (int p = 0; p < hw; p++)
             {
-                int label = (int)Math.Round(NumOps.ToDouble(labels[b * hw + p]));
+                int label = (int)Math.Round(labels[b * hw + p]);
                 if (label == ignored) continue;
                 if (label < 0 || label >= _numClasses)
                     throw new ArgumentException($"Target class indices must lie in [0, {_numClasses}) or be the ignored {ignored}.", nameof(target));
                 present.Add(label);
             }
             var classes = present.ToArray();
-            var masks = new T[classes.Length * hw];
+            var masks = new double[classes.Length * hw];
             for (int m = 0; m < classes.Length; m++)
                 for (int p = 0; p < hw; p++)
-                    if ((int)Math.Round(NumOps.ToDouble(labels[b * hw + p])) == classes[m]) masks[m * hw + p] = NumOps.One;
-            result[b] = new Common.MaskSetPredictionLoss.Segments<T>(new Tensor<T>(new[] { classes.Length, hw }, new Vector<T>(masks)), classes);
+                    if ((int)Math.Round(labels[b * hw + p]) == classes[m]) masks[m * hw + p] = 1.0;
+            result[b] = new Common.MaskSetPredictionLoss.Segments<T>(new Tensor<double>(masks, new[] { classes.Length, hw }).Cast<T>(), classes);
         }
         return result;
     }
