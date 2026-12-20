@@ -354,8 +354,8 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("mask2former-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
-        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
     protected override void ResolveLazyLayerShapes()

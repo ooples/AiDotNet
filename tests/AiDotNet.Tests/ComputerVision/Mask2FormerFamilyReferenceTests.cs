@@ -38,11 +38,8 @@ public class Mask2FormerFamilyReferenceTests
     private static MultiScaleBackboneConfiguration TinySwin()
         => MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.0);
 
-    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 1, 2, 1, 1 }) with
-    {
-        StemWidth = 8,
-        Widths = new[] { 4, 8, 8, 16 },
-    };
+    // The smallest torchvision ResNet the library's backbone builds (basic blocks 2, 2, 2, 2).
+    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false);
 
     private static Tensor<double> Image(int seed)
     {
@@ -97,6 +94,7 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(5_421_504, c.PixelDecoderParameterCount());
         Assert.Equal(14_493_062, c.DecoderSpec.ParameterCount());
         Assert.Equal(23_508_032, MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }).ParameterCount()); // torchvision R50 without fc
+        Assert.Equal(11_176_512, MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false).ParameterCount()); // R18 without fc
     }
 
     [Fact]
@@ -119,7 +117,8 @@ public class Mask2FormerFamilyReferenceTests
             ArchitectureOverride = configuration,
             Seed = 7,
         });
-        Assert.Equal(configuration.ParameterCount(), model.GetParameterCount());
+        // The library's BatchNorm layers keep their running statistics in the parameter vector (PyTorch buffers).
+        Assert.Equal(configuration.ParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
 
         var output = model.Predict(Image(1));
         Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
@@ -249,7 +248,7 @@ public class Mask2FormerFamilyReferenceTests
             ArchitectureOverride = configuration,
             Seed = 13,
         });
-        Assert.Equal(configuration.DenseParameterCount(), model.GetParameterCount());
+        Assert.Equal(configuration.DenseParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
 
         var output = model.Predict(Image(6));
         Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());

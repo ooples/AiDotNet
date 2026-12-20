@@ -25,6 +25,11 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
         ModelSize = Mask2FormerModelSize.SwinTiny;
     }
 
+    /// <summary>
+    /// A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -100,10 +105,5 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    /// <summary>
-    /// A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).
-    /// </summary>
-    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
-
     public void Validate() => ValidateCore();
 }
