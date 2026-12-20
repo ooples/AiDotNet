@@ -1,490 +1,878 @@
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.LossFunctions;
 using AiDotNet.MetaLearning.Data;
 using AiDotNet.MetaLearning.Options;
 using AiDotNet.Models;
-using AiDotNet.Models.Results;
 using AiDotNet.Tensors;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Data.Structures;
-using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.MetaLearning.Algorithms;
 
 /// <summary>
-/// Implementation of NPBML (Neural Process-Based Meta-Learning): a latent-variable neural process (Garnelo et al.
-/// 2018) over the embeddings of a shared backbone.
+/// NPBML, Neural Procedural Bias Meta-Learning (Raymond, Chen, Xue and Zhang 2024): a gradient-based few-shot learner
+/// that meta-learns a task-adaptive initialization, an optimizer and a loss function together.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type.</typeparam>
 /// <remarks>
 /// <para>
-/// NPBML encodes the labelled support set into a distribution over a task latent z and predicts each query from its
-/// embedding and z. Sampling z gives a predictive distribution, so the model reports how uncertain it is about the
-/// task as well as its prediction.
+/// The configured <c>MetaModel</c> is the pretrained, frozen feature extractor (the authors freeze the first three
+/// blocks of their pretrained backbone). On its embeddings NPBML builds the authors' trainable top, with each 3x3
+/// convolution of their network a linear map here because the embeddings are vectors:
 /// </para>
-/// <para><b>For Beginners:</b> NPBML is a probabilistic meta-learner that knows when it's uncertain:
-/// few or ambiguous support examples give a wide latent distribution, and the predictions sampled from it disagree.
-/// </para>
-/// <para><b>Algorithm</b> (the latent path of Neural Processes, as in the authors' reference implementation):
 /// <code>
-/// z_i = f_theta(x_i)                                       # shared embedding network
-/// s   = mean_i tanh([z_i, y_i] W_s + b_s)                  # permutation-invariant set encoding
-/// q(z | set) = N(mu, sigma^2), mu = s W_mu + b_mu, sigma = 0.1 + 0.9 sigmoid(s W_sigma + b_sigma)
-/// p(y | x, z) = N(mean, std^2), [mean, raw] = [f_theta(x), z] W_d + b_d, std = 0.1 + 0.9 softplus(raw)
-///
-/// Meta-training (ELBO), context C = support, targets T = query:
-///   z ~ q(z | C u T)  (reparameterized)
-///   loss = -mean_t sum_y log p(y_t | x_t, z) + KLWeight * KL(q(z | C u T) || q(z | C)) / |T|
-///
-/// Prediction: z_s = mu_C + sigma_C eps_s for NumSamples fixed draws eps_s; the predictive mean is the average decoder
-/// mean and the variance follows the law of total variance.
+/// adapt(x) = ReLU(FiLM_a(x, BN(x A^T)))                 A, FiLM_a: base parameters, their initial values meta-learned
+/// warp(h)  = FiLM_w(h, BN(h W^T))                       W (identity at start), FiLM_w: meta-learned, fixed in the inner loop
+/// logits   = warp(adapt(x)) O^T + o                     O, o: C copies of one meta-learned row (permutation invariant)
+/// FiLM(x, z) = (1 + gamma) * z + beta,  [gamma, beta] = mean over the batch of (x F^T + f)
+/// BN: batch statistics, no affine parameters (the authors' are never trained)
 /// </code>
+/// <para>
+/// Inner loop: <c>AdaptationSteps</c> steps of SGD with Nesterov momentum and weight decay on the meta-learned loss
+/// over the support and query inputs together (the query labels are never used):
+/// </para>
+/// <code>
+/// M = CE(support) + L_S + L_Q + R
+/// L_S = mean FiLM-MLP_S([f(x_s), onehot(y_s), CE_s])          inductive term
+/// L_Q = mean FiLM-MLP_Q([f(x_q), r_q, CE(f(x_q), argmax r_q)])  transductive term; r = task-encoder class scores
+/// R   = FiLM-MLP_R([mean, std, L1, L2 of each base tensor])   mean and std held constant
+/// FiLM-MLP: in -> H -> H -> 1, ReLU, ReLU, then 0.25 z + 0.75 softplus(5 z) / 5
+/// </code>
+/// <para>
+/// Outer loop: the query cross-entropy of the adapted network, averaged over the batch and differentiated through
+/// the inner steps (second order unless <c>UseFirstOrder</c>), and an Adam step with cosine decay - or the configured
+/// <c>MetaOptimizer</c>.
 /// </para>
 /// <para>
-/// Before this rewrite the encoder ignored the support labels and the adapted model only rescaled the backbone's
-/// parameters by one factor, so <c>Predict</c> returned <c>c * f_theta(x)</c> (#2979).
+/// This follows the paper where the authors' code (Decadz/Neural-Procedural-Bias-Meta-Learning) departs from it, in
+/// three places: the transductive term has its own network (the code evaluates the inductive network there); the L1
+/// statistic is the L1 norm (the code computes the L2 norm twice); and the output row receives its meta-gradient (the
+/// code copies it into the output layer through <c>.data</c>, which cuts it out of the graph). Everything else -
+/// architecture, initialization and every default - is the authors' code.
+/// </para>
+/// <para>
+/// The adapted network normalizes with the statistics of the batch it is given, as the authors' does (their batch
+/// normalization keeps no running statistics), so predict a task's query examples together rather than one by one.
+/// </para>
+/// <para><b>For Beginners:</b> Fine-tuning a network on five examples normally uses a fixed starting point, a fixed
+/// optimizer and a fixed loss. NPBML learns all three from many small training tasks, so the few steps it takes on a
+/// new task count for more.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.MetaLearning)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
-[ModelCategory(ModelCategory.Bayesian)]
 [ModelTask(ModelTask.Classification)]
-[ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Neural Processes",
-    "https://arxiv.org/abs/1807.01622",
-    Year = 2018,
-    Authors = "Marta Garnelo, Jonathan Schwarz, Dan Rosenbaum, Fabio Viola, et al.")]
+[ResearchPaper("Meta-Learning Neural Procedural Biases",
+    "https://arxiv.org/abs/2406.07983",
+    Year = 2024,
+    Authors = "Christian Raymond, Qi Chen, Bing Xue, Mengjie Zhang")]
 [ComponentType(ComponentType.MetaLearner)]
 [PipelineStage(PipelineStage.Training)]
-public partial class NPBMLAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInput, TOutput>
+public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
 {
-    private readonly NPBMLOptions<T, TInput, TOutput> _npbmlOptions;
-    private readonly int _latentDim;
-    private readonly int _numSamples;
-    private readonly double _klWeight;
+    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
-    // The neural process base's EncoderParams hold the latent encoder: W_s [(d + dy), L], b_s [L], W_mu [L, L],
-    // b_mu [L], W_sigma [L, L], b_sigma [L]. Its DecoderParams hold the decoder: W_d [(d + L), 2 dy], b_d [2 dy], or
-    // W_d [(d + L), C], b_d [C] class logits for a classification task.
+    /// <summary>Batch-normalization epsilon, PyTorch's default.</summary>
+    private const double BatchNormEpsilon = 1e-5;
+
+    /// <summary>The number of base (inner-adapted) tensors, which sets the regularization network's input width.</summary>
+    private const int BaseTensorCount = 5;
+
+    private readonly NPBMLOptions<T, TInput, TOutput> _npbmlOptions;
+
+    /// <summary>
+    /// Every meta-learned weight, in the order of <see cref="Segments"/>: the adapt block, the warp block, the output
+    /// row, then the inductive, transductive and regularization loss networks. Sized by the first episode.
+    /// </summary>
+    [AiDotNet.Attributes.TrainableParameter]
+    private Vector<T> _metaWeights = new Vector<T>(0);
+
+    // The internal Adam's state (used when no MetaOptimizer is configured); a reloaded learner restarts it.
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T> _adamFirst = new Vector<T>(0);
+
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T> _adamSecond = new Vector<T>(0);
+
+    [AiDotNet.Attributes.Scratch]
+    private int _adamSteps;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.NPBML;
 
     /// <summary>Initializes a new NPBML meta-learner.</summary>
     /// <param name="options">Configuration options for NPBML.</param>
-    /// <remarks>
-    /// The negative ELBO is the training objective (Garnelo et al. 2018, eq. 4); the configured loss function, mean
-    /// squared error unless set, only scores the adapted model's predictions.
-    /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <c>LatentDim</c> or <c>NumSamples</c> is not positive, or <c>KLWeight</c> is negative or not finite.
-    /// </exception>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    /// <exception cref="ArgumentException">A setting is out of range, or an InnerOptimizer is set.</exception>
     public NPBMLAlgorithm(NPBMLOptions<T, TInput, TOutput> options)
         : base(
             (options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Regression),
-            options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
+            options.LossFunction ?? new CrossEntropyWithLogitsLoss<T>(),
+            options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
+            optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
-        if (options.LatentDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "LatentDim must be positive.");
-        if (options.NumSamples <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "NumSamples must be positive.");
-        if (double.IsNaN(options.KLWeight) || double.IsInfinity(options.KLWeight) || options.KLWeight < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "KLWeight must be finite and not negative.");
+        options.Validate();
         _npbmlOptions = options;
-        _latentDim = options.LatentDim;
-        _numSamples = options.NumSamples;
-        _klWeight = options.KLWeight;
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// For each task, the negative ELBO of the query targets with the support set as context. Support and query are
-    /// embedded together in one training forward, and the loss over those embeddings is differentiated with respect
-    /// to the latent encoder, the decoder and the embedding network. One outer step on the batch-mean gradients.
-    /// Every task must have the embedding and target widths of the first (and of a trained head); a batch that does
-    /// not is rejected before anything changes.
+    /// For each task the inner loop runs from the meta-learned initialization on the learned loss, and the adapted
+    /// network's query cross-entropy is differentiated through it with respect to every meta-learned weight. The
+    /// batch-mean gradient takes one outer step. The feature extractor stays frozen.
     /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
         if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
-        PreflightHeadLayout(taskBatch, ProcessWidths);
-        EnsureHeadLayout(ProcessWidths(taskBatch.Tasks[0]));
-        var classLoss = HeadClassLoss();
-        int classes = classLoss is null ? 0 : HeadWidths[1];
 
-        var losses = new List<T>();
-        var backboneGradients = new List<Vector<T>>();
-        var encoderGradients = new List<Vector<T>>();
-        var decoderGradients = new List<Vector<T>>();
-        var initParams = ParamModel.GetParameters();
-        int latent = _latentDim;
-        double klWeight = _klWeight;
-        var encoder = Tensor<T>.FromVector(EncoderParams);
-        var decoder = Tensor<T>.FromVector(DecoderParams);
+        var episodes = taskBatch.Tasks.Select(task => BuildEpisode(task, withQueryLabels: true)).ToArray();
+        foreach (var episode in episodes) EnsureHeadLayout(episode.Width, episode.Classes);
 
-        foreach (var task in taskBatch.Tasks)
+        var sum = new Vector<T>(_metaWeights.Length);
+        T total = Ops.Zero;
+        foreach (var episode in episodes)
         {
-            ParamModel.SetParameters(initParams);
-            var contextY = NeuralProcessClasses<T>.Targets(task.SupportOutput, classes);
-            var targetY = NeuralProcessClasses<T>.Targets(task.QueryOutput, classes);
-            int n = contextY.Shape[0];
-            int m = targetY.Shape[0];
-            if (n == 0 || m == 0) throw new ArgumentException("Every task needs support and query examples.", nameof(taskBatch));
-            var epsilon = StandardNormalRows(1, latent);
-
-            var episode = EmbeddingObjectiveEpisode(
-                ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput),
-                n + m,
-                new[] { encoder, decoder },
-                embeddings => LatentNeuralProcess<T>.Loss(
-                    encoder, decoder, HeadOps<T>.Rows(embeddings, 0, n), contextY, HeadOps<T>.Rows(embeddings, n, m), targetY,
-                    latent, epsilon, klWeight, classLoss));
-            losses.Add(episode.Loss);
-            backboneGradients.Add(ClipGradients(episode.Gradient));
-            encoderGradients.Add(episode.HeadGradients[0]);
-            decoderGradients.Add(episode.HeadGradients[1]);
+            var (loss, gradient) = EpisodeGradient(episode, _metaWeights);
+            total = Ops.Add(total, loss);
+            sum = sum.Add(gradient);
         }
 
-        ParamModel.SetParameters(initParams);
-        var updated = ApplyOuterGradients(
-            _npbmlOptions.OuterLearningRate,
-            (initParams, AverageVectors(backboneGradients)),
-            (EncoderParams, AverageVectors(encoderGradients)),
-            (DecoderParams, AverageVectors(decoderGradients)));
-        ParamModel.SetParameters(updated[0]);
-        EncoderParams = updated[1];
-        DecoderParams = updated[2];
-        return ComputeMean(losses);
+        T batch = Ops.FromDouble(episodes.Length);
+        var meanGradient = sum.Divide(batch);
+        if (_npbmlOptions.GradientClipThreshold is { } clip) meanGradient = ClipGradients(meanGradient, clip);
+        _metaWeights = OuterStep(_metaWeights, meanGradient);
+        return Ops.Divide(total, batch);
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The adapted model keeps a copy of the support set as its context and predicts with the latent drawn from
-    /// q(z | context): the mixture over <c>NumSamples</c> fixed draws. A task whose widths differ from the trained
-    /// head's is rejected.
+    /// The inner loop on the task's support labels and support and query inputs - the query inputs enter only the
+    /// transductive loss term, as in the paper; their labels are never read. The adapted network, which returns class logits, is returned.
     /// </remarks>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
-        if (task == null) throw new ArgumentNullException(nameof(task));
-        EnsureHeadLayout(ProcessWidths(task));
-        return new NPBMLModel<T, TInput, TOutput>(
-            MetaModel, ParamModel.GetParameters(), EncoderParams, DecoderParams, task.SupportInput, task.SupportOutput,
-            _latentDim, StandardNormalRows(_numSamples, _latentDim), HeadClassLoss() is null ? 0 : HeadWidths[1]);
-    }
-
-    /// <summary>The class loss of a classification head, or null for a regression head.</summary>
-    private ILossFunction<T>? HeadClassLoss() => HeadWidths[2] == ClassificationHead ? ClassScoreLoss() : null;
-
-    /// <summary>[rows, cols] standard normal draws (Box-Muller) from this learner's random generator.</summary>
-    private Tensor<T> StandardNormalRows(int rows, int cols)
-    {
-        var values = new double[rows * cols];
-        for (int i = 0; i < values.Length; i++)
+        if (task is null) throw new ArgumentNullException(nameof(task));
+        var episode = BuildEpisode(task, withQueryLabels: false);
+        EnsureHeadLayout(episode.Width, episode.Classes);
+        Tensor<T>[] weights;
+        Tensor<T>[] adapted;
+        using (TensorArenaSuspend())
         {
-            double u1 = 1.0 - RandomGenerator.NextDouble();
-            double u2 = RandomGenerator.NextDouble();
-            values[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            weights = Leaves(_metaWeights, episode.Width, episode.Classes);
+            adapted = InnerLoop(episode, weights, createGraph: false)
+                .Select(t => Tensor<T>.FromVector(t.ToVector(), t.Shape.ToArray())).ToArray();
         }
 
-        return new Tensor<double>(values, new[] { rows, cols }).Cast<T>();
+        return new NPBMLModel<T, TInput, TOutput>(MetaModel, adapted, weights[3], weights[4], weights[5], episode.ClassSlots);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// The layout is <c>{ embeddingWidth d, targetWidth dy }</c>: the encoder and decoder are sized once
-    /// (Glorot-uniform weights, zero biases). It also runs when a saved learner is loaded, before its saved values.
-    /// </remarks>
     private protected override void AllocateHead(int[] layout)
     {
-        int inputDim = layout[0];
-        int outputDim = layout[1];
-        int l = _latentDim;
-        EncoderParams = Vector<T>.Concatenate(
-            Vector<T>.Concatenate(Glorot(inputDim + outputDim, l), Glorot(l, l)), Glorot(l, l));
-        DecoderParams = Glorot(inputDim + l, layout[2] == ClassificationHead ? outputDim : 2 * outputDim);
-    }
-
-    private Vector<T> Glorot(int fanIn, int fanOut)
-    {
-        var weights = UniformSymmetricVector(fanIn * fanOut, Math.Sqrt(6.0 / (fanIn + fanOut)));
-        return Vector<T>.Concatenate(weights, new Vector<T>(fanOut));
-    }
-}
-
-/// <summary>
-/// The latent-variable neural process computation of <see cref="NPBMLAlgorithm{T, TInput, TOutput}"/> (Garnelo et al.
-/// 2018), shared by meta-training and the adapted model.
-/// </summary>
-internal static class LatentNeuralProcess<T>
-{
-    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-
-    internal static int EncoderParameterCount(int inputDim, int outputDim, int latent)
-        => (inputDim + outputDim) * latent + latent + 2 * (latent * latent + latent);
-
-    internal static int DecoderParameterCount(int inputDim, int outputDim, int latent)
-        => (inputDim + latent) * 2 * outputDim + 2 * outputDim;
-
-    private static (Tensor<T> Weights, Tensor<T> Bias) Linear(Tensor<T> packed, ref int offset, int fanIn, int fanOut)
-    {
-        var engine = AiDotNetEngine.Current;
-        var weights = engine.Reshape(engine.TensorSlice(packed, new[] { offset }, new[] { fanIn * fanOut }), new[] { fanIn, fanOut });
-        offset += fanIn * fanOut;
-        var bias = engine.Reshape(engine.TensorSlice(packed, new[] { offset }, new[] { fanOut }), new[] { 1, fanOut });
-        offset += fanOut;
-        return (weights, bias);
-    }
-
-    private static Tensor<T> Affine(Tensor<T> rows, (Tensor<T> Weights, Tensor<T> Bias) layer)
-    {
-        var engine = AiDotNetEngine.Current;
-        return engine.TensorAdd(engine.TensorMatMul(rows, layer.Weights),
-            engine.TensorBroadcastTo(layer.Bias, new[] { rows.Shape[0], layer.Bias.Shape[1] }));
-    }
-
-    /// <summary>q(z | set): the mean <c>[1, L]</c> and standard deviation <c>0.1 + 0.9 sigmoid(.)</c>, <c>[1, L]</c>.</summary>
-    internal static (Tensor<T> Mean, Tensor<T> Std) Latent(Tensor<T> encoder, Tensor<T> z, Tensor<T> y, int latent)
-    {
-        var engine = AiDotNetEngine.Current;
+        int width = layout[0], classes = layout[1];
+        var segments = Segments(width, classes, _npbmlOptions.LossNetworkHiddenSize);
+        var weights = new Vector<T>(segments.Sum(s => s.Rows * s.Columns));
         int offset = 0;
-        var set = Linear(encoder, ref offset, z.Shape[1] + y.Shape[1], latent);
-        var meanLayer = Linear(encoder, ref offset, latent, latent);
-        var stdLayer = Linear(encoder, ref offset, latent, latent);
-        var perExample = engine.TensorTanh(Affine(engine.TensorConcatenate(new[] { z, y }, 1), set));
-        // The mean over the set: invariant to its order.
-        var summary = engine.ReduceMean(perExample, new[] { 0 }, keepDims: true);
-        var mean = Affine(summary, meanLayer);
-        var std = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorSigmoid(Affine(summary, stdLayer)), Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
-        return (mean, std);
-    }
-
-    /// <summary>p(y | x, z): the mean and standard deviation <c>0.1 + 0.9 softplus(.)</c>, each <c>[m, dy]</c>.</summary>
-    internal static (Tensor<T> Mean, Tensor<T> Std) Decode(Tensor<T> decoder, Tensor<T> targetZ, Tensor<T> latentSample, int outputDim)
-        => Decode(decoder, targetZ, latentSample, outputDim, classification: false);
-
-    /// <summary>
-    /// The decoder output for each target: a Gaussian mean and standard deviation, or with
-    /// <paramref name="classification"/> one logit per class (the spread is then zero).
-    /// </summary>
-    internal static (Tensor<T> Mean, Tensor<T> Std) Decode(
-        Tensor<T> decoder, Tensor<T> targetZ, Tensor<T> latentSample, int outputDim, bool classification)
-    {
-        var engine = AiDotNetEngine.Current;
-        int m = targetZ.Shape[0];
-        int latent = latentSample.Shape[1];
-        int offset = 0;
-        var layer = Linear(decoder, ref offset, targetZ.Shape[1] + latent, classification ? outputDim : 2 * outputDim);
-        var hidden = engine.TensorConcatenate(new[] { targetZ, engine.TensorBroadcastTo(latentSample, new[] { m, latent }) }, 1);
-        var output = Affine(hidden, layer);
-        if (classification) return (output, NeuralProcessClasses<T>.NoSpread(output));
-        var mean = engine.TensorSlice(output, new[] { 0, 0 }, new[] { m, outputDim });
-        var raw = engine.TensorClamp(engine.TensorSlice(output, new[] { 0, outputDim }, new[] { m, outputDim }), Ops.FromDouble(-20), Ops.FromDouble(20));
-        var softplus = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(raw), Ops.One));
-        var std = engine.TensorAddScalar(engine.TensorMultiplyScalar(softplus, Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
-        return (mean, std);
-    }
-
-    /// <summary>
-    /// The negative ELBO, <c>[1]</c>: <c>-mean_t sum_y log N(y_t; mean_t, std_t^2) + klWeight * KL(q(z|C u T) || q(z|C)) / |T|</c>
-    /// with <c>z = mu_post + sigma_post * epsilon</c> (the reference implementation's loss).
-    /// </summary>
-    internal static Tensor<T> Loss(
-        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, Tensor<T> targetY,
-        int latent, Tensor<T> epsilon, double klWeight, ILossFunction<T>? classLoss = null)
-    {
-        var engine = AiDotNetEngine.Current;
-        int m = targetY.Shape[0];
-        int dy = targetY.Shape[1];
-        var (priorMean, priorStd) = Latent(encoder, contextZ, contextY, latent);
-        var (postMean, postStd) = Latent(encoder,
-            engine.TensorConcatenate(new[] { contextZ, targetZ }, 0), engine.TensorConcatenate(new[] { contextY, targetY }, 0), latent);
-        var sample = engine.TensorAdd(postMean, engine.TensorMultiply(postStd, epsilon));
-        var (mean, std) = Decode(decoder, targetZ, sample, dy, classification: classLoss is not null);
-        var kl = KL(postMean, postStd, priorMean, priorStd);
-
-        // A classification task scores the class logits with the class loss (softmax cross-entropy).
-        if (classLoss is not null)
-            return engine.TensorAdd(NeuralProcessClasses<T>.Loss(classLoss, mean, targetY), engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
-
-        // -log N(y; mean, std^2) = log std + (y - mean)^2 / (2 std^2) + log(2 pi) / 2, summed over y, averaged over T.
-        var error = engine.TensorSubtract(targetY, mean);
-        var squared = engine.TensorDivide(engine.TensorMultiply(error, error),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(std, std), Ops.FromDouble(2.0)));
-        var negLogLik = engine.TensorAddScalar(engine.TensorAdd(engine.TensorLog(std), squared), Ops.FromDouble(0.5 * Math.Log(2.0 * Math.PI)));
-        var reconstruction = engine.TensorMultiplyScalar(
-            engine.Reshape(engine.ReduceSum(engine.Reshape(negLogLik, new[] { 1, m * dy }), new[] { 1 }, keepDims: false), new[] { 1 }),
-            Ops.FromDouble(1.0 / m));
-
-        return engine.TensorAdd(reconstruction, engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
-    }
-
-    /// <summary>
-    /// <c>KL(N(mu_q, s_q^2) || N(mu_p, s_p^2)) = sum log(s_p / s_q) + (s_q^2 + (mu_q - mu_p)^2) / (2 s_p^2) - 1/2</c>,
-    /// a one-element tensor.
-    /// </summary>
-    private static Tensor<T> KL(Tensor<T> postMean, Tensor<T> postStd, Tensor<T> priorMean, Tensor<T> priorStd)
-    {
-        var engine = AiDotNetEngine.Current;
-        var meanGap = engine.TensorSubtract(postMean, priorMean);
-        var klTerms = engine.TensorAddScalar(engine.TensorAdd(
-            engine.TensorSubtract(engine.TensorLog(priorStd), engine.TensorLog(postStd)),
-            engine.TensorDivide(engine.TensorAdd(engine.TensorMultiply(postStd, postStd), engine.TensorMultiply(meanGap, meanGap)),
-                engine.TensorMultiplyScalar(engine.TensorMultiply(priorStd, priorStd), Ops.FromDouble(2.0)))), Ops.FromDouble(-0.5));
-        return engine.Reshape(engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), new[] { 1 });
-    }
-
-    /// <summary>
-    /// The predictive mean and standard deviation, each <c>[m, dy]</c>, under z = mu_C + sigma_C * eps_s for each row of
-    /// <paramref name="epsilons"/>: the average decoder mean, and the total variance mean(std^2) + mean((mean_s - mean)^2).
-    /// </summary>
-    internal static (Tensor<T> Mean, Tensor<T> Std) Predict(
-        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, int latent, Tensor<T> epsilons,
-        bool classification = false)
-    {
-        var engine = AiDotNetEngine.Current;
-        int dy = contextY.Shape[1];
-        int samples = epsilons.Shape[0];
-        var (priorMean, priorStd) = Latent(encoder, contextZ, contextY, latent);
-        var means = new Tensor<T>[samples];
-        var variances = new Tensor<T>[samples];
-        for (int s = 0; s < samples; s++)
+        foreach (var segment in segments)
         {
-            var eps = engine.TensorSlice(epsilons, new[] { s, 0 }, new[] { 1, latent });
-            var sample = engine.TensorAdd(priorMean, engine.TensorMultiply(priorStd, eps));
-            var (mean, std) = Decode(decoder, targetZ, sample, dy, classification);
-            means[s] = mean;
-            variances[s] = engine.TensorMultiply(std, std);
+            Initialize(weights, offset, segment);
+            offset += segment.Rows * segment.Columns;
         }
 
-        if (means.Length == 0)
-            throw new ArgumentException("At least one latent sample is needed.", nameof(epsilons));
+        _metaWeights = weights;
+        _adamFirst = new Vector<T>(0);
+        _adamSecond = new Vector<T>(0);
+        _adamSteps = 0;
+    }
 
-        // Classification: the logarithm of the draws' averaged class probabilities, and their spread.
-        if (classification) return NeuralProcessClasses<T>.Mixture(means);
-        var scale = Ops.FromDouble(1.0 / samples);
-        var predictiveMean = engine.TensorMultiplyScalar(Sum(means), scale);
+    #region Episode
 
-        // Law of total variance with the spread of the draws' means taken about the predictive mean: subtracting the
-        // squared mean from the averaged second moment cancels catastrophically when the means are large.
-        var spread = new Tensor<T>[samples];
-        for (int s = 0; s < samples; s++)
+    private sealed class Episode
+    {
+        public Episode(Tensor<T> all, Tensor<T> query, Tensor<T> supportPick, Tensor<T> queryPick, Tensor<T> supportOneHot,
+            Tensor<T>? scores, Tensor<T>? scoreOneHot, Tensor<T>? queryTarget, int[] classSlots)
         {
-            var gap = engine.TensorSubtract(means[s], predictiveMean);
-            spread[s] = engine.TensorMultiply(gap, gap);
+            All = all;
+            Query = query;
+            SupportPick = supportPick;
+            QueryPick = queryPick;
+            SupportOneHot = supportOneHot;
+            Scores = scores;
+            ScoreOneHot = scoreOneHot;
+            QueryTarget = queryTarget;
+            ClassSlots = classSlots;
         }
 
-        var variance = engine.TensorMultiplyScalar(engine.TensorAdd(Sum(variances), Sum(spread)), scale);
-        var predictiveStd = engine.TensorSqrt(engine.TensorClamp(variance, Ops.FromDouble(1e-12), Ops.FromDouble(1e30)));
-        return (predictiveMean, predictiveStd);
+        /// <summary>Support then query embeddings, <c>[rows, width]</c>.</summary>
+        public Tensor<T> All { get; }
+
+        /// <summary>The query embeddings alone, <c>[query, width]</c>.</summary>
+        public Tensor<T> Query { get; }
+
+        public Tensor<T> SupportPick { get; }
+        public Tensor<T> QueryPick { get; }
+        public Tensor<T> SupportOneHot { get; }
+
+        /// <summary>The task encoder's class scores for each query row, <c>[query, classes]</c>; null without query rows.</summary>
+        public Tensor<T>? Scores { get; }
+
+        public Tensor<T>? ScoreOneHot { get; }
+
+        /// <summary>Each query row's class column, <c>[query]</c>; null when the labels are not to be read.</summary>
+        public Tensor<T>? QueryTarget { get; }
+
+        public int[] ClassSlots { get; }
+        public int Width => All.Shape[1];
+        public int Classes => ClassSlots.Length;
+        public int QueryRows => Query.Shape[0];
     }
 
-    private static Tensor<T> Sum(Tensor<T>[] terms)
+    private Episode BuildEpisode(IMetaLearningTask<T, TInput, TOutput> task, bool withQueryLabels)
+    {
+        int supportRows = ClassifierOutputs<T>.RowCount(task.SupportInput);
+        int queryRows = task.QueryInput is null ? 0 : ClassifierOutputs<T>.RowCount(task.QueryInput);
+        var supportLabels = ClassifierOutputs<T>.ClassIds(task.SupportOutput, supportRows, nameof(task.SupportOutput));
+        int[]? queryLabels = withQueryLabels
+            ? ClassifierOutputs<T>.ClassIds(task.QueryOutput, queryRows, nameof(task.QueryOutput))
+            : null;
+        if (withQueryLabels && queryRows == 0)
+            throw new ArgumentException("NPBML meta-trains on the query loss, so every training task needs query examples.", nameof(task));
+
+        var stacked = queryRows == 0 ? task.SupportInput : ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
+        Tensor<T> embeddings;
+        using (new NoGradScope<T>())
+        {
+            embeddings = ClassifierOutputs<T>.AsRows(MetaModel.Predict(stacked));
+        }
+
+        if (embeddings.Shape[0] != supportRows + queryRows)
+            throw new InvalidOperationException(
+                $"The feature extractor returned {embeddings.Shape[0]} rows for {supportRows + queryRows} examples; it must return one embedding row per example.");
+
+        Tensor<T>? scores = null;
+        if (queryRows > 0)
+        {
+            int classes = supportLabels.Distinct().Count();
+            scores = _npbmlOptions.TaskEncoder is { } encoder
+                ? EncoderScores(encoder, stacked, supportRows, queryRows, classes)
+                : null;
+        }
+
+        return EpisodeFromEmbeddings(embeddings, supportLabels, queryLabels, queryRows, scores);
+    }
+
+    /// <summary>The configured relation network's class scores for the query rows.</summary>
+    private static Tensor<T> EncoderScores(IFullModel<T, TInput, TOutput> encoder, TInput stacked, int supportRows, int queryRows, int classes)
+    {
+        Tensor<T> rows;
+        using (new NoGradScope<T>())
+        {
+            rows = ClassifierOutputs<T>.AsRows(encoder.Predict(stacked));
+        }
+
+        if (rows.Shape[0] == supportRows + queryRows && supportRows > 0)
+            rows = AiDotNetEngine.Current.TensorSlice(rows, new[] { supportRows, 0 }, new[] { queryRows, rows.Shape[1] });
+        if (rows.Shape[0] != queryRows || rows.Shape[1] != classes)
+            throw new InvalidOperationException(
+                $"The task encoder must return {classes} class scores for each of the {queryRows} query examples (or for every "
+                + $"support and query example), but returned [{rows.Shape[0]}, {rows.Shape[1]}].");
+        return Tensor<T>.FromVector(rows.ToVector(), new[] { queryRows, classes });
+    }
+
+    /// <summary>
+    /// The episode from its stacked embeddings. Without task-encoder scores the query rows are scored by the softmax of
+    /// their negative squared distances to the support class means.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Episode bookkeeping: label columns, one-hot rows and selectors over a few dozen rows.")]
+    private static Episode EpisodeFromEmbeddings(Tensor<T> embeddings, int[] supportLabels, int[]? queryLabels, int queryRows, Tensor<T>? scores)
+    {
+        using var heap = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        var engine = AiDotNetEngine.Current;
+        int supportRows = supportLabels.Length, rows = supportRows + queryRows, width = embeddings.Shape[1];
+        var slots = supportLabels.Distinct().OrderBy(label => label).ToArray();
+        var column = slots.Select((label, index) => (label, index)).ToDictionary(p => p.label, p => p.index);
+        int classes = slots.Length;
+        var all = Tensor<T>.FromVector(embeddings.ToVector(), new[] { rows, width });
+
+        var supportPick = Constant(supportRows, rows, (r, c) => r == c ? 1 : 0);
+        var queryPick = Constant(queryRows, rows, (r, c) => supportRows + r == c ? 1 : 0);
+        var supportOneHot = Constant(supportRows, classes, (r, c) => column[supportLabels[r]] == c ? 1 : 0);
+        var query = queryRows == 0 ? new Tensor<T>(new[] { 0, width }) : engine.TensorMatMul(queryPick, all);
+
+        Tensor<T>? queryTarget = null;
+        if (queryLabels is not null)
+        {
+            var targets = new T[queryRows];
+            for (int q = 0; q < queryRows; q++)
+            {
+                if (!column.TryGetValue(queryLabels[q], out int c))
+                    throw new ArgumentException($"Query label {queryLabels[q]} has no support example.", nameof(queryLabels));
+                targets[q] = Ops.FromDouble(c);
+            }
+
+            queryTarget = new Tensor<T>(new[] { queryRows }, new Vector<T>(targets));
+        }
+
+        Tensor<T>? scoreOneHot = null;
+        if (queryRows > 0)
+        {
+            scores ??= PrototypeScores(all, supportOneHot, supportPick, query);
+            var values = scores.ToVector();
+            var best = new int[queryRows];
+            for (int q = 0; q < queryRows; q++)
+            {
+                for (int c = 1; c < classes; c++)
+                    if (Ops.GreaterThan(values[q * classes + c], values[q * classes + best[q]])) best[q] = c;
+            }
+
+            scoreOneHot = Constant(queryRows, classes, (r, c) => best[r] == c ? 1 : 0);
+        }
+
+        return new Episode(all, Tensor<T>.FromVector(query.ToVector(), new[] { queryRows, width }), supportPick, queryPick,
+            supportOneHot, scores, scoreOneHot, queryTarget, slots);
+    }
+
+    /// <summary>softmax(-|q - mean_c|^2) over the support class means: the stand-in for a pretrained relation network.</summary>
+    private static Tensor<T> PrototypeScores(Tensor<T> all, Tensor<T> supportOneHot, Tensor<T> supportPick, Tensor<T> query)
     {
         var engine = AiDotNetEngine.Current;
-        var total = terms[0];
-        for (int i = 1; i < terms.Length; i++) total = engine.TensorAdd(total, terms[i]);
-        return total;
+        using var noGrad = new NoGradScope<T>();
+        var support = engine.TensorMatMul(supportPick, all);
+        var membership = engine.TensorTranspose(supportOneHot);
+        var counts = engine.TensorMatMul(membership, Ones(membership.Shape[1], 1));
+        var means = engine.TensorDivide(engine.TensorMatMul(membership, support), engine.TensorMatMul(counts, Ones(1, support.Shape[1])));
+        var qq = engine.TensorMatMul(engine.TensorMultiply(query, query), Ones(query.Shape[1], 1));
+        var mm = engine.TensorMatMul(engine.TensorMultiply(means, means), Ones(means.Shape[1], 1));
+        var cross = engine.TensorMatMul(query, engine.TensorTranspose(means));
+        var distances = engine.TensorAdd(
+            engine.TensorAdd(engine.TensorMatMul(qq, Ones(1, means.Shape[0])), engine.TensorMatMul(Ones(query.Shape[0], 1), engine.TensorTranspose(mm))),
+            engine.TensorMultiplyScalar(cross, Ops.FromDouble(-2)));
+        var scores = engine.TensorSoftmax(engine.TensorNegate(distances), 1);
+        return Tensor<T>.FromVector(scores.ToVector(), scores.Shape.ToArray());
     }
+
+    /// <summary>One task's query loss and its gradient with respect to every meta-learned weight.</summary>
+    private (T Loss, Vector<T> Gradient) EpisodeGradient(Episode episode, Vector<T> metaWeights)
+    {
+        var queryTarget = episode.QueryTarget ?? throw new InvalidOperationException("A training episode needs its query labels.");
+        Tensor<T>[] leaves;
+        using (TensorArenaSuspend()) leaves = Leaves(metaWeights, episode.Width, episode.Classes);
+        var gradient = new Vector<T>(metaWeights.Length);
+        T loss = AiDotNet.Training.TapeGradients<T>.Of(
+            () =>
+            {
+                var adapted = InnerLoop(episode, leaves, createGraph: !_npbmlOptions.UseFirstOrder);
+                var logits = Forward(episode.Query, adapted, leaves);
+                return AiDotNetEngine.Current.Reshape(LossFunction.ComputeTapeLoss(logits, queryTarget), new[] { 1 });
+            },
+            leaves,
+            gradients =>
+            {
+                int offset = 0;
+                foreach (var leaf in leaves)
+                {
+                    if (gradients.TryGetValue(leaf, out var g))
+                        g.ToVector().AsSpan().Slice(0, leaf.Length).CopyTo(gradient.AsWritableSpan().Slice(offset, leaf.Length));
+                    offset += leaf.Length;
+                }
+            },
+            persistent: true);
+        return (loss, gradient);
+    }
+
+    /// <summary>
+    /// The inner loop: the base tensors from their meta-learned initial values, then <c>AdaptationSteps</c> steps of
+    /// PyTorch's SGD with Nesterov momentum and weight decay on the learned loss. Returns
+    /// <c>{A, F_a, f_a, O, o}</c>.
+    /// </summary>
+    private Tensor<T>[] InnerLoop(Episode episode, Tensor<T>[] weights, bool createGraph)
+    {
+        var engine = AiDotNetEngine.Current;
+        int classes = episode.Classes;
+        var current = new[]
+        {
+            weights[0], weights[1], weights[2],
+            engine.TensorMatMul(Ones(classes, 1), weights[6]),
+            engine.TensorMatMul(weights[7], Ones(1, classes)),
+        };
+        T rate = Ops.FromDouble(_npbmlOptions.InnerLearningRate);
+        T momentum = Ops.FromDouble(_npbmlOptions.InnerMomentum);
+        T decay = Ops.FromDouble(_npbmlOptions.InnerWeightDecay);
+        Tensor<T>[]? buffers = null;
+        for (int step = 0; step < _npbmlOptions.AdaptationSteps; step++)
+        {
+            var parameters = current;
+            var gradients = AiDotNet.Training.TapeGradients<T>.Nested(parameters, () => LearnedLoss(episode, parameters, weights), createGraph);
+            var next = new Tensor<T>[parameters.Length];
+            var nextBuffers = new Tensor<T>[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var g = engine.TensorAdd(gradients[i], engine.TensorMultiplyScalar(parameters[i], decay));
+                var buffer = buffers is null ? g : engine.TensorAdd(engine.TensorMultiplyScalar(buffers[i], momentum), g);
+                var direction = engine.TensorAdd(g, engine.TensorMultiplyScalar(buffer, momentum));
+                next[i] = engine.TensorSubtract(parameters[i], engine.TensorMultiplyScalar(direction, rate));
+                nextBuffers[i] = buffer;
+            }
+
+            current = next;
+            buffers = nextBuffers;
+        }
+
+        return current;
+    }
+
+    /// <summary>The meta-learned loss M = CE(support) + L_S + L_Q + R on a forward over support and query inputs.</summary>
+    private Tensor<T> LearnedLoss(Episode episode, Tensor<T>[] parameters, Tensor<T>[] weights)
+    {
+        var engine = AiDotNetEngine.Current;
+        int classes = episode.Classes;
+        var outputs = Forward(episode.All, parameters, weights);
+        var support = engine.TensorMatMul(episode.SupportPick, outputs);
+        var supportLoss = RowCrossEntropy(support, episode.SupportOneHot);
+        var loss = engine.TensorAdd(RowMean(supportLoss),
+            RowMean(FilmMlp(Place(support, episode.SupportOneHot, supportLoss, classes), weights, 8)));
+
+        if (episode.QueryRows > 0 && episode.Scores is { } scores && episode.ScoreOneHot is { } scoreOneHot)
+        {
+            // The transductive term on its own network, as the paper describes (the authors' code evaluates the
+            // inductive network here).
+            var query = engine.TensorMatMul(episode.QueryPick, outputs);
+            var queryLoss = RowCrossEntropy(query, scoreOneHot);
+            loss = engine.TensorAdd(loss, RowMean(FilmMlp(Place(query, scores, queryLoss, classes), weights, 20)));
+        }
+
+        loss = engine.TensorAdd(loss, FilmMlp(Statistics(parameters), weights, 32));
+        return engine.Reshape(loss, new[] { 1 });
+    }
+
+    /// <summary>
+    /// The regularization network's input: mean, standard deviation (both held constant, unbiased), L1 norm and L2
+    /// norm of each base tensor, <c>[1, 4 * 5]</c>. The authors' code computes the L2 norm in the L1 slot; this is the
+    /// paper's L1 norm.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Twenty summary statistics, each placed into one column of a single row.")]
+    private static Tensor<T> Statistics(Tensor<T>[] parameters)
+    {
+        var engine = AiDotNetEngine.Current;
+        int width = 4 * parameters.Length;
+        Tensor<T>? row = null;
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            var p = parameters[i];
+            int rows = p.Shape[0], columns = p.Shape[1];
+            double mean, std;
+            using (new NoGradScope<T>())
+            {
+                var values = p.ToVector();
+                mean = Enumerable.Range(0, values.Length).Average(k => Ops.ToDouble(values[k]));
+                double squares = Enumerable.Range(0, values.Length).Sum(k => Math.Pow(Ops.ToDouble(values[k]) - mean, 2));
+                std = Math.Sqrt(squares / Math.Max(1, values.Length - 1));
+            }
+
+            var l1 = Total(Abs(p), rows, columns);
+            // The square root's derivative is infinite at 0, and the output bias starts at exactly 0; a 1e-30 floor keeps
+            // the gradient there 0, as PyTorch's norm gives, and changes no value that is not itself about 1e-15.
+            var l2 = engine.TensorSqrt(engine.TensorAddScalar(Total(engine.TensorMultiply(p, p), rows, columns), Ops.FromDouble(1e-30)));
+            var terms = new[]
+            {
+                engine.TensorMatMul(Constant(1, 1, (_, _) => mean), Unit(width, 4 * i)),
+                engine.TensorMatMul(Constant(1, 1, (_, _) => std), Unit(width, 4 * i + 1)),
+                engine.TensorMatMul(l1, Unit(width, 4 * i + 2)),
+                engine.TensorMatMul(l2, Unit(width, 4 * i + 3)),
+            };
+            foreach (var term in terms) row = row is null ? term : engine.TensorAdd(row, term);
+        }
+
+        return row ?? new Tensor<T>(new[] { 1, width });
+    }
+
+    #endregion
+
+    #region Network
+
+    /// <summary>adapt, warp and the classifier on <paramref name="x"/>, <c>[rows, classes]</c>.</summary>
+    private static Tensor<T> Forward(Tensor<T> x, Tensor<T>[] parameters, Tensor<T>[] weights)
+    {
+        var engine = AiDotNetEngine.Current;
+        int width = x.Shape[1];
+        var z = BatchNorm(engine.TensorMatMul(x, engine.TensorTranspose(parameters[0])));
+        var h = engine.ReLU(Film(x, z, parameters[1], parameters[2], width));
+        z = BatchNorm(engine.TensorMatMul(h, engine.TensorTranspose(weights[3])));
+        h = Film(h, z, weights[4], weights[5], width);
+        return Linear(h, parameters[3], parameters[4]);
+    }
+
+    /// <summary>(1 + gamma) z + beta with [gamma, beta] the batch mean of <c>x F^T + f</c>.</summary>
+    private static Tensor<T> Film(Tensor<T> x, Tensor<T> z, Tensor<T> filmWeight, Tensor<T> filmBias, int width)
+    {
+        var engine = AiDotNetEngine.Current;
+        int rows = z.Shape[0];
+        var mean = RowMean(Linear(x, filmWeight, filmBias));
+        var gamma = engine.TensorMatMul(Ones(rows, 1), engine.TensorMatMul(mean, Selector(2 * width, width, 0)));
+        var beta = engine.TensorMatMul(Ones(rows, 1), engine.TensorMatMul(mean, Selector(2 * width, width, width)));
+        return engine.TensorAdd(engine.TensorAdd(z, engine.TensorMultiply(gamma, z)), beta);
+    }
+
+    /// <summary>Batch normalization with batch statistics (biased variance) and no affine parameters.</summary>
+    private static Tensor<T> BatchNorm(Tensor<T> z)
+    {
+        var engine = AiDotNetEngine.Current;
+        int rows = z.Shape[0];
+        var centered = engine.TensorSubtract(z, engine.TensorMatMul(Ones(rows, 1), RowMean(z)));
+        var variance = RowMean(engine.TensorMultiply(centered, centered));
+        var scale = engine.TensorSqrt(engine.TensorAddScalar(variance, Ops.FromDouble(BatchNormEpsilon)));
+        return engine.TensorDivide(centered, engine.TensorMatMul(Ones(rows, 1), scale));
+    }
+
+    /// <summary>A three-block FiLM network starting at weight index <paramref name="first"/>.</summary>
+    private static Tensor<T> FilmMlp(Tensor<T> x, Tensor<T>[] weights, int first)
+    {
+        var engine = AiDotNetEngine.Current;
+        for (int block = 0; block < 3; block++)
+        {
+            int i = first + 4 * block;
+            int outputs = weights[i].Shape[0];
+            var z = Linear(x, weights[i], weights[i + 1]);
+            z = Film(x, z, weights[i + 2], weights[i + 3], outputs);
+            x = block < 2 ? engine.ReLU(z) : SmoothLeakyReLU(z);
+        }
+
+        return x;
+    }
+
+    /// <summary>0.25 z + 0.75 softplus(5 z) / 5, the authors' smooth leaky ReLU, with softplus in its stable form.</summary>
+    private static Tensor<T> SmoothLeakyReLU(Tensor<T> z)
+    {
+        var engine = AiDotNetEngine.Current;
+        var scaled = engine.TensorMultiplyScalar(z, Ops.FromDouble(5));
+        var tail = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(engine.TensorNegate(Abs(scaled))), Ops.One));
+        var softplus = engine.TensorAdd(engine.ReLU(scaled), tail);
+        return engine.TensorAdd(engine.TensorMultiplyScalar(z, Ops.FromDouble(0.25)), engine.TensorMultiplyScalar(softplus, Ops.FromDouble(0.15)));
+    }
+
+    /// <summary>Per-row softmax cross-entropy against one-hot targets, <c>[rows, 1]</c>.</summary>
+    private static Tensor<T> RowCrossEntropy(Tensor<T> logits, Tensor<T> oneHot)
+    {
+        var engine = AiDotNetEngine.Current;
+        int rows = logits.Shape[0], classes = logits.Shape[1];
+        Tensor<T> shift;
+        using (new NoGradScope<T>())
+        {
+            var max = engine.ReduceMax(logits, new[] { 1 }, true);
+            shift = Tensor<T>.FromVector(max.ToVector(), new[] { rows, 1 });
+        }
+
+        var shifted = engine.TensorSubtract(logits, engine.TensorMatMul(shift, Ones(1, classes)));
+        var logSum = engine.TensorAdd(engine.TensorLog(engine.TensorMatMul(engine.TensorExp(shifted), Ones(classes, 1))), shift);
+        var picked = engine.TensorMatMul(engine.TensorMultiply(logits, oneHot), Ones(classes, 1));
+        return engine.TensorSubtract(logSum, picked);
+    }
+
+    /// <summary>[a, b, c] side by side, <c>[rows, 2 * classes + 1]</c>.</summary>
+    private static Tensor<T> Place(Tensor<T> a, Tensor<T> b, Tensor<T> c, int classes)
+    {
+        var engine = AiDotNetEngine.Current;
+        int width = 2 * classes + 1;
+        return engine.TensorAdd(
+            engine.TensorAdd(
+                engine.TensorMatMul(a, Constant(classes, width, (r, col) => r == col ? 1 : 0)),
+                engine.TensorMatMul(b, Constant(classes, width, (r, col) => classes + r == col ? 1 : 0))),
+            engine.TensorMatMul(c, Unit(width, 2 * classes)));
+    }
+
+    /// <summary>
+    /// |x| as ReLU(x) + ReLU(-x): the same value, with gradient 0 at 0 as PyTorch's abs gives (the output bias starts at
+    /// exactly 0).
+    /// </summary>
+    private static Tensor<T> Abs(Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorAdd(engine.ReLU(x), engine.ReLU(engine.TensorNegate(x)));
+    }
+
+    private static Tensor<T> Linear(Tensor<T> x, Tensor<T> weight, Tensor<T> bias)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorAdd(engine.TensorMatMul(x, engine.TensorTranspose(weight)), engine.TensorMatMul(Ones(x.Shape[0], 1), bias));
+    }
+
+    private static Tensor<T> RowMean(Tensor<T> x)
+        => AiDotNetEngine.Current.TensorMatMul(Constant(1, x.Shape[0], (_, _) => 1.0 / x.Shape[0]), x);
+
+    private static Tensor<T> Total(Tensor<T> x, int rows, int columns)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorMatMul(engine.TensorMatMul(Ones(1, rows), x), Ones(columns, 1));
+    }
+
+    private static Tensor<T> Ones(int rows, int columns) => Constant(rows, columns, (_, _) => 1);
+
+    private static Tensor<T> Unit(int width, int column) => Constant(1, width, (_, c) => c == column ? 1 : 0);
+
+    private static Tensor<T> Selector(int rows, int columns, int start) => Constant(rows, columns, (r, c) => r == start + c ? 1 : 0);
+
+    [AiDotNet.Attributes.ScalarKernel("Builds small constant matrices (selectors, ones) from a generator.")]
+    private static Tensor<T> Constant(int rows, int columns, Func<int, int, double> value)
+    {
+        var data = new T[rows * columns];
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < columns; c++)
+                data[r * columns + c] = Ops.FromDouble(value(r, c));
+        return new Tensor<T>(new[] { rows, columns }, new Vector<T>(data));
+    }
+
+    #endregion
+
+    #region Weights
+
+    private readonly struct Segment
+    {
+        public Segment(int rows, int columns, SegmentInit init, int fanIn)
+        {
+            Rows = rows;
+            Columns = columns;
+            Init = init;
+            FanIn = fanIn;
+        }
+
+        public int Rows { get; }
+        public int Columns { get; }
+        public SegmentInit Init { get; }
+        public int FanIn { get; }
+    }
+
+    private enum SegmentInit
+    {
+        Normal,
+        Identity,
+        Zero,
+        DefaultBias,
+    }
+
+    /// <summary>
+    /// The meta-learned tensors in order: A, F_a, f_a, W, F_w, f_w, the output row and its bias, then for each of the
+    /// inductive, transductive and regularization networks three blocks of (weight, bias, FiLM weight, FiLM bias).
+    /// Initialization follows the authors' code: N(0, 0.01) weights, an identity warp, a zero output bias and PyTorch's
+    /// default U(-1/sqrt(fan in), 1/sqrt(fan in)) for the remaining biases.
+    /// </summary>
+    private static Segment[] Segments(int width, int classes, int hidden)
+    {
+        var segments = new List<Segment>
+        {
+            new Segment(width, width, SegmentInit.Normal, width),
+            new Segment(2 * width, width, SegmentInit.Normal, width),
+            new Segment(1, 2 * width, SegmentInit.DefaultBias, width),
+            new Segment(width, width, SegmentInit.Identity, width),
+            new Segment(2 * width, width, SegmentInit.Normal, width),
+            new Segment(1, 2 * width, SegmentInit.DefaultBias, width),
+            new Segment(1, width, SegmentInit.Normal, width),
+            new Segment(1, 1, SegmentInit.Zero, width),
+        };
+        foreach (int fanIn in new[] { 2 * classes + 1, 2 * classes + 1, 4 * BaseTensorCount })
+        {
+            int input = fanIn;
+            foreach (int output in new[] { hidden, hidden, 1 })
+            {
+                segments.Add(new Segment(output, input, SegmentInit.Normal, input));
+                segments.Add(new Segment(1, output, SegmentInit.DefaultBias, input));
+                segments.Add(new Segment(2 * output, input, SegmentInit.Normal, input));
+                segments.Add(new Segment(1, 2 * output, SegmentInit.DefaultBias, input));
+                input = output;
+            }
+        }
+
+        return segments.ToArray();
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("One-off random initialization of the meta-learned weights.")]
+    private void Initialize(Vector<T> weights, int offset, Segment segment)
+    {
+        int count = segment.Rows * segment.Columns;
+        double bound = 1.0 / Math.Sqrt(segment.FanIn);
+        for (int k = 0; k < count; k++)
+        {
+            double value = segment.Init switch
+            {
+                SegmentInit.Normal => 0.01 * Gaussian(),
+                SegmentInit.Identity => k / segment.Columns == k % segment.Columns ? 1.0 : 0.0,
+                SegmentInit.DefaultBias => (2 * RandomGenerator.NextDouble() - 1) * bound,
+                _ => 0.0,
+            };
+            weights[offset + k] = Ops.FromDouble(value);
+        }
+    }
+
+    private double Gaussian()
+    {
+        double u1 = 1.0 - RandomGenerator.NextDouble(), u2 = RandomGenerator.NextDouble();
+        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+    }
+
+    /// <summary>The meta-learned weights as one tape leaf per tensor, in <see cref="Segments"/> order.</summary>
+    private Tensor<T>[] Leaves(Vector<T> metaWeights, int width, int classes)
+    {
+        var segments = Segments(width, classes, _npbmlOptions.LossNetworkHiddenSize);
+        var leaves = new Tensor<T>[segments.Length];
+        int offset = 0;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            var leaf = new Tensor<T>(new[] { segments[i].Rows, segments[i].Columns });
+            metaWeights.AsSpan().Slice(offset, leaf.Length).CopyTo(leaf.AsWritableSpan());
+            leaves[i] = leaf;
+            offset += leaf.Length;
+        }
+
+        if (offset != metaWeights.Length)
+            throw new InvalidOperationException($"NPBML holds {metaWeights.Length} meta-weights but the layout needs {offset}.");
+        return leaves;
+    }
+
+    /// <summary>
+    /// The outer step: the configured MetaOptimizer, or the authors' Adam (betas 0.9 and 0.999, epsilon 1e-8) with the
+    /// learning rate on a cosine from OuterLearningRate down to a tenth of it over NumMetaIterations.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Adam's per-weight moment update, as torch.optim.Adam takes it.")]
+    private Vector<T> OuterStep(Vector<T> weights, Vector<T> gradient)
+    {
+        if (MetaOptimizer is not null) return ApplyOuterGradients(_npbmlOptions.OuterLearningRate, (weights, gradient))[0];
+
+        const double beta1 = 0.9, beta2 = 0.999, epsilon = 1e-8;
+        if (_adamFirst.Length != weights.Length)
+        {
+            _adamFirst = new Vector<T>(weights.Length);
+            _adamSecond = new Vector<T>(weights.Length);
+            _adamSteps = 0;
+        }
+
+        int horizon = _npbmlOptions.NumMetaIterations;
+        double peak = _npbmlOptions.OuterLearningRate, floor = peak / 10;
+        double rate = floor + (peak - floor) * (1 + Math.Cos(Math.PI * Math.Min(_adamSteps, horizon) / horizon)) / 2;
+        _adamSteps++;
+        double firstCorrection = 1 - Math.Pow(beta1, _adamSteps), secondCorrection = Math.Sqrt(1 - Math.Pow(beta2, _adamSteps));
+        var updated = new Vector<T>(weights.Length);
+        for (int k = 0; k < weights.Length; k++)
+        {
+            double g = Ops.ToDouble(gradient[k]);
+            double m = beta1 * Ops.ToDouble(_adamFirst[k]) + (1 - beta1) * g;
+            double v = beta2 * Ops.ToDouble(_adamSecond[k]) + (1 - beta2) * g * g;
+            _adamFirst[k] = Ops.FromDouble(m);
+            _adamSecond[k] = Ops.FromDouble(v);
+            updated[k] = Ops.FromDouble(Ops.ToDouble(weights[k]) - rate / firstCorrection * m / (Math.Sqrt(v) / secondCorrection + epsilon));
+        }
+
+        return updated;
+    }
+
+    /// <summary>The network's class logits, for the adapted model (which holds only the adapted and warp tensors).</summary>
+    internal static Tensor<T> ForwardForModel(Tensor<T> x, Tensor<T>[] adapted, Tensor<T>[] weights) => Forward(x, adapted, weights);
+
+    /// <summary>
+    /// Episode-column logits as one column per class label up to the largest support label; a label with no support
+    /// example gets a logit 100 below the row's smallest, so its probability is negligible.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Moves a few logit columns to their label positions.")]
+    internal static Tensor<T> ToLabelColumns(Tensor<T> logits, int[] classSlots)
+    {
+        int rows = logits.Shape[0], classes = classSlots.Length;
+        if (classSlots.Select((label, index) => label == index).All(same => same)) return logits;
+        int columns = classSlots.Max() + 1;
+        var spread = new Tensor<T>(new[] { rows, columns });
+        for (int r = 0; r < rows; r++)
+        {
+            double floor = Enumerable.Range(0, classes).Min(c => Ops.ToDouble(logits[r, c])) - 100;
+            for (int label = 0; label < columns; label++) spread[r, label] = Ops.FromDouble(floor);
+            for (int c = 0; c < classes; c++) spread[r, classSlots[c]] = logits[r, c];
+        }
+
+        return spread;
+    }
+
+    private static IDisposable TensorArenaSuspend() => AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+
+    #endregion
+
+    #region Testing
+
+    /// <summary>The meta-learned weights, in the authors' parameter order (see <see cref="Segments"/>).</summary>
+    internal Vector<T> GetMetaWeightsForTesting() => _metaWeights.Clone();
+
+    /// <summary>Replaces the meta-learned weights.</summary>
+    internal void SetMetaWeightsForTesting(Vector<T> weights) => _metaWeights = weights.Clone();
+
+    /// <summary>Sizes the meta-learned weights for <paramref name="width"/>-wide embeddings and <paramref name="classes"/> classes.</summary>
+    internal void SizeForTesting(int width, int classes) => EnsureHeadLayout(width, classes);
+
+    /// <summary>The query loss, its meta-gradient and the adapted query logits, from fixed embeddings.</summary>
+    internal (T Loss, Vector<T> Gradient, Vector<T> QueryLogits) EpisodeForTesting(
+        Tensor<T> embeddings, int[] supportLabels, int[] queryLabels)
+    {
+        var episode = EpisodeFromEmbeddings(embeddings, supportLabels, queryLabels, queryLabels.Length, null);
+        EnsureHeadLayout(episode.Width, episode.Classes);
+        var (loss, gradient) = EpisodeGradient(episode, _metaWeights);
+        Vector<T> logits;
+        using (TensorArenaSuspend())
+        {
+            var leaves = Leaves(_metaWeights, episode.Width, episode.Classes);
+            logits = Forward(episode.Query, InnerLoop(episode, leaves, createGraph: false), leaves).ToVector();
+        }
+
+        return (loss, gradient, logits);
+    }
+
+    /// <summary>One outer step on <paramref name="gradient"/>, updating the meta-learned weights.</summary>
+    internal void OuterStepForTesting(Vector<T> gradient) => _metaWeights = OuterStep(_metaWeights, gradient);
+
+    #endregion
 }
 
-/// <summary>Adapted NPBML model: a latent neural process conditioned on the support set.</summary>
-/// <remarks>
-/// <para><b>For Beginners:</b> This model remembers the support set. For new inputs it embeds them with the backbone,
-/// draws a few task latents from the distribution the support set implies, and averages the predictions.
-/// </para>
-/// </remarks>
-internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>,
-    IPredictiveDistributionModel<T, TInput>
+/// <summary>An NPBML network adapted to one task: the frozen feature extractor, the adapted blocks and the warp block.</summary>
+internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>
 {
-    private readonly IFullModel<T, TInput, TOutput> _model;
-    private readonly Vector<T> _backboneParams;
-    private readonly Tensor<T> _encoder;
-    private readonly Tensor<T> _decoder;
-    private readonly Tensor<T> _contextZ;
-    private readonly Tensor<T> _contextY;
-    private readonly int[] _targetShape;
-    private readonly int _latentDim;
-    private readonly Tensor<T> _epsilons;
-    private readonly bool _classification;
+    private readonly IFullModel<T, TInput, TOutput> _featureExtractor;
+    private readonly Tensor<T>[] _adapted;
+    private readonly Tensor<T>[] _warp;
+    private readonly int[] _classSlots;
 
     /// <inheritdoc/>
     public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
 
-    /// <inheritdoc/>
-    public Vector<T>? AdaptedSupportFeatures => _contextZ.ToVector();
-
-    /// <inheritdoc/>
-    public Vector<T>? ParameterModulationFactors => null;
+    internal NPBMLModel(IFullModel<T, TInput, TOutput> featureExtractor, Tensor<T>[] adapted, Tensor<T> warp,
+        Tensor<T> warpFilmWeight, Tensor<T> warpFilmBias, int[] classSlots)
+    {
+        _featureExtractor = (featureExtractor ?? throw new ArgumentNullException(nameof(featureExtractor))).DeepCopy();
+        _adapted = adapted;
+        _warp = new[] { warp, warpFilmWeight, warpFilmBias };
+        _classSlots = classSlots;
+    }
 
     /// <summary>
-    /// An adapted model conditioned on <paramref name="supportInput"/> and <paramref name="supportOutput"/>. The
-    /// model, the parameters and the support set are copied, so later changes by the caller or the meta-learner do not
-    /// reach it.
+    /// Class logits, one row per input and one column per class label up to the largest support label. The network
+    /// normalizes with the statistics of this batch, as the authors' does.
     /// </summary>
-    internal NPBMLModel(
-        IFullModel<T, TInput, TOutput> model,
-        Vector<T> backboneParams,
-        Vector<T> encoder,
-        Vector<T> decoder,
-        TInput supportInput,
-        TOutput supportOutput,
-        int latentDim,
-        Tensor<T> epsilons,
-        int classes = 0)
-    {
-        // Predict pushes the backbone parameters into this model, so it is a copy: holding the meta-learner's
-        // MetaModel would let every prediction overwrite the meta-model.
-        _model = (model ?? throw new ArgumentNullException(nameof(model))).Clone();
-        _backboneParams = (backboneParams ?? throw new ArgumentNullException(nameof(backboneParams))).Clone();
-        _encoder = Tensor<T>.FromVector((encoder ?? throw new ArgumentNullException(nameof(encoder))).Clone());
-        _decoder = Tensor<T>.FromVector((decoder ?? throw new ArgumentNullException(nameof(decoder))).Clone());
-        // A classification head is conditioned on one-hot labels and predicts one logit per class.
-        _classification = classes > 0;
-        _contextY = NeuralProcessClasses<T>.Targets(supportOutput, classes);
-        _targetShape = NeuralProcessClasses<T>.PredictionShape(supportOutput, classes);
-        using (new NoGradScope<T>())
-        {
-            InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-            _contextZ = FewShotEpisodeObjective<T>.Snapshot(ClassifierOutputs<T>.AsRows(_model.Predict(supportInput)));
-        }
-
-        if (_contextZ.Shape[0] != _contextY.Shape[0])
-            throw new ArgumentException(
-                $"The support set has {_contextY.Shape[0]} targets but the embedding network produced {_contextZ.Shape[0]} rows.",
-                nameof(supportOutput));
-        _latentDim = latentDim;
-        _epsilons = Tensor<T>.FromVector((epsilons ?? throw new ArgumentNullException(nameof(epsilons))).ToVector().Clone(),
-            epsilons.Shape.ToArray());
-    }
-
-    /// <summary>The predictive mean and standard deviation for each input row, each <c>[rows, targetWidth]</c>.</summary>
-    internal (Tensor<T> Mean, Tensor<T> Std) PredictDistribution(TInput input)
+    public TOutput Predict(TInput input)
     {
         using var noGrad = new NoGradScope<T>();
-        InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
-        var targetZ = ClassifierOutputs<T>.AsRows(_model.Predict(input));
-        return LatentNeuralProcess<T>.Predict(_encoder, _decoder, _contextZ, _contextY, targetZ, _latentDim, _epsilons, _classification);
+        var embeddings = ClassifierOutputs<T>.AsRows(_featureExtractor.Predict(input));
+        var weights = new Tensor<T>[6];
+        weights[3] = _warp[0];
+        weights[4] = _warp[1];
+        weights[5] = _warp[2];
+        var logits = NPBMLAlgorithm<T, TInput, TOutput>.ForwardForModel(embeddings, _adapted, weights);
+        return ClassifierOutputs<T>.ToOutput<TOutput>(NPBMLAlgorithm<T, TInput, TOutput>.ToLabelColumns(logits, _classSlots));
     }
-
-    /// <inheritdoc/>
-    (Tensor<T> Mean, Tensor<T> Std) IPredictiveDistributionModel<T, TInput>.PredictDistribution(TInput input)
-        => PredictDistribution(input);
-
-    /// <inheritdoc/>
-    /// <remarks>The predictive mean, shaped like the support targets.</remarks>
-    public TOutput Predict(TInput input)
-        => NeuralProcessHead<T>.ToOutput<TOutput>(PredictDistribution(input).Mean, _targetShape);
 
     /// <inheritdoc/>
     public void Train(TInput inputs, TOutput targets) =>

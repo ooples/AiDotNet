@@ -10,9 +10,9 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.MetaLearning;
 
 /// <summary>
-/// #2979 leftovers: ContextMetaRL's recurrent (RL²) context head and NPBML's latent neural process, against PyTorch.
-/// Reference values: <c>torch._VF.gru_cell</c> + <c>F.cross_entropy</c>, and the Neural Processes ELBO with
-/// <c>torch.distributions.Normal</c> / <c>kl_divergence</c>, float64.
+/// #2979 leftovers: ContextMetaRL's recurrent (RL²) context head, against PyTorch. Reference values:
+/// <c>torch._VF.gru_cell</c> + <c>F.cross_entropy</c>, float64. (NPBML's reference tests are in
+/// <see cref="NPBMLAlgorithmTests"/>.)
 /// </summary>
 public class RecurrentContextAndLatentProcessTests
 {
@@ -107,135 +107,5 @@ public class RecurrentContextAndLatentProcessTests
         double original = MarginGap(SupportOneHot);
         double relabeled = MarginGap(T(4, 2, 0, 1, 1, 0, 0, 1, 1, 0));
         Assert.True(Math.Abs(original - relabeled) > 1e-6, $"The query margin gap ignored the context: {original} vs {relabeled}.");
-    }
-
-    private const int Latent = 2;
-    private static readonly Tensor<double> ContextZ = T(3, 2, 0.2, -0.4, 1.0, 0.3, -0.6, 0.9);
-    private static readonly Tensor<double> ContextY = T(3, 1, 0.5, -1.2, 0.8);
-    private static readonly Tensor<double> TargetZ = T(2, 2, 0.7, 0.1, -0.3, -0.8);
-    private static readonly Tensor<double> TargetY = T(2, 1, 0.4, -0.9);
-
-    private static Tensor<double> Encoder() => Packed(LatentNeuralProcess<double>.EncoderParameterCount(2, 1, Latent), i => 0.2 * Math.Sin(0.7 * i + 0.3));
-    private static Tensor<double> Decoder() => Packed(LatentNeuralProcess<double>.DecoderParameterCount(2, 1, Latent), i => 0.2 * Math.Cos(0.9 * i + 0.1));
-
-    [Fact]
-    public void NPBML_elbo_and_gradients_match_torch()
-    {
-        var encoder = Encoder();
-        var decoder = Decoder();
-        var epsilon = T(1, 2, 0.3, -0.7);
-        Dictionary<Tensor<double>, Tensor<double>> gradients;
-        double loss;
-        using (var tape = new GradientTape<double>())
-        {
-            var lossTensor = LatentNeuralProcess<double>.Loss(encoder, decoder, ContextZ, ContextY, TargetZ, TargetY, Latent, epsilon, 1.0);
-            gradients = tape.ComputeGradients(lossTensor, new[] { encoder, decoder });
-            loss = lossTensor.GetFlat(0);
-        }
-
-        Close(0.983595178551, loss, 1e-11);
-        double[] encoderExpected = { 0.0035800096813780554, 0.0009496149656570646, 0.0010505446606247268, 0.0006167821435201395,
-            -0.0010194261020561404, -0.00016249430908487998, 0.01702665641030286, 0.004544547066620629, 0.01791637023437195,
-            -0.017127119528159068, 0.01305486423779811, -0.012616139244005654, -0.10207765688612425, 0.10011427408024641,
-            0.0011396728126396455, 0.0026716461288071452, 0.0008510050137815764, 0.0019680890750683466, -0.006875478030994707,
-            -0.01561874101014499 };
-        double[] decoderExpected = { -0.478443789152022, 0.23758532447512107, -0.7437811508143108, 0.17016886681497767,
-            0.1751295467079208, 0.024413277219157092, -0.26597089181161926, -0.037076674016936886, 0.5909089444858321,
-            0.08237344379741757 };
-        var encoderGrad = gradients[encoder].ToVector();
-        var decoderGrad = gradients[decoder].ToVector();
-        for (int i = 0; i < encoderExpected.Length; i++) Close(encoderExpected[i], encoderGrad[i], 1e-11);
-        for (int i = 0; i < decoderExpected.Length; i++) Close(decoderExpected[i], decoderGrad[i], 1e-11);
-    }
-
-    [Fact]
-    public void NPBML_predictive_distribution_matches_torch_and_ignores_context_order()
-    {
-        var epsilons = T(2, 2, 0.3, -0.7, -1.1, 0.4);
-        var (mean, std) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, ContextY, TargetZ, Latent, epsilons);
-        Close(0.23976302420548684, mean.GetFlat(0), 1e-12);
-        Close(0.09895431318531234, mean.GetFlat(1), 1e-12);
-        Close(0.7203879599495772, std.GetFlat(0), 1e-12);
-        Close(0.7477526761070314, std.GetFlat(1), 1e-12);
-
-        // The set encoding is a mean, so reversing the context changes nothing; changing its labels does.
-        var reversedZ = T(3, 2, -0.6, 0.9, 1.0, 0.3, 0.2, -0.4);
-        var reversedY = T(3, 1, 0.8, -1.2, 0.5);
-        var (reversedMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), reversedZ, reversedY, TargetZ, Latent, epsilons);
-        for (int i = 0; i < 2; i++) Close(mean.GetFlat(i), reversedMean.GetFlat(i), 1e-12);
-        // The labels reach the prediction only through a tanh set encoder and a mean, so with these small weights the
-        // move is about 2.6e-5: pinned to the float64 reference (numpy), well above rounding.
-        var (relabeledMean, _) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, T(3, 1, -0.5, 1.2, -0.8), TargetZ, Latent, epsilons);
-        Close(0.2397372602119251, relabeledMean.GetFlat(0), 1e-12);
-        Close(0.09892854919175059, relabeledMean.GetFlat(1), 1e-12);
-        Assert.True(Math.Abs(relabeledMean.GetFlat(0) - mean.GetFlat(0)) > 1e-5, "The context labels must reach the prediction.");
-    }
-
-    [Fact]
-    public void NPBML_predictive_variance_is_exact_for_large_means()
-    {
-        // Adding a constant to every draw's mean leaves the mixture variance unchanged. Subtracting the squared mean
-        // from the averaged second moment lost it at 1e8 (a second moment near 1e16 has unit spacing).
-        var epsilons = T(2, 2, 0.3, -0.7, -1.1, 0.4);
-        var (_, std) = LatentNeuralProcess<double>.Predict(Encoder(), Decoder(), ContextZ, ContextY, TargetZ, Latent, epsilons);
-        var shifted = Decoder().ToVector().ToArray();
-        shifted[(2 + Latent) * 2] += 1e8; // the mean's bias (W_d [(d + L), 2 dy] comes first)
-        var (shiftedMean, shiftedStd) = LatentNeuralProcess<double>.Predict(
-            Encoder(), new Tensor<double>(new[] { shifted.Length }, new Vector<double>(shifted)), ContextZ, ContextY, TargetZ, Latent, epsilons);
-        Assert.True(shiftedMean.GetFlat(0) > 9e7);
-        for (int i = 0; i < 2; i++) Close(std.GetFlat(i), shiftedStd.GetFlat(i), 1e-7);
-    }
-
-    private static NPBMLAlgorithm<double, Matrix<double>, Vector<double>> Npbml()
-    {
-        var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(2);
-        model.SetParameters(new Vector<double>(new[] { 0.8, -0.6, 0.3 }));
-        return new NPBMLAlgorithm<double, Matrix<double>, Vector<double>>(
-            new AiDotNet.MetaLearning.Options.NPBMLOptions<double, Matrix<double>, Vector<double>>(model)
-            {
-                LatentDim = 2, NumSamples = 4, RandomSeed = 5,
-            });
-    }
-
-    private static AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>> Facade()
-        => new(new AiDotNet.Models.Options.AiModelResultOptions<double, Matrix<double>, Vector<double>>
-        {
-            MetaLearner = Npbml(),
-            MetaTrainingResult = new AiDotNet.Models.Results.MetaTrainingResult<double>(
-                new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 0.0 }), TimeSpan.Zero),
-        });
-
-    [Fact]
-    public void NPBML_facade_adapt_keeps_the_support_conditioned_model()
-    {
-        var supportX = new Matrix<double>(new[,] { { 0.1, 0.5 }, { 1.2, -0.4 }, { -0.7, 0.3 } });
-        var supportY = new Vector<double>(new[] { 4.0, -3.0, 5.0 });
-        var query = new Matrix<double>(new[,] { { 0.4, 0.2 }, { -1.0, 0.9 } });
-
-        var result = Facade();
-        var backbone = result.Predict(query).ToArray();
-        result.Adapt(supportX, supportY);
-        var adapted = result.Predict(query).ToArray();
-
-        // The learner's own adapted model, from the same seed, is what the facade must serve.
-        var expected = Npbml().Adapt(new AiDotNet.Data.Structures.MetaLearningTask<double, Matrix<double>, Vector<double>>
-        {
-            SupportSetX = supportX, SupportSetY = supportY, QuerySetX = supportX, QuerySetY = supportY,
-        }).Predict(query).ToArray();
-        for (int i = 0; i < expected.Length; i++) Close(expected[i], adapted[i], 1e-12);
-        Assert.True(backbone.Zip(adapted, (a, b) => Math.Abs(a - b)).Max() > 1e-6, "The facade returned the backbone's predictions.");
-
-        // Only the support labels change in a second run with the same seed: the predictions follow them.
-        var relabeled = Facade();
-        relabeled.Adapt(supportX, new Vector<double>(new[] { -4.0, 3.0, -5.0 }));
-        var other = relabeled.Predict(query).ToArray();
-        Assert.True(adapted.Zip(other, (a, b) => Math.Abs(a - b)).Max() > 1e-6, "The support labels did not reach the facade's predictions.");
-
-        // The adapted model's predictive distribution reaches PredictWithUncertainty.
-        var uncertainty = result.PredictWithUncertainty(query);
-        Assert.Equal(AiDotNet.Enums.UncertaintyQuantificationMethod.BayesianNeuralNetwork, uncertainty.MethodUsed);
-        for (int i = 0; i < adapted.Length; i++) Close(adapted[i], uncertainty.Prediction[i], 1e-12);
-        Assert.NotNull(uncertainty.Variance);
-        Assert.All(uncertainty.Variance?.ToArray() ?? Array.Empty<double>(), v => Assert.True(v > 0.0099));
     }
 }

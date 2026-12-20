@@ -29685,4 +29685,18 @@ override AiDotNet.Regression.QuantileRegressionForests<T>.SupportsSoftTree.get -
 override AiDotNet.Regression.M5ModelTree<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.DARTRegression<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.SupportsSoftTree.get -> bool
-*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPBMLAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LatentDim.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LatentDim.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.NumSamples.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.NumSamples.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerMomentum.get -> double
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerMomentum.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerWeightDecay.get -> double
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerWeightDecay.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LossNetworkHiddenSize.get -> int
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LossNetworkHiddenSize.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.TaskEncoder.get -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>?
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.TaskEncoder.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.Validate() -> void

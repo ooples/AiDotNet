@@ -313,16 +313,16 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     }
 
     /// <summary>The head-layout kind of a regression head (a Gaussian per target).</summary>
-    private protected const int RegressionHead = 1;
+    private const int RegressionHead = 1;
 
     /// <summary>The head-layout kind of a classification head (one logit per class).</summary>
-    private protected const int ClassificationHead = 2;
+    private const int ClassificationHead = 2;
 
     /// <summary>
     /// The embedding width, target width and head kind of <paramref name="task"/>. A classification task
     /// (<see cref="TaskClasses"/>) has one target column per class.
     /// </summary>
-    private protected int[] ProcessWidths(IMetaLearningTask<T, TInput, TOutput> task)
+    private int[] ProcessWidths(IMetaLearningTask<T, TInput, TOutput> task)
     {
         int classes = TaskClasses(task);
         return new[]
@@ -338,7 +338,7 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// labels are one-hot rows or class indices is classification, as in the conditional neural process's
     /// classification experiments (Garnelo et al. 2018a, section 4.2). Regression stays the default.
     /// </summary>
-    private protected static int TaskClasses(IMetaLearningTask<T, TInput, TOutput> task)
+    private static int TaskClasses(IMetaLearningTask<T, TInput, TOutput> task)
         => NeuralProcessClasses<T>.Detect(task.SupportOutput, task.QueryOutput, task.NumWays);
 
     /// <summary>The head, allocated for <paramref name="widths"/> if this is the first episode.</summary>
