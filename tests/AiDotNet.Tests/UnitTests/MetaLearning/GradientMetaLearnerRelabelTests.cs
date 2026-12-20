@@ -83,4 +83,22 @@ public class GradientMetaLearnerRelabelTests
             new BayProNetOptions<double, Tensor<double>, Tensor<double>>(Net()) { InnerLearningRate = 0.5, AdaptationSteps = 10, Seed = 7 });
         Assert.Equal(Expected, Argmax(learner.Adapt(Task(Relabel, oneHot))));
     }
+
+    /// <summary>
+    /// MAML with a raw-score network uses that network's loss (mean squared error). Class-index labels [n] against
+    /// scores [n, 3] threw "Tensor shapes must match"; they are now one-hot encoded for that loss, so index labels give
+    /// the same adaptation as one-hot labels and follow the relabeled support set.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void MAML_with_class_index_labels_adapts_like_one_hot_labels()
+    {
+        MAMLAlgorithm<double, Tensor<double>, Tensor<double>> Learner() => new(
+            new MAMLOptions<double, Tensor<double>, Tensor<double>>(Net()) { InnerLearningRate = 0.5, AdaptationSteps = 10, Seed = 7 });
+        var indexScores = Learner().Adapt(Task(Relabel, oneHot: false)).Predict(T(QueryX)).ToArray();
+        var oneHotScores = Learner().Adapt(Task(Relabel, oneHot: true)).Predict(T(QueryX)).ToArray();
+        Assert.Equal(oneHotScores.Length, indexScores.Length);
+        for (int i = 0; i < indexScores.Length; i++) Assert.Equal(oneHotScores[i], indexScores[i], 10);
+        Assert.Equal(Expected, Argmax(Learner().Adapt(Task(Relabel, oneHot: false))));
+    }
 }
