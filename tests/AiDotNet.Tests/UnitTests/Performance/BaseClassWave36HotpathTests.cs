@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using AiDotNet.Tests.Helpers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Preprocessing.Imputers;
 using AiDotNet.Preprocessing.OutlierHandling;
@@ -331,11 +332,11 @@ public class BaseClassWave36HotpathTests
         long[] allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
-            long beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            long beforeAlloc = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
-            long afterAlloc = GC.GetAllocatedBytesForCurrentThread();
+            long afterAlloc = AllocationMeter.GetAllocatedBytes();
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = afterAlloc - beforeAlloc;
         }

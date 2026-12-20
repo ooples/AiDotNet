@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using AiDotNet.Tests.Helpers;
 using AiDotNet.Preprocessing.Encoders;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -396,11 +397,11 @@ public class BaseClassWave40HotpathTests
         var allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long allocBefore = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             var res = action();
             long t1 = Stopwatch.GetTimestamp();
-            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            long allocAfter = AllocationMeter.GetAllocatedBytes();
             Assert.True(res.Rows > 0);
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = allocAfter - allocBefore;
