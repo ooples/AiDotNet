@@ -9821,6 +9821,22 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for FastDVDNet video denoising.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// FastDVDnet (Tassano et al. 2020, Fig. 2; m-tassano/fastdvdnet <c>models.py</c>) is two identical denoising
+    /// blocks in cascade. The first block runs on each of the three overlapping triplets of the five input frames with
+    /// shared weights; the second block reads the three outputs. Each block is a small U-Net whose output is
+    /// subtracted from its center frame (<c>DenBlock.forward</c>: <c>x = in1 - x</c>). This returns the 31 layers of the
+    /// first block followed by the 31 layers of the second, in the reference's parameter order:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>InputCvBlock: grouped 3x3 conv (3 groups, one per frame and its noise map, 30 channels each), BN, 3x3 conv, BN.</item>
+    /// <item>DownBlock x2: stride-2 3x3 conv, BN, then a CvBlock (conv, BN, conv, BN), doubling the width each time.</item>
+    /// <item>UpBlock x2: CvBlock, 3x3 conv to four times the output width, pixel shuffle x2.</item>
+    /// <item>OutputCvBlock: 3x3 conv, BN, 3x3 conv to the image channels.</item>
+    /// </list>
+    /// <para>Every convolution is bias-free and every BN is followed by ReLU (applied in <c>FastDVDNet</c>'s forward).</para>
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFastDVDNetLayers(
         int inputChannels = 3,
         int inputHeight = 480,
@@ -9828,24 +9844,58 @@ public static partial class LayerHelper<T>
         int numFeatures = 32,
         int numInputFrames = 5)
     {
-        int h = inputHeight;
-        int w = inputWidth;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: false))
+            yield return layer;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: true))
+            yield return layer;
+    }
 
-        // Stage 1: Multi-frame denoising blocks (process frames in pairs)
-        int stage1Input = inputChannels * 3 + 1; // 3 frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+    private static IEnumerable<ILayer<T>> CreateFastDVDNetDenBlockLayers(int channels, int width0, bool secondStage)
+    {
+        // Reference widths: chs_lyr0 = 32, chs_lyr1 = 64, chs_lyr2 = 128; InputCvBlock.interm_ch = 30.
+        const int intermediatePerFrame = 30;
+        const int framesPerBlock = 3;
+        int width1 = width0 * 2, width2 = width0 * 4;
 
-        // Stage 2: Temporal fusion (combine stage 1 outputs)
-        int stage2Input = inputChannels * 3 + 1; // 3 denoised frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+        ConvolutionalLayer<T> Conv(int inDepth, int outDepth, int stride = 1, int groups = 1)
+            => ConvolutionalLayer<T>.WithInputDepth(inDepth, outDepth, 3, stride, 1, activationFunction: null,
+                groups: groups, biasMode: BiasMode.Never);
+
+        // InputCvBlock reads cat(f0, noise, f1, noise, f2, noise): each frame with its own noise map.
+        var input = Conv(framesPerBlock * (channels + 1), framesPerBlock * intermediatePerFrame, groups: framesPerBlock);
+        // Neither stage reads the previous entry of this list: the first reads the stacked frame window and noise
+        // map, the second the three first-stage outputs.
+        yield return secondStage ? LayerGraphContract.FromDerivedInput(input, "stage1") : LayerGraphContract.FromExternalInput(input);
+        yield return new BatchNormalizationLayer<T>(framesPerBlock * intermediatePerFrame);
+        yield return Conv(framesPerBlock * intermediatePerFrame, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+
+        // DownBlock(32, 64) and DownBlock(64, 128).
+        foreach (var (inW, outW) in new[] { (width0, width1), (width1, width2) })
+        {
+            yield return Conv(inW, outW, stride: 2);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+        }
+
+        // UpBlock(128, 64) and UpBlock(64, 32).
+        foreach (var (inW, outW) in new[] { (width2, width1), (width1, width0) })
+        {
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, outW * 4);
+            yield return new PixelShuffleLayer<T>(2);
+        }
+
+        // OutputCvBlock(32, 3).
+        yield return Conv(width0, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+        yield return Conv(width0, channels);
     }
 
 

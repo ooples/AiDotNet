@@ -190,7 +190,8 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
     public List<Tensor<T>> Denoise(List<Tensor<T>> frames, double noiseLevel = 25.0)
     {
         var denoised = new List<Tensor<T>>();
-        int halfWindow = _numInputFrames / 2;
+        // The two-stage cascade reads exactly five frames (FastDVDnet.forward).
+        int halfWindow = CascadeFrames / 2;
 
         for (int i = 0; i < frames.Count; i++)
         {
@@ -213,6 +214,11 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
     /// </summary>
     public Tensor<T> DenoiseFrame(List<Tensor<T>> neighborFrames, double noiseLevel = 25.0)
     {
+        if (neighborFrames is null)
+            throw new ArgumentNullException(nameof(neighborFrames));
+        if (_useNativeMode && neighborFrames.Count != CascadeFrames)
+            throw new ArgumentException($"FastDVDnet denoises the center of exactly {CascadeFrames} frames; got {neighborFrames.Count}.", nameof(neighborFrames));
+
         var noiseMap = CreateNoiseMap(neighborFrames[0], noiseLevel);
         var stacked = StackFramesWithNoiseMap(neighborFrames, noiseMap);
 
@@ -270,12 +276,127 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
 
     #region Private Methods
 
+    // Layers per denoising block (see LayerHelper.CreateDefaultFastDVDNetLayers): InputCvBlock 4, two DownBlocks
+    // 6 each, two UpBlocks 6 each, OutputCvBlock 3. The first block's layers come first, then the second block's.
+    private const int DenBlockLayerCount = 31;
+    private const int CascadeFrames = 5;
+
     /// <inheritdoc />
-    protected override Tensor<T> Forward(Tensor<T> input)
+    /// <remarks>
+    /// Accepts the stacked window <c>[B, 5C + 1, H, W]</c> that <see cref="DenoiseFrame"/> builds (five frames then a
+    /// noise map) and returns the denoised center frame <c>[B, C, H, W]</c>. Any other input is read as a frame
+    /// sequence <c>[N, C, H, W]</c> (or one frame <c>[C, H, W]</c>): every frame is denoised from the five frames
+    /// around it (indexes clamped at the ends) with a noise map at the sequence's estimated noise level.
+    /// </remarks>
+    protected override Tensor<T> Forward(Tensor<T> input) => RunCascade(input);
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunCascade(PreprocessFrames(input));
+
+    private Tensor<T> RunCascade(Tensor<T> input)
     {
-        var result = input;
-        foreach (var layer in Layers) result = layer.Forward(result);
-        return result;
+        if (Layers.Count != 2 * DenBlockLayerCount)
+        {
+            // A caller-supplied layer list is not the FastDVDnet graph; run it as the chain it was given.
+            var result = input;
+            foreach (var layer in Layers) result = layer.Forward(result);
+            return result;
+        }
+
+        int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+        bool unbatched = input.Rank == 3;
+        var x = unbatched ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] }) : input;
+        if (x.Rank != 4)
+            throw new ArgumentException($"FastDVDNet expects [N, C, H, W] frames or a stacked [B, {CascadeFrames}C + 1, H, W] window; got rank {input.Rank}.", nameof(input));
+
+        Tensor<T> frames, noiseMap;
+        if (x.Shape[1] == CascadeFrames * channels + 1)
+        {
+            frames = Engine.TensorNarrow(x, 1, 0, CascadeFrames * channels);
+            noiseMap = Engine.TensorNarrow(x, 1, CascadeFrames * channels, 1);
+        }
+        else
+        {
+            (frames, noiseMap) = BuildWindows(x);
+            channels = x.Shape[1];
+        }
+
+        var output = DenoiseWindows(frames, noiseMap, channels);
+        return unbatched ? Engine.Reshape(output, new[] { output.Shape[1], output.Shape[2], output.Shape[3] }) : output;
+    }
+
+    // [N, C, H, W] frame sequence -> [N, 5C, H, W] windows centered on each frame, and [N, 1, H, W] noise maps at the
+    // sequence's Laplacian noise estimate (the noise map carries sigma on the frames' own scale, as sigma / 255 does
+    // for 8-bit frames in the reference).
+    private (Tensor<T> Frames, Tensor<T> NoiseMap) BuildWindows(Tensor<T> sequence)
+    {
+        int n = sequence.Shape[0], c = sequence.Shape[1], h = sequence.Shape[2], w = sequence.Shape[3];
+        int frameSize = c * h * w, half = CascadeFrames / 2;
+        var windows = new Tensor<T>(new[] { n, CascadeFrames * c, h, w });
+        var source = sequence.Data.Span;
+        var target = windows.Data.Span;
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j < CascadeFrames; j++)
+            {
+                int idx = MathHelper.Clamp(i + j - half, 0, n - 1);
+                source.Slice(idx * frameSize, frameSize).CopyTo(target.Slice((i * CascadeFrames + j) * frameSize, frameSize));
+            }
+        }
+
+        double sigma = EstimateNoiseLevel(sequence);
+        return (windows, Tensor<T>.CreateDefault(new[] { n, 1, h, w }, NumOps.FromDouble(sigma)));
+    }
+
+    // FastDVDnet.forward (models.py): the first block denoises the triplets (0,1,2), (1,2,3) and (2,3,4) with shared
+    // weights, the second block denoises their three outputs. Frames whose sides are not multiples of four are
+    // reflect-padded first and the result cropped back (the reference's temp_denoise).
+    private Tensor<T> DenoiseWindows(Tensor<T> frames, Tensor<T> noiseMap, int channels)
+    {
+        int h = frames.Shape[2], w = frames.Shape[3];
+        int padH = (4 - h % 4) % 4, padW = (4 - w % 4) % 4;
+        if (padH > 0 || padW > 0)
+        {
+            var pad = new[] { 0, padW, 0, padH };
+            frames = Engine.PadNd(frames, pad, AiDotNet.Tensors.Engines.PadMode.Reflect, NumOps.Zero);
+            noiseMap = Engine.PadNd(noiseMap, pad, AiDotNet.Tensors.Engines.PadMode.Reflect, NumOps.Zero);
+        }
+
+        var f = new Tensor<T>[CascadeFrames];
+        for (int k = 0; k < CascadeFrames; k++)
+            f[k] = Engine.TensorNarrow(frames, 1, k * channels, channels);
+
+        var x20 = RunDenBlock(0, f[0], f[1], f[2], noiseMap);
+        var x21 = RunDenBlock(0, f[1], f[2], f[3], noiseMap);
+        var x22 = RunDenBlock(0, f[2], f[3], f[4], noiseMap);
+        var output = RunDenBlock(DenBlockLayerCount, x20, x21, x22, noiseMap);
+
+        if (padH > 0 || padW > 0)
+            output = Engine.TensorNarrow(Engine.TensorNarrow(output, 2, 0, h), 3, 0, w);
+        return output;
+    }
+
+    // DenBlock.forward: a U-Net over cat(in0, noise, in1, noise, in2, noise) whose output is subtracted from in1.
+    private Tensor<T> RunDenBlock(int start, Tensor<T> in0, Tensor<T> in1, Tensor<T> in2, Tensor<T> noiseMap)
+    {
+        int i = start;
+        Tensor<T> ConvBnRelu(Tensor<T> t)
+        {
+            var y = Engine.ReLU(Layers[i + 1].Forward(Layers[i].Forward(t)));
+            i += 2;
+            return y;
+        }
+
+        Tensor<T> Next(Tensor<T> t) => Layers[i++].Forward(t);
+
+        var x0 = ConvBnRelu(Engine.TensorConcatenate(new[] { in0, noiseMap, in1, noiseMap, in2, noiseMap }, 1));
+        x0 = ConvBnRelu(x0);                                         // InputCvBlock
+        var x1 = ConvBnRelu(ConvBnRelu(ConvBnRelu(x0)));             // DownBlock 0
+        var x2 = ConvBnRelu(ConvBnRelu(ConvBnRelu(x1)));             // DownBlock 1
+        x2 = Next(Next(ConvBnRelu(ConvBnRelu(x2))));                 // UpBlock 2: CvBlock, conv, pixel shuffle
+        x1 = Next(Next(ConvBnRelu(ConvBnRelu(Engine.TensorAdd(x1, x2))))); // UpBlock 1
+        var x = Next(ConvBnRelu(Engine.TensorAdd(x0, x1)));          // OutputCvBlock
+        return Engine.TensorSubtract(in1, x);
     }
 
     private Tensor<T> PredictOnnx(Tensor<T> input)
