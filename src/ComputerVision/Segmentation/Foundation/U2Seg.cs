@@ -258,7 +258,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     /// Trains Panoptic FPN's joint objective when the target carries instances (see the class remarks): 0.5 times the
     /// semantic loss plus, per image, the cascade head's RPN, stage and mask losses (averaged over the batch).
     /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
+    private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
     {
         if (_network?.InstanceHead is null || !_useNativeMode || input is null || target is null) return false;
         if ((target.Rank != 3 && target.Rank != 4) || target.Shape[target.Rank - 3] != _numClasses + 2) return false;
