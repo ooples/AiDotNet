@@ -103,6 +103,60 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     public int TrainTimesteps => Config.TrainTimesteps;
 
     /// <summary>
+    /// Whether a diffusion model built this scheduler itself (its constructor default, or one a checkpoint load
+    /// restored) rather than receiving it from the caller.
+    /// </summary>
+    /// <remarks>
+    /// A checkpoint load may replace a scheduler the model chose, but never one the caller supplied: that mismatch is
+    /// an error. Models pass their default as <c>scheduler ?? new ...</c>, so the constructor argument alone cannot tell
+    /// the two apart; where the scheduler was constructed can. It belongs to a model when the first frame above the
+    /// scheduler's own constructors that is not library or runtime plumbing is a diffusion model's.
+    /// </remarks>
+    internal bool CreatedByDiffusionModel { get; } = IsBeingCreatedByDiffusionModel();
+
+    private static bool IsBeingCreatedByDiffusionModel()
+    {
+        System.Diagnostics.StackFrame[] frames;
+        try
+        {
+            frames = new System.Diagnostics.StackTrace(1, false).GetFrames() ?? Array.Empty<System.Diagnostics.StackFrame>();
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+
+        var library = typeof(NoiseSchedulerBase<T>).Assembly;
+        foreach (var frame in frames)
+        {
+            var type = frame.GetMethod()?.DeclaringType;
+            if (type is null || IsWithin(type, typeof(NoiseSchedulerBase<>))) continue;
+            if (IsWithin(type, typeof(DiffusionModelBase<>))) return true;
+
+            var assembly = type.Assembly;
+            bool plumbing = assembly == library || assembly == typeof(object).Assembly
+                || (assembly.GetName().Name ?? string.Empty).StartsWith("System.", StringComparison.Ordinal);
+            if (!plumbing) return false;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="type"/>, or a type it is nested in, derives from the generic base.</summary>
+    private static bool IsWithin(Type type, Type genericBase)
+    {
+        for (Type? declaring = type; declaring is not null; declaring = declaring.DeclaringType)
+        {
+            for (Type? current = declaring; current is not null; current = current.BaseType)
+            {
+                if (current.IsGenericType && current.GetGenericTypeDefinition() == genericBase) return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the NoiseSchedulerBase class.
     /// </summary>
     /// <param name="config">Configuration for the scheduler including beta schedule parameters.</param>
