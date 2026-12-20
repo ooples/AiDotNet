@@ -11,6 +11,7 @@ internal static class ParameterFreeSegmentation
     /// <summary>The logit given to class channels beyond the discovered segments: below every segment score.</summary>
     public const double UnusedChannelLogit = -2.0;
 
+    [AiDotNet.Attributes.ScalarKernel("Host copy of detached values for the non-differentiable partition step.")]
     public static double[] Host<T>(Tensor<T> x)
     {
         var ops = MathHelper.GetNumericOperations<T>();
@@ -20,6 +21,7 @@ internal static class ParameterFreeSegmentation
         return result;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Builds a constant tensor from host values computed by the partition step.")]
     public static Tensor<T> Constant<T>(int[] shape, double[] values)
     {
         var ops = MathHelper.GetNumericOperations<T>();
@@ -41,14 +43,14 @@ internal static class ParameterFreeSegmentation
     /// <c>[1, classes, H, W]</c>: segment k on channel k; channels past the last segment get
     /// <see cref="UnusedChannelLogit"/>, and segments past the last channel are dropped.
     /// </summary>
-    public static Tensor<T> ToClassChannels<T>(IEngine engine, Tensor<T> segments, int classes)
+    public static Tensor<T> ToClassChannels<T>(IEngine engine, Tensor<T> segments, int classes, double unusedChannelLogit = UnusedChannelLogit)
     {
         int k = segments.Shape[0], h = segments.Shape[1], w = segments.Shape[2];
         if (k > classes) segments = engine.TensorSlice(segments, new[] { 0, 0, 0 }, new[] { classes, h, w });
         else if (k < classes)
         {
             var filler = new double[(classes - k) * h * w];
-            for (int i = 0; i < filler.Length; i++) filler[i] = UnusedChannelLogit;
+            for (int i = 0; i < filler.Length; i++) filler[i] = unusedChannelLogit;
             segments = engine.TensorConcatenate(new[] { segments, Constant<T>(new[] { classes - k, h, w }, filler) }, 0);
         }
         return engine.Reshape(segments, new[] { 1, classes, h, w });
@@ -289,7 +291,8 @@ internal static class DiffCutRecursiveNormalizedCut
 /// maps of the encoder's 1/8, 1/16 and 1/32 stages, aggregated onto the 1/8 grid (key axes bilinearly upsampled and
 /// renormalized, query axes tiled, weighted by √tokens), iteratively merged from a 16×16 grid of anchors by symmetric
 /// KL divergence (thresholds 0.9, 0.9, 0.9), refined by k-means initialized at the merged maps, upsampled to the input
-/// resolution and read by non-maximum suppression (argmax over the maps).
+/// resolution and read by non-maximum suppression (argmax over the maps). The output is the log of the upsampled
+/// maps: the argmax (the reference's NMS) is unchanged, and as logits they are the per-pixel log-probabilities the maps are.
 /// </summary>
 /// <remarks>
 /// It holds no parameters. The encoder here has no attention layers, so each stage's self-attention is the
@@ -300,6 +303,9 @@ internal static class DiffSegAttentionMerging
 {
     public const int AnchorsPerSide = 16;
     public static readonly double[] KlThresholds = { 0.9, 0.9, 0.9 };
+
+    /// <summary>Added to the maps before the log; unused class channels sit below log of it.</summary>
+    public const double MapFloor = 1e-12;
 
     /// <summary>Maps <c>[B, classes, height, width]</c> from the stage features (finest first, 1/8 resolution).</summary>
     public static Tensor<T> Forward<T>(IEngine engine, IReadOnlyList<Tensor<T>> stages, int classes, int height, int width,
@@ -314,7 +320,9 @@ internal static class DiffSegAttentionMerging
             var weights = MergeWeights(ParameterFreeSegmentation.Host(attention), h, w, refine, out int k);
             var maps = engine.TensorMatMul(ParameterFreeSegmentation.Constant<T>(new[] { k, n }, weights), attention);
             var upsampled = SpatialResampling.Resize(engine, engine.Reshape(maps, new[] { 1, k, h, w }), height, width);
-            outputs[i] = ParameterFreeSegmentation.ToClassChannels(engine, engine.Reshape(upsampled, new[] { k, height, width }), classes);
+            var logMaps = engine.TensorLog(engine.TensorAddScalar(upsampled, MathHelper.GetNumericOperations<T>().FromDouble(MapFloor)));
+            outputs[i] = ParameterFreeSegmentation.ToClassChannels(engine, engine.Reshape(logMaps, new[] { k, height, width }), classes,
+                Math.Log(MapFloor) - 1);
         }
         return b == 1 ? outputs[0] : engine.TensorConcatenate(outputs, 0);
     }
