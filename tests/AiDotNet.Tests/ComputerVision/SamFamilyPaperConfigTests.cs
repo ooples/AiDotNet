@@ -312,6 +312,37 @@ public class SamFamilyPaperConfigTests
         Assert.Throws<ArgumentException>(() => new RepViTSAMOptions { StageWidths = new[] { 16, 24, 32 } }.Validate());
     }
 
+    // ------------------------------------------------------------------ SlimSAM clone
+
+    [Fact(Timeout = 300000)]
+    public async Task SlimSam_PrunedAttentionWidth_SurvivesClone()
+    {
+        await Task.Run(() =>
+        {
+            // A pruned SlimSAM whose attention width (16) differs from its embedding width (24): the clone must rebuild
+            // the same narrowed ViT, not the unpruned one.
+            var model = new SlimSAM<double>(Architecture(32), options: new SlimSAMOptions
+            {
+                EncoderDim = 24, AttentionDim = 16, MlpDim = 48, EncoderDepth = 2, EncoderHeads = 2,
+                GlobalAttentionBlocks = new[] { 1 }, Seed = 5,
+            });
+            var clone = Assert.IsType<SlimSAM<double>>(model.Clone());
+            var widths = ((SamViTImageEncoder<double>)model.Network.ImageEncoder).Widths;
+            Assert.Equal((24, 16, 48), widths);
+            Assert.Equal(widths, ((SamViTImageEncoder<double>)clone.Network.ImageEncoder).Widths);
+            Assert.Equal(model.GetParameterCount(), clone.GetParameterCount());
+            Assert.Equal(model.GetParameters().ToArray(), clone.GetParameters().ToArray());
+
+            var image = Picture(3, 32, 32);
+            var embedding = model.Network.EncodeImage(model.Network.Preprocess(image)).ToArray();
+            var clonedEmbedding = clone.Network.EncodeImage(clone.Network.Preprocess(image)).ToArray();
+            Assert.Equal(embedding, clonedEmbedding);
+            model.SetTrainingMode(false);
+            clone.SetTrainingMode(false);
+            Assert.Equal(model.Predict(image).ToArray(), clone.Predict(image).ToArray());
+        });
+    }
+
     // ------------------------------------------------------------------ EoMT (tue-mps/eomt)
 
     /// <summary>

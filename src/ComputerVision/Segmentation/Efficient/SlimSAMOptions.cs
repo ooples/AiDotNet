@@ -8,7 +8,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// <remarks>
 /// <para><b>For Beginners:</b> SlimSAM is SAM ViT-B pruned to narrower widths. The defaults are the released SlimSAM-77 (EncoderDim 168, MlpDim 696); SlimSAM-50 is EncoderDim 384 and MlpDim 1536.</para>
 /// </remarks>
-public class SlimSAMOptions : SegmentationModelOptions
+public class SlimSAMOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with the paper's defaults.</summary>
     public SlimSAMOptions()
@@ -126,4 +126,8 @@ public class SlimSAMOptions : SegmentationModelOptions
     }
 
     private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>Carries the pruned attention width across a clone, which copies only public configuration.</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => AttentionDim = ((SlimSAMOptions)source).AttentionDim;
 }
