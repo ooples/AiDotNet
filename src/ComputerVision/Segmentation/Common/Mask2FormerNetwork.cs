@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -558,12 +558,21 @@ internal sealed class Mask2FormerNetwork<T>
     private readonly List<ILayer<T>> _decoderLayers;
 
     public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random)
+        : this(engine, layers, configuration, MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random))
+    {
+    }
+
+    /// <summary>
+    /// Builds the pixel decoder and the transformer decoder on a given backbone (ODISE's diffusion feature extractor);
+    /// <see cref="Mask2FormerNetworkConfiguration.Backbone"/> is not read.
+    /// </summary>
+    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, IMultiScaleBackbone<T> backbone)
     {
         _engine = engine;
         Configuration = configuration;
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.");
-        Backbone = MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
+        Backbone = backbone ?? throw new ArgumentNullException(nameof(backbone));
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration);
         Spec = configuration.DecoderSpec;
         _decoderLayers = Mask2FormerTransformerDecoder.CreateLayers<T>(Spec).ToList();
@@ -596,6 +605,20 @@ internal sealed class Mask2FormerNetwork<T>
         int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], h = maskFeatures.Shape[2], w = maskFeatures.Shape[3];
         return Mask2FormerTransformerDecoder.Run(_decoderLayers, 0, Spec, levels,
             _engine.Reshape(maskFeatures, new[] { b, d, h * w }), h, w, initialQueries);
+    }
+
+    /// <summary>The learned query positions (<c>query_embed</c>) <c>[N, D]</c>.</summary>
+    public Tensor<T> QueryPositions()
+        => _decoderLayers[Spec.QueryEmbedIndex].Forward(
+            _engine.TensorOneHot<T>(_engine.TensorArange<int>(0, Spec.Queries, 1), Spec.Queries));
+
+    /// <summary>The transformer decoder run from given queries and positions <c>[B, M, D]</c>.</summary>
+    public IReadOnlyList<Mask2FormerPrediction<T>> DecodeQueries(Tensor<T> maskFeatures, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
+        Tensor<T> queries, Tensor<T> positions)
+    {
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], h = maskFeatures.Shape[2], w = maskFeatures.Shape[3];
+        return Mask2FormerTransformerDecoder.RunWithQueries(_decoderLayers, 0, Spec, levels,
+            _engine.Reshape(maskFeatures, new[] { b, d, h * w }), h, w, queries, positions);
     }
 
     public IReadOnlyList<Mask2FormerPrediction<T>> Forward(Tensor<T> image)
