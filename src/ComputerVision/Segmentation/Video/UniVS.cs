@@ -70,6 +70,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("UniVS: Unified and Universal Video Segmentation with Prompts as Queries", "https://arxiv.org/abs/2402.18115", Year = 2024, Authors = "Li et al.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05,
+                Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
+                MilestoneFractions = [0.9, 0.95],
+                Source = "UniVS (Li et al. 2024) builds its segmentation network and solver on Mask2Former (Cheng et al. 2022, Sec. 4): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, the rate decayed by a factor of 10 at 0.9 and 0.95 fractions of the total training steps.")]
 public partial class UniVS<T> : Common.VideoSegmentationBase<T>
 {
     private readonly UniVSOptions _options;
@@ -77,18 +81,13 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     #region Fields
     // Only UniVS's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from VideoSegmentationBase -> SegmentationModelBase. _optimizer in particular still holds
-    // EXACTLY what the caller passed (the base never defaults it eagerly), which is what
-    // GetOrCreateBaseOptimizer below relies on.
+    // come from VideoSegmentationBase -> SegmentationModelBase.
     private readonly UniVSModelSize _modelSize;
-    // The paper's backbone, deformable pixel decoder and Mask2Former decoder, held in Layers in that order.
     // UniVS's segmentation network: backbone, MSDeformAttn pixel decoder and Mask2Former's masked-attention decoder.
     private readonly Common.Mask2FormerNetworkConfiguration _configuration;
     private Common.Mask2FormerNetwork<T>? _network;
     // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
     private readonly bool _usesSetPredictionLoss;
-    private readonly bool _hasUserSuppliedOptimizer;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTapeOptimizer;
     private bool _lazyShapesWarmed;
     #endregion
 
@@ -118,15 +117,11 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UniVSOptions? options = null)
-        // `optimizer` is passed straight through INCLUDING null, exactly as before: UniVS must NOT
-        // get a defaulted AdamW, because GetOrCreateBaseOptimizer below installs its own tuned
-        // warmup Adam whenever the caller supplied nothing. The base stores the argument verbatim
-        // and only ever defaults it lazily through the Optimizer property, which UniVS never reads.
+        // The base stores the optimizer verbatim and defaults it lazily through CreateDefaultOptimizer.
         : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
-        _hasUserSuppliedOptimizer = optimizer is not null;
         _usesSetPredictionLoss = lossFunction is null;
         _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
@@ -196,42 +191,24 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     }
 
     /// <summary>
-    /// Supplies the training optimizer. Honors a constructor-supplied optimizer; otherwise
-    /// uses a linear-warmup Adam at 1e-3 rather than the framework-default rate.
+    /// Builds the optimizer used when the constructor was given none: Mask2Former's AdamW recipe (learning rate 1e-4,
+    /// weight decay 0.05, gradients clipped to norm 0.01), the solver UniVS's segmentation network inherits.
     /// </summary>
     /// <remarks>
-    /// The from-scratch ResNet-50 backbone + Mask2Former-style decoder is a deep encoder-decoder
-    /// whose per-pixel cross-entropy does NOT descend under a plain high-rate step — a loss probe
-    /// showed the CE loss holding / rising (10.95 -> 11.11) with the default optimizer, i.e. the
-    /// deep stack overshoots. A small linear warmup into 1e-3 gives a stable monotonic descent
-    /// (same fix as ODISE's from-scratch SD-U-Net). Without this override the constructor-built
-    /// optimizer was never consulted at all (GetOrCreateBaseOptimizer fell through to the base
-    /// default), so training used an untuned rate.
+    /// The set-prediction loss uses Hungarian matching, so a small parameter change can flip an assignment and produce
+    /// an abrupt gradient; clipping bounds what one such flip can do.
     /// </remarks>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
-    {
-        if (_hasUserSuppliedOptimizer && _optimizer is not null)
-            return _optimizer;
-
-        // Small warmup into 3e-4, then linear DECAY to ~0 over the training horizon. A loss probe
-        // showed a held 1e-3 rate lets the deep from-scratch backbone DIVERGE over longer training
-        // (MoreData: 50-iter loss 11.9 -> 200-iter loss 18.9). The lower peak rate plus a decay
-        // phase keeps the descent monotonic across both the short (Training_ShouldReduceLoss) and
-        // long (MoreData) invariants. totalSteps=300 comfortably covers MoreData's 200 iterations.
-        return _baseTapeOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                UseAMSGrad = false,
-                InitialLearningRate = 0.0001,
-                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                    baseLearningRate: 0.0001,
-                    warmupSteps: 5,
-                    totalSteps: 300,
-                    warmupInitLr: 0.00001)
-            });
-    }
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+        => PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+                this,
+                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = 1e-4,
+                    WeightDecay = 0.05,
+                    EnableGradientClipping = true,
+                    MaxGradientNorm = 0.01,
+                }));
 
     #endregion
 
@@ -291,7 +268,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     {
         if (!_usesSetPredictionLoss || _network is null) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
-        TrainWithCustomObjective(input, expected, SetPredictionLoss, GetOrCreateBaseOptimizer());
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
 

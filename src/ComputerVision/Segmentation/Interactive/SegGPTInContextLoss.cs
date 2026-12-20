@@ -39,6 +39,22 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>
         return Engine.ReduceMean(loss, new[] { 0 }, keepDims: false).ToArray()[0];
     }
 
+    /// <summary>The constant weights <c>[1, 1, H, W]</c>: 1 on the masked patches' pixels, with their count.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Builds the constant masked-pixel weights from the patch layout.")]
+    private static (Tensor<T> Weights, int Count) MaskedPixelWeights(int h, int w, int patchSize)
+    {
+        int gh = h / patchSize, gw = w / patchSize, count = 0;
+        var weights = new Tensor<T>(new[] { 1, 1, h, w });
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (SegGPTNetwork<T>.IsMaskedPixel(y, x, patchSize, gh, gw))
+                {
+                    weights[y * w + x] = MathHelper.GetNumericOperations<T>().One;
+                    count++;
+                }
+        return (weights, count);
+    }
+
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
@@ -55,22 +71,16 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>
             throw new ArgumentException(
                 $"The target [{string.Join(", ", target.Shape.ToArray())}] does not match the prediction [{string.Join(", ", predicted.Shape.ToArray())}].",
                 nameof(target));
-        int b = predicted.Shape[0], c = predicted.Shape[1], h = predicted.Shape[2], w = predicted.Shape[3];
+        int c = predicted.Shape[1], h = predicted.Shape[2], w = predicted.Shape[3];
         if (h % _patchSize != 0 || w % _patchSize != 0)
             throw new ArgumentException($"The canvas {h}x{w} is not a whole number of {_patchSize}-pixel patches.", nameof(predicted));
 
-        int gh = h / _patchSize, gw = w / _patchSize, count = 0;
-        var weights = new Tensor<T>(new[] { 1, 1, h, w });
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                if (SegGPTNetwork<T>.IsMaskedPixel(y, x, _patchSize, gh, gw))
-                {
-                    weights[y * w + x] = NumOps.One;
-                    count++;
-                }
+        var (weights, count) = MaskedPixelWeights(h, w, _patchSize);
         var loss = Engine.TensorMultiply(SmoothL1(predicted, target), Engine.TensorBroadcastTo(weights, predicted.Shape.ToArray()));
         var sum = Engine.ReduceSum(loss, new[] { 0, 1, 2, 3 }, keepDims: false);
-        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / ((double)count * b * c)));
+        // SegGptLoss divides by mask.sum() of the default bool_masked_pos, which has batch size 1 (modeling_seggpt.py
+        // L721-L727, L804-L808): the batch's summed loss over one image's masked pixels, not the per-pixel batch mean.
+        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / ((double)count * c)));
     }
 
     private Tensor<T> SmoothL1(Tensor<T> predicted, Tensor<T> target)
