@@ -17,7 +17,7 @@ public class U2SegOptions : SegmentationModelOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public U2SegOptions()
     {
-        NumClasses = 150;
+        NumClasses = 28;    // u2seg_R50_800.yaml SEM_SEG_HEAD.NUM_CLASSES (27 stuff clusters + things)
         DropRate = 0.1;
     }
 
@@ -35,7 +35,11 @@ public class U2SegOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
+
+    /// <summary>A network configuration that replaces the paper's (reduced widths for tests).</summary>
+    internal U2SegConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
