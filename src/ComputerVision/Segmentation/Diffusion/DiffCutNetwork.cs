@@ -465,6 +465,8 @@ internal sealed class DiffCutNetwork<T> : ILayerAliasOwner<T>
         if (c.Timestep < 0 || c.Timestep > 999) throw new ArgumentException("The timestep must lie in [0, 999].");
         if (c.Tau <= 0 || c.Alpha <= 0 || c.Thresholds <= 0 || c.MaskSize <= 0 || c.ContextTokens <= 0 || c.PooledDim <= 0 || c.ContextDim <= 0)
             throw new ArgumentException("The cut and conditioning settings must be positive.");
+        if (double.IsNaN(c.Alpha) || double.IsInfinity(c.Alpha) || double.IsNaN(c.Tau) || double.IsInfinity(c.Tau))
+            throw new ArgumentException("The cut's Alpha and Tau must be finite.");
     }
 
     /// <summary>The VAE encoder's parameters, <c>quant_conv</c> included (SDXL VAE: 34,163,664).</summary>
