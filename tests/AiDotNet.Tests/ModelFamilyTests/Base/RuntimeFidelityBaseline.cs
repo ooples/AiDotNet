@@ -4914,7 +4914,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Motion.SEARAFT`1::NumClasses", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SEARAFT`1::NumFrames", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SEARAFT`1::NumHeads", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Motion.SEARAFT`1::NumIterations", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SEARAFT`1::ScaleFactor", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SKFlow`1::EmbedDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SKFlow`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },

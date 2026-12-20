@@ -1495,7 +1495,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Video.Motion.RAPIDFlow<T>",
             "global::AiDotNet.Video.Motion.RPKNet<T>",
             "global::AiDotNet.Video.Motion.RoMa<T>",
-            "global::AiDotNet.Video.Motion.SEARAFT<T>",
             "global::AiDotNet.Video.Motion.UFM<T>",
             "global::AiDotNet.Video.Motion.VideoFlow<T>",
             "global::AiDotNet.Video.Prediction.Mcnet<T>",
