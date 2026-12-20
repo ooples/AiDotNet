@@ -223,6 +223,123 @@ public class PIDNetVMambaArchitectureTests
         Assert.NotEqual(before, after);
     }
 
+    // ---------------------------------------------------------------- forward parity with the official code
+
+    // tools/reference-data/pidnet_vmamba_reference.py: the official XuJiacong/PIDNet models/pidnet.py, and VMamba's own
+    // Backbone_VSSM (its pure-PyTorch cross scan and selective scan) with mmseg's UPerHead / FCNHead source files (their
+    // mmseg / mmcv base class and ConvModule re-implemented, as mmseg is not installed), in float64 eval mode, every
+    // tensor filled from a hash of its state-dict name.
+    private static readonly Lazy<SegmentationReferenceData> Reference =
+        new(() => SegmentationReferenceData.Load("pidnet_vmamba_reference.json"));
+
+    private const double Tolerance = 1e-8;
+
+    private static PIDNetConfiguration PIDNetCase(System.Text.Json.JsonElement c, int classes) => new()
+    {
+        Channels = 3, Classes = classes, Planes = c.GetProperty("planes").GetInt32(), M = c.GetProperty("m").GetInt32(),
+        N = c.GetProperty("n").GetInt32(), PpmPlanes = c.GetProperty("ppm_planes").GetInt32(),
+        HeadPlanes = c.GetProperty("head_planes").GetInt32(),
+    };
+
+    // pidnet_s: PIDNet-S's structure (m = 2: the bottleneck D stage, PAPPM, Light_Bag); pidnet_l: PIDNet-L's (m = 3:
+    // basic-block D stages, DAPPM, Bag). augment=True's three outputs and augment=False's single output.
+    [Theory]
+    [InlineData("pidnet_s")]
+    [InlineData("pidnet_l")]
+    public void PIDNet_Forward_MatchesTheOfficialCode(string name)
+    {
+        var data = Reference.Value;
+        var c = data.Case(name);
+        var configuration = PIDNetCase(c, c.GetProperty("classes").GetInt32());
+        Assert.Equal(c.GetProperty("parameter_count").GetInt64(), PIDNetNetwork<double>.ParameterCount(configuration));
+        if (c.TryGetProperty("inference_parameter_count", out var inferenceCount))
+            Assert.Equal(inferenceCount.GetInt64(), PIDNetNetwork<double>.ParameterCount(configuration, withTrainingHeads: false));
+
+        var layers = new List<LayerBase<double>>();
+        var network = new PIDNetNetwork<double>(Engine, layers, configuration);
+        // Eval mode: batch norm on its running statistics, as the reference's model.eval().
+        foreach (var layer in layers) layer.SetTrainingMode(false);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var image = SegmentationReferenceData.Input(SegmentationReferenceData.Ints(c.GetProperty("image")));
+        var (main, detail, boundary) = network.Forward(image, withAuxiliary: true);
+        Assert.NotNull(detail);
+        Assert.NotNull(boundary);
+        data.AssertMatches($"{name} P head", c.GetProperty("p"), detail, Tolerance);
+        data.AssertMatches($"{name} main", c.GetProperty("main"), main, Tolerance);
+        data.AssertMatches($"{name} D head", c.GetProperty("d"), boundary, Tolerance);
+        if (c.TryGetProperty("inference", out var inference))
+        {
+            var (only, noDetail, noBoundary) = network.Forward(image, withAuxiliary: false);
+            Assert.Null(noDetail);
+            Assert.Null(noBoundary);
+            data.AssertMatches($"{name} inference", inference, only, Tolerance);
+        }
+    }
+
+    // PIDNet-S at its published widths through the public model: the official get_pred_model's logits resized to the
+    // image (the official evaluation's bilinear resize) against Predict.
+    [Fact]
+    public void PIDNet_Predict_MatchesTheOfficialPIDNetS()
+    {
+        var data = Reference.Value;
+        var c = data.Case("pidnet_s_full");
+        int classes = c.GetProperty("classes").GetInt32();
+        var model = new PIDNet<double>(Architecture(64, 64, 3, classes),
+            options: new PIDNetOptions { NumClasses = classes, ModelSize = PIDNetModelSize.Small });
+        model.Network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var predicted = model.Predict(SegmentationReferenceData.Input(SegmentationReferenceData.Ints(c.GetProperty("image"))));
+        data.AssertMatches("PIDNet-S Predict", c.GetProperty("predicted"), predicted, Tolerance);
+    }
+
+    private static VMambaConfiguration VMambaCase(System.Text.Json.JsonElement c) => new()
+    {
+        Channels = 3, Classes = c.GetProperty("classes").GetInt32(), Dim = c.GetProperty("dims").GetInt32(),
+        Depths = SegmentationReferenceData.Ints(c.GetProperty("depths")), SsmRatio = c.GetProperty("ssm_ratio").GetDouble(),
+        StateDim = c.GetProperty("ssm_d_state").GetInt32(), HeadChannels = c.GetProperty("head_channels").GetInt32(),
+        AuxiliaryChannels = c.GetProperty("auxiliary_channels").GetInt32(), DropPathRate = 0.2,
+    };
+
+    // vmamba_t: the T segmentation config's settings (ssm_ratio 1, state 1); vmamba_s: S / B's ssm_ratio 2, state 2.
+    [Theory]
+    [InlineData("vmamba_t")]
+    [InlineData("vmamba_s")]
+    public void VMamba_Forward_MatchesTheOfficialCode(string name)
+    {
+        var data = Reference.Value;
+        var c = data.Case(name);
+        var configuration = VMambaCase(c);
+        Assert.Equal(c.GetProperty("parameter_count").GetInt64(), VMambaNetwork<double>.ParameterCount(configuration));
+
+        var layers = new List<LayerBase<double>>();
+        var network = new VMambaNetwork<double>(Engine, layers, configuration);
+        // Eval mode: batch norm on its running statistics, as the reference's model.eval().
+        foreach (var layer in layers) layer.SetTrainingMode(false);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var image = SegmentationReferenceData.Input(SegmentationReferenceData.Ints(c.GetProperty("image")));
+        var features = network.Features(image, false, new Random(1));
+        var expectedFeatures = c.GetProperty("features").EnumerateArray().ToArray();
+        Assert.Equal(expectedFeatures.Length, features.Count);
+        for (int i = 0; i < features.Count; i++) data.AssertMatches($"{name} stage {i}", expectedFeatures[i], features[i], Tolerance);
+        var (logits, auxiliary) = network.Forward(image, training: false, new Random(1), withAuxiliary: true);
+        Assert.NotNull(auxiliary);
+        data.AssertMatches($"{name} decode logits", c.GetProperty("logits"), logits, Tolerance);
+        data.AssertMatches($"{name} auxiliary logits", c.GetProperty("auxiliary"), auxiliary, Tolerance);
+    }
+
+    // The same through the public model: EncoderDecoder's inference (the decode logits resized to the image) against Predict.
+    [Fact]
+    public void VMamba_Predict_MatchesTheOfficialCode()
+    {
+        var data = Reference.Value;
+        var c = data.Case("vmamba_t");
+        var configuration = VMambaCase(c);
+        var model = new VMamba<double>(Architecture(64, 64, 3, configuration.Classes),
+            options: new VMambaOptions { NumClasses = configuration.Classes, NetworkConfiguration = configuration });
+        model.Network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var predicted = model.Predict(SegmentationReferenceData.Input(SegmentationReferenceData.Ints(c.GetProperty("image"))));
+        data.AssertMatches("VMamba Predict", c.GetProperty("predicted"), predicted, Tolerance);
+    }
+
     [Fact]
     public void VMamba_DefaultOptions_AreTheTinySegmentationConfig()
     {

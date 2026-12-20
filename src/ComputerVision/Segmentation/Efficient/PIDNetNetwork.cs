@@ -208,6 +208,57 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
         }
     }
 
+    /// <summary>
+    /// Loads the official PIDNet's state dict (<c>models/pidnet.py</c> names: <c>conv1.0</c>, <c>layer3_.1.bn2</c>,
+    /// <c>spp.scale_process.2</c>, ...) into this network: every convolution and batch norm, running statistics included.
+    /// The training heads (<c>seghead_p</c>, <c>seghead_d</c>) are read too, so a <c>get_pred_model</c> checkpoint, which
+    /// has none, needs a source that supplies them.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        LoadConv(_stem1, source, "conv1.0", bias: true);
+        LoadNorm(_stemNorm1, source, "conv1.1");
+        LoadConv(_stem2, source, "conv1.3", bias: true);
+        LoadNorm(_stemNorm2, source, "conv1.4");
+        LoadLayer(_layer1, source, "layer1");
+        LoadLayer(_layer2, source, "layer2");
+        LoadLayer(_layer3, source, "layer3");
+        LoadLayer(_layer4, source, "layer4");
+        LoadLayer(_layer5, source, "layer5");
+        _compression3.Load(source, "compression3");
+        _compression4.Load(source, "compression4");
+        _pag3.Load(source, "pag3");
+        _pag4.Load(source, "pag4");
+        LoadLayer(_layer3P, source, "layer3_");
+        LoadLayer(_layer4P, source, "layer4_");
+        LoadLayer(_layer5P, source, "layer5_");
+        _layer3D.Load(source, "layer3_d");
+        // With m = 2 layer4_d is _make_layer's Sequential (layer4_d.0); otherwise _make_single_layer's lone block.
+        if (Configuration.M == 2) LoadLayer(_layer4D, source, "layer4_d");
+        else _layer4D[0].Load(source, "layer4_d");
+        _diff3.Load(source, "diff3");
+        _diff4.Load(source, "diff4");
+        _spp.Load(source, "spp");
+        _dfm.Load(source, "dfm");
+        LoadLayer(_layer5D, source, "layer5_d");
+        _headP.Load(source, "seghead_p");
+        _headD.Load(source, "seghead_d");
+        _final.Load(source, "final_layer");
+    }
+
+    private static void LoadLayer(Block[] blocks, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        for (int i = 0; i < blocks.Length; i++) blocks[i].Load(source, $"{name}.{i}");
+    }
+
+    private static void LoadConv(ConvolutionalLayer<T> conv, AiDotNet.ModelLoading.TorchTensorSource source, string name, bool bias = false)
+        => TorchParameters.Conv2d(conv, source, name + ".weight",
+            new[] { conv.OutputDepth, conv.InputDepth / conv.Groups, conv.KernelSize, conv.KernelSize }, bias ? name + ".bias" : null);
+
+    private static void LoadNorm(BatchNormalizationLayer<T> norm, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        => TorchParameters.BatchNorm(norm, source, name + ".", norm.GetGamma().Length);
+
     // ------------------------------------------------------------------ construction
 
     private ConvolutionalLayer<T> Conv(List<LayerBase<T>> layers, int inputs, int outputs, int kernel, int stride = 1, bool bias = false,
@@ -347,6 +398,15 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
         internal BatchNormalizationLayer<T> Norm { get; private set; }
 
         internal Tensor<T> Forward(IEngine engine, Tensor<T> x) => Norm.Forward(Conv.Forward(x));
+
+        // nn.Sequential(conv, BN): name.0 and name.1.
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name) => Load(source, name + ".0", name + ".1");
+
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string convName, string normName)
+        {
+            LoadConv(Conv, source, convName);
+            LoadNorm(Norm, source, normName);
+        }
     }
 
     // BN -> ReLU -> conv (the pyramid pooling modules' and Bag's sequences).
@@ -362,6 +422,13 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
         internal ConvolutionalLayer<T> Conv { get; private set; }
 
         internal Tensor<T> Forward(IEngine engine, Tensor<T> x) => Conv.Forward(engine.ReLU(Norm.Forward(x)));
+
+        // nn.Sequential([pool,] BN, ReLU, conv): the norm at index first and the convolution two after it.
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name, int first = 0)
+        {
+            LoadNorm(Norm, source, $"{name}.{first}");
+            LoadConv(Conv, source, $"{name}.{first + 2}");
+        }
     }
 
     // BasicBlock (two 3x3 conv-BN pairs) or Bottleneck (1x1, 3x3, 1x1 with expansion 2): ReLU between the pairs, the
@@ -389,6 +456,13 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
             y = engine.TensorAdd(y, Downsample is null ? x : Downsample.Forward(engine, x));
             return NoRelu ? y : engine.ReLU(y);
         }
+
+        // BasicBlock / Bottleneck: conv1, bn1, conv2, bn2[, conv3, bn3] and downsample.0, downsample.1.
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        {
+            for (int i = 0; i < Body.Length; i++) Body[i].Load(source, $"{name}.conv{i + 1}", $"{name}.bn{i + 1}");
+            Downsample?.Load(source, name + ".downsample");
+        }
     }
 
     // segmenthead: BN, ReLU, 3x3 conv, BN, ReLU, 1x1 conv with bias.
@@ -410,6 +484,14 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
 
         internal Tensor<T> Forward(IEngine engine, Tensor<T> x)
             => Conv2.Forward(engine.ReLU(Norm2.Forward(Conv1.Forward(engine.ReLU(Norm1.Forward(x))))));
+
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        {
+            LoadNorm(Norm1, source, name + ".bn1");
+            LoadConv(Conv1, source, name + ".conv1");
+            LoadNorm(Norm2, source, name + ".bn2");
+            LoadConv(Conv2, source, name + ".conv2", bias: true);
+        }
     }
 
     // PagFM: σ(Σ_c f_x(x) · up(f_y(y))) blends the P-branch map x with the upsampled I-branch map y.
@@ -435,11 +517,19 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
             var upsampled = SpatialResampling.Resize(engine, y, h, w);
             return engine.TensorAdd(x, engine.TensorMultiply(s, engine.TensorSubtract(upsampled, x)));
         }
+
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        {
+            FX.Load(source, name + ".f_x");
+            FY.Load(source, name + ".f_y");
+        }
     }
 
     private abstract class Fusion
     {
         internal abstract Tensor<T> Forward(IEngine engine, Tensor<T> p, Tensor<T> i, Tensor<T> d);
+
+        internal abstract void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name);
     }
 
     // Light_Bag: conv_p((1 − σ(d))·i + p) + conv_i(i + σ(d)·p).
@@ -461,6 +551,12 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
             var iAdd = ConvI.Forward(engine, engine.TensorAdd(i, engine.TensorMultiply(edge, p)));
             return engine.TensorAdd(pAdd, iAdd);
         }
+
+        internal override void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        {
+            ConvP.Load(source, name + ".conv_p");
+            ConvI.Load(source, name + ".conv_i");
+        }
     }
 
     // Bag: conv(σ(d)·p + (1 − σ(d))·i) through BN, ReLU and a 3x3 convolution.
@@ -475,6 +571,9 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
             var edge = engine.Sigmoid(d);
             return Conv.Forward(engine, engine.TensorAdd(i, engine.TensorMultiply(edge, engine.TensorSubtract(p, i))));
         }
+
+        // conv = Sequential(BN, ReLU, 3x3 conv).
+        internal override void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name) => Conv.Load(source, name + ".conv");
     }
 
     // PAPPM (parallel: the four pooled branches, each plus scale0, go through one grouped 3x3 convolution) and DAPPM
@@ -513,6 +612,18 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
             var process = Enumerable.Range(0, 4).Select(_ => owner.NormReluConvOf(layers, branch, branch, 3)).ToArray();
             var compression = owner.NormReluConvOf(layers, 5 * branch, outputs, 1);
             return new PyramidPooling(scales, process, compression, owner.NormReluConvOf(layers, inputs, outputs, 1), false);
+        }
+
+        // scale0 = Sequential(BN, ReLU, conv); scale1..4 = Sequential(pool, BN, ReLU, conv); PAPPM's scale_process and
+        // DAPPM's process1..4, compression and shortcut = Sequential(BN, ReLU, conv).
+        internal void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        {
+            Scales[0].Load(source, name + ".scale0");
+            for (int s = 1; s < Scales.Length; s++) Scales[s].Load(source, $"{name}.scale{s}", first: 1);
+            if (IsParallel) Process[0].Load(source, name + ".scale_process");
+            else for (int k = 0; k < Process.Length; k++) Process[k].Load(source, $"{name}.process{k + 1}");
+            Compression.Load(source, name + ".compression");
+            Shortcut.Load(source, name + ".shortcut");
         }
 
         // Scales[0] is scale0 (no pooling); Scales[1..4] are scale1..scale4.

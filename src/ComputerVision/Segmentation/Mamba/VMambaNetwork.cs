@@ -311,6 +311,82 @@ internal sealed class VMambaNetwork<T> : ILayerAliasOwner<T>
         Auxiliary.Initialize(random);
     }
 
+    /// <summary>
+    /// Loads an official VMamba UperNet state dict: <c>backbone.*</c> (<c>Backbone_VSSM</c>: <c>patch_embed</c>,
+    /// <c>layers.{i}.blocks.{j}</c>, <c>layers.{i}.downsample</c>, <c>outnorm{i}</c>), <c>decode_head.*</c> (mmseg
+    /// <c>UPerHead</c>) and <c>auxiliary_head.*</c> (<c>FCNHead</c>). Each SS2D's stacked per-direction tensors
+    /// (<c>x_proj_weight [K, R + 2N, D]</c>, <c>dt_projs_weight [K, D, R]</c>, <c>dt_projs_bias [K, D]</c>,
+    /// <c>A_logs [K·D, N]</c>, <c>Ds [K·D]</c>) are split across the four scan directions.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        LoadConv(StemConv1, source, "backbone.patch_embed.0", bias: true);
+        LoadNorm(StemNorm1, source, "backbone.patch_embed.2");
+        LoadConv(StemConv2, source, "backbone.patch_embed.5", bias: true);
+        LoadNorm(StemNorm2, source, "backbone.patch_embed.7");
+        for (int s = 0; s < Stages.Count; s++)
+        {
+            int d = c.Width(s), inner = c.InnerDim(s), rank = c.DtRank(s), n = c.StateDim, width = rank + 2 * n;
+            var stage = Stages[s];
+            for (int b = 0; b < stage.Blocks.Length; b++)
+            {
+                string name = $"backbone.layers.{s}.blocks.{b}";
+                var block = stage.Blocks[b];
+                var op = block.Mixer;
+                LoadNorm(block.Norm, source, name + ".norm");
+                LoadLinear2d(op.InProjection, source, name + ".op.in_proj", bias: false);
+                LoadConv(op.Depthwise, source, name + ".op.conv2d", bias: false);
+                double[] xProj = source.Read(name + ".op.x_proj_weight", new[] { Directions, width, inner });
+                double[] dtWeight = source.Read(name + ".op.dt_projs_weight", new[] { Directions, inner, rank });
+                double[] dtBias = source.Read(name + ".op.dt_projs_bias", new[] { Directions, inner });
+                double[] aLogs = source.Read(name + ".op.A_logs", new[] { Directions * inner, n });
+                double[] ds = source.Read(name + ".op.Ds", new[] { Directions * inner });
+                for (int k = 0; k < Directions; k++)
+                {
+                    var direction = op.Directions[k];
+                    TorchParameters.Linear(direction.XProjection, inner, width, Slice(xProj, k, width * inner));
+                    TorchParameters.Linear(direction.DtProjection, rank, inner, Slice(dtWeight, k, inner * rank));
+                    TorchParameters.Linear(direction.DtBias, 1, inner, Slice(dtBias, k, inner));
+                    TorchParameters.Linear(direction.ALog, 1, inner * n, Slice(aLogs, k, inner * n));
+                    TorchParameters.Linear(direction.Skip, 1, inner, Slice(ds, k, inner));
+                }
+                LoadNorm(op.OutNorm, source, name + ".op.out_norm");
+                LoadLinear2d(op.OutProjection, source, name + ".op.out_proj", bias: false);
+                LoadNorm(block.Norm2, source, name + ".norm2");
+                LoadLinear2d(block.Fc1, source, name + ".mlp.fc1", bias: true);
+                LoadLinear2d(block.Fc2, source, name + ".mlp.fc2", bias: true);
+            }
+            LoadNorm(stage.OutputNorm, source, $"backbone.outnorm{s}");
+            if (stage.Down is { } down)
+            {
+                LoadConv(down.Conv, source, $"backbone.layers.{s}.downsample.1", bias: true);
+                LoadNorm(down.Norm, source, $"backbone.layers.{s}.downsample.3");
+            }
+        }
+        Head.Load(source, "decode_head");
+        Auxiliary.Load(source, "auxiliary_head");
+    }
+
+    private static double[] Slice(double[] values, int index, int count)
+    {
+        var slice = new double[count];
+        Array.Copy(values, (long)index * count, slice, 0, count);
+        return slice;
+    }
+
+    private static void LoadConv(ConvolutionalLayer<T> conv, AiDotNet.ModelLoading.TorchTensorSource source, string name, bool bias)
+        => TorchParameters.Conv2d(conv, source, name + ".weight",
+            new[] { conv.OutputDepth, conv.InputDepth / conv.Groups, conv.KernelSize, conv.KernelSize }, bias ? name + ".bias" : null);
+
+    // Linear2d: an nn.Linear weight [out, in] applied as a 1x1 convolution.
+    private static void LoadLinear2d(ConvolutionalLayer<T> conv, AiDotNet.ModelLoading.TorchTensorSource source, string name, bool bias)
+        => TorchParameters.Conv2d(conv, source, name + ".weight", new[] { conv.OutputDepth, conv.InputDepth }, bias ? name + ".bias" : null);
+
+    private void LoadNorm(Norm2d norm, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+        => TorchParameters.LayerNorm(_engine, norm.Norm, source, name + ".weight", name + ".bias");
+
     // expm1 without loss of precision for small arguments (dt is at least 1e-4).
     private static double ExpM1(double x) => Math.Abs(x) < 1e-5 ? x + x * x / 2 + x * x * x / 6 : Math.Exp(x) - 1;
 
