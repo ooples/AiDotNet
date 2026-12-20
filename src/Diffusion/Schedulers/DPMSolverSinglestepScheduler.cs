@@ -64,6 +64,12 @@ public sealed class DPMSolverSinglestepScheduler<T> : NoiseSchedulerBase<T>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         _sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, Timesteps);
         _orders = ComputeOrders(Timesteps.Length);
         _previousDataPrediction = null;

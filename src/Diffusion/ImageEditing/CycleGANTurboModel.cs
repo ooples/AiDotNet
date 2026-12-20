@@ -20,22 +20,23 @@ namespace AiDotNet.Diffusion.ImageEditing;
 /// <remarks>
 /// <para>
 /// Combines the unpaired image-to-image translation paradigm of CycleGAN with a
-/// pre-trained SDXL diffusion model backbone. Uses cycle consistency loss on a diffusion
-/// U-Net to enable single-step unpaired domain translation with high fidelity.
+/// pre-trained SD-Turbo backbone (Stable Diffusion 2.1 distilled for one step). Uses cycle consistency loss on a
+/// diffusion U-Net to enable single-step unpaired domain translation with high fidelity.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> CycleGAN-Turbo translates images between two styles (like
 /// photos to paintings, summer to winter) using a single fast step. Unlike traditional
-/// CycleGAN, it leverages a pre-trained SDXL model for much higher quality results.
+/// CycleGAN, it leverages a pre-trained SD-Turbo model for much higher quality results.
 /// </para>
 /// <para>
 /// Technical specifications:
-/// - Base model: SDXL U-Net with cycle consistency fine-tuning
-/// - Text encoders: CLIP ViT-L/14 + OpenCLIP ViT-G/14 (2048 context)
-/// - Input channels: 8 (4 source latent + 4 target latent)
+/// - Base model: the stabilityai/sd-turbo U-Net (SD 2.1 layout) with cycle consistency fine-tuning, as the
+///   reference implementation (GaParmar/img2img-turbo) loads it; the source image's latent is its input
+/// - Text encoder: OpenCLIP ViT-H/14 (1024 context)
+/// - Input channels: 4 (the encoded source image)
 /// - Inference: Single-step (1 NFE)
 /// - Guidance: 1.0 (single-step, no CFG needed)
-/// - Training: Cycle consistency + adversarial loss on SDXL
+/// - Training: Cycle consistency + adversarial loss on SD-Turbo
 ///
 /// Reference: Parmar et al., "One-Step Image Translation with Text-to-Image Models", 2024
 /// </para>
@@ -72,7 +73,7 @@ public partial class CycleGANTurboModel<T> : LatentDiffusionModelBase<T>
     }
 
     private const int LATENT_CHANNELS = 4;
-    private const int SDXL_CONTEXT_DIM = 2048;
+    private const int CONTEXT_DIM = 1024;
     private const double DEFAULT_GUIDANCE = 1.0;
     private const int DEFAULT_STEPS = 1;
 
@@ -106,12 +107,10 @@ public partial class CycleGANTurboModel<T> : LatentDiffusionModelBase<T>
     private void InitializeLayers(UNetNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
         _predictor = predictor ?? new UNetNoisePredictor<T>(
-            architecture: Architecture, inputChannels: 8, outputChannels: LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4],
-            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2], contextDim: SDXL_CONTEXT_DIM, seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8,
-            transformerLayersPerBlock: UNetNoisePredictor<T>.SdxlTransformerLayersPerBlock,
-            addEmbeddingInputDim: UNetNoisePredictor<T>.SdxlAddEmbeddingInputDimFor(PredictorSize.BaseChannels ?? 320));
+            architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4, 4],
+            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1], contextDim: CONTEXT_DIM, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
@@ -128,15 +127,14 @@ public partial class CycleGANTurboModel<T> : LatentDiffusionModelBase<T>
         {
             Name = "CycleGAN-Turbo",
             Version = "1.0",
-            Description = "Single-step unpaired image translation with SDXL backbone and cycle consistency",
+            Description = "Single-step unpaired image translation with an SD-Turbo backbone and cycle consistency",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
-        m.SetProperty("architecture", "cyclegan-sdxl-turbo");
-        m.SetProperty("base_model", "Stable Diffusion XL");
-        m.SetProperty("text_encoder_1", "CLIP ViT-L/14");
-        m.SetProperty("text_encoder_2", "OpenCLIP ViT-G/14");
-        m.SetProperty("context_dim", SDXL_CONTEXT_DIM);
+        m.SetProperty("architecture", "cyclegan-sd-turbo");
+        m.SetProperty("base_model", "SD-Turbo (Stable Diffusion 2.1)");
+        m.SetProperty("text_encoder", "OpenCLIP ViT-H/14");
+        m.SetProperty("context_dim", CONTEXT_DIM);
         m.SetProperty("latent_channels", LATENT_CHANNELS);
         m.SetProperty("default_guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("default_steps", DEFAULT_STEPS);
