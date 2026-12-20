@@ -53,8 +53,9 @@ internal sealed record OvSamEncoderConfiguration
 /// <para><b>SAM2CLIP</b> (<c>MultiLayerTransformerNeck</c>): each stage is brought to stride 16 by a patch embedding
 /// (stride-4 and stride-2 convolutions, a 1×1 convolution, a stride-2 transposed convolution), a learned level encoding is
 /// added and the four are summed; five SAM ViT blocks (16 heads, 14×14 windows, the last global, decomposed relative
-/// positions) and SAM's neck give the 256-channel embedding SAM's prompt encoder and mask decoder take. The neck's
-/// <c>pos_embed</c> is a buffer (zeros until a checkpoint fills it), not a parameter; it is not built here.</para>
+/// positions) and SAM's neck give the 256-channel embedding SAM's prompt encoder and mask decoder take. Before the blocks
+/// the neck adds its <c>pos_embed</c>: a buffer, not a parameter, that the SAM2CLIP checkpoint fills with SAM ViT-H's
+/// position table (<c>embedding_path='sam_vit_h'</c>) and that is zero until a checkpoint is loaded.</para>
 /// </remarks>
 internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 {
@@ -127,6 +128,25 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
     public BiasFreeLinearLayer<T> LevelEncoding { get; }
     public List<SamViTImageEncoder<T>.EncoderBlock> Blocks { get; } = new();
 
+    // SAM2CLIP's pos_embed buffer [1, Grid, Grid, EncoderDim]; null (no term) until loaded.
+    private double[]? _neckPositions;
+    private Tensor<T>? _neckPositionTensor;
+
+    /// <summary>SAM2CLIP's <c>pos_embed</c> buffer <c>[1, Grid, Grid, EncoderDim]</c> (row-major), or null before any is
+    /// loaded.</summary>
+    internal Vector<double>? NeckPositions() => _neckPositions is null ? null : new Vector<double>((double[])_neckPositions.Clone());
+
+    /// <summary>Installs SAM2CLIP's <c>pos_embed</c> buffer <c>[1, Grid, Grid, EncoderDim]</c> (row-major).</summary>
+    internal void SetNeckPositions(Vector<double> values)
+    {
+        var c = Configuration;
+        int count = c.Grid * c.Grid * c.EncoderDim;
+        if (values.Length != count)
+            throw new InvalidOperationException($"SAM2CLIP's position table has {values.Length} values; this encoder needs {count}.");
+        _neckPositions = values.AsSpan().ToArray();
+        _neckPositionTensor = new Tensor<double>((double[])_neckPositions.Clone(), new[] { 1, c.Grid, c.Grid, c.EncoderDim }).Cast<T>();
+    }
+
     /// <summary>The CLIP stage outputs of the last encoded batch (strides 4, 8, 16, 32), which CLIP2SAM's FPN and the
     /// CLIP classifier read.</summary>
     [AiDotNet.Attributes.Scratch]
@@ -186,7 +206,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 
     /// <inheritdoc />
     /// <remarks>The SAM2CLIP neck on the CLIP stages: the four patch embeddings at stride 16, plus each level's encoding,
-    /// summed; the SAM ViT blocks; SAM's neck.</remarks>
+    /// summed, plus the position buffer; the SAM ViT blocks; SAM's neck.</remarks>
     public override Tensor<T> Encode(Tensor<T> preprocessed)
     {
         var features = ClipFeatures(preprocessed);
@@ -203,6 +223,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
             sum = sum is null ? embedded : Engine.TensorAdd(sum, embedded);
         }
         var x = sum ?? throw new InvalidOperationException("SAM2CLIP has four feature levels.");
+        if (_neckPositionTensor is not null) x = Engine.TensorAdd(x, Engine.TensorBroadcastTo(_neckPositionTensor, new[] { b, g, g, d }));
         foreach (var block in Blocks) x = RunViTBlock(block, x);
         return Neck(ChannelsFirst(x));
     }
@@ -246,6 +267,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
         }
         TopEmbedding.Load(source, "neck.patch_embeds.3.projection.weight", "neck.patch_embeds.3.projection.bias");
         TorchParameters.Linear(LevelEncoding, 1, 4 * d, source, "neck.level_encoding.weight", new[] { 4, d });
+        SetNeckPositions(new Vector<double>(source.Read("neck.pos_embed", new[] { 1, c.Grid, c.Grid, d })));
         for (int i = 0; i < Blocks.Count; i++)
         {
             var b = Blocks[i];
@@ -334,7 +356,7 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 /// as in the reference (<c>roi_feats + 0 * cls_embed</c>), contributes nothing but a zero term.</para>
 /// <para><b>Open-vocabulary inference</b> (<c>open_voc_inference</c>): the prompt box is RoI-aligned on the CLIP stage-4
 /// features and classified by CLIP's attention pool; both embeddings are scored against the class text embeddings
-/// (cosine × exp(4.6052) = 100) with a zero-embedding background class, and fused by the geometric ensemble
+/// (cosine × exp(4.6052) ≈ 100.003) with a zero-embedding background class, and fused by the geometric ensemble
 /// <c>q^(1−β)·c^β</c> (β = 0.9 for the classes, α = 0.1 for the background, both 0 when the mask misses every CLIP
 /// cell).</para>
 /// </remarks>
@@ -418,6 +440,56 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
         for (int s = 0; s < 4; s++) clip2Sam += o.StageChannels(s) * f + f + f * f * 9 + f;
         clip2Sam += 2 * (p * p + p) + p * e + e + f * e;
         return OvSamImageEncoder<T>.ParameterCount(c) + prompt + decoder + clip2Sam;
+    }
+
+    /// <summary>
+    /// Loads HarborYuan/ovsam's <c>OVSAM</c> detector state dict: <c>backbone.*</c> (<c>OpenCLIPBackbone</c>: the CLIP
+    /// ResNet's stem regrouped as <c>stem.0</c>–<c>stem.7</c>, its stages, the attention pool as <c>head.*</c>),
+    /// <c>neck.*</c> (SAM2CLIP), <c>pe.*</c> (<c>SAMPromptEncoder</c>), <c>mask_decoder.*</c> (<c>OVSAMHead</c>: SAM's
+    /// decoder below <c>mask_decoder.mask_decoder.</c>, <c>label_token</c>, <c>label_mlp</c>, <c>roi_conv</c>) and
+    /// <c>fpn_neck.*</c> (mmdet's <c>FPN</c>).
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        Sam.LoadTorchWeights(source.WithNames(OfficialName));
+        var o = Configuration.OvSam;
+        int f = o.FpnChannels, p = Configuration.PromptDim;
+        for (int s = 0; s < 4; s++)
+        {
+            TorchParameters.Conv2d(FpnLateral[s], source, $"fpn_neck.lateral_convs.{s}.conv.weight", new[] { f, o.StageChannels(s), 1, 1 },
+                $"fpn_neck.lateral_convs.{s}.conv.bias");
+            TorchParameters.Conv2d(FpnOutput[s], source, $"fpn_neck.fpn_convs.{s}.conv.weight", new[] { f, f, 3, 3 }, $"fpn_neck.fpn_convs.{s}.conv.bias");
+        }
+        for (int i = 0; i < 3; i++)
+            TorchParameters.Linear(_engine, LabelMlp[i], p, i == 2 ? o.EmbedDim : p, source, $"mask_decoder.label_mlp.layers.{i}.weight",
+                $"mask_decoder.label_mlp.layers.{i}.bias");
+        TorchParameters.Conv2d(RoiConv, source, "mask_decoder.roi_conv.0.conv.weight", new[] { o.EmbedDim, f, 1, 1 }, null);
+    }
+
+    /// <summary>The <c>OVSAM</c> state-dict name of a name <c>SamNetwork.LoadTorchWeights</c>
+    /// reads (SAM's <c>image_encoder.</c>, <c>prompt_encoder.</c> and <c>mask_decoder.</c> names, the encoder's open_clip
+    /// <c>ModifiedResNet</c> names).</summary>
+    internal static string OfficialName(string name)
+    {
+        const string clip = "image_encoder.backbone.", encoder = "image_encoder.", prompt = "prompt_encoder.", decoder = "mask_decoder.";
+        if (name.StartsWith(clip, StringComparison.Ordinal))
+        {
+            string rest = name.Substring(clip.Length);
+            // OpenCLIPBackbone.stem = Sequential(conv1, bn1, act1, conv2, bn2, act2, conv3, bn3, act3); attnpool is its head.
+            for (int i = 1; i <= 3; i++)
+            {
+                if (rest.StartsWith($"conv{i}.", StringComparison.Ordinal)) return $"backbone.stem.{3 * (i - 1)}.{rest.Substring(6)}";
+                if (rest.StartsWith($"bn{i}.", StringComparison.Ordinal)) return $"backbone.stem.{3 * (i - 1) + 1}.{rest.Substring(4)}";
+            }
+            if (rest.StartsWith("attnpool.", StringComparison.Ordinal)) return "backbone.head." + rest.Substring("attnpool.".Length);
+            return "backbone." + rest;
+        }
+        if (name.StartsWith(encoder, StringComparison.Ordinal)) return name.Substring(encoder.Length);
+        if (name.StartsWith(prompt, StringComparison.Ordinal)) return "pe." + name.Substring(prompt.Length);
+        if (name == "mask_decoder.label_token.weight") return name;
+        if (name.StartsWith(decoder, StringComparison.Ordinal)) return "mask_decoder.mask_decoder." + name.Substring(decoder.Length);
+        return name;
     }
 
     /// <summary>The FPN on the CLIP stages (strides 4 to 32).</summary>

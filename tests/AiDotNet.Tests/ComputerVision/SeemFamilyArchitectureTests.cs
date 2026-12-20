@@ -255,4 +255,73 @@ public class SeemFamilyArchitectureTests
         Assert.Equal(new[] { 2, 3, 64, 64 }, output.Shape.ToArray());
         AssertTrainStepLearns(model.Predict, model.Train, () => model.GetParameters().ToArray(), Image(2, 64), OneHot(2, 3, 64));
     }
+
+    // Reference: tools/reference-data/ovsam_reference.py runs HarborYuan/ovsam's OVSAM detector (OpenCLIPBackbone's CLIP
+    // ResNet, the SAM2CLIP MultiLayerTransformerNeck, SAMPromptEncoder, OVSAMHead with its label token, gen_box and FPN
+    // RoI features, open_voc_inference) and mmdet's FPN and SingleRoIExtractor at pinned commits, with mmengine/mmcv
+    // shimmed and mmcv's compiled RoIAlign replaced by torchvision's implementation of the same algorithm, in float64 on a
+    // tiny configuration with the whole-image box prompt. Every state-dict tensor is regenerated here from its name.
+
+    private static OpenVocabSAM<double> ReferenceOvSam(SegmentationReferenceData reference)
+    {
+        int size = reference.Root.GetProperty("image_size").GetInt32();
+        string[] names = (reference.Root.GetProperty("class_names").GetString() ?? string.Empty).Split(',');
+        var text = new DeterministicTextEncoder<double>(8);
+        foreach (var name in names) text.With(name, SegmentationReferenceData.Weights($"text.{name}", new[] { 8 }));
+        return new OpenVocabSAM<double>(Architecture(size, names.Length), text, options: new OpenVocabSAMOptions
+        {
+            NumClasses = names.Length, ClassNames = names, ChannelDimensions = new[] { 16, 32, 64, 128 }, StageDepths = new[] { 2, 1, 1, 2 },
+            NeckEmbeddingDimension = 32, DecoderDimension = 32,
+        });
+    }
+
+    // The generator's per-prefix gains (1 for any other name), keyed by the OVSAM state-dict names.
+    private static AiDotNet.ModelLoading.TorchTensorSource OvSamReferenceWeights(SegmentationReferenceData reference)
+    {
+        var gains = reference.Root.GetProperty("gains").EnumerateObject().Select(p => (Prefix: p.Name, Gain: p.Value.GetDouble())).ToArray();
+        return AiDotNet.ModelLoading.TorchTensorSource.From((name, shape) => SegmentationReferenceData.Weights(name, shape,
+            gains.Where(g => name.StartsWith(g.Prefix, StringComparison.Ordinal)).Select(g => g.Gain).DefaultIfEmpty(1.0).First()));
+    }
+
+    private static Tensor<double> ReferenceOvSamImages(int size)
+    {
+        var unit = SegmentationReferenceData.Input(new[] { 2, 3, size, size });
+        return new Tensor<double>(unit.Contiguous().ToArray().Select(v => 255.0 * v).ToArray(), new[] { 2, 3, size, size });
+    }
+
+    [Fact]
+    public void OpenVocabSam_OfficialWeights_MatchOfficialOvSamForward()
+    {
+        var reference = SegmentationReferenceData.Load("ovsam_reference.json");
+        var model = ReferenceOvSam(reference);
+        Assert.Equal(reference.Root.GetProperty("parameter_count").GetInt64(), OvSamNetwork<double>.ParameterCount(model.BuildConfiguration()));
+        var network = model.Network;
+        network.LoadTorchWeights(OvSamReferenceWeights(reference));
+        model.SetTrainingMode(false);   // BatchNorm running statistics, as Predict runs the network
+        var images = ReferenceOvSamImages(reference.Root.GetProperty("image_size").GetInt32());
+        const double tolerance = 1e-8;
+
+        // SAM2CLIP: the CLIP ResNet's stages through the transformer neck to SAM's image embedding.
+        var embedding = network.Sam.EncodeImage(network.Sam.Preprocess(images));
+        reference.AssertMatches("SAM2CLIP embedding", reference.Case("embedding"), embedding, tolerance);
+
+        // Prompt -> mask (SAM's prompt encoder and the label-token decoder), CLIP2SAM's query embedding (gen_box RoI on the
+        // FPN) and CLIP's attention-pool embedding of the box.
+        var (masks, query, clip, valid) = network.Forward(images);
+        reference.AssertMatches("mask logits", reference.Case("masks"), masks, tolerance);
+        foreach (var (key, actual) in new[] { ("query", query), ("clip", clip) })
+        {
+            var expected = reference.Root.GetProperty("embeddings").GetProperty(key);
+            Assert.Equal(SegmentationReferenceData.Ints(expected.GetProperty("shape")), actual.Shape.ToArray());
+            double[] want = SegmentationReferenceData.Values(expected.GetProperty("samples")), got = actual.Contiguous().ToArray();
+            double scale = Math.Max(1.0, want.Max(v => Math.Abs(v)));
+            for (int i = 0; i < want.Length; i++)
+                Assert.True(Math.Abs(want[i] - got[i]) <= tolerance * scale, $"{key}[{i}]: reference {want[i]:R}, AiDotNet {got[i]:R}.");
+        }
+        Assert.Equal(SegmentationReferenceData.Ints(reference.Root.GetProperty("valid")), valid.Select(v => v ? 1 : 0).ToArray());
+
+        // The public model: open_voc_inference's fused class scores spread over the mask, log(p(class) · sigmoid(mask) + 1e-8).
+        var scores = model.Predict(images);
+        reference.AssertMatches("class log scores", reference.Case("scores"), scores, tolerance);
+    }
 }
