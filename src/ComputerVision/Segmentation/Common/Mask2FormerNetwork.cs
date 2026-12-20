@@ -3,9 +3,11 @@ using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -20,6 +22,10 @@ internal enum MultiScaleBackboneKind
 
     /// <summary>A ConvNeXt trunk (the timm/open_clip ConvNeXt of the CLIP ConvNeXt models), stage outputs unnormalized.</summary>
     ConvNeXt,
+
+    /// <summary>A DiNAT (dilated neighborhood attention transformer) with a LayerNorm on every stage output (OneFormer's
+    /// <c>D2DiNAT</c>).</summary>
+    DiNAT,
 }
 
 /// <summary>
@@ -55,6 +61,21 @@ internal sealed record MultiScaleBackboneConfiguration
     public int PatchSize { get; init; } = 4;
 
     public int MlpRatio { get; init; } = 4;
+
+    /// <summary>DiNAT: the neighborhood size of every block's attention.</summary>
+    public int KernelSize { get; init; } = 7;
+
+    /// <summary>DiNAT: the dilation of every block, per stage (null: no dilation, NAT).</summary>
+    public int[][]? Dilations { get; init; }
+
+    /// <summary>DiNAT: the initial value of the per-channel residual scales <c>gamma1</c>/<c>gamma2</c> (null: none, as
+    /// OneFormer's <c>D2DiNAT</c> builds it).</summary>
+    public double? LayerScale { get; init; }
+
+    /// <summary>DiNAT: the dilation of block <paramref name="block"/> of stage <paramref name="stage"/>; a stage deeper
+    /// than its dilation list repeats the list.</summary>
+    public int DilationOf(int stage, int block)
+        => Dilations is { } d && stage < d.Length && d[stage].Length > 0 ? d[stage][block % d[stage].Length] : 1;
 
     /// <summary>Swin stochastic-depth rate of the last block (linearly increasing from 0).</summary>
     public double DropPathRate { get; init; } = 0.3;
@@ -176,8 +197,23 @@ internal sealed record MultiScaleBackboneConfiguration
             return total;
         }
 
-        long e = Widths[0];
-        long swin = (long)PatchSize * PatchSize * InputChannels * e + e + 2 * e;
+        if (Kind == MultiScaleBackboneKind.DiNAT)
+        {
+            long e = Widths[0], half = e / 2;
+            long total = 9L * InputChannels * half + half + 9 * half * e + e + 2 * e;   // ConvTokenizer: two 3x3/2 convolutions + LayerNorm
+            for (int s = 0; s < 4; s++)
+            {
+                long d = Widths[s], hidden = d * MlpRatio;
+                long block = 2 * d + NeighborhoodAttention2D<int>.ParameterCount((int)d, Heads[s], KernelSize) + 2 * d
+                    + (d * hidden + hidden) + (hidden * d + d) + (LayerScale is null ? 0 : 2 * d);
+                total += Depths[s] * block + 2 * d;                 // blocks, then the stage's output LayerNorm
+                if (s < 3) total += 9 * d * (2 * d) + 2 * (2 * d);  // ConvDownsampler: bias-free 3x3/2 convolution + LayerNorm
+            }
+            return total;
+        }
+
+        long e0 = Widths[0];
+        long swin = (long)PatchSize * PatchSize * InputChannels * e0 + e0 + 2 * e0;
         for (int s = 0; s < 4; s++)
         {
             long d = Widths[s], hidden = d * MlpRatio, table = (2L * WindowSize - 1) * (2L * WindowSize - 1);
@@ -205,6 +241,7 @@ internal static class MultiScaleBackbones
         {
             MultiScaleBackboneKind.ResNet => new ResNetMultiScaleBackbone<T>(engine, layers, c, random),
             MultiScaleBackboneKind.ConvNeXt => new ConvNeXtMultiScaleBackbone<T>(engine, layers, c),
+            MultiScaleBackboneKind.DiNAT => new DiNATMultiScaleBackbone<T>(engine, layers, c, random),
             _ => new SwinMultiScaleBackbone<T>(engine, layers, c),
         };
 }
@@ -397,6 +434,185 @@ internal sealed class ConvNeXtMultiScaleBackbone<T> : IMultiScaleBackbone<T>
         int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
         var rows = _engine.Reshape(_engine.TensorPermute(x, new[] { 0, 2, 3, 1 }), new[] { b * h * w, c });
         return _engine.TensorPermute(_engine.Reshape(norm.Forward(rows), new[] { b, h, w, c }), new[] { 0, 3, 1, 2 });
+    }
+}
+
+/// <summary>
+/// DiNAT (Hassani &amp; Shi 2022) as OneFormer's <c>D2DiNAT</c> builds it (SHI-Labs/OneFormer
+/// oneformer/modeling/backbone/dinat.py): NAT's overlapping tokenizer (two 3x3 stride-2 convolutions and a LayerNorm),
+/// four stages of pre-norm blocks (<see cref="NeighborhoodAttention2D{T}"/> with the block's dilation, then a GELU MLP,
+/// each on a stochastic-depth residual, optionally scaled by <c>gamma1</c>/<c>gamma2</c>), a bias-free 3x3 stride-2
+/// convolution and LayerNorm between stages, and a LayerNorm on every stage's output before it is returned.
+/// </summary>
+internal sealed class DiNATMultiScaleBackbone<T> : IMultiScaleBackbone<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>One <c>NATLayer</c>.</summary>
+    internal sealed record Block(LayerNormalizationLayer<T> Norm1, NeighborhoodAttention2D<T> Attention, LayerNormalizationLayer<T> Norm2,
+        DenseLayer<T> Fc1, DenseLayer<T> Fc2, BiasFreeLinearLayer<T>? Gamma1, BiasFreeLinearLayer<T>? Gamma2, double DropPath);
+
+    private readonly IEngine _engine;
+    private readonly Random _random;
+    private readonly ConvolutionalLayer<T> _tokenizer1;
+    private readonly ConvolutionalLayer<T> _tokenizer2;
+    private readonly LayerNormalizationLayer<T> _tokenizerNorm;
+    private readonly List<List<Block>> _stages = new();
+    private readonly List<(ConvolutionalLayer<T> Reduction, LayerNormalizationLayer<T> Norm)> _downsamples = new();
+    private readonly List<LayerNormalizationLayer<T>> _outNorms = new();
+    private readonly MultiScaleBackboneConfiguration _c;
+
+    public DiNATMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
+    {
+        _engine = engine;
+        _random = random;
+        _c = c;
+        Channels = c.Channels;
+        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+
+        int e = c.Widths[0];
+        if (e % 2 != 0) throw new ArgumentException("The DiNAT embedding width must be even (the tokenizer's first convolution is half wide).", nameof(c));
+        _tokenizer1 = Own(ConvolutionalLayer<T>.WithInputDepth(c.InputChannels, e / 2, 3, 2, 1));
+        _tokenizer2 = Own(ConvolutionalLayer<T>.WithInputDepth(e / 2, e, 3, 2, 1));
+        _tokenizerNorm = Own(new LayerNormalizationLayer<T>(e, 1e-5));
+        int total = c.Depths.Sum(), index = 0;
+        for (int s = 0; s < 4; s++)
+        {
+            int d = c.Widths[s];
+            var blocks = new List<Block>();
+            for (int b = 0; b < c.Depths[s]; b++)
+            {
+                // torch.linspace(0, drop_path_rate, sum(depths)).
+                double dropPath = total > 1 ? c.DropPathRate * index / (total - 1) : 0.0;
+                var norm1 = Own(new LayerNormalizationLayer<T>(d, 1e-5));
+                var attention = new NeighborhoodAttention2D<T>(engine, layers, d, c.Heads[s], c.KernelSize, c.DilationOf(s, b), random);
+                var norm2 = Own(new LayerNormalizationLayer<T>(d, 1e-5));
+                var fc1 = Own(new DenseLayer<T>(d * c.MlpRatio));
+                var fc2 = Own(new DenseLayer<T>(d));
+                BiasFreeLinearLayer<T>? gamma1 = null, gamma2 = null;
+                if (c.LayerScale is double scale)
+                {
+                    gamma1 = Own(new BiasFreeLinearLayer<T>(1, d));
+                    gamma2 = Own(new BiasFreeLinearLayer<T>(1, d));
+                    TorchParameters.Linear(gamma1, 1, d, () => scale);
+                    TorchParameters.Linear(gamma2, 1, d, () => scale);
+                }
+                blocks.Add(new Block(norm1, attention, norm2, fc1, fc2, gamma1, gamma2, dropPath));
+                index++;
+            }
+            _stages.Add(blocks);
+            if (s < 3)
+                _downsamples.Add((Own(ConvolutionalLayer<T>.WithInputDepth(d, 2 * d, 3, 2, 1, biasMode: Enums.BiasMode.Never)),
+                    Own(new LayerNormalizationLayer<T>(2 * d, 1e-5))));
+        }
+        for (int s = 0; s < 4; s++) _outNorms.Add(Own(new LayerNormalizationLayer<T>(c.Widths[s], 1e-5)));
+    }
+
+    public IReadOnlyList<int> Channels { get; }
+
+    internal IReadOnlyList<IReadOnlyList<Block>> Stages => _stages;
+
+    public List<Tensor<T>> Forward(Tensor<T> image)
+    {
+        var x = _tokenizer2.Forward(_tokenizer1.Forward(image));                                    // [B, C, H/4, W/4]
+        int b = x.Shape[0], h = x.Shape[2], w = x.Shape[3];
+        x = Rows(_tokenizerNorm, Tokens(x));                                                          // [B, HW, C]
+        var outputs = new List<Tensor<T>>(4);
+        for (int s = 0; s < 4; s++)
+        {
+            foreach (var block in _stages[s]) x = Forward(block, x, h, w);
+            int c = Channels[s];
+            outputs.Add(_engine.TensorPermute(_engine.Reshape(Rows(_outNorms[s], x), new[] { b, h, w, c }), new[] { 0, 3, 1, 2 }));
+            if (s < 3)
+            {
+                var (reduction, norm) = _downsamples[s];
+                var map = reduction.Forward(_engine.TensorPermute(_engine.Reshape(x, new[] { b, h, w, c }), new[] { 0, 3, 1, 2 }));
+                h = map.Shape[2];
+                w = map.Shape[3];
+                x = Rows(norm, Tokens(map));
+            }
+        }
+        return outputs;
+    }
+
+    /// <summary>One <c>NATLayer</c> on <c>[B, HW, C]</c> tokens.</summary>
+    private Tensor<T> Forward(Block block, Tensor<T> x, int h, int w)
+    {
+        bool training = block.Norm1.InTrainingMode;
+        var one = new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
+        Tensor<T> Scaled(BiasFreeLinearLayer<T>? gamma, Tensor<T> y)
+            => gamma is null ? y : _engine.TensorMultiply(y, _engine.TensorBroadcastTo(
+                _engine.Reshape(gamma.Forward(one), new[] { 1, 1, y.Shape[2] }), y.Shape.ToArray()));
+
+        var attended = block.Attention.Forward(Rows(block.Norm1, x), h, w);
+        x = _engine.TensorAdd(x, DropPath(Scaled(block.Gamma1, attended), block.DropPath, training));
+        int b = x.Shape[0], n = x.Shape[1], c = x.Shape[2];
+        var hidden = ActivationHelper.ExactGelu(block.Fc1.Forward(_engine.Reshape(Rows(block.Norm2, x), new[] { b * n, c })), _engine);
+        var mlp = _engine.Reshape(block.Fc2.Forward(hidden), new[] { b, n, c });
+        return _engine.TensorAdd(x, DropPath(Scaled(block.Gamma2, mlp), block.DropPath, training));
+    }
+
+    /// <summary>timm's <c>DropPath</c>: a per-sample keep mask scaled by <c>1 / (1 - rate)</c> in training.</summary>
+    private Tensor<T> DropPath(Tensor<T> x, double rate, bool training)
+    {
+        if (!training || rate <= 0) return x;
+        var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(new[] { x.Shape[0], 1, 1 }, _random, rate);
+        return _engine.TensorMultiply(x, _engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
+    }
+
+    /// <summary>NCHW to <c>[B, HW, C]</c> tokens.</summary>
+    private Tensor<T> Tokens(Tensor<T> map)
+    {
+        int b = map.Shape[0], c = map.Shape[1], h = map.Shape[2], w = map.Shape[3];
+        return _engine.Reshape(_engine.TensorPermute(map, new[] { 0, 2, 3, 1 }), new[] { b, h * w, c });
+    }
+
+    /// <summary>A LayerNorm over the channels of <c>[B, N, C]</c> tokens.</summary>
+    private Tensor<T> Rows(LayerNormalizationLayer<T> norm, Tensor<T> x)
+    {
+        int b = x.Shape[0], n = x.Shape[1], c = x.Shape[2];
+        return _engine.Reshape(norm.Forward(_engine.Reshape(x, new[] { b * n, c })), new[] { b, n, c });
+    }
+
+    /// <summary>
+    /// Loads a DiNAT state dict under OneFormer's <c>D2DiNAT</c> names (with the checkpoint's <c>backbone.</c> prefix
+    /// stripped): <c>patch_embed.proj.0/1</c>, <c>patch_embed.norm</c>, <c>levels.i.blocks.j</c> (<c>norm1</c>,
+    /// <c>attn.qkv</c>, <c>attn.rpb</c>, <c>attn.proj</c>, <c>norm2</c>, <c>mlp.fc1</c>, <c>mlp.fc2</c>, <c>gamma1</c>,
+    /// <c>gamma2</c>), <c>levels.i.downsample.reduction/norm</c> and <c>norm0..norm3</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        void Norm(LayerNormalizationLayer<T> norm, string name) => TorchParameters.LayerNorm(_engine, norm, source, $"{name}.weight", $"{name}.bias");
+        int e = _c.Widths[0];
+        TorchParameters.Conv2d(_tokenizer1, source, "patch_embed.proj.0.weight", new[] { e / 2, _c.InputChannels, 3, 3 }, "patch_embed.proj.0.bias");
+        TorchParameters.Conv2d(_tokenizer2, source, "patch_embed.proj.1.weight", new[] { e, e / 2, 3, 3 }, "patch_embed.proj.1.bias");
+        Norm(_tokenizerNorm, "patch_embed.norm");
+        for (int s = 0; s < 4; s++)
+        {
+            int d = _c.Widths[s], hidden = d * _c.MlpRatio;
+            for (int j = 0; j < _stages[s].Count; j++)
+            {
+                var block = _stages[s][j];
+                string n = $"levels.{s}.blocks.{j}";
+                Norm(block.Norm1, $"{n}.norm1");
+                block.Attention.LoadTorchWeights(source, $"{n}.attn.");
+                Norm(block.Norm2, $"{n}.norm2");
+                TorchParameters.Linear(_engine, block.Fc1, d, hidden, source, $"{n}.mlp.fc1.weight", $"{n}.mlp.fc1.bias");
+                TorchParameters.Linear(_engine, block.Fc2, hidden, d, source, $"{n}.mlp.fc2.weight", $"{n}.mlp.fc2.bias");
+                if (block.Gamma1 is not null) TorchParameters.Linear(block.Gamma1, 1, d, source, $"{n}.gamma1", new[] { d });
+                if (block.Gamma2 is not null) TorchParameters.Linear(block.Gamma2, 1, d, source, $"{n}.gamma2", new[] { d });
+            }
+            if (s < 3)
+            {
+                TorchParameters.Conv2d(_downsamples[s].Reduction, source, $"levels.{s}.downsample.reduction.weight", new[] { 2 * d, d, 3, 3 }, null);
+                Norm(_downsamples[s].Norm, $"levels.{s}.downsample.norm");
+            }
+            Norm(_outNorms[s], $"norm{s}");
+        }
     }
 }
 
