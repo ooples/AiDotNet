@@ -261,8 +261,8 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("omgseg-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
-        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.Image.PixelDecoder.EncoderLayers;
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.Image.PixelDecoder.EncoderLayers;
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
     protected override void ResolveLazyLayerShapes()
