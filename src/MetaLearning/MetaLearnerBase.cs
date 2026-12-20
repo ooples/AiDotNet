@@ -245,6 +245,23 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     #region Constructors
 
     /// <summary>
+    /// The default loss of a classification meta-learner that takes gradient steps on the meta-model's outputs: the
+    /// meta-model's categorical cross-entropy when its outputs are probabilities, otherwise softmax cross-entropy on
+    /// its raw scores (PyTorch's <c>F.cross_entropy</c>, which MAML's reference code uses).
+    /// </summary>
+    /// <remarks>
+    /// Categorical cross-entropy reads its inputs as probabilities and clamps them at a small epsilon. On a network
+    /// that outputs raw scores, every score at or below zero then gets no gradient, so the inner loop cannot move a
+    /// query to the class its support labels give it (issue #2979: relabeling the support set left the predictions
+    /// unchanged). Class-index and one-hot labels are both accepted.
+    /// </remarks>
+    /// <param name="metaModel">The meta-model, or null.</param>
+    private protected static ILossFunction<T> ClassificationLossFor(IFullModel<T, TInput, TOutput>? metaModel)
+        => metaModel?.DefaultLossFunction is CategoricalCrossEntropyLoss<T> probabilities
+            ? probabilities
+            : new CrossEntropyWithLogitsLoss<T>();
+
+    /// <summary>
     /// Initializes a new instance of the MetaLearnerBase class.
     /// </summary>
     /// <param name="metaModel">The model to meta-train.</param>
