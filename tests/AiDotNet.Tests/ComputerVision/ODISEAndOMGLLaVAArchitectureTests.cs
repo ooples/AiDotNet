@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.ComputerVision.Segmentation.Referring;
@@ -39,7 +39,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
         NumClasses = classes, Seed = 5, DropRate = 0,
         ImageSize = 128, SegBackboneWidth = 32, SegBackboneDepths = new[] { 1, 1, 1, 1 }, SegHiddenDimension = 32, SegQueries = 4,
         SegDecoderLayers = 2, SegFeedForwardDimension = 64, SegPixelDecoderLayers = 1, SegPixelDecoderFeedForwardDimension = 64,
-        PerceptionClasses = 5, ClipTextDimension = 32,
+        PerceptionClasses = 5,
         LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 1, LlmHeads = 4, LlmKeyValueHeads = 2, LlmIntermediate = 64,
         LoraRank = 4, LoraAlpha = 8, LoraDropout = 0,
     };
@@ -94,6 +94,23 @@ public class ODISEAndOMGLLaVAArchitectureTests
     }
 
     [Fact]
+    public void ODISE_WithATextEncoder_ClassifiesAgainstTheEncodedClassNames()
+    {
+        var options = TinyODISE();
+        options.ClassNames = new[] { "sky", "road", "car" };
+        var encoder = new DeterministicTextEncoder<double>(24);
+        using var model = new ODISESegmentation<double>(Architecture(32, 3), encoder, null, null, options);
+        // The category head reads the encoder's (normalized) embeddings of the names.
+        var expected = AiDotNet.ComputerVision.Segmentation.Common.TextEmbeddingClassifier.EncodeNormalized(encoder, options.ClassNames);
+        Assert.Equal(expected.ToArray(), model.Network!.ClassEmbeddings.ToArray());
+        Assert.Equal(ODISENetwork<double>.ParameterCount(ODISESegmentation<double>.Configuration(options, 3, 3, 24)),
+            (long)model.GetParameterCount());
+        var output = model.Predict(Pattern(1, 3, 32, 32));
+        Assert.Equal(new[] { 1, 3, 32, 32 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
+    [Fact]
     public void ODISE_Predict_ReturnsClassScoresAtTheInputResolution()
     {
         using var model = new ODISESegmentation<double>(Architecture(48, 3), options: TinyODISE());
@@ -144,7 +161,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
     public void OMGLLaVA_TinyConfiguration_ParameterCountFollowsTheFormula()
     {
         using var model = new OMGLLaVA<double>(Architecture(32, 2), new DeterministicTextEncoder<double>(), options: TinyOMGLLaVA());
-        Assert.Equal(OMGLLaVANetwork<double>.ParameterCount(OMGLLaVA<double>.Configuration(TinyOMGLLaVA())), (long)model.GetParameterCount());
+        Assert.Equal(OMGLLaVANetwork<double>.ParameterCount(OMGLLaVA<double>.Configuration(TinyOMGLLaVA(), 16)), (long)model.GetParameterCount());
     }
 
     [Fact]

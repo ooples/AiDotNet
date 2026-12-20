@@ -50,11 +50,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 /// referring-segmentation prompt ("Please segment {name} in this image." answered "It is [SEG]."), giving one mask
 /// channel per name. It trains with OMG-LLaVA's mask loss (BCE weight 2.0, Dice 0.5) unless a loss function is given.
 /// Differences from the reference: the LLM is full precision rather than 4-bit NF4; the next-token loss is not part of
-/// the training objective (only masks are supervised); OMG-Seg's class embeddings are a fixed orthogonal set rather
-/// than CLIP's text encodings of the class names; OMG-Seg's interactive prompt modules (point, box and mask
+/// the training objective (only masks are supervised); OMG-Seg's class embeddings are the supplied text encoder's
+/// embeddings of <see cref="OMGLLaVAOptions.PerceptionClassNames"/> (CLIP's text tower in the paper); OMG-Seg's interactive prompt modules (point, box and mask
 /// prompts) and the CLIP head's open-vocabulary re-scoring are not built; and without
 /// <see cref="OMGLLaVAOptions.TokenizerPath"/> or <see cref="OMGLLaVAOptions.TokenizerModel"/> the prompts are
-/// tokenized as InternLM2's byte pieces. The <c>textEncoder</c> is used only in ONNX mode.
+/// tokenized as InternLM2's byte pieces. In ONNX mode the <c>textEncoder</c> also classifies the model's pixel embeddings.
 /// </para>
 /// </remarks>
 /// <example>
@@ -164,7 +164,9 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         (new DiceLoss<T>(), 0.5));
 
     /// <summary>The network configuration the options describe; the paper's 7B model with the default options.</summary>
-    internal static OMGLLaVAConfiguration Configuration(OMGLLaVAOptions o) => new()
+    /// <param name="o">The options.</param>
+    /// <param name="textDim">The text encoder's width, the space OMG-Seg classifies in (ConvNeXt-L CLIP: 768).</param>
+    internal static OMGLLaVAConfiguration Configuration(OMGLLaVAOptions o, int textDim = 768) => new()
     {
         ImageSize = o.ImageSize,
         Seg = new Common.Mask2FormerNetworkConfiguration
@@ -180,7 +182,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
             LinearClassHead = false,
             InputProjectionBias = false,
         },
-        TextDim = o.ClipTextDimension,
+        TextDim = textDim,
         Llm = new LlamaConfiguration
         {
             VocabSize = o.LlmVocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers, Heads = o.LlmHeads, KeyValueHeads = o.LlmKeyValueHeads,
@@ -300,6 +302,22 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         }
     }
 
+    /// <summary>OMG-Seg's class embeddings are model state: they come from the text encoder, not from the weights.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDoubleVector("OMGLLaVANetwork.ClassEmbeddings",
+            () => _network is null ? null : new Vector<double>(_network.Seg.ClassEmbeddings.ToArray().Select(v => NumOps.ToDouble(v)).ToArray()),
+            value =>
+            {
+                if (value is null) return;
+                var seg = (_network ?? throw new InvalidOperationException("The saved model has a native OMG-LLaVA network but this instance has none.")).Seg;
+                if (value.Length != seg.ClassEmbeddings.Length)
+                    throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {seg.ClassEmbeddings.Length}.");
+                seg.ClassEmbeddings = new Tensor<double>(value.ToArray(), seg.ClassEmbeddings.Shape.ToArray()).Cast<T>();
+            });
+    }
+
     /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
         => _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
@@ -332,8 +350,14 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
             throw new NotSupportedException("OMG-LLaVA builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        _network = new OMGLLaVANetwork<T>(Engine, layers, Configuration(_options), random);
+        _network = new OMGLLaVANetwork<T>(Engine, layers, Configuration(_options, _textEncoder.TextEmbeddingDimension), random);
         _network.Initialize(random);
+        // OMG-Seg's classifier compares with the text encoder's embeddings of the perception class names.
+        var names = _options.PerceptionClassNames ?? Enumerable.Range(0, _options.PerceptionClasses).Select(i => $"class {i}").ToArray();
+        if (names.Length != _options.PerceptionClasses)
+            throw new ArgumentException($"PerceptionClassNames has {names.Length} names but PerceptionClasses is {_options.PerceptionClasses}.");
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            _network.Seg.SetClassTextEmbeddings(Common.TextEmbeddingClassifier.EncodeNormalized(_textEncoder, names));
         Layers.AddRange(layers);
         _encoderLayerEnd = _network.SegLayers.Count;
     }

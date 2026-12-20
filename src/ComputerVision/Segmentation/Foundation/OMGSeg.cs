@@ -349,7 +349,20 @@ internal sealed class OMGSegNetwork<T>
     /// them from CLIP's text encoder on the class names; without a text encoder they are the reference's fallback, a
     /// fixed orthogonal set (<c>torch.nn.init.orthogonal_</c> when no classifier file is named).
     /// </summary>
-    internal Tensor<T> ClassEmbeddings { get; }
+    internal Tensor<T> ClassEmbeddings { get; set; }
+
+    /// <summary>
+    /// Sets the class embeddings from CLIP's text embeddings of the class names <c>[K, E]</c> (normalized), with the
+    /// zero background column appended, as OMG-Seg reads them from its class-embedding file.
+    /// </summary>
+    internal void SetClassTextEmbeddings(Tensor<T> embeddings)
+    {
+        int k = ClassEmbeddings.Shape[1] - 1, e = ClassEmbeddings.Shape[0];
+        if (embeddings.Rank != 2 || embeddings.Shape[0] != k || embeddings.Shape[1] != e)
+            throw new ArgumentException($"Expected class text embeddings [{k}, {e}].", nameof(embeddings));
+        var normalized = Common.MaskClassificationOps.NormalizeAxis(embeddings, 1);
+        ClassEmbeddings = _engine.TensorConcatenate(new[] { _engine.TensorTranspose(normalized), new Tensor<T>(new[] { e, 1 }) }, 1);
+    }
 
     /// <summary>OMG-Seg's parameter count: the network plus the mask-pooling projection and the class projection.</summary>
     internal static long ParameterCount(Common.Mask2FormerNetworkConfiguration configuration, int textDim)
