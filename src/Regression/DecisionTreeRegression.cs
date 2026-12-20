@@ -141,7 +141,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     public DecisionTreeRegression(DecisionTreeOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options, regularization)
     {
-        _options = options ?? new DecisionTreeOptions();
+        // The base's options object, so the base's UseSoftTree and SoftTreeTemperature read the same settings.
+        _options = Options;
         _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _featureImportances = Vector<T>.Empty();
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
@@ -1380,6 +1381,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     private T PredictRow(Matrix<T> input, int row)
     {
         var features = input.GetRowReadOnlySpan(row);
+        if (UseSoftTree)
+        {
+            return SoftPredict(Root, features);
+        }
+
         var node = Root;
         while (node != null && !node.IsLeaf)
         {

@@ -174,4 +174,64 @@ public class EnsembleTreeOptionsTests
         double r2 = ReferenceLcg.RSquared(y.ToArray(), b.ToArray());
         Assert.True(r2 > 0.7, $"MeanAbsoluteError forest training R^2 {r2:F4}");
     }
+
+    /// <summary>
+    /// UseSoftTree reached AdaBoost.R2's member trees, but no tree read it, so soft and hard trees predicted the same.
+    /// A one-split tree on x = 0..9 with y = 0 below 4.5 and 10 above has leaves 0 and 10; as documented, the soft tree
+    /// predicts sigma((t - x) / T) * left + (1 - sigma) * right. Reference values: numpy,
+    /// 10 * (1 - 1 / (1 + exp(-(4.5 - x) / 2))) for x = 4, 4.5, 7 (T = 2) = 4.3782, 5.0, 7.7730.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void SoftTree_BlendsTheLeavesBySigmoidGates()
+    {
+        var x = new Matrix<double>(10, 1);
+        var y = new Vector<double>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            x[i, 0] = i;
+            y[i] = i < 5 ? 0 : 10;
+        }
+
+        var soft = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = 2.0, Seed = 1 });
+        soft.Train(x, y);
+        var hard = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, Seed = 1 });
+        hard.Train(x, y);
+
+        var query = new Matrix<double>(new double[,] { { 4 }, { 4.5 }, { 7 } });
+        var softPrediction = soft.Predict(query);
+        Assert.Equal(4.3782, softPrediction[0], 4);
+        Assert.Equal(5.0, softPrediction[1], 4);
+        Assert.Equal(7.7730, softPrediction[2], 4);
+        var hardPrediction = hard.Predict(query);
+        Assert.Equal(0.0, hardPrediction[0]);
+        Assert.Equal(10.0, hardPrediction[2]);
+        Assert.True(soft.UseSoftTree);
+    }
+
+    /// <summary>AdaBoost.R2 with UseSoftTree predicts with soft member trees, so its predictions differ from the hard ensemble's.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void AdaBoostR2_UseSoftTree_ChangesThePredictions()
+    {
+        var (x, y) = Data();
+        var hard = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { NumberOfEstimators = 5, MaxDepth = 3, Seed = 7 });
+        hard.Train(x, y);
+        var soft = new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions
+        {
+            NumberOfEstimators = 5,
+            MaxDepth = 3,
+            Seed = 7,
+            UseSoftTree = true,
+            SoftTreeTemperature = 0.5
+        });
+        soft.Train(x, y);
+
+        var a = hard.Predict(x);
+        var b = soft.Predict(x);
+        Assert.True(Enumerable.Range(0, a.Length).Any(i => Math.Abs(a[i] - b[i]) > 1e-6),
+            "UseSoftTree gave the same AdaBoost.R2 predictions as hard trees");
+        double r2 = ReferenceLcg.RSquared(y.ToArray(), b.ToArray());
+        Assert.True(r2 > 0.5, $"Soft-tree AdaBoost.R2 training R^2 {r2:F4}");
+    }
 }

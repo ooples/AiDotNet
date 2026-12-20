@@ -256,7 +256,6 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         FeatureImportances = new Vector<T>(0);
         Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        SoftTreeTemperature = NumOps.One; // Default temperature = 1.0
     }
 
     /// <summary>
@@ -1240,7 +1239,13 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <item><description>Higher temperature = softer (more averaged) decisions</description></item>
     /// </list>
     /// </remarks>
-    public bool UseSoftTree { get; set; } = false;
+    public bool UseSoftTree
+    {
+        // Backed by the options, so DecisionTreeOptions.UseSoftTree (which ensembles copy into their member trees) and
+        // this property are one setting.
+        get => Options.UseSoftTree;
+        set => Options.UseSoftTree = value;
+    }
 
     /// <summary>
     /// Gets or sets the temperature parameter for soft decision tree mode.
@@ -1249,7 +1254,42 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// The temperature for sigmoid gating. Lower values produce sharper decisions.
     /// Default is 1.0.
     /// </value>
-    public T SoftTreeTemperature { get; set; }
+    public T SoftTreeTemperature
+    {
+        get => NumOps.FromDouble(Options.SoftTreeTemperature);
+        set => Options.SoftTreeTemperature = NumOps.ToDouble(value);
+    }
+
+    /// <summary>
+    /// The soft-tree prediction of one row: at every split the row goes left with weight
+    /// <c>sigma((threshold - x[feature]) / temperature)</c> and right with the rest, so the output is the leaf values
+    /// weighted by the products of the gates on their paths.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
+    private protected T SoftPredict(DecisionTreeNode<T>? node, ReadOnlySpan<T> features)
+    {
+        if (node == null)
+        {
+            return NumOps.Zero;
+        }
+
+        if (node.IsLeaf)
+        {
+            return node.Prediction;
+        }
+
+        double temperature = Options.SoftTreeTemperature;
+        if (!(temperature > 0))
+        {
+            throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
+        }
+
+        double z = (NumOps.ToDouble(node.SplitValue) - NumOps.ToDouble(features[node.FeatureIndex])) / temperature;
+        double left = z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
+        double blended = left * NumOps.ToDouble(SoftPredict(node.Left, features))
+            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features));
+        return NumOps.FromDouble(blended);
+    }
 
     // --- IDisposable (issue #1136 plan part 3) ---
 
