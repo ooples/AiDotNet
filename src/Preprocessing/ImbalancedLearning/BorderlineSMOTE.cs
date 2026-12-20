@@ -120,7 +120,12 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
             return syntheticSamples;
         }
 
-        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+        // The direct kernels rank neighbours by insertion like ResamplingTensorOps.Nearest's small-k search, so
+        // only 1..64 detection and synthesis neighbours take them; zero or larger counts keep the shared path.
+        int fastM = Math.Min(MNeighbors, x.Rows - 1);
+        int fastK = Math.Min(KNeighbors, classIndices.Count - 1);
+        if (fastM >= 1 && fastM <= 64 && fastK >= 1 && fastK <= 64
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null)
         {
@@ -216,13 +221,15 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                 {
                     if (j == rowA) continue;
                     int offB = j * nCols;
-                    double distSq = 0.0;
+                    double sumSq = 0.0;
                     for (int c = 0; c < nCols; c++)
                     {
                         double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
-                        distSq += d * d;
+                        sumSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, effectiveM, distSq, j);
+                    // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveM, dist, j);
                 }
                 int majCnt = 0;
                 for (int k = 0; k < found; k++)
@@ -263,13 +270,15 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                                 int rowB = classIndices[j];
                                 if (rowB == baseRow) continue;
                                 int offB = rowB * nCols;
-                                double distSq = 0.0;
+                                double sumSq = 0.0;
                                 for (int c = 0; c < nCols; c++)
                                 {
                                     double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
-                                    distSq += d * d;
+                                    sumSq += d * d;
                                 }
-                                InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, rowB);
+                                // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                                double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
+                                InsertTopK(topDists, topIdx, ref found, effectiveK, dist, rowB);
                             }
                         }
                         else
@@ -278,13 +287,15 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                             {
                                 if (rowB == baseRow) continue;
                                 int offB = rowB * nCols;
-                                double distSq = 0.0;
+                                double sumSq = 0.0;
                                 for (int c = 0; c < nCols; c++)
                                 {
                                     double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
-                                    distSq += d * d;
+                                    sumSq += d * d;
                                 }
-                                InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, rowB);
+                                // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                                double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
+                                InsertTopK(topDists, topIdx, ref found, effectiveK, dist, rowB);
                             }
                         }
                         for (int k = 0; k < effectiveK; k++) neighborsFlat[baseSlot + k] = topIdx[k];
@@ -354,13 +365,16 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                 {
                     if (j == rowA) continue;
                     int offB = j * nCols;
-                    double distSq = 0.0;
+                    // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                    float sumSq = 0.0f;
                     for (int c = 0; c < nCols; c++)
                     {
-                        double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
-                        distSq += d * d;
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        sumSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, effectiveM, distSq, j);
+                    // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveM, dist, j);
                 }
                 int majCnt = 0;
                 for (int k = 0; k < found; k++)
@@ -401,13 +415,16 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                                 int rowB = classIndices[j];
                                 if (rowB == baseRow) continue;
                                 int offB = rowB * nCols;
-                                double distSq = 0.0;
+                                // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                                float sumSq = 0.0f;
                                 for (int c = 0; c < nCols; c++)
                                 {
-                                    double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
-                                    distSq += d * d;
+                                    float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                                    sumSq += d * d;
                                 }
-                                InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, rowB);
+                                // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                                double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
+                                InsertTopK(topDists, topIdx, ref found, effectiveK, dist, rowB);
                             }
                         }
                         else
@@ -416,13 +433,16 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
                             {
                                 if (rowB == baseRow) continue;
                                 int offB = rowB * nCols;
-                                double distSq = 0.0;
+                                // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                                float sumSq = 0.0f;
                                 for (int c = 0; c < nCols; c++)
                                 {
-                                    double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
-                                    distSq += d * d;
+                                    float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                                    sumSq += d * d;
                                 }
-                                InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, rowB);
+                                // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                                double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
+                                InsertTopK(topDists, topIdx, ref found, effectiveK, dist, rowB);
                             }
                         }
                         for (int k = 0; k < effectiveK; k++) neighborsFlat[baseSlot + k] = topIdx[k];
@@ -463,31 +483,31 @@ public class BorderlineSMOTE<T> : OversamplingBase<T>
         }
     }
 
-    private static void InsertTopK(double[] topDists, int[] topIdx, ref int found, int kMax, double distSq, int rowIdx)
+    private static void InsertTopK(double[] topDists, int[] topIdx, ref int found, int kMax, double dist, int rowIdx)
     {
         if (found < kMax)
         {
             int pos = found;
-            while (pos > 0 && distSq < topDists[pos - 1])
+            while (pos > 0 && dist < topDists[pos - 1])
             {
                 topDists[pos] = topDists[pos - 1];
                 topIdx[pos] = topIdx[pos - 1];
                 pos--;
             }
-            topDists[pos] = distSq;
+            topDists[pos] = dist;
             topIdx[pos] = rowIdx;
             found++;
         }
-        else if (distSq < topDists[kMax - 1])
+        else if (dist < topDists[kMax - 1])
         {
             int pos = kMax - 1;
-            while (pos > 0 && distSq < topDists[pos - 1])
+            while (pos > 0 && dist < topDists[pos - 1])
             {
                 topDists[pos] = topDists[pos - 1];
                 topIdx[pos] = topIdx[pos - 1];
                 pos--;
             }
-            topDists[pos] = distSq;
+            topDists[pos] = dist;
             topIdx[pos] = rowIdx;
         }
     }

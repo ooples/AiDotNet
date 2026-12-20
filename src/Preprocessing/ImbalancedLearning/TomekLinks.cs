@@ -147,7 +147,12 @@ public class TomekLinks<T> : IResamplingStrategy<T>
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         var comparer = EqualityComparer<T>.Default;
         bool binary = classCounts.Count == 2;
+        int labelledRows = 0;
+        foreach (var kvp in classCounts) labelledRows += kvp.Value;
+        // The direct kernels only see the two classes, so a NaN (unlabelled) row, which the shared path can still
+        // remove as a minority row's reciprocal neighbour, keeps the input on the shared path.
         if (binary
+            && labelledRows == y.Length
             && !CleanAllClasses
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
@@ -395,22 +400,25 @@ public class TomekLinks<T> : IResamplingStrategy<T>
 
     private static int FindNearestOtherDouble(ref double srcX, int nRows, int nCols, int targetRow)
     {
+        // Same rule as ResamplingTensorOps.NearestOther: the lowest index at the smallest distance below MaxValue
+        // (compared after the square root, so gaps that round to one distance tie; NaN never qualifies).
         int bestIdx = -1;
-        double bestDist = double.PositiveInfinity;
+        double bestDist = double.MaxValue;
         int offA = targetRow * nCols;
         for (int j = 0; j < nRows; j++)
         {
             if (j == targetRow) continue;
             int offB = j * nCols;
-            double distSq = 0.0;
+            double sumSq = 0.0;
             for (int c = 0; c < nCols; c++)
             {
                 double d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
-                distSq += d * d;
+                sumSq += d * d;
             }
-            if (distSq < bestDist)
+            double dist = Math.Sqrt(sumSq);
+            if (dist < bestDist)
             {
-                bestDist = distSq;
+                bestDist = dist;
                 bestIdx = j;
             }
         }
@@ -419,22 +427,25 @@ public class TomekLinks<T> : IResamplingStrategy<T>
 
     private static int FindNearestOtherFloat(ref float srcX, int nRows, int nCols, int targetRow)
     {
+        // Same rule and precision as ResamplingTensorOps.NearestOther's float search: accumulated in float, so a
+        // gap whose square overflows is infinite and never qualifies.
         int bestIdx = -1;
-        double bestDist = double.PositiveInfinity;
+        float bestDist = float.MaxValue;
         int offA = targetRow * nCols;
         for (int j = 0; j < nRows; j++)
         {
             if (j == targetRow) continue;
             int offB = j * nCols;
-            double distSq = 0.0;
+            float sumSq = 0.0f;
             for (int c = 0; c < nCols; c++)
             {
-                double d = (double)Unsafe.Add(ref srcX, offA + c) - (double)Unsafe.Add(ref srcX, offB + c);
-                distSq += d * d;
+                float d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
+                sumSq += d * d;
             }
-            if (distSq < bestDist)
+            float dist = (float)Math.Sqrt(sumSq);
+            if (dist < bestDist)
             {
-                bestDist = distSq;
+                bestDist = dist;
                 bestIdx = j;
             }
         }

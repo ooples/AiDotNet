@@ -163,7 +163,14 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
         T minorityClass = ResamplingTensorOps.MinorityClass(classCounts);
         int effectiveK = Math.Min(_kNeighbors, x.Rows - 1);
 
+        // The direct kernels rank neighbours by insertion like ResamplingTensorOps.Nearest's small-k search, so
+        // larger k (where the shared search sorts) keeps the shared path, as does any unlabelled (NaN) row: a NaN
+        // neighbour label goes through the shared path's mode and comparison rules, which the kernels do not model.
+        int labelledRows = 0;
+        foreach (var kvp in classCounts) labelledRows += kvp.Value;
         if (classCounts.Count == 2
+            && labelledRows == y.Length
+            && effectiveK <= 64
             && !CleanAllClasses
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
@@ -282,36 +289,38 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
                 {
                     if (j == i) continue;
                     int offB = j * nCols;
-                    double distSq = 0.0;
+                    double sumSq = 0.0;
                     for (int c = 0; c < nCols; c++)
                     {
                         double d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
-                        distSq += d * d;
+                        sumSq += d * d;
                     }
+                    // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
 
                     if (found < effectiveK)
                     {
                         int pos = found;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topLabels[pos] = topLabels[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topLabels[pos] = Unsafe.Add(ref srcY, j);
                         found++;
                     }
-                    else if (distSq < topDists[effectiveK - 1])
+                    else if (dist < topDists[effectiveK - 1])
                     {
                         int pos = effectiveK - 1;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topLabels[pos] = topLabels[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topLabels[pos] = Unsafe.Add(ref srcY, j);
                     }
                 }
@@ -414,36 +423,39 @@ public class EditedNearestNeighbors<T> : IResamplingStrategy<T>
                 {
                     if (j == i) continue;
                     int offB = j * nCols;
-                    double distSq = 0.0;
+                    // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                    float sumSq = 0.0f;
                     for (int c = 0; c < nCols; c++)
                     {
-                        double d = (double)Unsafe.Add(ref srcX, offA + c) - (double)Unsafe.Add(ref srcX, offB + c);
-                        distSq += d * d;
+                        float d = Unsafe.Add(ref srcX, offA + c) - Unsafe.Add(ref srcX, offB + c);
+                        sumSq += d * d;
                     }
+                    // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
 
                     if (found < effectiveK)
                     {
                         int pos = found;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topLabels[pos] = topLabels[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topLabels[pos] = Unsafe.Add(ref srcY, j);
                         found++;
                     }
-                    else if (distSq < topDists[effectiveK - 1])
+                    else if (dist < topDists[effectiveK - 1])
                     {
                         int pos = effectiveK - 1;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topLabels[pos] = topLabels[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topLabels[pos] = Unsafe.Add(ref srcY, j);
                     }
                 }

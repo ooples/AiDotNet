@@ -119,7 +119,11 @@ public class ADASYN<T> : OversamplingBase<T>
             return syntheticSamples;
         }
 
-        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+        // The direct kernels rank neighbours by insertion exactly like ResamplingTensorOps.Nearest's small-k CPU
+        // search (cap <= 64); larger or non-positive k stays on the shared search, which sorts instead.
+        int fastK = Math.Min(KNeighbors, x.Rows - 1);
+        if (fastK >= 1 && fastK <= 64
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null)
         {
@@ -225,7 +229,9 @@ public class ADASYN<T> : OversamplingBase<T>
                         double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
                         distSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, j);
+                    // Rank by the distance itself (NaN first), as the shared search does
+                    double dist = double.IsNaN(distSq) ? double.NegativeInfinity : Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveK, dist, j);
                 }
                 int majCnt = 0;
                 for (int k = 0; k < found; k++)
@@ -277,7 +283,9 @@ public class ADASYN<T> : OversamplingBase<T>
                         double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
                         distSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, minorityK, distSq, rowB);
+                    // Rank by the distance itself (NaN first), as the shared search does
+                    double dist = double.IsNaN(distSq) ? double.NegativeInfinity : Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, minorityK, dist, rowB);
                 }
 
                 for (int j = 0; j < genCount; j++)
@@ -338,13 +346,15 @@ public class ADASYN<T> : OversamplingBase<T>
                 {
                     if (j == rowA) continue;
                     int offB = j * nCols;
-                    double distSq = 0.0;
+                    // Accumulated in float like the shared float search (an overflowing gap ties at infinity)
+                    float distSq = 0.0f;
                     for (int c = 0; c < nCols; c++)
                     {
-                        double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
                         distSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, effectiveK, distSq, j);
+                    double dist = float.IsNaN(distSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveK, dist, j);
                 }
                 int majCnt = 0;
                 for (int k = 0; k < found; k++)
@@ -390,13 +400,15 @@ public class ADASYN<T> : OversamplingBase<T>
                     if (b == i) continue;
                     int rowB = classIndices[b];
                     int offB = rowB * nCols;
-                    double distSq = 0.0;
+                    // Accumulated in float like the shared float search (an overflowing gap ties at infinity)
+                    float distSq = 0.0f;
                     for (int c = 0; c < nCols; c++)
                     {
-                        double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
                         distSq += d * d;
                     }
-                    InsertTopK(topDists, topIdx, ref found, minorityK, distSq, rowB);
+                    double dist = float.IsNaN(distSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, minorityK, dist, rowB);
                 }
 
                 for (int j = 0; j < genCount; j++)
@@ -428,31 +440,31 @@ public class ADASYN<T> : OversamplingBase<T>
         }
     }
 
-    private static void InsertTopK(double[] topDists, int[] topIdx, ref int found, int kMax, double distSq, int rowIdx)
+    private static void InsertTopK(double[] topDists, int[] topIdx, ref int found, int kMax, double dist, int rowIdx)
     {
         if (found < kMax)
         {
             int pos = found;
-            while (pos > 0 && distSq < topDists[pos - 1])
+            while (pos > 0 && dist < topDists[pos - 1])
             {
                 topDists[pos] = topDists[pos - 1];
                 topIdx[pos] = topIdx[pos - 1];
                 pos--;
             }
-            topDists[pos] = distSq;
+            topDists[pos] = dist;
             topIdx[pos] = rowIdx;
             found++;
         }
-        else if (distSq < topDists[kMax - 1])
+        else if (dist < topDists[kMax - 1])
         {
             int pos = kMax - 1;
-            while (pos > 0 && distSq < topDists[pos - 1])
+            while (pos > 0 && dist < topDists[pos - 1])
             {
                 topDists[pos] = topDists[pos - 1];
                 topIdx[pos] = topIdx[pos - 1];
                 pos--;
             }
-            topDists[pos] = distSq;
+            topDists[pos] = dist;
             topIdx[pos] = rowIdx;
         }
     }

@@ -126,14 +126,20 @@ public class NearMiss<T> : UndersamplingBase<T>
         List<int> minorityIndices,
         int targetCount)
     {
-        if (Engine.GetType() == typeof(CpuEngine)
+        // Direct kernel for double only: the shared path measures, sorts and sums float distances in float (an
+        // overflowing gap ties at infinity), which a double kernel does not reproduce. Non-positive k, an empty
+        // minority and non-finite features (NaN distances, whose sort and score order the shared path defines)
+        // also stay on the shared path.
+        if (typeof(T) == typeof(double)
+            && _kNeighbors > 0
+            && minorityIndices.Count > 0
+            && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
-            && GradientTape<T>.Current is null)
+            && GradientTape<T>.Current is null
+            && AllFiniteDouble(x, majorityIndices)
+            && AllFiniteDouble(x, minorityIndices))
         {
-            if (typeof(T) == typeof(double))
-                return SelectSamplesFastDouble(x, majorityIndices, minorityIndices, targetCount);
-            if (typeof(T) == typeof(float))
-                return SelectSamplesFastFloat(x, majorityIndices, minorityIndices, targetCount);
+            return SelectSamplesFastDouble(x, majorityIndices, minorityIndices, targetCount);
         }
 
         return _version switch
@@ -260,8 +266,13 @@ public class NearMiss<T> : UndersamplingBase<T>
                         if (nearest) InsertSmallestD(topD, ref found, kMin, dist);
                         else InsertLargestD(topD, ref found, kMin, dist);
                     }
+                    // Summed in ascending order, as the shared path sums its sorted slice (InsertLargestD keeps
+                    // the largest first)
                     double sum = 0.0;
-                    for (int k = 0; k < found; k++) sum += topD[k];
+                    if (nearest)
+                        for (int k = 0; k < found; k++) sum += topD[k];
+                    else
+                        for (int k = found - 1; k >= 0; k--) sum += topD[k];
                     cands[m] = majRow;
                     scores[m] = sum;
                 }
@@ -276,135 +287,22 @@ public class NearMiss<T> : UndersamplingBase<T>
         }
     }
 
-    private List<int> SelectSamplesFastFloat(
-        Matrix<T> x, List<int> majorityIndices, List<int> minorityIndices, int targetCount)
+    private static bool AllFiniteDouble(Matrix<T> x, List<int> rows)
     {
-        int nMaj = majorityIndices.Count;
-        int nMin = minorityIndices.Count;
         int nCols = x.Columns;
-        if (nMaj == 0 || nMin == 0 || targetCount <= 0)
-            return new List<int>();
-
-        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
-        int kMin = Math.Min(_kNeighbors, nMin);
-
-        if (_version == NearMissVersion.Version3)
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        for (int r = 0; r < rows.Count; r++)
         {
-            int kMaj = Math.Min(_kNeighbors, nMaj);
-            double[] distMat = ArrayPool<double>.Shared.Rent(nMaj * nMin);
-            bool[] shortListed = ArrayPool<bool>.Shared.Rent(nMaj);
-            Array.Clear(shortListed, 0, nMaj);
-            double[] topD = ArrayPool<double>.Shared.Rent(Math.Max(kMaj, kMin));
-            int[] topI = ArrayPool<int>.Shared.Rent(kMaj);
-            try
+            int off = rows[r] * nCols;
+            for (int c = 0; c < nCols; c++)
             {
-                for (int m = 0; m < nMaj; m++)
-                {
-                    int offM = majorityIndices[m] * nCols;
-                    int rowBase = m * nMin;
-                    for (int j = 0; j < nMin; j++)
-                    {
-                        int offJ = minorityIndices[j] * nCols;
-                        double sumSq = 0.0;
-                        for (int c = 0; c < nCols; c++)
-                        {
-                            double d = (double)Unsafe.Add(ref src, offM + c) - (double)Unsafe.Add(ref src, offJ + c);
-                            sumSq += d * d;
-                        }
-                        distMat[rowBase + j] = Math.Sqrt(sumSq);
-                    }
-                }
-
-                for (int j = 0; j < nMin; j++)
-                {
-                    int found = 0;
-                    for (int m = 0; m < nMaj; m++)
-                    {
-                        double d = distMat[m * nMin + j];
-                        InsertSmallestK(topD, topI, ref found, kMaj, d, m);
-                    }
-                    for (int k = 0; k < found; k++) shortListed[topI[k]] = true;
-                }
-
-                int candCount = 0;
-                for (int m = 0; m < nMaj; m++) if (shortListed[m]) candCount++;
-
-                int[] cands = ArrayPool<int>.Shared.Rent(candCount);
-                double[] scores = ArrayPool<double>.Shared.Rent(candCount);
-                try
-                {
-                    int ci = 0;
-                    for (int m = 0; m < nMaj; m++)
-                    {
-                        if (!shortListed[m]) continue;
-                        int rowBase = m * nMin;
-                        int found = 0;
-                        for (int j = 0; j < nMin; j++)
-                        {
-                            InsertSmallestD(topD, ref found, kMin, distMat[rowBase + j]);
-                        }
-                        double sum = 0.0;
-                        for (int k = 0; k < found; k++) sum += topD[k];
-                        cands[ci] = majorityIndices[m];
-                        scores[ci] = sum;
-                        ci++;
-                    }
-                    return SelectTopByScore(cands, scores, candCount, targetCount, largest: true);
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(cands);
-                    ArrayPool<double>.Shared.Return(scores);
-                }
-            }
-            finally
-            {
-                ArrayPool<double>.Shared.Return(distMat);
-                ArrayPool<bool>.Shared.Return(shortListed);
-                ArrayPool<double>.Shared.Return(topD);
-                ArrayPool<int>.Shared.Return(topI);
+                double v = Unsafe.Add(ref src, off + c);
+                if (double.IsNaN(v) || double.IsInfinity(v))
+                    return false;
             }
         }
-        else
-        {
-            bool nearest = _version != NearMissVersion.Version2;
-            int[] cands = ArrayPool<int>.Shared.Rent(nMaj);
-            double[] scores = ArrayPool<double>.Shared.Rent(nMaj);
-            double[] topD = ArrayPool<double>.Shared.Rent(kMin);
-            try
-            {
-                for (int m = 0; m < nMaj; m++)
-                {
-                    int majRow = majorityIndices[m];
-                    int offM = majRow * nCols;
-                    int found = 0;
-                    for (int j = 0; j < nMin; j++)
-                    {
-                        int offJ = minorityIndices[j] * nCols;
-                        double sumSq = 0.0;
-                        for (int c = 0; c < nCols; c++)
-                        {
-                            double d = (double)Unsafe.Add(ref src, offM + c) - (double)Unsafe.Add(ref src, offJ + c);
-                            sumSq += d * d;
-                        }
-                        double dist = Math.Sqrt(sumSq);
-                        if (nearest) InsertSmallestD(topD, ref found, kMin, dist);
-                        else InsertLargestD(topD, ref found, kMin, dist);
-                    }
-                    double sum = 0.0;
-                    for (int k = 0; k < found; k++) sum += topD[k];
-                    cands[m] = majRow;
-                    scores[m] = sum;
-                }
-                return SelectTopByScore(cands, scores, nMaj, targetCount, largest: false);
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(cands);
-                ArrayPool<double>.Shared.Return(scores);
-                ArrayPool<double>.Shared.Return(topD);
-            }
-        }
+
+        return true;
     }
 
     private static void InsertSmallestD(double[] topD, ref int found, int kMax, double val)

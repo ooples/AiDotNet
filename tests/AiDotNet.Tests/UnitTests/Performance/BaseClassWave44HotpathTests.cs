@@ -46,6 +46,13 @@ public class BaseClassWave44HotpathTests
         return (fx, fy);
     }
 
+    private static void AssertLabelsEqual<TLabel>(Vector<TLabel> expected, Vector<TLabel> actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i]);
+    }
+
     private static void AssertMatrixClose(Matrix<double> expected, Matrix<double> actual, double tol)
     {
         Assert.Equal(expected.Rows, actual.Rows);
@@ -82,6 +89,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRef, rxFast, 1e-11);
         Assert.Equal(ryRef.Length, ryFast.Length);
+        AssertLabelsEqual(ryRef, ryFast);
 
         var (xF, yF) = ToFloat(xD, yD);
         var fastF = new ADASYN<float>(samplingStrategy: 1.0, kNeighbors: 5, seed: 42);
@@ -95,6 +103,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRefF, rxFastF, 1e-5f);
         Assert.Equal(ryRefF.Length, ryFastF.Length);
+        AssertLabelsEqual(ryRefF, ryFastF);
     }
 
     [Fact]
@@ -115,6 +124,7 @@ public class BaseClassWave44HotpathTests
             }
             AssertMatrixClose(rxRef, rxFast, 1e-11);
             Assert.Equal(ryRef.Length, ryFast.Length);
+            AssertLabelsEqual(ryRef, ryFast);
         }
 
         var (xF, yF) = ToFloat(xD, yD);
@@ -129,6 +139,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRefF, rxFastF, 1e-5f);
         Assert.Equal(ryRefF.Length, ryFastF.Length);
+        AssertLabelsEqual(ryRefF, ryFastF);
     }
 
     [Fact]
@@ -149,6 +160,7 @@ public class BaseClassWave44HotpathTests
             }
             AssertMatrixClose(rxRef, rxFast, 1e-12);
             Assert.Equal(ryRef.Length, ryFast.Length);
+            AssertLabelsEqual(ryRef, ryFast);
         }
 
         var (xF, yF) = ToFloat(xD, yD);
@@ -163,6 +175,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRefF, rxFastF, 1e-6f);
         Assert.Equal(ryRefF.Length, ryFastF.Length);
+        AssertLabelsEqual(ryRefF, ryFastF);
     }
 
     [Fact]
@@ -181,6 +194,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRef, rxFast, 1e-12);
         Assert.Equal(ryRef.Length, ryFast.Length);
+        AssertLabelsEqual(ryRef, ryFast);
 
         var (xF, yF) = ToFloat(xD, yD);
         var fastF = new RandomOverSampler<float>(samplingStrategy: 1.0, seed: 42);
@@ -194,6 +208,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRefF, rxFastF, 1e-6f);
         Assert.Equal(ryRefF.Length, ryFastF.Length);
+        AssertLabelsEqual(ryRefF, ryFastF);
     }
 
     [Fact]
@@ -212,6 +227,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRef, rxFast, 1e-12);
         Assert.Equal(ryRef.Length, ryFast.Length);
+        AssertLabelsEqual(ryRef, ryFast);
 
         var (xF, yF) = ToFloat(xD, yD);
         var fastF = new RandomUnderSampler<float>(samplingStrategy: 1.0, seed: 42);
@@ -225,6 +241,7 @@ public class BaseClassWave44HotpathTests
         }
         AssertMatrixClose(rxRefF, rxFastF, 1e-6f);
         Assert.Equal(ryRefF.Length, ryFastF.Length);
+        AssertLabelsEqual(ryRefF, ryFastF);
     }
 
     [Fact]

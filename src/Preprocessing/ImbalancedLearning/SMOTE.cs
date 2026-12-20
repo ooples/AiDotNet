@@ -121,7 +121,12 @@ public class SMOTE<T> : OversamplingBase<T>
 
         int effectiveK = Math.Min(KNeighbors, classIndices.Count - 1);
 
-        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+        // The direct kernels inline the interpolation, so a subclass that overrides InterpolateSamples keeps the
+        // virtual path; they rank neighbours by insertion like ResamplingTensorOps.Nearest's small-k search, so
+        // k above 64 (where the shared search sorts) or non-positive k stays on the shared path too.
+        if (GetType() == typeof(SMOTE<T>)
+            && effectiveK >= 1 && effectiveK <= 64
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null)
         {
@@ -185,36 +190,38 @@ public class SMOTE<T> : OversamplingBase<T>
                     if (a == b) continue;
                     int rowB = classIndices[b];
                     int offB = rowB * numCols;
-                    double distSq = 0.0;
+                    double sumSq = 0.0;
                     for (int c = 0; c < numCols; c++)
                     {
                         double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
-                        distSq += d * d;
+                        sumSq += d * d;
                     }
+                    // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
 
                     if (found < effectiveK)
                     {
                         int pos = found;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topIdx[pos] = topIdx[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topIdx[pos] = rowB;
                         found++;
                     }
-                    else if (distSq < topDists[effectiveK - 1])
+                    else if (dist < topDists[effectiveK - 1])
                     {
                         int pos = effectiveK - 1;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topIdx[pos] = topIdx[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topIdx[pos] = rowB;
                     }
                 }
@@ -275,36 +282,39 @@ public class SMOTE<T> : OversamplingBase<T>
                     if (a == b) continue;
                     int rowB = classIndices[b];
                     int offB = rowB * numCols;
-                    double distSq = 0.0;
+                    // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                    float sumSq = 0.0f;
                     for (int c = 0; c < numCols; c++)
                     {
-                        double d = (double)Unsafe.Add(ref src, offA + c) - (double)Unsafe.Add(ref src, offB + c);
-                        distSq += d * d;
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        sumSq += d * d;
                     }
+                    // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
 
                     if (found < effectiveK)
                     {
                         int pos = found;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topIdx[pos] = topIdx[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topIdx[pos] = rowB;
                         found++;
                     }
-                    else if (distSq < topDists[effectiveK - 1])
+                    else if (dist < topDists[effectiveK - 1])
                     {
                         int pos = effectiveK - 1;
-                        while (pos > 0 && distSq < topDists[pos - 1])
+                        while (pos > 0 && dist < topDists[pos - 1])
                         {
                             topDists[pos] = topDists[pos - 1];
                             topIdx[pos] = topIdx[pos - 1];
                             pos--;
                         }
-                        topDists[pos] = distSq;
+                        topDists[pos] = dist;
                         topIdx[pos] = rowB;
                     }
                 }
