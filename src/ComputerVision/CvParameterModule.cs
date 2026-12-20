@@ -201,6 +201,9 @@ internal abstract class CvParameterModule<T> : IParameterSource<T>, IParameterCh
         }
     }
 
+    /// <summary>The non-null child parameter sources, for walks that classify parameters by the module holding them.</summary>
+    internal IEnumerable<IParameterSource<T>> ChildSources() => Children();
+
     private IEnumerable<IParameterSource<T>> Children()
     {
         foreach (var child in ParameterChildren())

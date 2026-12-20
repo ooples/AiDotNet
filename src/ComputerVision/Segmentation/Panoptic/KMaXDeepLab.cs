@@ -485,7 +485,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         }
 
         int b = batched.Shape[0], height = batched.Shape[2], width = batched.Shape[3];
-        var stages = BackboneStages(batched);                                                         // finest first
+        // deeplab2 maps the image to [-1, 1] "in the same way as Inception" before the encoder (model/kmax_deeplab.py,
+        // KMaXDeepLab.call: input_tensor / 127.5 - 1.0 on 0..255 pixels), which is 2x - 1 on this model's 0..1 pixels.
+        var scaled = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(batched, NumOps.FromDouble(2.0)), NumOps.FromDouble(-1.0));
+        var stages = BackboneStages(scaled);                                                          // finest first
         var pixelDecoder = _pixelDecoder ?? throw new InvalidOperationException("The pixel decoder is not initialized.");
         var flat = pixelDecoder.Forward(stages).Select(level => (                                     // coarsest first
             Features: Engine.Reshape(level, new[] { b, level.Shape[1], level.Shape[2] * level.Shape[3] }),
@@ -500,6 +503,18 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
             ? RunSemanticDecoder(stages) // [B, K, h4, w4]
             : null;
         return new DecodedImage(predictions, semanticLogits, height, width);
+    }
+
+    /// <summary>
+    /// The auxiliary semantic head's logits <c>[B, K + 1, h, w]</c> for an image (training-only; inference never runs
+    /// the head). Test access to the head the semantic loss supervises.
+    /// </summary>
+    internal Tensor<T> AuxiliarySemanticLogits(Tensor<T> image)
+    {
+        if (!_useNativeMode) throw new NotSupportedException("The auxiliary semantic head is not part of an ONNX graph.");
+        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
+        return Decode(batched, includeSemantic: true).SemanticLogits
+            ?? throw new InvalidOperationException("The auxiliary semantic head produced no logits.");
     }
 
     /// <summary>The backbone's stride-4 to stride-32 stages (finest first); a supplied backbone's last four stages.</summary>
@@ -597,7 +612,8 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // deeplab2's kMaX-DeepLab backbones: torchvision-style ResNet-50 and ConvNeXt-L (192 wide, 3-3-27-3).
         var backbone = options.ModelSize == KMaXDeepLabModelSize.ConvNeXtLarge
             ? Common.MultiScaleBackboneConfiguration.ConvNeXt(192, new[] { 3, 3, 27, 3 }, inputChannels)
-            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, inputChannels);
+            // deeplab2 trains the backbone's BatchNorm (sync BN), unlike detectron2's FrozenBatchNorm.
+            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, inputChannels) with { FrozenBatchNorm = false };
         var pixelDecoder = new KMaXPixelDecoderShape(
             (int[])(options.PixelDecoderLayers ?? throw new ArgumentException("PixelDecoderLayers must be set.", nameof(options))).Clone(),
             (int[])(options.PixelDecoderChannels ?? throw new ArgumentException("PixelDecoderChannels must be set.", nameof(options))).Clone());
