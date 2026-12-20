@@ -253,6 +253,35 @@ internal static class KMaXTransformerDecoder
     /// <summary>The cluster-logit BatchNorm's initial scale (<c>_pixel_space_mask_batch_norm</c>, 0.1).</summary>
     internal const double MaskLogitNormInitialScale = 0.1;
 
+    /// <summary>
+    /// The decoder's parameters (BN: scale and shift per channel), mirroring <see cref="CreateLayers"/>: the initial
+    /// centers, each stage on its pixel features of <paramref name="stageInputs"/> channels (k-means cross-attention with
+    /// its predictor, self-attention, FFN), the class and mask embedding projections and the final predictor on
+    /// <paramref name="finalPixelChannels"/> channels.
+    /// </summary>
+    internal static long ParameterCount(KMaXDecoderShape shape, int clusters, IReadOnlyList<int> stageInputs, int finalPixelChannels)
+    {
+        long q = shape.QueryDim, v = shape.ValueDim, qkv = 2L * shape.KeyDim + shape.ValueDim, f = shape.FeedForwardDim;
+        long total = (long)clusters * q;
+        foreach (int input in stageInputs)
+        {
+            total += input * q + 2 * q;                                  // pixel bottleneck projection
+            total += q * q + 2 * q + q * v + 2 * v;                      // query and value projections
+            total += PredictorParameterCount(shape, (int)q);
+            total += 2 * v + v * q + 2 * q;                              // retrieved value BN, k-means output projection
+            total += q * qkv + 2 * qkv + 2L * shape.Heads + 2 * v + v * q + 2 * q; // self-attention
+            total += q * f + 2 * f + f * q + 2 * q;                      // FFN
+        }
+
+        return total + 2 * (q * q + 2 * q) + PredictorParameterCount(shape, finalPixelChannels);
+    }
+
+    private static long PredictorParameterCount(KMaXDecoderShape shape, int input)
+    {
+        long c = input, h = shape.PixelHeadDim, p = shape.PixelDim, q = shape.QueryDim, k = shape.Classes;
+        return c * 25 + 2 * c + c * h + 2 * h + h * p + p + 2 * p + q * p + 2 * p + 2 + q * k + k;
+    }
+
     /// <summary>All layers of the decoder: the initial centers, the stages and the final heads.</summary>
     internal static int LayerCount(int stages) => 1 + stages * StageLayerCount + FinalLayerCount;
 
