@@ -72,8 +72,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Universal Instance Perception as Object Discovery and Retrieval", "https://arxiv.org/abs/2303.06674", Year = 2023, Authors = "Yan et al.")]
-[PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05,
-                Source = "Yan et al. 2023: AdamW with a weight decay of 0.05. No learning rate is declared because the paper states none in its training description.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0002, WeightDecay = 0.05, MaxGradientNorm = 0.1,
+                Source = "Yan et al. 2023, projects/UNINEXT/configs/image_joint_r50.yaml SOLVER: AdamW with BASE_LR 0.0002 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1, LINEAR_PROJ_MULTIPLIER 0.1 (uninext/config.py) and full-model gradient clipping at 0.1.")]
 public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UNINEXTOptions _options;
@@ -281,6 +281,19 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureLayerRandomSeedsWired();
         return Forward(input);
+    }
+
+    /// <summary>
+    /// UNINEXT's solver (projects/UNINEXT/configs/image_joint_r50.yaml, uninext/config.py and train_net.py build_optimizer):
+    /// AdamW at 2e-4 with weight decay 0.05 on every parameter, the backbone and the deformable sampling offsets at 0.1x,
+    /// and full-model gradient clipping at 0.1.
+    /// </summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    {
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false, SamplingOffsetMultiplier: 0.1);
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
+            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }
 
     /// <summary>

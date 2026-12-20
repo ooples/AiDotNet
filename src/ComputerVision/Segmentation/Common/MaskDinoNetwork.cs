@@ -124,7 +124,9 @@ internal sealed class MaskDinoNetwork<T>
         if (d % 2 != 0) throw new ArgumentException("The hidden width must be even (the box sine embedding).");
         if (configuration.Queries < 1 || configuration.SelectedQueries < 0 || configuration.LearnableQueries < 0)
             throw new ArgumentException("The decoder needs at least one query.");
+        int backboneStart = layers.Count;
         Backbone = MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
+        BackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
         _heads = CreateHeadLayers(configuration).ToList();
         layers.AddRange(_heads.Cast<LayerBase<T>>());
@@ -137,6 +139,18 @@ internal sealed class MaskDinoNetwork<T>
     public MaskDinoNetworkConfiguration Configuration { get; }
 
     public IMultiScaleBackbone<T> Backbone { get; }
+
+    /// <summary>The backbone's layers in the model's layer list.</summary>
+    public IReadOnlyList<LayerBase<T>> BackboneLayers { get; }
+
+    /// <summary>The decoder's <c>nn.Embedding</c> tables: the learnable query features and reference boxes.</summary>
+    public IEnumerable<ILayer<T>> EmbeddingLayers()
+    {
+        if (Configuration.LearnableQueries == 0) yield break;
+        int learnStart = FixedHeadLayers + 3 * Configuration.BoxHeads;
+        yield return _heads[learnStart];
+        yield return _heads[learnStart + 1];
+    }
 
     public MSDeformAttnPixelDecoder<T> PixelDecoder { get; }
 

@@ -217,7 +217,6 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
     public ResNetMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
     {
         _ = engine;
-        _ = random;
         if (c.StemWidth != 64 || !c.Widths.SequenceEqual(new[] { 64, 128, 256, 512 }))
             throw new ArgumentException("The ResNet backbone has torchvision's widths.", nameof(c));
         Network = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
@@ -226,6 +225,9 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
                 Variant = c.ResNetVariant,
                 InChannels = c.InputChannels,
                 FrozenBatchNorm = c.FrozenBatchNorm,
+                // The torchvision initialization draws from the owner's seeded stream: left unseeded, the nested model
+                // construction initialized the trunk from an unseeded generator, so a seeded owner differed per build.
+                Seed = random.Next(),
             });
         layers.AddRange(Network.Layers.Cast<LayerBase<T>>());
         Channels = c.Channels;
@@ -667,6 +669,7 @@ internal sealed class Mask2FormerNetwork<T>
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.");
         Backbone = backbone ?? throw new ArgumentNullException(nameof(backbone));
+        PixelDecoderLayerStart = layers.Count;
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration);
         Spec = configuration.DecoderSpec;
         _decoderLayers = Mask2FormerTransformerDecoder.CreateLayers<T>(Spec).ToList();
@@ -682,6 +685,11 @@ internal sealed class Mask2FormerNetwork<T>
     public IReadOnlyList<ILayer<T>> DecoderLayers => _decoderLayers;
 
     public IMultiScaleBackbone<T> Backbone { get; }
+
+    /// <summary>
+    /// The index in the layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
+    /// </summary>
+    public int PixelDecoderLayerStart { get; }
 
     public MSDeformAttnPixelDecoder<T> PixelDecoder { get; }
 
