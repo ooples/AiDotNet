@@ -51,6 +51,7 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("EdgeSAM distils SAM's image encoder and keeps its prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SlimSAM prunes SAM's image encoder and keeps its prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("MedSAM predicts the one mask inside its box prompt (Ma et al. 2024); its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("EfficientSAM keeps SAM's prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<>))]
     public int NumClasses { get; set; }
 
     /// <summary>
@@ -72,6 +73,7 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("EdgeSAM's encoder applies no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SlimSAM's ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("MedSAM's SAM ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("EfficientSAM's encoder applies no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<>))]
     public double DropRate { get; set; }
 
     /// <summary>
