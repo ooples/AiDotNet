@@ -330,8 +330,8 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         RegisterParameterComponent("maskdino-deformable-layers", new DelegatingCvParameterModule<T>(DeformableModules));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> DeformableModules()
-        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.ParameterModules();
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> DeformableModules()
+        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.ParameterModules();
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
