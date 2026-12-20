@@ -257,6 +257,21 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(original, cloned, 10);
     }
 
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("XDecoder")]
+    [InlineData("DEVA")]
+    public void SetPredictionModels_SameSeed_BuildIdenticalWeights(string name)
+    {
+        var first = TinyModel(name, 29);
+        var second = TinyModel(name, 29);
+        first.Predict(Image(6));
+        second.Predict(Image(6));
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+    }
+
     [Fact]
     public void DetectronSolver_SwinRelativePositionTables_TakeNoWeightDecay()
     {
