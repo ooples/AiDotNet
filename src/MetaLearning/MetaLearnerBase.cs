@@ -284,6 +284,13 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         return loss;
     }
 
+    /// <summary>
+    /// The default loss of a classification meta-learner whose loss scores class scores it computes itself (distances
+    /// to prototypes, or a head's class probabilities) rather than the meta-model's outputs: softmax cross-entropy,
+    /// whatever the meta-model outputs.
+    /// </summary>
+    private protected static ILossFunction<T> ClassScoreLoss() => new CrossEntropyWithLogitsLoss<T>();
+
     private static ILossFunction<T> ClassificationLossForOutputs(IFullModel<T, TInput, TOutput>? metaModel)
     {
         int outputWidth = 0;

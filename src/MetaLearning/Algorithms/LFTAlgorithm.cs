@@ -149,7 +149,7 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// <exception cref="ArgumentException">Thrown when the meta-model has no parameters.</exception>
     public LFTAlgorithm(LFTOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-               options.LossFunction ?? ClassificationLossFor(options.MetaModel),
+               options.LossFunction ?? ClassScoreLoss(),
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
                optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {

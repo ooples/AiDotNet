@@ -93,7 +93,7 @@ public partial class MCLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     public MCLAlgorithm(MCLOptions<T, TInput, TOutput> options)
         : base(
             (options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-            options.LossFunction ?? ClassificationLossFor(options.MetaModel),
+            options.LossFunction ?? ClassScoreLoss(),
             options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
             optimizerUse: MetaLearnerOptimizerUse.Outer)
     {

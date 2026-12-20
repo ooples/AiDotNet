@@ -58,11 +58,8 @@ public class MCLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     public bool UseFirstOrder { get; set; } = true;
     /// <summary>
     /// Loss function for the outer objective on the query scores against the prototypes (adaptation builds class
-    /// prototypes from the support embeddings and evaluates no loss); null picks it from what the meta-model outputs:
-    /// categorical cross-entropy for class probabilities (a softmax output layer, or categorical cross-entropy as the
-    /// model's default loss), binary cross-entropy for a single probability or score, and softmax cross-entropy on raw
-    /// scores otherwise. Set it when the model outputs probabilities without a softmax layer or a probability default
-    /// loss.
+    /// prototypes from the support embeddings and evaluates no loss); null uses softmax cross-entropy on those scores,
+    /// whatever the meta-model outputs.
     /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
