@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
