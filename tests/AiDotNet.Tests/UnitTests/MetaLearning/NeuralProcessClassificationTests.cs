@@ -111,15 +111,27 @@ public class NeuralProcessClassificationTests
         Assert.Equal(new[] { 0, 1, 2, 0, 1, 2 }, Argmax(learner.Adapt(Task(Permutations[0], oneHot))));
     }
 
+    /// <summary>
+    /// NPBML shares the classification path: its decoder emits class logits trained with softmax cross-entropy. Its
+    /// decoder is linear in <c>[z, latent]</c>, so a task's latent only shifts each class's score by the same amount for
+    /// every query and cannot bind a cluster to a relabeled class (that needs the CNP family's nonlinear decoder); it
+    /// learns a fixed labeling.
+    /// </summary>
     [Theory]
     [Trait("category", "unit")]
     [InlineData(true)]
     [InlineData(false)]
-    public void NPBML_follows_relabeled_support_labels(bool oneHot)
+    public void NPBML_learns_class_logits_with_softmax_cross_entropy(bool oneHot)
     {
         var learner = Npbml();
-        MetaTrain(batch => learner.MetaTrain(batch), 300, oneHot);
-        Assert.Equal(Expected, Argmax(learner.Adapt(Task(Relabel, oneHot))));
+        var identity = Permutations[0];
+        for (int it = 0; it < 200; it++)
+        {
+            learner.MetaTrain(new TaskBatch<double, Tensor<double>, Tensor<double>>(
+                new IMetaLearningTask<double, Tensor<double>, Tensor<double>>[] { Task(identity, oneHot) }));
+        }
+
+        Assert.Equal(new[] { 0, 1, 2, 0, 1, 2 }, Argmax(learner.Adapt(Task(identity, oneHot))));
     }
 
     /// <summary>

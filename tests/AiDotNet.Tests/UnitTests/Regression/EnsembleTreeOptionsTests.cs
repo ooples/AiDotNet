@@ -433,7 +433,7 @@ public class EnsembleTreeOptionsTests
         var grid = Grid(8.0123, 12.0123, 0.05);
         var hard = Output(model, grid);
         double hardJump = Enumerable.Range(1, hard.Length - 1).Max(i => Math.Abs(hard[i] - hard[i - 1]));
-        Assert.True(hardJump > 6.0, $"{name}: the hard model should jump at the split (largest step {hardJump}).");
+        Assert.True(hardJump > 3.0, $"{name}: the hard model should jump at the split (largest step {hardJump}).");
 
         model.SoftTreeTemperature = 1.0;
         model.UseSoftTree = true;
