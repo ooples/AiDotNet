@@ -4922,7 +4922,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Motion.SKFlow`1::NumClasses", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SKFlow`1::NumFrames", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SKFlow`1::NumHeads", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Motion.SKFlow`1::NumIterations", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.Video.Motion.SKFlow`1::NumLayers", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.SKFlow`1::ScaleFactor", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.UFM`1::EmbedDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.UFM`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
