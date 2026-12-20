@@ -491,7 +491,11 @@ public abstract class ReinforcementLearningTestBase<T>
 
         bool loweredWarmup = TryLowerInt(options, "WarmupSteps", 2);
         bool loweredBatch = TryLowerInt(options, "BatchSize", 8);
-        return loweredWarmup || loweredBatch;
+        // On-policy rollout agents (PPO, A2C) update only once StepsPerUpdate transitions are stored (Schulman et al.
+        // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
+        // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
+        bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
+        return loweredWarmup || loweredBatch || loweredRollout;
     }
 
     /// <summary>
@@ -1390,6 +1394,15 @@ public abstract class ReinforcementLearningTestBase<T>
                 // rollout gives several full updates within the run.
                 TryLowerInt(options, "StepsPerUpdate", 16);
 
+                // EpsilonEnd is the floor of the exploration schedule, so it acts only once epsilon has decayed to it.
+                // At the paper decay of 0.995 per update (DQN) or per episode (the tabular agents' four episodes here)
+                // epsilon is still above 0.7 when the run ends, so a floor anywhere below that is never reached and
+                // the option was observable only through a lucky draw. A fast decay on both builds reaches the floor
+                // after the first decay, and the remaining steps explore at the floor under test.
+                if (option == "EpsilonEnd" && options.GetType().GetProperty("EpsilonDecay") is { CanWrite: true } decay
+                    && decay.PropertyType == typeof(double))
+                    decay.SetValue(options, 0.01);
+
                 // TRPO's backtracking shrinks the step only after the full natural-gradient step is rejected, and on
                 // this two-state bandit the full step clears the default 0.1 accept ratio at once. Requiring 90% of
                 // the linear prediction rejects the full step, so line search runs and the shrink factor sets the
@@ -1405,7 +1418,10 @@ public abstract class ReinforcementLearningTestBase<T>
             },
             model => DescribeAgent(model, battery),
             controlGroup: option == "WarmupSteps" ? "rl-warmup"
-                : option == "HypernetEmbed" ? "qmix-two-layer-hypernet" : "rl-default");
+                : option == "HypernetEmbed" ? "qmix-two-layer-hypernet"
+                // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
+                : option == "EpsilonEnd" ? "rl-epsilon-floor"
+                : "rl-default");
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
 
