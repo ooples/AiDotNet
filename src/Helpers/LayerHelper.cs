@@ -10206,24 +10206,31 @@ public static partial class LayerHelper<T>
         // exploded and training diverged. Use real RESIDUAL blocks — out = x + Conv3x3(x) via
         // ResidualLayer — so the identity skip carries the signal and the gradient.
 
-        // ResNet stem: 7x7 conv /2 -> BN -> 3x3 max-pool /2.
+        // ResNet stem: 7x7 conv /2 -> BN -> ReLU -> 3x3 max-pool /2. Every BatchNorm below is followed by the
+        // ReLU ResNet places there (He et al. 2016); the convolutions themselves are linear. Without them the
+        // whole backbone was one affine map of the page.
         yield return new ConvolutionalLayer<T>(64, 7, 2, 3);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new MaxPoolingLayer<T>(3, 2);
 
         // Residual stage: ResNet basic blocks (identity skip, same 64 channels, stride 1).
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Strided transition conv to the next stage width (/2).
         yield return new ConvolutionalLayer<T>(backboneChannels, 3, 2, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Segmentation head: 3x3 conv -> BN, then a 1x1 conv to per-pixel class LOGITS (identity).
         yield return new ConvolutionalLayer<T>(hiddenDim, 3, 1, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
@@ -10687,7 +10694,6 @@ public static partial class LayerHelper<T>
         int imageSize = 224,
         int numClasses = 16)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int numPatches = (imageSize / patchSize) * (imageSize / patchSize);
@@ -10708,14 +10714,14 @@ public static partial class LayerHelper<T>
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
 
-        // ViT transformer encoder
+        // BEiT encoder layers, which DiT is (Li et al. 2022; transformers BeitLayer): pre-norm residual blocks
+        // x + Attn(LN(x)), then x + MLP(LN(x)), with the exact (erf) GELU and LayerNorm eps 1e-12. The stack used to be
+        // MHA -> LN -> Dense -> Dense -> LN with no skip at all, so the page reached the logits only through attention.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (hiddenDim) / (numHeads), identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(intermediateSize, geluActivation);
-            yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new TransformerEncoderBlock<T>(hiddenDim, numHeads, intermediateSize, dropoutRate: 0.0,
+                ffnActivation: new ExactGELUActivation<T>(), normPlacement: TransformerNormPlacement.PreNorm,
+                layerNormEpsilon: 1e-12);
         }
 
         // Classification head (from CLS token)
