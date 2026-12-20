@@ -192,6 +192,71 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(model.EvaluateTrainingObjective(x, y), objective.EvaluateTrainingObjective(x, y), 12);
     }
 
+    /// <summary>The five set-prediction models on reduced configurations, built with <paramref name="seed"/>.</summary>
+    private static NeuralNetworkBase<double> TinyModel(string name, int seed)
+    {
+        switch (name)
+        {
+            case "Mask2Former":
+                var m2f = Tiny(TinyResNet());
+                return new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+                { NumClasses = Classes, NumQueries = m2f.Queries, ArchitectureOverride = m2f, Seed = seed });
+            case "OneFormer":
+                return new OneFormer<double>(Architecture(), options: new OneFormerOptions
+                {
+                    NumClasses = Classes, NumQueries = 4, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 32, 64 },
+                    StageDepths = new[] { 1, 1, 1, 1 }, AttentionHeads = new[] { 1, 2, 4, 8 }, DecoderDimension = 16,
+                    WindowSize = 4, MlpRatio = 2, Seed = seed,
+                });
+            case "OMGSeg":
+                var omg = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
+                { LinearClassHead = false, InputProjectionBias = false };
+                return new OMGSeg<double>(Architecture(), options: new OMGSegOptions
+                { NumClasses = Classes, NumQueries = omg.Queries, ArchitectureOverride = omg, TextDimOverride = 12, Seed = seed });
+            case "XDecoder":
+                var xd = new XDecoderConfiguration
+                {
+                    Backbone = TinySwin(), Hidden = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32,
+                    DecoderLayers = 3, Queries = 6, TextDim = 12, Classes = Classes,
+                };
+                return new XDecoder<double>(Architecture(), options: new XDecoderOptions
+                { NumClasses = Classes, NumQueries = xd.Queries, ArchitectureOverride = xd, Seed = seed });
+            case "DEVA":
+                var deva = new DEVAConfiguration
+                {
+                    Image = Tiny(TinyResNet()),
+                    Propagation = new DEVAPropagationConfiguration
+                    { KeyEncoder = ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8 },
+                };
+                return new DEVA<double>(Architecture(), options: new DEVAOptions
+                { NumClasses = Classes, ArchitectureOverride = deva, Seed = seed });
+            default:
+                throw new ArgumentOutOfRangeException(nameof(name));
+        }
+    }
+
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("XDecoder")]
+    [InlineData("DEVA")]
+    public void SetPredictionModels_Clone_KeepsTheDeclaredObjective(string name)
+    {
+        var model = TinyModel(name, 23);
+        var x = Image(4);
+        var y = Target();
+        model.Predict(x);
+        var clone = (NeuralNetworkBase<double>)model.Clone();
+        model.SetTrainingMode(false);
+        clone.SetTrainingMode(false);
+        // A clone built with NeuralNetworkBase.LossFunction's resolved default instead of the original null argument
+        // trains (and declares) the per-pixel loss rather than the set-prediction loss.
+        double original = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(x, y);
+        double cloned = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)clone).EvaluateTrainingObjective(x, y);
+        Assert.Equal(original, cloned, 10);
+    }
+
     [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
