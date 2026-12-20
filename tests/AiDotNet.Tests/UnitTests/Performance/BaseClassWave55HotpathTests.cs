@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Tests.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -397,11 +398,11 @@ public class BaseClassWave55HotpathTests
 
         for (int r = 0; r < runs; r++)
         {
-            long b0 = GC.GetAllocatedBytesForCurrentThread();
+            long b0 = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
-            long b1 = GC.GetAllocatedBytesForCurrentThread();
+            long b1 = AllocationMeter.GetAllocatedBytes();
             times[r] = (t1 - t0) * 1000.0 / freq;
             allocs[r] = b1 - b0;
         }

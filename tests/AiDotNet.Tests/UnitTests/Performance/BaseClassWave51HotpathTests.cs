@@ -6,6 +6,7 @@ using ReliefReliefFDouble = AiDotNet.Preprocessing.FeatureSelection.Filter.Relie
 using ReliefReliefFFloat = AiDotNet.Preprocessing.FeatureSelection.Filter.Relief.ReliefF<float>;
 using UnivariateTTestDouble = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.TTest<double>;
 using UnivariateTTestFloat = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.TTest<float>;
+using AiDotNet.Tests.Helpers;
 using AiDotNet.Preprocessing.FeatureSelection.Filter;
 using AiDotNet.Preprocessing.FeatureSelection.Filter.InformationTheory;
 using AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate;
@@ -303,11 +304,11 @@ public class BaseClassWave51HotpathTests
         long alloc = 0;
         for (int i = 0; i < 7; i++)
         {
-            long b0 = GC.GetAllocatedBytesForCurrentThread();
+            long b0 = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
-            long b1 = GC.GetAllocatedBytesForCurrentThread();
+            long b1 = AllocationMeter.GetAllocatedBytes();
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             if (i == 3) alloc = b1 - b0;
         }

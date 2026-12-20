@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using AiDotNet.Tests.Helpers;
 using AiDotNet.Preprocessing.FeatureSelection.Filter;
 using AiDotNet.Preprocessing.FeatureSelection.Filter.Statistical;
 using AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate;
@@ -105,11 +106,11 @@ public class BaseClassWave60HotpathTests
         var allocs = new long[iters];
         for (int i = 0; i < iters; i++)
         {
-            long a0 = GC.GetAllocatedBytesForCurrentThread();
+            long a0 = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
-            long a1 = GC.GetAllocatedBytesForCurrentThread();
+            long a1 = AllocationMeter.GetAllocatedBytes();
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = a1 - a0;
         }
