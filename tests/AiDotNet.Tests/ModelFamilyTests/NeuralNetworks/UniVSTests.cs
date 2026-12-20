@@ -54,6 +54,14 @@ public class UniVSTests : SegmentationTestBase
     // wall clock. No tolerance is relaxed.
     protected override int MemorizationTaskIterations => 25;
 
+    // UniVS trains Mask2Former's Hungarian set-prediction loss under its paper solver (configs/univs/Base.yaml: AdamW
+    // 5e-5, backbone x0.1, full-model clipping 0.01, no effective warmup). On this fixture the first update overshoots,
+    // then the objective falls. Measured set loss (untrained 164.78), after each of 15 steps:
+    //   239.54 186.19 145.45 136.04 133.56 140.56 123.68 118.73 117.25 124.58 134.12 121.31 112.92 114.07 113.63
+    // Every step from the third on is below the untrained baseline, so the trained-versus-untrained comparisons judge
+    // the model after three updates instead of one. The tolerance is unchanged.
+    protected override int? MeasuredTransientRecoveryBudget => 3;
+
     protected override INeuralNetworkModel<double> CreateNetwork()
     {
         var architecture = new NeuralNetworkArchitecture<double>(
