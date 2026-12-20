@@ -10742,7 +10742,11 @@ public static partial class LayerHelper<T>
         int maxPosition2D = 1024,
         int channelShrinkRatio = 4)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
+        // Exact (erf) GELU: transformers LiltIntermediate uses hidden_act="gelu", which the released checkpoints
+        // were trained with; the tanh approximation differs by up to about 5e-4 per activation.
+        IActivationFunction<T> geluActivation = new ExactGELUActivation<T>();
+        // LayerNorm eps 1e-12 (LiltConfig.layer_norm_eps), not the library default 1e-5.
+        const double layerNormEps = 1e-12;
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int maxSequenceLength = 512;
@@ -10756,11 +10760,13 @@ public static partial class LayerHelper<T>
         // lets one pre-trained layout encoder pair with any language's text encoder -- so this stream
         // is fed a bare token sequence and never sees a box.
         yield return new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D);
+        // RoBERTa text embedding (transformers LiltTextEmbeddings): LayerNorm(word + position + token type).
+        yield return new LayerNormalizationLayer<T>(layerNormEps);
 
         // Layout embeddings stream (reference LiltLayoutEmbeddings): six coordinate tables of hidden / 6,
         // concatenated, a linear map to the layout width, a box position embedding, and LayerNorm.
         yield return LayerGraphContract.FromDerivedInput(
-            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio), "layout");
+            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio, layerNormEps), "layout");
 
         // Each block holds both flows. LiLT.RunDualStream wires them with BiACM: the text and layout attention
         // scores are shared, with the text scores detached in the layout flow. Each flow has its own
@@ -10772,19 +10778,19 @@ public static partial class LayerHelper<T>
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(intermediateSize, geluActivation);
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
 
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(layoutIntermediate, geluActivation);
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
         }
 
         // The token classifier reads the TEXT flow (reference LiltForTokenClassification: Linear(hidden_size)).
