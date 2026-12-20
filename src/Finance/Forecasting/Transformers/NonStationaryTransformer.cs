@@ -684,17 +684,13 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         if (_useNativeMode)
             return ForecastNative(historicalData, _predictionHorizon);
 
-        // Apply Series Stationarization if enabled
-        if (_useSeriesStationarization)
-            historicalData = ApplySeriesStationarization(historicalData, normalize: true);
+        // The ONNX graph gets the Series Stationarization the native forward applies: every variable of every window
+        // normalized over its own time axis, and the forecast restored with that variable's statistics.
+        if (!_useSeriesStationarization)
+            return ForecastOnnx(historicalData);
 
-        var forecast = _useNativeMode ? ForecastNative(historicalData, _predictionHorizon) : ForecastOnnx(historicalData);
-
-        // Apply de-stationarization if enabled
-        if (_useSeriesStationarization)
-            forecast = ApplySeriesStationarization(forecast, normalize: false);
-
-        return forecast;
+        var normalized = NormalizePerInstanceFeatureOnTape(historicalData, _numFeatures, DefaultRevInEpsilon, out var mean, out var std);
+        return DenormalizePerInstanceFeature(ForecastOnnx(normalized), mean, std);
     }
 
     /// <summary>
@@ -793,7 +789,10 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         if (!_useSeriesStationarization)
             return input;
 
-        return ApplySeriesStationarization(input, normalize: true);
+        // Series Stationarization as the forward applies it (Liu et al. 2022; ns_Transformer): each variable of each
+        // window over its own time axis, (x - mean) / sqrt(var + 1e-5). Pooling every variable and row into one mean
+        // and std, as this did, let one variable's scale move the other variables' normalized values.
+        return NormalizePerInstanceFeatureOnTape(input, _numFeatures, DefaultRevInEpsilon, out _, out _);
     }
 
     /// <summary>
