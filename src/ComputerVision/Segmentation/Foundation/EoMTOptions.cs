@@ -15,7 +15,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// ViT-L/16 with 200 queries in its last 4 blocks, for COCO panoptic's 133 classes at 640×640.
 /// </para>
 /// </remarks>
-public class EoMTOptions : PanopticSegmentationOptions
+public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance carrying EoMT's published defaults.
@@ -112,5 +112,20 @@ public class EoMTOptions : PanopticSegmentationOptions
             throw new ArgumentException("AnnealingPower must be finite and positive.", nameof(AnnealingPower));
         if (!(ObjectMaskThreshold >= 0 && ObjectMaskThreshold <= 1) || !(OverlapThreshold >= 0 && OverlapThreshold <= 1))
             throw new ArgumentException("ObjectMaskThreshold and OverlapThreshold must lie in [0, 1].");
+    }
+
+    /// <summary>Carries the internal overrides across a clone, which copies only public configuration.</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var copy = (EoMTOptions)source;
+        EmbedDim = copy.EmbedDim;
+        Depth = copy.Depth;
+        Heads = copy.Heads;
+        QueryBlocks = copy.QueryBlocks;
+        AttentionMaskAnnealingStartSteps = copy.AttentionMaskAnnealingStartSteps is null ? null : (int[])copy.AttentionMaskAnnealingStartSteps.Clone();
+        AttentionMaskAnnealingEndSteps = copy.AttentionMaskAnnealingEndSteps is null ? null : (int[])copy.AttentionMaskAnnealingEndSteps.Clone();
+        AnnealingPower = copy.AnnealingPower;
+        ObjectMaskThreshold = copy.ObjectMaskThreshold;
+        OverlapThreshold = copy.OverlapThreshold;
     }
 }

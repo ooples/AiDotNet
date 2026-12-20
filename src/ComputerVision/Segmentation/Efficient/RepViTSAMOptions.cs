@@ -9,7 +9,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// <para><b>For Beginners:</b> These options configure the RepViTSAM model. The defaults build the official network
 /// (THU-MIG/RepViT <c>build_sam_repvit</c>): the RepViT-M2.3 image encoder with SAM's prompt encoder and mask decoder.</para>
 /// </remarks>
-public class RepViTSAMOptions : SegmentationModelOptions
+public class RepViTSAMOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public RepViTSAMOptions()
@@ -112,4 +112,16 @@ public class RepViTSAMOptions : SegmentationModelOptions
     }
 
     private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>Carries the internal overrides across a clone, which copies only public configuration.</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var copy = (RepViTSAMOptions)source;
+        StageWidths = (int[])copy.StageWidths.Clone();
+        StageDepths = (int[])copy.StageDepths.Clone();
+        MaskFocalWeight = copy.MaskFocalWeight;
+        MaskDiceWeight = copy.MaskDiceWeight;
+        FocalGamma = copy.FocalGamma;
+        FocalAlpha = copy.FocalAlpha;
+    }
 }
