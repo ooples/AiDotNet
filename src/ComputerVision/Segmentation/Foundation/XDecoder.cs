@@ -185,6 +185,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public XDecoder(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -192,6 +193,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         : this(options ?? new XDecoderOptions(), architecture, onnxModelPath)
     {
     }
+#pragma warning restore RS0027
 
     private XDecoder(
         XDecoderOptions options,

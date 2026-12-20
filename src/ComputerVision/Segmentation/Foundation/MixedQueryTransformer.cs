@@ -143,6 +143,8 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// and then melded via cross-attention for improved multi-dataset performance.
     /// </para>
     /// </remarks>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public MixedQueryTransformer(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -151,6 +153,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         : this(options ?? new MixedQueryTransformerOptions(), architecture, null, optimizer, lossFunction)
     {
     }
+#pragma warning restore RS0027
 
     /// <summary>
     /// Initializes MixedQueryTransformer in native (trainable) mode with the CLIP text encoder that embeds the labels, as
@@ -227,6 +230,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public MixedQueryTransformer(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -234,6 +238,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         : this(options ?? new MixedQueryTransformerOptions(), architecture, onnxModelPath)
     {
     }
+#pragma warning restore RS0027
 
     private MixedQueryTransformer(
         MixedQueryTransformerOptions options,
