@@ -316,10 +316,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
         var configuration = Configuration();
         var layers = new List<LayerBase<T>>();
-        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image,
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image, random);
         _encoderLayerEnd = layers.Count;
-        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation);
+        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation, random);
         Layers.AddRange(layers);
     }
 
@@ -1007,7 +1007,7 @@ internal sealed class DEVAPropagationNetwork<T>
     private readonly ResBlock _up4;
     private readonly ConvolutionalLayer<T> _prediction;
 
-    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c)
+    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c, Random random)
     {
         _engine = engine;
         Configuration = c;
@@ -1035,10 +1035,11 @@ internal sealed class DEVAPropagationNetwork<T>
         }
 
         _keyEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = 3 });
+            // Seeded from the owner: an unseeded nested ResNet<T> draws fresh weights and resets the owner's layer seed scope.
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = 3, Seed = random.Next() });
         layers.AddRange(_keyEncoder.Trunk.LayersThrough(3));
         _valueEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = 5 });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = 5, Seed = random.Next() });
         layers.AddRange(_valueEncoder.Trunk.LayersThrough(3));
 
         int[] f = c.KeyChannels;
