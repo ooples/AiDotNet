@@ -34,6 +34,7 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ImageSize = other.ImageSize;
+        PerceptionClassNames = other.PerceptionClassNames?.ToArray();
         SegBackboneWidth = other.SegBackboneWidth;
         SegBackboneDepths = (int[])other.SegBackboneDepths.Clone();
         SegHiddenDimension = other.SegHiddenDimension;
@@ -43,7 +44,6 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
         SegPixelDecoderLayers = other.SegPixelDecoderLayers;
         SegPixelDecoderFeedForwardDimension = other.SegPixelDecoderFeedForwardDimension;
         PerceptionClasses = other.PerceptionClasses;
-        ClipTextDimension = other.ClipTextDimension;
         LlmVocabSize = other.LlmVocabSize;
         LlmHidden = other.LlmHidden;
         LlmLayers = other.LlmLayers;
@@ -88,8 +88,9 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
     /// <summary>The classes of OMG-Seg's perception classifier (COCO panoptic: 133).</summary>
     public int PerceptionClasses { get; set; } = 133;
 
-    /// <summary>The CLIP text width OMG-Seg classifies in (ConvNeXt-L CLIP: 768).</summary>
-    public int ClipTextDimension { get; set; } = 768;
+    /// <summary>Gets or sets the names of the perception classes the text encoder embeds for OMG-Seg's classifier (one
+    /// per <see cref="PerceptionClasses"/>; COCO panoptic in the paper), or null for "class 0" to "class N-1".</summary>
+    public string[]? PerceptionClassNames { get; set; }
 
     /// <summary>The LLM vocabulary: InternLM2's 92,544 tokens plus [SEG], &lt;p&gt;, &lt;/p&gt; and &lt;region&gt;; the last four ids are these, preceded by &lt;|im_start|&gt; and &lt;|im_end|&gt;.</summary>
     public int LlmVocabSize { get; set; } = 92548;

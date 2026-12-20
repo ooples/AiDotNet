@@ -29703,8 +29703,8 @@ AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFe
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFeedForwardDimension.set -> void
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.get -> int
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.set -> void
-AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ClipTextDimension.get -> int
-AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ClipTextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClassNames.set -> void
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.get -> int
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.set -> void
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHidden.get -> int
@@ -29729,3 +29729,6 @@ AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.get
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.set -> void
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.get -> byte[]?
 AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ODISESegmentation(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions? options) -> void

@@ -6,6 +6,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.VisionLanguage.Interfaces;
 using Microsoft.ML.OnnxRuntime;
 
 namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
@@ -43,8 +44,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
 /// wide), Mask2Former's MSDeformAttn pixel decoder and 9-layer masked-attention decoder (100 queries), and ODISE's
 /// pooled mask embedding classified by cosine similarity against projected CLIP text embeddings of the class names
 /// and a learned null embedding. Only the projections, captioner, decoders and heads train (28.1M parameters, the
-/// paper's count); the diffusion model and CLIP stay frozen. Differences from the reference: this class has no text
-/// encoder, so its class embeddings are a fixed orthogonal set rather than CLIP's encodings of the names, the empty
+/// paper's count); the diffusion model and CLIP stay frozen. Given a CLIP text encoder (the <c>textEncoder</c> constructor), the
+/// class embeddings are its encodings of <see cref="ODISESegmentationOptions.ClassNames"/>; without one they are a fixed
+/// orthogonal set. Differences from the reference: the names are encoded as given rather than through ODISE's prompt
+/// templates, the empty
 /// prompt's SD text encoding is model state (zeros until set), the backbone reads the image resized to 512x512 rather
 /// than by sliding window, the CLIP ensemble at inference is not applied, and only the parts of the U-Net and VAE
 /// decoder the taps read are built.
@@ -80,6 +83,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     private readonly bool _usesSetPredictionLoss;
+    // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
+    private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
     private HashSet<ILayer<T>>? _frozenLayers;
     private bool _lazyShapesResolved;
@@ -107,6 +112,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     /// <param name="lossFunction">Loss function. When omitted the model trains with the Mask2Former set-prediction
     /// loss ODISE uses.</param>
     /// <param name="options">Optional model options.</param>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
@@ -115,6 +122,32 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
                Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, (options ??= new ODISESegmentationOptions()).IgnoreIndex, options.NumClasses),
                options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
     {
+        options.Validate();
+        _options = options; Options = _options;
+        _usesSetPredictionLoss = lossFunction is null;
+        InitializeLayers();
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Initializes ODISESegmentation in native (trainable) mode with a CLIP text encoder for the class names, as ODISE
+    /// classifies against CLIP's text embeddings of <see cref="ODISESegmentationOptions.ClassNames"/>.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="textEncoder">The frozen CLIP text encoder that embeds the class names.</param>
+    /// <param name="optimizer">Gradient-based optimizer (null: AdamW).</param>
+    /// <param name="lossFunction">Loss function (null: the Mask2Former set-prediction loss).</param>
+    /// <param name="options">Optional model options; <see cref="ODISESegmentationOptions.ClassNames"/> names the classes.</param>
+    public ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        ODISESegmentationOptions? options)
+        : base(architecture, optimizer,
+               Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, (options ??= new ODISESegmentationOptions()).IgnoreIndex, options.NumClasses),
+               options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
+    {
+        _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         options.Validate();
         _options = options; Options = _options;
         _usesSetPredictionLoss = lossFunction is null;
@@ -142,7 +175,11 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     }
 
     /// <summary>The network configuration the options describe; the paper's with the default options.</summary>
-    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int channels = 3)
+    /// <param name="o">The options.</param>
+    /// <param name="classes">The class count.</param>
+    /// <param name="channels">The input channels (RGB only).</param>
+    /// <param name="textDim">The class-name embedding width: the text encoder's, or CLIP's joint width without one.</param>
+    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int channels = 3, int? textDim = null)
     {
         if (channels != 3) throw new ArgumentException("ODISE reads RGB images.", nameof(channels));
         return new ODISEConfiguration
@@ -161,7 +198,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
                 Heads = o.ClipHeads, Intermediate = o.ClipIntermediateDimension,
             },
             ClipEmbedDim = o.ClipEmbeddingDimension,
-            TextDim = o.ClipEmbeddingDimension,
+            TextDim = textDim ?? o.ClipEmbeddingDimension,
             ProjectionDim = o.ProjectionDimension,
             Decoder = new Common.Mask2FormerNetworkConfiguration
             {
@@ -266,11 +303,24 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             return;
         }
 
-        var configuration = Configuration(_options, _numClasses, _channels);
+        var configuration = Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        // Without a text encoder the class embeddings are a fixed orthogonal set (as OMG-Seg's fallback).
-        var table = Foundation.OMGSegNetwork<T>.FixedClassEmbeddings(_numClasses, configuration.TextDim, random);
-        var classes = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { configuration.TextDim, _numClasses }));
+        Tensor<T> classes;
+        if (_textEncoder is not null)
+        {
+            // CategoryEmbed: CLIP's (normalized) text embeddings of the class names.
+            var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
+            if (names.Length != _numClasses)
+                throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                classes = Common.TextEmbeddingClassifier.EncodeNormalized(_textEncoder, names);
+        }
+        else
+        {
+            // Without a text encoder the class embeddings are a fixed orthogonal set (OMG-Seg's fallback).
+            var table = Foundation.OMGSegNetwork<T>.FixedClassEmbeddings(_numClasses, configuration.TextDim, random);
+            classes = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { configuration.TextDim, _numClasses }));
+        }
         var layers = new List<LayerBase<T>>();
         _network = new ODISENetwork<T>(Engine, layers, configuration, classes);
         _network.Initialize();
@@ -301,6 +351,22 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             _network.Forward(new Tensor<T>(new[] { 1, _channels, _height, _width }));
         }
         _lazyShapesResolved = true;
+    }
+
+    /// <summary>The class embeddings are model state: a text encoder's output is not re-derivable without the encoder.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDoubleVector("ODISENetwork.ClassEmbeddings",
+            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.ToArray().Select(v => NumOps.ToDouble(v)).ToArray()),
+            value =>
+            {
+                if (value is null) return;
+                var network = _network ?? throw new InvalidOperationException("The saved model has a native ODISE network but this instance has none.");
+                if (value.Length != network.ClassEmbeddings.Length)
+                    throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {network.ClassEmbeddings.Length}.");
+                network.ClassEmbeddings = new Tensor<double>(value.ToArray(), network.ClassEmbeddings.Shape.ToArray()).Cast<T>();
+            });
     }
 
     /// <inheritdoc />

@@ -32,6 +32,7 @@ public class ODISESegmentationOptions : SegmentationModelOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ImageSize = other.ImageSize;
+        ClassNames = other.ClassNames?.ToArray();
         VaeBaseChannels = other.VaeBaseChannels;
         VaeChannelMultipliers = (int[])other.VaeChannelMultipliers.Clone();
         UNetBaseChannels = other.UNetBaseChannels;
@@ -54,6 +55,10 @@ public class ODISESegmentationOptions : SegmentationModelOptions
         PixelDecoderLayers = other.PixelDecoderLayers;
         PixelDecoderFeedForwardDimension = other.PixelDecoderFeedForwardDimension;
     }
+
+    /// <summary>Gets or sets the class names a supplied text encoder embeds (one per class), or null for "class 0" to
+    /// "class N-1". Unused without a text encoder.</summary>
+    public string[]? ClassNames { get; set; }
 
     /// <summary>The side the diffusion backbone reads (ODISE: 512x512).</summary>
     public int ImageSize { get; set; } = 512;
