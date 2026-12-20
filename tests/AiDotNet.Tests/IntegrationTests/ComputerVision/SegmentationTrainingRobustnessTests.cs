@@ -508,7 +508,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SAN_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SANOptions { NumClasses = 5 });
+        using var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.San(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -829,7 +829,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task CATSeg_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: new CATSegOptions { NumClasses = 5 });
+        using var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.CatSeg(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -843,7 +843,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SED_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SEDOptions { NumClasses = 5 });
+        using var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.Sed(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -857,7 +857,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task MaskAdapter_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new MaskAdapter<float>(Arch(), new DeterministicTextEncoder<float>(), options: new MaskAdapterOptions { NumClasses = 5 });
+        using var model = new MaskAdapter<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.MaskAdapter(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

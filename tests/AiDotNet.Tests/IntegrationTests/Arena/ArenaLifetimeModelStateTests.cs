@@ -42,7 +42,7 @@ public class ArenaLifetimeModelStateTests
     [Fact(Timeout = 120000)]
     public Task OpenVocabularySegmenter_ConstructedInsideAnArena_TrainsAfterReset()
         => AssertTrainsAfterArenaReset(
-            () => new SAN<float>(ImageArchitecture(), new DeterministicTextEncoder<float>(), options: new SANOptions { NumClasses = 4 }),
+            () => new SAN<float>(ImageArchitecture(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.San(4)),
             new[] { 3, 64, 64 });
 
     [Fact(Timeout = 120000)]

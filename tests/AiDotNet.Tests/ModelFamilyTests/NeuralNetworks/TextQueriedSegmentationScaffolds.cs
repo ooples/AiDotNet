@@ -54,7 +54,8 @@ internal static class TextQueriedScaffold
     }
 }
 
-/// <summary>Manual scaffold for CAT-Seg (Cho et al. 2024).</summary>
+/// <summary>Manual scaffold for CAT-Seg (Cho et al. 2024) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class CATSegTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -63,10 +64,11 @@ public class CATSegTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new CATSeg<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new CATSegOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.CatSeg(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for SAN (Xu et al. 2023).</summary>
+/// <summary>Manual scaffold for SAN (Xu et al. 2023) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class SANTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -75,10 +77,11 @@ public class SANTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SAN<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new SANOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.San(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for SED (Xie et al. 2024).</summary>
+/// <summary>Manual scaffold for SED (Xie et al. 2024) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class SEDTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -87,10 +90,11 @@ public class SEDTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SED<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new SEDOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.Sed(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for Mask-Adapter (Li et al. 2025).</summary>
+/// <summary>Manual scaffold for Mask-Adapter (Li et al. 2025) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class MaskAdapterTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -99,7 +103,7 @@ public class MaskAdapterTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new MaskAdapter<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new MaskAdapterOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.MaskAdapter(TextQueriedScaffold.NumClasses));
 }
 
 /// <summary>
