@@ -663,6 +663,11 @@ internal sealed record Mask2FormerNetworkConfiguration
     /// with GroupNorm: no).</summary>
     public bool InputProjectionBias { get; init; } = true;
 
+    /// <summary>Whether the pixel decoder builds the stride-4 FPN level and the <c>mask_features</c> projection
+    /// (Mask2Former, Mask DINO). Without it (Deformable DETR's encoder, as UNINEXT's) the decoder returns the finest
+    /// encoder level as its mask features.</summary>
+    public bool MaskFeaturePyramid { get; init; } = true;
+
     /// <summary>The number of feature levels the encoder and the masked attention use (res3, res4, res5).</summary>
     public const int Levels = 3;
 
@@ -699,6 +704,7 @@ internal sealed record Mask2FormerNetworkConfiguration
         for (int i = 0; i < ExtraLevels; i++) total += (i == 0 ? channels[3] : d) * d * 9 + d + 2 * d; // extra level: 3x3/2 conv + GroupNorm
         total += EncoderLevels * d;                                             // level_embed
         total += EncoderLayers * EncoderLayerParameterCount();
+        if (!MaskFeaturePyramid) return total;
         total += d * d + d;                                                     // mask_features
         total += channels[0] * d + 2 * d;                                       // lateral conv (bias-free) + GroupNorm
         total += 9 * d * d + 2 * d;                                             // output conv (bias-free) + GroupNorm
@@ -728,11 +734,11 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     private readonly ConvolutionalLayer<T>[] _inputProjections;
     private readonly GroupNormalizationLayer<T>[] _inputNorms;
     private readonly DenseLayer<T> _levelEmbed;
-    private readonly ConvolutionalLayer<T> _lateral;
-    private readonly GroupNormalizationLayer<T> _lateralNorm;
-    private readonly ConvolutionalLayer<T> _output;
-    private readonly GroupNormalizationLayer<T> _outputNorm;
-    private readonly ConvolutionalLayer<T> _maskFeatures;
+    private readonly ConvolutionalLayer<T>? _lateral;
+    private readonly GroupNormalizationLayer<T>? _lateralNorm;
+    private readonly ConvolutionalLayer<T>? _output;
+    private readonly GroupNormalizationLayer<T>? _outputNorm;
+    private readonly ConvolutionalLayer<T>? _maskFeatures;
 
     public MSDeformAttnPixelDecoder(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<int> inputChannels, Mask2FormerNetworkConfiguration c)
     {
@@ -764,6 +770,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         _levelEmbed = Own(new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never));
         for (int i = 0; i < c.EncoderLayers; i++)
             EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints));
+        if (!c.MaskFeaturePyramid) return;
         _maskFeatures = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
         _lateral = Own(ConvolutionalLayer<T>.WithInputDepth(inputChannels[0], d, 1, biasMode: Enums.BiasMode.Never));
         _lateralNorm = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
@@ -779,7 +786,13 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     /// </summary>
     /// <returns>The mask features <c>[B, D, H/4, W/4]</c> and the encoder outputs at 1/32, 1/16 and 1/8 (in that order,
     /// the order the transformer decoder cycles through) as <c>[B, D, h * w]</c>.</returns>
-    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features)
+    /// <summary>
+    /// The mask features <c>[B, D, H/4, W/4]</c> (without the FPN level: the finest encoder level) and the encoder levels,
+    /// coarsest first. <paramref name="fuse"/>, when given, transforms the flattened projected levels <c>[B, S, D]</c>
+    /// before the first encoder layer (UNINEXT's early vision-language fusion).
+    /// </summary>
+    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features,
+        Func<Tensor<T>, Tensor<T>>? fuse = null)
     {
         int levels = _c.EncoderLevels, extra = _c.ExtraLevels;
         int d = _c.Dim, b = features[0].Shape[0];
@@ -816,6 +829,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         var source = _engine.TensorConcatenate(sources, 1);                                       // [B, sum(HW), D]
         var positional = _engine.TensorConcatenate(positions, 1);
         var reference = ReferencePoints(shapes, b, length);
+        if (fuse is not null) source = fuse(source);
         foreach (var layer in EncoderLayers) source = layer.Forward(source, positional, reference, shapes, starts);
 
         var outputs = new List<Mask2FormerMemoryLevel<T>>(levels);
@@ -829,9 +843,13 @@ internal sealed class MSDeformAttnPixelDecoder<T>
             if (l == levels - 1) finest = _engine.Reshape(level, new[] { b, d, h, w });
         }
 
+        if (finest is null) throw new InvalidOperationException("The pixel decoder has no encoder level.");
+        if (_lateral is null || _lateralNorm is null || _output is null || _outputNorm is null || _maskFeatures is null)
+            return (finest, outputs);
+
         // The FPN level on res2: lateral + upsampled 1/8 output, then the 3x3 output convolution.
         var lateral = _lateralNorm.Forward(_lateral.Forward(features[0]));
-        var fused = _engine.TensorAdd(lateral, SpatialResampling.Resize(_engine, finest!, lateral.Shape[2], lateral.Shape[3]));
+        var fused = _engine.TensorAdd(lateral, SpatialResampling.Resize(_engine, finest, lateral.Shape[2], lateral.Shape[3]));
         var y = _engine.ReLU(_outputNorm.Forward(_output.Forward(fused)));
         return (_maskFeatures.Forward(y), outputs);
     }
