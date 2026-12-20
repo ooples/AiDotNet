@@ -237,9 +237,15 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
-    /// <summary>Trains the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>
+    /// <summary>Trains the stage <see cref="DEVAOptions.TrainingStage"/> selects: the temporal propagation model on a
+    /// frame pair, or the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
+        if (TrainsPropagation)
+        {
+            TrainWithCustomObjective(input, expected, PropagationObjective, Optimizer);
+            return true;
+        }
         if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
@@ -250,6 +256,18 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     /// rather than the standard step on the configured loss.</summary>
     private bool TrainsSetPredictionLoss => _lossFunction is null && _image is not null;
 
+    /// <summary>Whether Train updates the temporal propagation model (<see cref="DEVATrainingStage.TemporalPropagation"/>).</summary>
+    private bool TrainsPropagation => _options.TrainingStage == DEVATrainingStage.TemporalPropagation && _useNativeMode;
+
+    /// <summary>One frame pair: two frames <c>[2, C, H, W]</c> and their object masks <c>[2, O, H, W]</c>.</summary>
+    private void ValidateFramePair(Tensor<T> frames, Tensor<T> masks)
+    {
+        if (frames.Rank != 4 || frames.Shape[0] != 2 || frames.Shape[1] != _channels)
+            throw new ArgumentException($"Propagation training takes a frame pair [2, {_channels}, H, W]; got [{string.Join(", ", frames.Shape.ToArray())}].", nameof(frames));
+        if (masks.Rank != 4 || masks.Shape[0] != 2 || masks.Shape[1] < 1 || masks.Shape[2] != frames.Shape[2] || masks.Shape[3] != frames.Shape[3])
+            throw new ArgumentException($"Propagation training takes the objects' masks [2, O, {frames.Shape[2]}, {frames.Shape[3]}] with O >= 1; got [{string.Join(", ", masks.Shape.ToArray())}].", nameof(masks));
+    }
+
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
@@ -259,7 +277,35 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
     /// given to the constructor.</summary>
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsPropagation ? PropagationObjective : TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
+
+    /// <summary>The propagation model's loss: of one frame pair <c>[2, C, H, W]</c> / <c>[2, O, H, W]</c>, or the mean
+    /// over a batch of pairs <c>[N, 2, C, H, W]</c> / <c>[N, 2, O, H, W]</c>.</summary>
+    private Tensor<T> PropagationObjective(Tensor<T> frames, Tensor<T> masks)
+    {
+        var propagation = _propagation ?? throw new InvalidOperationException("The native network is not initialized.");
+        if (frames.Rank == 4)
+        {
+            ValidateFramePair(frames, masks);
+            return propagation.PropagationLoss(frames, masks);
+        }
+        if (frames.Rank != 5 || masks.Rank != 5 || frames.Shape[0] != masks.Shape[0] || frames.Shape[0] < 1)
+            throw new ArgumentException($"Propagation training takes frame pairs [N, 2, C, H, W] with masks [N, 2, O, H, W]; got [{string.Join(", ", frames.Shape.ToArray())}] and [{string.Join(", ", masks.Shape.ToArray())}].", nameof(frames));
+        int n = frames.Shape[0];
+        var pairShape = frames.Shape.ToArray().Skip(1).ToArray();
+        var maskShape = masks.Shape.ToArray().Skip(1).ToArray();
+        Tensor<T>? total = null;
+        for (int i = 0; i < n; i++)
+        {
+            var pair = Engine.Reshape(Engine.TensorSlice(frames, new[] { i, 0, 0, 0, 0 }, new[] { 1 }.Concat(pairShape).ToArray()), pairShape);
+            var pairMasks = Engine.Reshape(Engine.TensorSlice(masks, new[] { i, 0, 0, 0, 0 }, new[] { 1 }.Concat(maskShape).ToArray()), maskShape);
+            ValidateFramePair(pair, pairMasks);
+            var loss = propagation.PropagationLoss(pair, pairMasks);
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
+        }
+        if (total is null) throw new InvalidOperationException("No frame pair.");
+        return n == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / n));
+    }
 
     /// <summary>The image-level model's set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
@@ -278,8 +324,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     internal void TrainPropagation(Tensor<T> frames, Tensor<T> masks)
     {
         var propagation = _propagation ?? throw new InvalidOperationException("The native network is not initialized.");
-        if (frames.Rank != 4 || frames.Shape[0] != 2 || masks.Rank != 4 || masks.Shape[0] != 2)
-            throw new ArgumentException("Give two frames [2, C, H, W] and their masks [2, O, H, W].");
+        ValidateFramePair(frames, masks);
         SetTrainingMode(true);
         TrainWithCustomObjective(frames, masks, propagation.PropagationLoss, Optimizer);
         SetTrainingMode(false);
