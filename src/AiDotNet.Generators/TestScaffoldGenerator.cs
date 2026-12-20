@@ -1194,6 +1194,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "MadmomBeatTracker",
                 new WarmupIterationOverride(moreDataLong: 10)
             },
+            // TabDPT reads out the average of its feature tokens since #3117 (the reference's pooled head), and its
+            // first Schedule-Free AdamW update at the paper's 5e-4 overshoots: replaying the generated fixture, the
+            // loss read 1.82 untrained, 2.25 after one update, 0.26 after two and 0.0077 after twelve. The MoreData
+            // cap of two updates (above) lands on that transient (1.08 -> 2.11 in the shard); twelve judge the
+            // settled run.
+            {
+                "TabDPTNetwork",
+                new WarmupIterationOverride(moreDataLong: 12)
+            },
 
             // SeACo / Paraformer uses the GLM sampler from arXiv 2206.08317 section 2.3. Its
             // target-substitution count changes with prediction error, so the real paper objective
@@ -5968,8 +5977,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 constructorExpr = $"new {typeName}<double>({policyArgs})";
             }
-            else if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier")
+            else if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier"
+                     or "SceneGraphSafetyClassifier")
             {
+                // A zero threshold reports every category's score, so the confidence invariants have findings to
+                // check. The scene-graph classifier needs it since #3082: random content is isotropic noise, which
+                // its weapon rule (grey AND coherent elongated edges) correctly no longer flags at 0.6.
                 constructorExpr = $"new {typeName}<double>(threshold: 0.0)";
             }
             else if (model.ClassName is "ImageWatermarker")
@@ -9711,6 +9724,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.LLMTimeOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, HiddenDimension = 64, NumLayers = 2, NumHeads = 4, " +
                     "NumSamples = 2, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "TimeMAE" && model.TypeParameterCount == 1)
+            {
+                // The fixture the default constructor built (512-step context, 96-step horizon, 6+2 layers), at an
+                // Adam rate of 1e-5. The default 1e-4 moves all 4.2 M weights of the 8192-wide reconstruction head by
+                // 1e-4 at once, and on the one-sample memorization fixture the evaluation loss never settled: 0.52,
+                // 1.04 (step 3), 0.49 (step 23), 1.37 (step 30), 1.52 (step 60). At 1e-5 it fell 0.94 -> 0.17 in 10
+                // steps and to 0.13 by step 60; at 1e-6 it fell monotonically (0.94 -> 0.32), so the gradient is right.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 512), " +
+                    "new AiDotNet.Models.Options.TimeMAEOptions<double> { LearningRate = 1e-5 })";
             }
             else if (model.ClassName == "Sundial" && model.TypeParameterCount == 1)
             {
@@ -14759,8 +14785,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             // The image classifiers read a flat vector as a square image and pool 16x16 patches, so
             // the base's 100-value content is smaller than one patch and yields nothing. 32x32 gives
-            // them four patches to score (their constructor pin sets a zero threshold).
-            if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier")
+            // them four patches to score (their constructor pin sets a zero threshold). The scene-graph classifier
+            // finds no region in a 10x10 image either: every category scored 0 for the text, zero and random
+            // contents alike, so the content-sensitivity invariant compared two all-zero reports. At 32x32 the text
+            // strip scores 0.625 on its weapon rule against 0 for the zeros, and the noise 0.094.
+            if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier" or "SceneGraphSafetyClassifier")
                 sb.AppendLine("    protected override int ContentSize => 1024;");
 
             // A multimodal guardrail judges text/image and text/audio pairs; a bare content vector
@@ -16150,6 +16179,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
                 sb.AppendLine("    protected override int MemorizationTaskIterations => 20;");
                 sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+                if (model.ClassName == "MedSAM")
+                {
+                    // MedSAM min-max normalizes each image to [0, 1] before the encoder (MedSAM_Inference.py, and
+                    // SamPredictor's SquareMinMax since #3130), so every flat image becomes the same all-zero input by
+                    // design and the constant 0.1 and 0.9 probes cannot differ. As for the document family: rows two
+                    // pixels tall alternate between the level and 1 - level, so the two probes are swapped images.
+                    sb.AppendLine();
+                    sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateDistinctProbe(int[] shape, double level)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine("        var image = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+                    sb.AppendLine("        int width = shape.Length >= 2 ? shape[shape.Length - 1] : 1;");
+                    sb.AppendLine("        for (int i = 0; i < image.Length; i++)");
+                    sb.AppendLine("            image[i] = NumOps.FromDouble((i / width / 2) % 2 == 0 ? level : 1.0 - level);");
+                    sb.AppendLine("        return image;");
+                    sb.AppendLine("    }");
+                }
             }
             else if (model.ClassName is "MaskAdapter" or "MoG")
             {
