@@ -258,6 +258,35 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// <see cref="NormalizeInstanceReversibly"/> for a model whose core reads its whole input as ONE series: every value
+    /// of <paramref name="input"/> shares one mean and one std, and the result keeps the input's shape. Restore the
+    /// single-series forecast with <see cref="DenormalizeInstance"/> and the same statistics.
+    /// </summary>
+    private protected Tensor<T> NormalizeSeriesReversibly(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var series = Engine.Reshape(input, new[] { 1, input.Length });
+        return Engine.Reshape(NormalizeInstanceReversibly(series, out mean, out std), (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// <c>(values - mean) / std</c> with the statistics of a <see cref="NormalizeSeriesReversibly"/> window: a training
+    /// target put on the scale its window was normalized to, so a model that forecasts in normalized units learns
+    /// the normalized future and <see cref="DenormalizeInstance"/> maps its forecast back.
+    /// </summary>
+    private protected Tensor<T> NormalizeLikeSeries(Tensor<T> values, Vector<T> mean, Vector<T> std)
+    {
+        if (values is null) throw new ArgumentNullException(nameof(values));
+        if (mean is null || mean.Length != 1) throw new ArgumentException("One series' mean is required.", nameof(mean));
+        if (std is null || std.Length != 1) throw new ArgumentException("One series' std is required.", nameof(std));
+        var meanT = new Tensor<T>(new[] { 1, 1 }, mean);
+        var stdT = new Tensor<T>(new[] { 1, 1 }, std);
+        var work = Engine.Reshape(values, new[] { 1, values.Length });
+        var normalized = Engine.TensorDivide(Engine.TensorSubtract(work, meanT), stdT);
+        return Engine.Reshape(normalized, (int[])values._shape.Clone());
+    }
+
+    /// <summary>
     /// RevIN forward over each INSTANCE: every non-batch element of a row is normalized together,
     /// giving one mean/std per batch row.
     /// </summary>

@@ -284,7 +284,10 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     {
         if (expectedOutput.Length <= 0) return Array.Empty<Training.TrainingObjective<T>>();
 
-        var conditioned = ApplyInstanceNormalization(input);
+        // The window is scaled to zero mean and unit variance and the target future with the window's statistics, so
+        // the denoiser learns the normalized future the sampler draws (and ForwardNative maps back).
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
+        var target = NormalizeLikeSeries(expectedOutput, seriesMean, seriesStd);
         var condHidden = conditioned.Rank == 2
             ? conditioned
             : Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
@@ -320,7 +323,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             for (int i = 0; i < outputLen; i++)
             {
                 T noise = SampleStandardNormal(rand);
-                T y = i < expectedOutput.Length ? expectedOutput[i] : NumOps.Zero;
+                T y = i < target.Length ? target[i] : NumOps.Zero;
                 int flat = b * outputLen + i;
                 epsilonTrue.Data.Span[flat] = noise;
                 xt.Data.Span[flat] = NumOps.Add(
@@ -353,7 +356,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
+        var conditioned = NormalizeSeriesReversibly(input, out _, out _);
         var condHidden = conditioned.Rank == 2
             ? conditioned
             : Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
@@ -407,7 +410,11 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         var condFlat = condHidden is null
             ? null
             : (condHidden.Rank == 1 ? condHidden : Engine.Reshape(condHidden, new[] { condHidden.Length }));
+        // The conditioning slots hold the LATEST condLen values of the normalized window, the ones next to the
+        // forecast. They held the first HiddenDimension values, so with a window longer than that the most recent
+        // observations never reached the denoiser (#3099).
         int condLen = condFlat is null ? 0 : Math.Min(condFlat.Length, _hiddenDimension);
+        int condStart = condFlat is null ? 0 : condFlat.Length - condLen;
 
         // x_t, the conditioning and the timestep occupy SEPARATE slots of the packed row, and
         // _inputProjection maps the whole row to hidden width. Tashiro et al. 2021 (CSDI,
@@ -435,7 +442,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             // classifier-free guidance blends two estimates from one lazily-sized projection
             // rather than baking a second input width on the first unconditional call.
             if (!dropR && condFlat is not null)
-                for (int i = 0; i < condLen; i++) din[baseIdx + xtCols + i] = condFlat[i];
+                for (int i = 0; i < condLen; i++) din[baseIdx + xtCols + i] = condFlat[condStart + i];
 
             WriteDiffusionTimestepEmbedding(
                 din.Slice(baseIdx + xtCols + condLen, DiffusionTimestepEmbeddingDim), stepR);
@@ -501,7 +508,9 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var conditioned = ApplyInstanceNormalization(input);
+        // The sampler draws the normalized future of the normalized window; the median is mapped back with the window's
+        // mean and standard deviation, so Predict(a x + b) = a Predict(x) + b. It used to be returned in normalized units.
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         bool addedBatchDim = false;
         if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
 
@@ -625,7 +634,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             }
         }
 
-        var median = MedianAcrossSamples(xt, samples, outputLen);
+        var median = DenormalizeInstance(MedianAcrossSamples(xt, samples, outputLen), seriesMean, seriesStd);
         if (addedBatchDim) return median;
         return Engine.Reshape(median, new[] { 1, outputLen });
     }
@@ -708,13 +717,13 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         var condHidden = conditioned.Rank == 2
             ? conditioned
             : Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
 
         var (noisy, noise, timesteps) = BuildDeterministicDenoisingBatch(
-            target, _forecastHorizon, _numDiffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
+            NormalizeLikeSeries(target, seriesMean, seriesStd), _forecastHorizon, _numDiffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
 
         var predicted = DenoiserForward(noisy, condHidden, timesteps, dropConditioning: null);
         return _lossFunction.ComputeLoss(predicted, noise);
