@@ -47,6 +47,10 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("SAM 2.1 segments one prompted object at a time (Ravi et al. 2024, section 4); its constructor requires NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Foundation.SAM21<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("EfficientTAM segments one prompted object per mask (Xiong et al. 2024, following SAM 2); its constructor requires NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SAM predicts class-agnostic masks for a prompt (Kirillov et al. 2023, section 3); its constructor requires NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Foundation.SAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("MobileSAM distils SAM's image encoder and keeps its prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("EdgeSAM distils SAM's image encoder and keeps its prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("SlimSAM prunes SAM's image encoder and keeps its prompt-conditioned, class-agnostic mask decoder; its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("MedSAM predicts the one mask inside its box prompt (Ma et al. 2024); its options require NumClasses=1.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<>))]
     public int NumClasses { get; set; }
 
     /// <summary>
@@ -64,6 +68,10 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("Medical SAM 2 regularizes with Hiera's stochastic depth (MedicalSAM2Options.DropPath); its constructor requires DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SAM 2.1 regularizes with Hiera's stochastic depth (SAM21Options.DropPath, Ravi et al. 2024 Table 12); its constructor requires DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Foundation.SAM21<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("EfficientTAM regularizes with stochastic depth (EfficientTAMOptions.DropPath); its constructor requires DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("MobileSAM's TinyViT encoder applies no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("EdgeSAM's encoder applies no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("SlimSAM's ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("MedSAM's SAM ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<>))]
     public double DropRate { get; set; }
 
     /// <summary>

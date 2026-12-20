@@ -77,6 +77,12 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         ComputeSigmas();
     }
 

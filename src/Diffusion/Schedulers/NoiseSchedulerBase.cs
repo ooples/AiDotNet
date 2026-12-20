@@ -674,7 +674,21 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         if (state.TryGetValue("timesteps", out var timestepsObj) && timestepsObj is int[] timesteps)
         {
             _timesteps = timesteps;
+            if (timesteps.Length > 0) RestoreScheduleFromTimesteps();
         }
+    }
+
+    /// <summary>
+    /// Rebuilds what <see cref="SetTimesteps"/> derives from the timesteps (sigma, alpha and log-SNR tables, solver
+    /// orders) after <see cref="LoadState"/> restored them, and starts the solver history afresh.
+    /// </summary>
+    /// <remarks>
+    /// The state carries the timesteps but not the tables derived from them, so a scheduler loaded from it (a model's
+    /// clone, a resumed checkpoint) used to throw "not initialized" on its first step instead of stepping like the
+    /// scheduler it was saved from. The default does nothing: a scheduler that derives nothing needs nothing rebuilt.
+    /// </remarks>
+    private protected virtual void RestoreScheduleFromTimesteps()
+    {
     }
 
     /// <summary>
