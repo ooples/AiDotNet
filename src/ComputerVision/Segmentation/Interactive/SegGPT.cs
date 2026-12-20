@@ -411,6 +411,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     /// <inheritdoc/>
     /// <remarks>The positive points (label &gt; 0) are drawn as discs of radius <c>max(1, max(h, w) / 32)</c> into a
     /// mask prompt, negative ones carved out of it, and the mask is segmented as <see cref="SegmentFromMask"/> does.</remarks>
+    [AiDotNet.Attributes.ScalarKernel("Rasterizes host point prompts into a mask prompt; not differentiated.")]
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
         if (points is null) throw new ArgumentNullException(nameof(points));
@@ -456,6 +457,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     /// mean <c>[1, h, w]</c>); its score is the mean value over the mask (0 when empty) and its stability the ratio of the
     /// areas at 0.55 and 0.45. For a separate example image use <see cref="SegmentInContext"/>.
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Host post-processing of the detached prediction into a mask and score.")]
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
         if (mask is null) throw new ArgumentNullException(nameof(mask));

@@ -126,6 +126,7 @@ internal sealed class MaskDinoNetwork<T>
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
         _heads = CreateHeadLayers(configuration).ToList();
         layers.AddRange(_heads.Cast<LayerBase<T>>());
+        InitializeHeads(random);
         for (int i = 0; i < configuration.DecoderLayers; i++)
             DecoderLayers.Add(new DeformableDecoderLayer<T>(d, configuration.DecoderFeedForward, configuration.Levels,
                 configuration.DecoderHeads, configuration.DecoderPoints));
@@ -141,8 +142,53 @@ internal sealed class MaskDinoNetwork<T>
     public List<DeformableDecoderLayer<T>> DecoderLayers { get; } = new();
 
     /// <summary>The pixel decoder's encoder layers, then the decoder layers: the parameter modules outside the layer list.</summary>
-    public IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> ParameterModules()
-        => PixelDecoder.EncoderLayers.Cast<AiDotNet.Models.Parameters.IParameterSource<T>?>().Concat(DecoderLayers);
+    public IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> ParameterModules()
+        => PixelDecoder.EncoderLayers.Cast<AiDotNet.Interfaces.IParameterSource<T>?>().Concat(DecoderLayers);
+
+    /// <summary>
+    /// The reference initialization of the decoder heads from <paramref name="random"/>: torch's <c>nn.Linear</c> default
+    /// (weights and biases uniform in <c>+-1/sqrt(in)</c>), the box heads' last layer zeroed (<c>MaskDINODecoder</c>:
+    /// <c>nn.init.constant_(bbox_embed.layers[-1], 0)</c>) and the learnable query tables standard normal
+    /// (<c>nn.Embedding</c>).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One-time head initialization from host random draws.")]
+    private void InitializeHeads(Random random)
+    {
+        var c = Configuration;
+        int d = c.Dim;
+        void Uniform(int index, int inputs, int outputs)
+        {
+            double bound = 1.0 / Math.Sqrt(inputs);
+            double Draw() => (random.NextDouble() * 2 - 1) * bound;
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, (DenseLayer<T>)_heads[index], inputs, outputs, Draw, Draw);
+        }
+
+        Uniform(0, d, d);
+        Uniform(2, d, c.Classes);
+        Uniform(3, d, d); Uniform(4, d, d); Uniform(5, d, d);
+        Uniform(7, 2 * d, d); Uniform(8, d, d);
+        for (int i = 0; i < c.BoxHeads; i++)
+        {
+            int start = FixedHeadLayers + 3 * i;
+            Uniform(start, d, d); Uniform(start + 1, d, d);
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, (DenseLayer<T>)_heads[start + 2], d, 4, () => 0.0, () => 0.0);
+        }
+
+        if (c.LearnableQueries > 0)
+        {
+            int learnStart = FixedHeadLayers + 3 * c.BoxHeads;
+            foreach (var (index, width) in new[] { (learnStart, d), (learnStart + 1, 4) })
+            {
+                var table = (DenseLayer<T>)_heads[index];
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                    table.Forward(new Tensor<T>(new[] { 1, c.LearnableQueries }));
+                var weights = table.GetWeights();
+                AiDotNet.Helpers.SeededNoiseTensors.WriteStandardNormalPairs(weights.AsWritableSpan(), random, 1.0);
+                weights.IncrementVersion();
+                _engine.InvalidatePersistentTensor(weights);
+            }
+        }
+    }
 
     private static IEnumerable<ILayer<T>> CreateHeadLayers(MaskDinoNetworkConfiguration c)
     {
