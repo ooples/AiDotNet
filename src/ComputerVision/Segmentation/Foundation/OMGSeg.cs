@@ -361,6 +361,12 @@ internal sealed class OMGSegNetwork<T>
     public IReadOnlyList<Common.Mask2FormerPrediction<T>> Forward(Tensor<T> image)
     {
         var (maskFeatures, levels) = Image.Encode(image);
+        return Decode(maskFeatures, levels);
+    }
+
+    /// <summary>The classified decoder predictions on given mask features and memory levels.</summary>
+    public IReadOnlyList<Common.Mask2FormerPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Common.Mask2FormerMemoryLevel<T>> levels)
+    {
         int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], hw = maskFeatures.Shape[2] * maskFeatures.Shape[3];
         var pixels = _engine.TensorPermute(_engine.Reshape(maskFeatures, new[] { b, d, hw }), new[] { 0, 2, 1 }); // [B, HW, D]
         return Image.Decode(maskFeatures, levels).Select(prediction => Classify(prediction, pixels)).ToList();
