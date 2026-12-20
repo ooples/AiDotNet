@@ -204,6 +204,13 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             ProjectionDim = o.ProjectionDimension,
             Decoder = new Common.Mask2FormerNetworkConfiguration
             {
+                // The pixel decoder reads the four ProjectionDimension-wide feature maps of the diffusion backbone (only
+                // their widths are read from this; the backbone is ODISE's own).
+                Backbone = new Common.MultiScaleBackboneConfiguration
+                {
+                    Kind = Common.MultiScaleBackboneKind.ConvNeXt,
+                    Widths = Enumerable.Repeat(o.ProjectionDimension, 4).ToArray(),
+                },
                 Dim = o.HiddenDimension,
                 Queries = o.NumQueries,
                 DecoderLayers = o.DecoderLayers,
@@ -298,6 +305,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
@@ -364,6 +372,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             value =>
             {
                 if (value is null) return;
+                // Fitted state: owned storage, never arena scratch.
+                using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
                 var network = _network ?? throw new InvalidOperationException("The saved model has a native ODISE network but this instance has none.");
                 if (value.Length != network.ClassEmbeddings.Length)
                     throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {network.ClassEmbeddings.Length}.");

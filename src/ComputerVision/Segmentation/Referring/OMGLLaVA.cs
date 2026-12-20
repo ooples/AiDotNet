@@ -311,6 +311,8 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
             value =>
             {
                 if (value is null) return;
+                // Fitted state: owned storage, never arena scratch.
+                using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
                 var seg = (_network ?? throw new InvalidOperationException("The saved model has a native OMG-LLaVA network but this instance has none.")).Seg;
                 if (value.Length != seg.ClassEmbeddings.Length)
                     throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {seg.ClassEmbeddings.Length}.");
@@ -346,6 +348,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         // The base constructor calls this before the options exist; the constructors call it again.
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("OMG-LLaVA builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
