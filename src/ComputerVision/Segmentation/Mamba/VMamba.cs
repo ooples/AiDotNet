@@ -96,8 +96,11 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
     private readonly VMambaModelSize _modelSize;
-    // True when no loss was passed to the constructor: a step then trains both heads as mmseg does.
+    // True when a multiclass model got no loss at construction: a step then trains both heads as mmseg does. A binary
+    // model (one class) keeps the base's binary cross-entropy, whose standard step has a learning signal.
     private readonly bool _paperObjective;
+    // The loss in place after construction. A loss configured later (SetLossFunction) replaces it and takes the standard step.
+    private readonly ILossFunction<T> _constructedLoss;
     private VMambaNetwork<T>? _network;
     private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     #endregion
@@ -128,7 +131,8 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
         : base(architecture, optimizer, lossFunction, ValidatedClasses(options ??= new VMambaOptions()))
     {
         _options = options; Options = _options;
-        _paperObjective = lossFunction is null;
+        _paperObjective = lossFunction is null && _numClasses > 1;
+        _constructedLoss = LossFunction;
         ApplyVMambaInputFallback(architecture);
         _modelSize = _options.ModelSize;
         InitializeLayers();
@@ -191,14 +195,15 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        if (!_paperObjective) return false;
+        if (!_paperObjective || !ReferenceEquals(LossFunction, _constructedLoss)) return false;
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
         var (image, labels) = PrepareTrainingPair(input, expectedOutput, 0);
         if (labels is null) throw new ArgumentNullException(nameof(expectedOutput));
         if (image.Rank != 4) throw new ArgumentException($"Training requires rank 3 [C,H,W] or 4 [B,C,H,W], got rank {input.Shape.Length}.", nameof(input));
         int batch = image.Shape[0], height = image.Shape[2], width = image.Shape[3];
-        if (labels.Shape[0] != batch) throw new ArgumentException($"Batch size mismatch: input has {batch} but the target has {labels.Shape[0]}.", nameof(expectedOutput));
+        // One image's class-index mask [H, W] gains the batch axis with the image before the batch sizes are compared.
         if (labels.Rank == 2 && batch == 1) labels = Engine.Reshape(labels, new[] { 1, labels.Shape[0], labels.Shape[1] });
+        if (labels.Shape[0] != batch) throw new ArgumentException($"Batch size mismatch: input has {batch} but the target has {labels.Shape[0]}.", nameof(expectedOutput));
         if (_numClasses > 1 && Common.SegmentationTargets.IsClassLabels(labels, 2, _numClasses))
             Common.SegmentationTargets.ValidateClassLabels(labels, _numClasses, nameof(expectedOutput));
         var target = Common.SegmentationTargets.OneHot(Engine, new[] { batch, _numClasses, height, width }, labels);

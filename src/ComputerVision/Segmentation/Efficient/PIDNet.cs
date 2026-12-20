@@ -94,8 +94,11 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from SemanticSegmentationBase -> SegmentationModelBase.
     private readonly PIDNetModelSize _modelSize;
-    // True when no loss was passed to the constructor: a step then minimizes the paper's objective.
+    // True when a multiclass model got no loss at construction: a step then minimizes the paper's objective. A binary
+    // model (one class) keeps the base's binary cross-entropy, whose standard step has a learning signal.
     private readonly bool _paperObjective;
+    // The loss in place after construction. A loss configured later (SetLossFunction) replaces it and takes the standard step.
+    private readonly ILossFunction<T> _constructedLoss;
     private PIDNetNetwork<T>? _network;
     #endregion
 
@@ -132,7 +135,8 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
             ValidatedClasses(options))
     {
         _options = options; Options = _options;
-        _paperObjective = lossFunction is null;
+        _paperObjective = lossFunction is null && _numClasses > 1;
+        _constructedLoss = LossFunction;
         ApplyCityscapesDefaultGeometry(architecture);
         _modelSize = _options.ModelSize;
         InitializeLayers();
@@ -226,6 +230,12 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
+        if (!ReferenceEquals(LossFunction, _constructedLoss))
+        {
+            // A loss configured after construction leaves the ignored label out, as one passed to the constructor does.
+            LossFunction = Common.IgnoreIndexMaskedLoss<T>.Apply(LossFunction, _options.IgnoreIndex, 2) ?? LossFunction;
+            return false;
+        }
         if (!_paperObjective) return false;
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
         var (image, labels) = PrepareTrainingPair(input, expectedOutput, 0);

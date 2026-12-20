@@ -102,6 +102,8 @@ public class DiffCutSegmentationOptions : SegmentationModelOptions
         if (ImageSize <= 0 || VaeBaseChannels <= 0 || AttentionHeadDimension <= 0 || ContextDimension <= 0
             || PooledTextDimension <= 0 || AddTimeDimension <= 0 || MaskSize <= 0 || Alpha <= 0 || Tau <= 0)
             throw new ArgumentException("DiffCut's sizes and cut settings must be positive.");
+        if (double.IsNaN(Alpha) || double.IsInfinity(Alpha) || double.IsNaN(Tau) || double.IsInfinity(Tau))
+            throw new ArgumentException("DiffCut's Alpha and Tau must be finite.");
         if (Timestep < 0 || Timestep > 999)
             throw new ArgumentOutOfRangeException(nameof(Timestep), "The timestep must lie in [0, 999].");
     }

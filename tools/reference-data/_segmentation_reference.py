@@ -4,10 +4,12 @@ open_vocab_reference.py, seem_reference.py, ovsam_reference.py).
 The C# side is tests/AiDotNet.Tests/ComputerVision/SegmentationReferenceData.cs, which regenerates the same weights
 and inputs from the same formulas, so a fixture only stores the outputs.
 """
+import atexit
 import importlib.util
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -73,13 +75,35 @@ def record(output, stride):
             "samples": [float(v) for v in flat[::stride]]}
 
 
+_CACHE_ROOT = None
+
+
+def _cache_root():
+    """This process's owner-only download directory (mkdtemp creates it with mode 0700), removed at exit. Another
+    account cannot pre-create or replace the sources it holds, which import_file executes."""
+    global _CACHE_ROOT
+    if _CACHE_ROOT is None:
+        _CACHE_ROOT = tempfile.mkdtemp(prefix="aidotnet-reference-")
+        atexit.register(shutil.rmtree, _CACHE_ROOT, True)
+    return _CACHE_ROOT
+
+
 def fetch(repository, commit, path, cache_name):
-    """Downloads one upstream file at a pinned commit into a temporary cache and returns its local path."""
-    cache = os.path.join(tempfile.gettempdir(), f"aidotnet-{cache_name}-{commit[:12]}")
+    """Downloads one upstream file at a pinned commit into this process's private cache and returns its local path."""
+    cache = os.path.join(_cache_root(), f"{cache_name}-{commit[:12]}")
     target = os.path.join(cache, *path.split("/"))
     if not os.path.exists(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        urllib.request.urlretrieve(f"https://raw.githubusercontent.com/{repository}/{commit}/{path}", target)
+        # Download beside the target and publish it only once complete, so a failed download is retried, never imported.
+        handle, partial = tempfile.mkstemp(dir=os.path.dirname(target), suffix=".part")
+        os.close(handle)
+        try:
+            urllib.request.urlretrieve(f"https://raw.githubusercontent.com/{repository}/{commit}/{path}", partial)
+            os.replace(partial, target)
+        except BaseException:
+            if os.path.exists(partial):
+                os.remove(partial)
+            raise
     return target
 
 
