@@ -70,11 +70,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("UniVS: Unified and Universal Video Segmentation with Prompts as Queries", "https://arxiv.org/abs/2402.18115", Year = 2024, Authors = "Li et al.")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.00005, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.9, 0.95],
-                Source = "UniVS (Li et al. 2024) builds its segmentation network and solver on Mask2Former (Cheng et al. 2022, Sec. 4): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, the rate decayed by a factor of 10 at 0.9 and 0.95 fractions of the total training steps.")]
-public partial class UniVS<T> : Common.VideoSegmentationBase<T>
+                Source = "UniVS (Li et al. 2024), configs/univs/Base.yaml SOLVER: AdamW with BASE_LR 0.00005 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01, on Mask2Former's solver (Cheng et al. 2022, Sec. 4), whose rate decays by a factor of 10 at 0.9 and 0.95 fractions of the total training steps.")]
+public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UniVSOptions _options;
 
@@ -87,7 +87,10 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     private readonly Common.Mask2FormerNetworkConfiguration _configuration;
     private Common.Mask2FormerNetwork<T>? _network;
     // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
+    // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
+    private readonly ILossFunction<T>? _lossFunction;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     private bool _lazyShapesWarmed;
     #endregion
 
@@ -122,7 +125,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
         // Materialize every lazy conv/BN layer up front (one real eval-mode forward). DeepCopy /
@@ -191,24 +194,25 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     }
 
     /// <summary>
-    /// Builds the optimizer used when the constructor was given none: Mask2Former's AdamW recipe (learning rate 1e-4,
-    /// weight decay 0.05, gradients clipped to norm 0.01), the solver UniVS's segmentation network inherits.
+    /// Builds the optimizer used when the constructor was given none: UniVS's detectron2 solver (configs/univs/Base.yaml:
+    /// AdamW at 5e-5 with weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01; detectron2's
+    /// WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED of 0).
     /// </summary>
     /// <remarks>
     /// The set-prediction loss uses Hungarian matching, so a small parameter change can flip an assignment and produce
     /// an abrupt gradient; clipping bounds what one such flip can do.
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
-        => PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = 1e-4,
-                    WeightDecay = 0.05,
-                    EnableGradientClipping = true,
-                    MaxGradientNorm = 0.01,
-                }));
+    {
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var spec = _network.Spec;
+        var embeddings = new[] { spec.QueryFeaturesIndex, spec.QueryEmbedIndex, spec.LevelIndex }
+            .Where(index => index >= 0).Select(index => _network.DecoderLayers[index]);
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(),
+            Layers.Take(_network.PixelDecoderLayerStart), embeddings,
+            LayersIncludingComponents().Cast<object?>().Concat(_network.PixelDecoder.EncoderLayers)));
+    }
 
     #endregion
 
@@ -270,6 +274,23 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
+    }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The objective a training step minimizes: the set-prediction loss (Hungarian-matched class cross-entropy, mask
+    /// BCE and Dice over every decoder layer), or the configured loss when one was given.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new NoGradScope<T>();
+        return SetPredictionLoss(input, target).ToArray()[0];
     }
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>

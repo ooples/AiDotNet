@@ -3,6 +3,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -68,14 +69,25 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("OMG-Seg: Is One Model Good Enough For All Segmentation?", "https://arxiv.org/abs/2401.10229", Year = 2024, Authors = "Li et al.")]
-public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8,
+                MaxGradientNorm = 0.01, WarmupSteps = 500,
+                Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1, MilestoneFractions = [8.0 / 12, 11.0 / 12],
+                Source = "lxtGH/OMG-Seg seg/configs/_base_/schedules/schedule_12e.py (inherited by "
+                        + "m2_train_close_set/omg_convl_coco_vid_ade_yt19_yt21_vip_city.py): AdamW lr 0.0001, weight_decay 0.05, "
+                        + "eps 1e-8, betas (0.9, 0.999); LinearLR warmup from 0.001x over 500 iterations, then MultiStepLR "
+                        + "x0.1 at epochs 8 and 11 of 12; clip_grad max_norm 0.01; paramwise backbone lr_mult 0.1 (the CLIP "
+                        + "backbone is trained, fix=False), no decay on query_embed, query_feat, level_embed and norms "
+                        + "(the last two built by the model's DetectronSolver).")]
+public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly OMGSegOptions _options;
 
     // Only OMG-Seg's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private OMGSegNetwork<T>? _network;
     private bool _lazyShapesResolved;
 
@@ -116,7 +128,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         options.Validate();
         _options = options;
         Options = _options;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
@@ -198,14 +210,42 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
+    /// <summary>
+    /// OMG-Seg's solver (seg/configs/_base_/schedules/schedule_12e.py optim_wrapper): AdamW at 1e-4 with weight decay
+    /// 0.05, the backbone at 0.1x, no decay on the query and level embeddings and on normalization parameters, and
+    /// gradient-norm clipping at 0.01 - the detectron2-style solver the Mask2Former family shares.
+    /// </summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    {
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        return PaperOptimizerFactory.VerifyHandBuilt(this,
+            _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+    }
+
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _network is not null;
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
 
     /// <summary>The set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

@@ -1385,8 +1385,12 @@ public class PanopticVideoFewShotSegmentationReferenceTests
 
         var postTrainPredTwo = twoBranches.Predict(image).ToArray();
         var postTrainPredA = threeBranchesA.Predict(image).ToArray();
-        var postTrainPredB = threeBranchesB.Predict(image).ToArray();
         Assert.Contains(Enumerable.Range(0, postTrainPredA.Length), i => Math.Abs(postTrainPredTwo[i] - postTrainPredA[i]) > 1e-4);
-        Assert.Contains(Enumerable.Range(0, postTrainPredA.Length), i => Math.Abs(postTrainPredA[i] - postTrainPredB[i]) > 1e-4);
+        // The atrous rates belong to the training-only auxiliary semantic head (deeplab2's kMaX: ASPP on res5); they reach
+        // inference only through the shared backbone's training updates, which after one AdamW step (lr * sign(g)) can
+        // coincide. So the trained rate sets are compared where the rates act: the auxiliary semantic logits.
+        var postTrainSemanticA = threeBranchesA.AuxiliarySemanticLogits(image).ToArray();
+        var postTrainSemanticB = threeBranchesB.AuxiliarySemanticLogits(image).ToArray();
+        Assert.Contains(Enumerable.Range(0, postTrainSemanticA.Length), i => Math.Abs(postTrainSemanticA[i] - postTrainSemanticB[i]) > 1e-4);
     }
 }
