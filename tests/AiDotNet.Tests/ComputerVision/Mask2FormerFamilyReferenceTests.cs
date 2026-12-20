@@ -115,6 +115,7 @@ public class Mask2FormerFamilyReferenceTests
         var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
         {
             NumClasses = Classes,
+            NumQueries = configuration.Queries,
             ArchitectureOverride = configuration,
             Seed = 7,
         });
@@ -201,6 +202,7 @@ public class Mask2FormerFamilyReferenceTests
         var model = new OMGSeg<double>(Architecture(), options: new OMGSegOptions
         {
             NumClasses = Classes,
+            NumQueries = configuration.Queries,
             ArchitectureOverride = configuration,
             TextDimOverride = 12,
             Seed = 11,
@@ -290,6 +292,7 @@ public class Mask2FormerFamilyReferenceTests
         var model = new XDecoder<double>(Architecture(), options: new XDecoderOptions
         {
             NumClasses = Classes,
+            NumQueries = configuration.Queries,
             ArchitectureOverride = configuration,
             Seed = 17,
         });

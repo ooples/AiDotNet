@@ -167,7 +167,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
 
     private Common.Mask2FormerNetworkConfiguration Configuration()
         => (_options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels))
-            with { Classes = _numClasses, LinearClassHead = false, InputProjectionBias = false };
+            with { Classes = _numClasses, Queries = _options.NumQueries, LinearClassHead = false, InputProjectionBias = false };
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

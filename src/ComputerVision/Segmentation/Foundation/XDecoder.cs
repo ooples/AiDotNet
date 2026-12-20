@@ -190,7 +190,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>
     private XDecoderConfiguration Configuration()
         => (_options.ArchitectureOverride
             ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate))
-            with { Classes = _numClasses };
+            with { Classes = _numClasses, Queries = _options.NumQueries };
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
