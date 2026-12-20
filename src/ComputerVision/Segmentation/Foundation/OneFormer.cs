@@ -75,12 +75,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("OneFormer: One Transformer to Rule Universal Image Segmentation", "https://arxiv.org/abs/2211.06220", Year = 2023, Authors = "Jitesh Jain, Jiachen Li, MangTik Chiu, Ali Hassani, Nikita Orlov, Humphrey Shi")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.1,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = LearningRateSchedulerType.Polynomial,
-                Source = "Jain et al. 2023, Sec. 4: when training on ADE20K and Cityscapes, AdamW with "
-                        + "a base learning rate of 0.0001, poly learning rate decay and a weight decay "
-                        + "of 0.1. The polynomial power is not stated, so none is declared.")]
-public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
+                Source = "Jain et al. 2023, Sec. 4 and SHI-Labs/OneFormer configs/ade20k/Base-ADE20K-UnifiedSegmentation.yaml "
+                        + "(and the Cityscapes base) SOLVER: AdamW with BASE_LR 0.0001, WEIGHT_DECAY 0.05, WarmupPolyLR with "
+                        + "WARMUP_ITERS 0, full-model gradient clipping at CLIP_VALUE 0.01, BACKBONE_MULTIPLIER 0.1 and no decay "
+                        + "on norm and embedding parameters (the last two built by the model's DetectronSolver). The "
+                        + "polynomial power is not in the yaml (detectron2's POLY_LR_POWER default), so none is declared.")]
+public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly OneFormerOptions _options;
 
@@ -94,7 +96,9 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     private readonly int _windowSize;
     private readonly int _patchSize;
     private readonly int _mlpRatio;
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
     private bool _lazyShapesResolved;
 
@@ -132,7 +136,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         options.Validate();
         _options = options;
         Options = _options;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         // Resolved EAGERLY, not through the base's lazy CreateDefaultOptimizer(): OneFormer's
         // override validates LearningRate/WeightDecay/MaxGradientNorm, and that validation has
         // always fired at construction time rather than at the first training step.
@@ -196,7 +200,9 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     }
 
     /// <summary>
-    /// Builds the optimizer used when the constructor was given none: AdamW from the options, with gradient clipping.
+    /// Builds the optimizer used when the constructor was given none: detectron2's AdamW solver from the options
+    /// (configs/ade20k/Base-ADE20K-UnifiedSegmentation.yaml SOLVER: BASE_LR 1e-4, WEIGHT_DECAY 0.05, BACKBONE_MULTIPLIER
+    /// 0.1, full-model clipping at 0.01; oneformer/config.py WEIGHT_DECAY_EMBED 0 and detectron2's WEIGHT_DECAY_NORM 0).
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
@@ -206,6 +212,14 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
             throw new ArgumentOutOfRangeException(nameof(_options.WeightDecay), "Weight decay cannot be negative.");
         if (_options.MaxGradientNorm < 0.0)
             throw new ArgumentOutOfRangeException(nameof(_options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
+
+        if (_network is not null)
+        {
+            var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
+                ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
+            return PaperOptimizerFactory.VerifyHandBuilt(this,
+                _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+        }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
@@ -337,11 +351,26 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _network is not null;
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
 
     /// <summary>The set-prediction loss of one training batch on the semantic task.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

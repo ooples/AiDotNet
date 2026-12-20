@@ -1,4 +1,5 @@
-﻿using AiDotNet.LearningRateSchedulers;
+﻿using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -84,14 +85,16 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2023, Sec. 4: main training uses a learning rate of 1e-5 for "
                         + "150,000 iterations.")]
-public partial class DEVA<T> : Common.VideoSegmentationBase<T>
+public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly DEVAOptions _options;
 
     // Only DEVA's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from VideoSegmentationBase -> SegmentationModelBase.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _image;
     private DEVAPropagationNetwork<T>? _propagation;
     private bool _lazyShapesResolved;
@@ -129,7 +132,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
@@ -236,11 +239,26 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     /// <summary>Trains the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _image is null) return false;
+        if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _image is not null;
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
 
     /// <summary>The image-level model's set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

@@ -1,4 +1,5 @@
-﻿using AiDotNet.LearningRateSchedulers;
+﻿using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -73,18 +74,20 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Masked-attention Mask Transformer for Universal Image Segmentation", "https://arxiv.org/abs/2112.01527", Year = 2022, Authors = "Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexander Kirillov, Rohit Girdhar")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
-                MilestoneFractions = [0.9, 0.95],
-                Source = "Cheng et al. 2022, Sec. 4: AdamW with an initial learning rate of 0.0001 and weight decay 0.05 for all backbones, the rate decayed by a factor of 10 at 0.9 and 0.95 fractions of the total training steps. The paper also applies a 0.1 rate multiplier to the backbone, which is a per-parameter-group setting this recipe does not express.")]
-public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
+                MilestoneFractions = [0.88889, 0.96296],
+                Source = "Cheng et al. 2022, Sec. 4 and configs/coco/panoptic-segmentation/Base-COCO-PanopticSegmentation.yaml SOLVER: AdamW with BASE_LR 0.0001 and WEIGHT_DECAY 0.05, the rate decayed by 10x at STEPS (327778, 355092) of MAX_ITER 368750, full-model gradient clipping at CLIP_VALUE 0.01, BACKBONE_MULTIPLIER 0.1 and no decay on norm and embedding parameters (the last two built by the model's DetectronSolver). WARMUP_FACTOR 1.0 makes the 10 warmup iterations a no-op, so none is declared.")]
+public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly Mask2FormerOptions _options;
 
     // Only Mask2Former's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _network;
     private bool _lazyShapesResolved;
 
@@ -142,18 +145,20 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
         options.Validate();
         _options = options;
         Options = _options;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
     /// <summary>
     /// Builds the optimizer used when the constructor was given none.
     /// </summary>
-    /// <returns>AdamW configured from this model's options.</returns>
+    /// <returns>detectron2's AdamW solver configured from this model's options.</returns>
     /// <remarks>
     /// <para>
-    /// AdamW with the paper's 1e-4 learning rate and 0.05 weight decay (Cheng et al. 2022, section 4), with gradient
-    /// clipping. Mask2Former's loss uses HUNGARIAN MATCHING, a discrete assignment, so a small parameter change can flip
+    /// The official solver (configs/coco/panoptic-segmentation/Base-COCO-PanopticSegmentation.yaml SOLVER and
+    /// train_net.py build_optimizer): AdamW at 1e-4 with weight decay 0.05, the backbone at 0.1x (BACKBONE_MULTIPLIER), no
+    /// decay on normalization parameters and <c>nn.Embedding</c> tables (WEIGHT_DECAY_NORM / WEIGHT_DECAY_EMBED 0), and
+    /// full-model gradient-norm clipping at 0.01. Mask2Former's loss uses HUNGARIAN MATCHING, a discrete assignment, so a small parameter change can flip
     /// which prediction is matched to which target and produce an abrupt gradient; clipping bounds what one such flip
     /// can do.
     /// </para>
@@ -166,6 +171,14 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
             throw new ArgumentOutOfRangeException(nameof(_options.WeightDecay), "Weight decay cannot be negative.");
         if (_options.MaxGradientNorm < 0.0)
             throw new ArgumentOutOfRangeException(nameof(_options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
+
+        if (_network is not null)
+        {
+            var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
+                ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
+            return PaperOptimizerFactory.VerifyHandBuilt(this,
+                _network.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+        }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
@@ -295,11 +308,26 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     /// </remarks>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _network is not null;
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

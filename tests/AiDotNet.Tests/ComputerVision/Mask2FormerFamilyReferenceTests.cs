@@ -147,6 +147,153 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void Mask2Former_DeclaredObjective_IsTheSetPredictionLossTrainDescends()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+        var x = Image(3);
+        var y = Target();
+        model.SetTrainingMode(false);
+        double before = objective.EvaluateTrainingObjective(x, y);
+        Assert.Equal(model.SetPredictionLoss(x, y).ToArray()[0], before, 12);
+        // The set loss sums the class CE, BCE and Dice of every prediction: far above a per-pixel CE of the inference.
+        Assert.True(before > Math.Log(Classes + 1), $"The set-prediction objective {before} is below one class CE term.");
+
+        for (int step = 0; step < 5; step++) model.Train(x, y);
+        model.SetTrainingMode(false);
+        double after = objective.EvaluateTrainingObjective(x, y);
+        Assert.True(after < before, $"Training did not lower the declared objective ({before} -> {after}).");
+    }
+
+    [Fact]
+    public void Mask2Former_DeclaredObjective_WithAGivenLossFunction_IsTheStandardObjective()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>(),
+            options: new Mask2FormerOptions
+            {
+                NumClasses = Classes,
+                NumQueries = configuration.Queries,
+                ArchitectureOverride = configuration,
+                Seed = 7,
+            });
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+        var x = Image(3);
+        var y = Target();
+        model.SetTrainingMode(false);
+        // Train takes the standard step on the given loss, so the declared objective is that step's objective.
+        Assert.Equal(model.EvaluateTrainingObjective(x, y), objective.EvaluateTrainingObjective(x, y), 12);
+    }
+
+    /// <summary>The five set-prediction models on reduced configurations, built with <paramref name="seed"/>.</summary>
+    private static NeuralNetworkBase<double> TinyModel(string name, int seed)
+    {
+        switch (name)
+        {
+            case "Mask2Former":
+                var m2f = Tiny(TinyResNet());
+                return new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+                { NumClasses = Classes, NumQueries = m2f.Queries, ArchitectureOverride = m2f, Seed = seed });
+            case "OneFormer":
+                return new OneFormer<double>(Architecture(), options: new OneFormerOptions
+                {
+                    NumClasses = Classes, NumQueries = 4, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 32, 64 },
+                    StageDepths = new[] { 1, 1, 1, 1 }, AttentionHeads = new[] { 1, 2, 4, 8 }, DecoderDimension = 16,
+                    WindowSize = 4, MlpRatio = 2, Seed = seed,
+                });
+            case "OMGSeg":
+                var omg = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
+                { LinearClassHead = false, InputProjectionBias = false };
+                return new OMGSeg<double>(Architecture(), options: new OMGSegOptions
+                { NumClasses = Classes, NumQueries = omg.Queries, ArchitectureOverride = omg, TextDimOverride = 12, Seed = seed });
+            case "XDecoder":
+                var xd = new XDecoderConfiguration
+                {
+                    Backbone = TinySwin(), Hidden = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32,
+                    DecoderLayers = 3, Queries = 6, TextDim = 12, Classes = Classes,
+                };
+                return new XDecoder<double>(Architecture(), options: new XDecoderOptions
+                { NumClasses = Classes, NumQueries = xd.Queries, ArchitectureOverride = xd, Seed = seed });
+            case "DEVA":
+                var deva = new DEVAConfiguration
+                {
+                    Image = Tiny(TinyResNet()),
+                    Propagation = new DEVAPropagationConfiguration
+                    { KeyEncoder = ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8 },
+                };
+                return new DEVA<double>(Architecture(), options: new DEVAOptions
+                { NumClasses = Classes, ArchitectureOverride = deva, Seed = seed });
+            default:
+                throw new ArgumentOutOfRangeException(nameof(name));
+        }
+    }
+
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("XDecoder")]
+    [InlineData("DEVA")]
+    public void SetPredictionModels_Clone_KeepsTheDeclaredObjective(string name)
+    {
+        var model = TinyModel(name, 23);
+        var x = Image(4);
+        var y = Target();
+        model.Predict(x);
+        var clone = (NeuralNetworkBase<double>)model.Clone();
+        model.SetTrainingMode(false);
+        clone.SetTrainingMode(false);
+        // A clone built with NeuralNetworkBase.LossFunction's resolved default instead of the original null argument
+        // trains (and declares) the per-pixel loss rather than the set-prediction loss.
+        double original = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(x, y);
+        double cloned = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)clone).EvaluateTrainingObjective(x, y);
+        Assert.Equal(original, cloned, 10);
+    }
+
+    [Fact]
+    public void DetectronSolver_SwinRelativePositionTables_TakeNoWeightDecay()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        { NumClasses = Classes, NumQueries = configuration.Queries, ArchitectureOverride = configuration, Seed = 7 });
+        model.Predict(Image(1));
+        var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
+        var solver = new DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var optimizer = network.CreateSolver(solver, model.CollectTrainableParameters(), model.Layers, model.LayersIncludingComponents());
+        var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        var parameters = options.MaskParameters ?? throw new InvalidOperationException("The solver set no parameter masks.");
+        var decay = options.WeightDecayMask ?? throw new InvalidOperationException("The solver set no decay mask.");
+
+        double DecayOf(Tensor<double> tensor)
+        {
+            int offset = 0;
+            foreach (var p in parameters)
+            {
+                if (ReferenceEquals(p, tensor)) return decay[offset];
+                offset += p.Length;
+            }
+            throw new InvalidOperationException("The tensor is not among the solver's parameters.");
+        }
+
+        var blocks = model.Layers.OfType<AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<double>>().ToList();
+        Assert.NotEmpty(blocks);
+        foreach (var block in blocks)
+        {
+            var modules = block.ReferenceModules;
+            Assert.Equal(0.0, DecayOf(modules.RelativePositionBiasTable));
+            Assert.Equal(1.0, DecayOf(modules.Qkv.GetTrainableParameters().First()));
+            Assert.Equal(1.0, DecayOf(modules.Projection.GetTrainableParameters().First()));
+        }
+    }
+
+    [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions

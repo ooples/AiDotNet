@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -217,7 +218,6 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
     public ResNetMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
     {
         _ = engine;
-        _ = random;
         if (c.StemWidth != 64 || !c.Widths.SequenceEqual(new[] { 64, 128, 256, 512 }))
             throw new ArgumentException("The ResNet backbone has torchvision's widths.", nameof(c));
         Network = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
@@ -226,6 +226,9 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
                 Variant = c.ResNetVariant,
                 InChannels = c.InputChannels,
                 FrozenBatchNorm = c.FrozenBatchNorm,
+                // The torchvision initialization draws from the owner's seeded stream: left unseeded, the nested model
+                // construction initialized the trunk from an unseeded generator, so a seeded owner differed per build.
+                Seed = random.Next(),
             });
         layers.AddRange(Network.Layers.Cast<LayerBase<T>>());
         Channels = c.Channels;
@@ -667,6 +670,7 @@ internal sealed class Mask2FormerNetwork<T>
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.");
         Backbone = backbone ?? throw new ArgumentNullException(nameof(backbone));
+        PixelDecoderLayerStart = layers.Count;
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration);
         Spec = configuration.DecoderSpec;
         _decoderLayers = Mask2FormerTransformerDecoder.CreateLayers<T>(Spec).ToList();
@@ -683,7 +687,34 @@ internal sealed class Mask2FormerNetwork<T>
 
     public IMultiScaleBackbone<T> Backbone { get; }
 
+    /// <summary>
+    /// The index in the layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
+    /// </summary>
+    public int PixelDecoderLayerStart { get; }
+
     public MSDeformAttnPixelDecoder<T> PixelDecoder { get; }
+
+    /// <summary>
+    /// The transformer decoder's <c>nn.Embedding</c> tables (<c>query_feat</c>, <c>query_embed</c>, <c>level_embed</c>), which
+    /// detectron2's solver trains without weight decay (<c>WEIGHT_DECAY_EMBED</c> 0). The pixel decoder's
+    /// <c>level_embed</c> is an <c>nn.Parameter</c> in the reference and decays like any weight.
+    /// </summary>
+    public IEnumerable<ILayer<T>> EmbeddingLayers()
+    {
+        if (Spec.LearnedQueryFeatures) yield return _decoderLayers[Spec.QueryFeaturesIndex];
+        yield return _decoderLayers[Spec.QueryEmbedIndex];
+        if (Spec.Levels > 1) yield return _decoderLayers[Spec.LevelIndex];
+    }
+
+    /// <summary>
+    /// detectron2's solver over a model whose layer list holds this network's backbone first (Mask2Former, OneFormer,
+    /// OMG-Seg): the backbone is the first <see cref="PixelDecoderLayerStart"/> layers, the embeddings are
+    /// <see cref="EmbeddingLayers"/>, and the deformable encoder layers are walked with the model's layers for their norms.
+    /// </summary>
+    internal AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateSolver(DetectronSolver solver,
+        IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<ILayer<T>> layers, IEnumerable<ILayer<T>> modelModules)
+        => solver.Create(parameters, layers.Take(PixelDecoderLayerStart), EmbeddingLayers(),
+            modelModules.Cast<object?>().Concat(PixelDecoder.EncoderLayers));
 
     /// <summary>The deformable encoder layers as one parameter source.</summary>
     public CvParameterModule<T> EncoderComponent { get; }
@@ -735,6 +766,29 @@ internal sealed class Mask2FormerNetwork<T>
             prediction.MaskLogits, prediction.Height, prediction.Width, height, width));               // [B, N, HW]
         var scores = engine.TensorMatMul(engine.TensorPermute(probabilities, new[] { 0, 2, 1 }), masks); // [B, K, HW]
         return engine.Reshape(scores, new[] { b, k, height, width });
+    }
+
+    /// <summary>
+    /// The value of the objective a model of this family trains, for <see cref="ITrainingObjectiveProvider{T}"/>: the
+    /// set-prediction loss when Train runs it, else the standard objective Train then descends (the configured loss on
+    /// the training forward, through <see cref="NeuralNetworkBase{T}.EvaluateTrainingObjective"/>). Nothing is recorded
+    /// for gradients and no parameter changes; the caller's training mode (dropout) is kept.
+    /// </summary>
+    /// <param name="model">The model.</param>
+    /// <param name="setPredictionLoss">The model's set-prediction loss of <c>(input, target)</c>, or null when its Train
+    /// takes the standard step (a loss function was given to the constructor).</param>
+    /// <param name="input">The objective input.</param>
+    /// <param name="target">The training target.</param>
+    internal static T EvaluateTrainingObjective(NeuralNetworkBase<T> model, Func<Tensor<T>, Tensor<T>, Tensor<T>>? setPredictionLoss,
+        Tensor<T> input, Tensor<T> target)
+    {
+        if (model is null) throw new ArgumentNullException(nameof(model));
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (setPredictionLoss is null) return model.EvaluateTrainingObjective(input, target);
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGradient = new NoGradScope<T>();
+        return setPredictionLoss(input, target)[0];
     }
 
     /// <summary>
