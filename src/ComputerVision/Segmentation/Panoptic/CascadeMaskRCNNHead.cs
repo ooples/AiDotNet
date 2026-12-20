@@ -329,4 +329,66 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
 
         return engine.TensorConcatenate(pasted, 0);
     }
+
+    /// <summary>
+    /// The instance targets of a per-pixel instance-id map (detectron2's panoptic annotations as the instance branch
+    /// reads them): each instance's box (x1, y1, x2, y2; the end exclusive), its class (the majority of
+    /// <paramref name="classMap"/> over its pixels, which a panoptic annotation holds constant per segment) and its
+    /// mask <c>[M, 1, H, W]</c>, in increasing id order.
+    /// </summary>
+    /// <param name="instanceIds">Instance ids <c>[H, W]</c>; <c>0</c> is no instance.</param>
+    /// <param name="classMap">Instance classes <c>[H, W]</c> in <c>[0, numClasses)</c>.</param>
+    /// <param name="numClasses">The number of instance classes.</param>
+    internal static (List<double[]> Boxes, List<int> Classes, Tensor<T> Masks) TargetsFromInstanceIds(
+        Tensor<T> instanceIds, Tensor<T> classMap, int numClasses)
+    {
+        if (instanceIds is null) throw new ArgumentNullException(nameof(instanceIds));
+        if (classMap is null) throw new ArgumentNullException(nameof(classMap));
+        if (instanceIds.Rank != 2 || classMap.Rank != 2 || !instanceIds.Shape.ToArray().SequenceEqual(classMap.Shape.ToArray()))
+            throw new ArgumentException("The instance-id and class maps must both be [H, W].", nameof(classMap));
+        var engine = AiDotNetEngine.Current;
+        int h = instanceIds.Shape[0], w = instanceIds.Shape[1], hw = h * w;
+        var ids = engine.TensorClampMin(engine.Reshape(instanceIds, new[] { hw }).Cast<int>(), 0);
+        int[] idCounts = engine.TensorBinCount(ids, null).ToArray();
+        var present = new List<int>();
+        var row = new int[idCounts.Length];
+        for (int id = 0; id < idCounts.Length; id++)
+        {
+            row[id] = -1;
+            if (id > 0 && idCounts[id] > 0)
+            {
+                row[id] = present.Count;
+                present.Add(id);
+            }
+        }
+
+        int m = present.Count;
+        if (m == 0) return (new List<double[]>(), new List<int>(), new Tensor<T>(new[] { 0, 1, h, w }));
+        var classes = engine.Reshape(classMap, new[] { hw }).Cast<int>();
+        int[] range = engine.TensorBinCount(engine.TensorClampMin(classes, 0), null).ToArray();
+        if (range.Length > numClasses || engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, 0))) != hw)
+            throw new ArgumentException($"Instance classes must lie in [0, {numClasses}).", nameof(classMap));
+
+        // Majority class per instance: one histogram over (instance row, class) pairs; background pixels go to row m.
+        var rows = engine.TensorIndexSelect(new Tensor<int>(row, new[] { row.Length }), ids, 0);
+        var covered = engine.TensorGreaterEqual(rows, Tensor<int>.CreateDefault(new[] { hw }, 0));
+        var rowOrSpare = engine.TensorAdd(engine.TensorMultiply(rows, covered), engine.TensorMultiplyScalar(engine.ScalarMinusTensor(1, covered), m));
+        var joint = engine.TensorAdd(engine.TensorMultiplyScalar(rowOrSpare, numClasses), classes);
+        var histogram = engine.Reshape(engine.TensorBinCount(joint, (m + 1) * numClasses), new[] { m + 1, numClasses });
+        int[] goldClasses = engine.TensorArgMax(engine.TensorSlice(histogram, new[] { 0, 0 }, new[] { m, numClasses }), 1).ToArray();
+
+        var masks = engine.TensorIndexSelect(
+            engine.TensorTranspose(engine.TensorOneHot<T>(ids, idCounts.Length)),
+            new Tensor<int>(present.ToArray(), new[] { m }), 0);                                       // [M, HW]
+        var grid = engine.Reshape(masks, new[] { m, h, w });
+        var occupiedRows = engine.ReduceMax(grid, new[] { 2 }, false);                                 // [M, H]
+        var occupiedColumns = engine.ReduceMax(grid, new[] { 1 }, false);                              // [M, W]
+        int[] top = engine.TensorArgMax(occupiedRows, 1).ToArray();
+        int[] bottomGap = engine.TensorArgMax(engine.TensorFlip(occupiedRows, new[] { 1 }), 1).ToArray();
+        int[] left = engine.TensorArgMax(occupiedColumns, 1).ToArray();
+        int[] rightGap = engine.TensorArgMax(engine.TensorFlip(occupiedColumns, new[] { 1 }), 1).ToArray();
+        var boxes = new List<double[]>(m);
+        for (int i = 0; i < m; i++) boxes.Add(new double[] { left[i], top[i], w - rightGap[i], h - bottomGap[i] });
+        return (boxes, goldClasses.ToList(), engine.Reshape(masks, new[] { m, 1, h, w }));
+    }
 }

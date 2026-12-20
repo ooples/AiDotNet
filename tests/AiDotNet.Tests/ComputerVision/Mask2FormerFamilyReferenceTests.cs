@@ -425,6 +425,137 @@ public class Mask2FormerFamilyReferenceTests
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
     }
 
+    // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
+    private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+            inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
+        options: new U2SegOptions
+        {
+            NumClasses = Classes,
+            Seed = 13,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinyResNet(),
+                FpnDim = 256,
+                SemanticDim = 8,
+                Groups = 4,
+                SemanticClasses = Classes,
+                InstanceClasses = 2,
+            },
+        });
+
+    private static Tensor<float> FloatImage(int seed)
+    {
+        var random = new Random(seed);
+        var x = new Tensor<float>(new[] { 1, 3, Size, Size });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(random.NextDouble() * 2 - 1);
+        return x;
+    }
+
+    /// <summary>
+    /// A panoptic target <c>[1, Classes + 2, H, W]</c>: two touching objects (instance ids 1 and 2, cluster classes 0
+    /// and 1) on semantic class 0 ("things"), stuff classes 1 (top) and 2 (bottom) elsewhere.
+    /// </summary>
+    private static Tensor<float> PanopticTarget()
+    {
+        var y = new Tensor<float>(new[] { 1, Classes + 2, Size, Size });
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                int id = r >= 8 && r < 24 && c >= 4 && c < 28 ? (c < 16 ? 1 : 2) : 0;
+                y[0, id > 0 ? 0 : r < Size / 2 ? 1 : 2, r, c] = 1;
+                y[0, Classes, r, c] = id;
+                y[0, Classes + 1, r, c] = id == 2 ? 1 : 0;
+            }
+        }
+
+        return y;
+    }
+
+    [Fact]
+    public void U2Seg_CascadeParameters_ChangeThePanopticPrediction()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var image = FloatImage(5);
+        var before = model.SegmentPanoptic(image);
+        // Sharpen every cascade weight: the stage classifiers become confident, so detections pass the 0.5 combine score.
+        var parameters = head.GetParameters();
+        var scaled = new float[parameters.Length];
+        for (int i = 0; i < scaled.Length; i++) scaled[i] = parameters[i] * 40f;
+        head.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<float>(scaled));
+        var after = model.SegmentPanoptic(image);
+        Assert.NotEqual(before.PanopticMap.ToArray(), after.PanopticMap.ToArray());
+        Assert.Contains(after.Segments, segment => segment.IsThing);
+    }
+
+    [Fact]
+    public void U2Seg_PanopticTrainingStep_UpdatesTheCascadeHead()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(
+            new Tensor<float>(PanopticTarget().ToArray().Skip(Classes * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            new Tensor<float>(PanopticTarget().ToArray().Skip((Classes + 1) * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new double[] { 4, 8, 16, 24 }, targets.Boxes[0]);
+        Assert.Equal(new double[] { 16, 8, 28, 24 }, targets.Boxes[1]);
+
+        var before = head.GetParameters().ToArray();
+        var semanticBefore = model.Predict(FloatImage(3)).ToArray();
+        model.Train(FloatImage(3), PanopticTarget());
+        var after = head.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        int moved = before.Zip(after, (a, b) => a != b ? 1 : 0).Sum();
+        Assert.True(moved > before.Length / 10, $"The panoptic step moved {moved} of {before.Length} cascade parameters.");
+        Assert.NotEqual(semanticBefore, model.Predict(FloatImage(3)).ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_SemanticOnlyTarget_LeavesTheCascadeHeadAlone()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var before = head.GetParameters().ToArray();
+        var semantic = new Tensor<float>(PanopticTarget().ToArray().Take(Classes * Size * Size).ToArray(), new[] { 1, Classes, Size, Size });
+        model.Train(FloatImage(3), semantic);
+        Assert.Equal(before, head.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_Combine_SeparatesTouchingSameClassObjectsThroughTheInstanceBranch()
+    {
+        using var model = TinyPanopticU2Seg();
+        int hw = Size * Size;
+        // The semantic head calls the whole 16x24 block "things" (class 0): connected components see one blob.
+        var logits = new Tensor<float>(new[] { 1, Classes, Size, Size });
+        var masks = new int[2 * hw];
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                bool inBlock = r >= 8 && r < 24 && c >= 4 && c < 28;
+                logits[0, inBlock ? 0 : 1, r, c] = 5f;
+                if (inBlock) masks[(c < 16 ? 0 : 1) * hw + r * Size + c] = 1;
+            }
+        }
+
+        var result = model.CombinePanoptic(logits, new Tensor<int>(masks, new[] { 2, hw }), new[] { 7, 7 },
+            new Tensor<float>(new[] { 0.9f, 0.8f }, new[] { 2 }));
+        var things = result.Segments.Where(segment => segment.IsThing).ToList();
+        Assert.Equal(2, things.Count);
+        Assert.All(things, segment => Assert.Equal(7, segment.ClassId));
+        var instance = result.InstanceMap.ToArray();
+        float left = instance[10 * Size + 15], right = instance[10 * Size + 16];
+        Assert.NotEqual(0f, left);
+        Assert.NotEqual(0f, right);
+        Assert.NotEqual(left, right);
+        // A 32x32 image has no stuff region of 4096 pixels: detectron2 leaves it void.
+        Assert.DoesNotContain(result.Segments, segment => !segment.IsThing);
+    }
+
     [Fact]
     public void XDecoder_PaperConfiguration_ParameterCount()
     {
