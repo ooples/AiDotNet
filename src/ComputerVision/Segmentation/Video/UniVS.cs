@@ -331,8 +331,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         RegisterParameterComponent("univs-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
-        => _network is null ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)

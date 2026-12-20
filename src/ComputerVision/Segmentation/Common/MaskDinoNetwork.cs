@@ -141,8 +141,8 @@ internal sealed class MaskDinoNetwork<T>
     public List<DeformableDecoderLayer<T>> DecoderLayers { get; } = new();
 
     /// <summary>The pixel decoder's encoder layers, then the decoder layers: the parameter modules outside the layer list.</summary>
-    public IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> ParameterModules()
-        => PixelDecoder.EncoderLayers.Cast<AiDotNet.Models.Parameters.IParameterSource<T>?>().Concat(DecoderLayers);
+    public IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> ParameterModules()
+        => PixelDecoder.EncoderLayers.Cast<AiDotNet.Interfaces.IParameterSource<T>?>().Concat(DecoderLayers);
 
     private static IEnumerable<ILayer<T>> CreateHeadLayers(MaskDinoNetworkConfiguration c)
     {
