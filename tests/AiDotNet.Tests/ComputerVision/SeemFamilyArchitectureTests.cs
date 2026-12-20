@@ -342,6 +342,7 @@ public class SeemFamilyArchitectureTests
         {
             NumClasses = ReferenceClasses, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 2, 1 }, FocalLevels = 4,
             DecoderDimension = 32, NumQueries = 6, DecoderLayers = 3, PixelDecoderLayers = 2, AttentionHeads = 4, FeedForwardDimension = 64,
+            DropRate = 0.0,   // the reference runs without dropout; ForwardForTraining below is compared with it
         });
         Assert.True(model.BuildConfiguration().GroundingUsesObjectQueries);
         Assert.Equal(expected.GetProperty("parameter_count").GetInt64() + (ReferenceClasses + 1) * 32, model.GetParameterCount());
