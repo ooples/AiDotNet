@@ -62,6 +62,13 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     public override bool SupportsTraining => true;
 
     /// <summary>Creates the embedding. LiLT-base: hidden 768 (tables of 128), shrink ratio 4 (a 192-wide layout flow).</summary>
+    /// <remarks>The layer norm uses 1e-12, the layer_norm_eps of every released LiLT config.</remarks>
+    public LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength, int maxPosition2D, int channelShrinkRatio)
+        : this(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio, 1e-12)
+    {
+    }
+
+    /// <summary>Creates the embedding with the layer norm's epsilon (a LiLT config's layer_norm_eps).</summary>
     public LiltLayoutEmbeddingLayer(
         [LayerState] int hiddenDim,
         [LayerState] int maxSequenceLength = 512,

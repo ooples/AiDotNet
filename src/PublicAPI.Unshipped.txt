@@ -29637,3 +29637,21 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength = 512, int maxPosition2D = 1024, int channelShrinkRatio = 4) -> void
+AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength = 512, int maxPosition2D = 1024, int channelShrinkRatio = 4, double layerNormEpsilon = 1E-12) -> void
+AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength, int maxPosition2D, int channelShrinkRatio) -> void
+AiDotNet.NeuralNetworks.Tabular.TabNetBase<T>.ForwardInference(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Video.OpticalFlowBase<T>.EstimateFlowFromStackedPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Denoising.FastDVDNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.NeuFlowV2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.NeuFlowV2<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.NeuFlowV2<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.SEARAFT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.SEARAFT<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.SEARAFT<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.SKFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.SKFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.SKFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.UniMatch<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.UniMatch<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.UniMatch<T>.SupportsBatchedEstimateFlow.get -> bool
