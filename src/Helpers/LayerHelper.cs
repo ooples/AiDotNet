@@ -30313,12 +30313,25 @@ public static partial class LayerHelper<T>
         int numCMSLevels = 4,
         int numRecurrentLayers = 3,
         int inContextLearningLevels = 5)
+        => CreateHopeNetworkLayers(hiddenDim, numCMSLevels, numRecurrentLayers, inContextLearningLevels, hiddenDim);
+
+    /// <summary>
+    /// Creates the HopeNetwork layers for an input of width <paramref name="inputDim"/>. The first CMS block reads
+    /// the network input directly, so it is declared at that width: a block declared at hiddenDim was silently
+    /// re-sized by its first forward, and a deserialized copy, built at hiddenDim, then rejected the saved weights.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateHopeNetworkLayers(
+        int hiddenDim,
+        int numCMSLevels,
+        int numRecurrentLayers,
+        int inContextLearningLevels,
+        int inputDim)
     {
         // CMS blocks as sequential MLP chains (Equation 30 from paper)
         for (int i = 0; i < numCMSLevels; i++)
         {
             yield return new ContinuumMemorySystemLayer<T>(
-                inputShape: new[] { hiddenDim },
+                inputShape: new[] { i == 0 ? inputDim : hiddenDim },
                 hiddenDim: hiddenDim,
                 numFrequencyLevels: inContextLearningLevels);
         }
