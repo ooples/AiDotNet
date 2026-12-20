@@ -64,20 +64,16 @@ namespace AiDotNet.MetaLearning.Algorithms;
     Authors = "Marta Garnelo, Jonathan Schwarz, Dan Rosenbaum, Fabio Viola, et al.")]
 [ComponentType(ComponentType.MetaLearner)]
 [PipelineStage(PipelineStage.Training)]
-public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInput, TOutput>
+public partial class NPBMLAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInput, TOutput>
 {
     private readonly NPBMLOptions<T, TInput, TOutput> _npbmlOptions;
     private readonly int _latentDim;
     private readonly int _numSamples;
     private readonly double _klWeight;
 
-    /// <summary>Latent encoder: W_s [(d + dy), L], b_s [L], W_mu [L, L], b_mu [L], W_sigma [L, L], b_sigma [L].</summary>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T> _encoderParams = new Vector<T>(0);
-
-    /// <summary>Decoder: W_d [(d + L), 2 dy], b_d [2 dy].</summary>
-    [AiDotNet.Attributes.TrainableParameter]
-    private Vector<T> _decoderParams = new Vector<T>(0);
+    // The neural process base's EncoderParams hold the latent encoder: W_s [(d + dy), L], b_s [L], W_mu [L, L],
+    // b_mu [L], W_sigma [L, L], b_sigma [L]. Its DecoderParams hold the decoder: W_d [(d + L), 2 dy], b_d [2 dy], or
+    // W_d [(d + L), C], b_d [C] class logits for a classification task.
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.NPBML;
@@ -95,8 +91,7 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         : base(
             (options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
             options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Regression),
-            options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
-            optimizerUse: MetaLearnerOptimizerUse.Outer)
+            options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         if (options.LatentDim <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "LatentDim must be positive.");
@@ -122,8 +117,10 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     {
         if (taskBatch is null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) throw new ArgumentException("The task batch is empty.", nameof(taskBatch));
-        PreflightHeadLayout(taskBatch, Widths);
-        EnsureHeadLayout(Widths(taskBatch.Tasks[0]));
+        PreflightHeadLayout(taskBatch, ProcessWidths);
+        EnsureHeadLayout(ProcessWidths(taskBatch.Tasks[0]));
+        var classLoss = HeadClassLoss();
+        int classes = classLoss is null ? 0 : HeadWidths[1];
 
         var losses = new List<T>();
         var backboneGradients = new List<Vector<T>>();
@@ -132,14 +129,14 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var initParams = ParamModel.GetParameters();
         int latent = _latentDim;
         double klWeight = _klWeight;
-        var encoder = Tensor<T>.FromVector(_encoderParams);
-        var decoder = Tensor<T>.FromVector(_decoderParams);
+        var encoder = Tensor<T>.FromVector(EncoderParams);
+        var decoder = Tensor<T>.FromVector(DecoderParams);
 
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var contextY = NeuralProcessHead<T>.Rows(task.SupportOutput);
-            var targetY = NeuralProcessHead<T>.Rows(task.QueryOutput);
+            var contextY = NeuralProcessClasses<T>.Targets(task.SupportOutput, classes);
+            var targetY = NeuralProcessClasses<T>.Targets(task.QueryOutput, classes);
             int n = contextY.Shape[0];
             int m = targetY.Shape[0];
             if (n == 0 || m == 0) throw new ArgumentException("Every task needs support and query examples.", nameof(taskBatch));
@@ -151,7 +148,7 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
                 new[] { encoder, decoder },
                 embeddings => LatentNeuralProcess<T>.Loss(
                     encoder, decoder, HeadOps<T>.Rows(embeddings, 0, n), contextY, HeadOps<T>.Rows(embeddings, n, m), targetY,
-                    latent, epsilon, klWeight));
+                    latent, epsilon, klWeight, classLoss));
             losses.Add(episode.Loss);
             backboneGradients.Add(ClipGradients(episode.Gradient));
             encoderGradients.Add(episode.HeadGradients[0]);
@@ -162,11 +159,11 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         var updated = ApplyOuterGradients(
             _npbmlOptions.OuterLearningRate,
             (initParams, AverageVectors(backboneGradients)),
-            (_encoderParams, AverageVectors(encoderGradients)),
-            (_decoderParams, AverageVectors(decoderGradients)));
+            (EncoderParams, AverageVectors(encoderGradients)),
+            (DecoderParams, AverageVectors(decoderGradients)));
         ParamModel.SetParameters(updated[0]);
-        _encoderParams = updated[1];
-        _decoderParams = updated[2];
+        EncoderParams = updated[1];
+        DecoderParams = updated[2];
         return ComputeMean(losses);
     }
 
@@ -179,15 +176,14 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        EnsureHeadLayout(Widths(task));
+        EnsureHeadLayout(ProcessWidths(task));
         return new NPBMLModel<T, TInput, TOutput>(
-            MetaModel, ParamModel.GetParameters(), _encoderParams, _decoderParams, task.SupportInput, task.SupportOutput,
-            _latentDim, StandardNormalRows(_numSamples, _latentDim));
+            MetaModel, ParamModel.GetParameters(), EncoderParams, DecoderParams, task.SupportInput, task.SupportOutput,
+            _latentDim, StandardNormalRows(_numSamples, _latentDim), HeadClassLoss() is null ? 0 : HeadWidths[1]);
     }
 
-    /// <summary>The embedding and target widths of <paramref name="task"/>.</summary>
-    private int[] Widths(IMetaLearningTask<T, TInput, TOutput> task)
-        => new[] { EmbeddingWidth(task.SupportInput), NeuralProcessHead<T>.Rows(task.SupportOutput).Shape[1] };
+    /// <summary>The class loss of a classification head, or null for a regression head.</summary>
+    private ILossFunction<T>? HeadClassLoss() => HeadWidths[2] == ClassificationHead ? ClassScoreLoss() : null;
 
     /// <summary>[rows, cols] standard normal draws (Box-Muller) from this learner's random generator.</summary>
     private Tensor<T> StandardNormalRows(int rows, int cols)
@@ -213,9 +209,9 @@ public partial class NPBMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         int inputDim = layout[0];
         int outputDim = layout[1];
         int l = _latentDim;
-        _encoderParams = Vector<T>.Concatenate(
+        EncoderParams = Vector<T>.Concatenate(
             Vector<T>.Concatenate(Glorot(inputDim + outputDim, l), Glorot(l, l)), Glorot(l, l));
-        _decoderParams = Glorot(inputDim + l, 2 * outputDim);
+        DecoderParams = Glorot(inputDim + l, layout[2] == ClassificationHead ? outputDim : 2 * outputDim);
     }
 
     private Vector<T> Glorot(int fanIn, int fanOut)
@@ -275,14 +271,23 @@ internal static class LatentNeuralProcess<T>
 
     /// <summary>p(y | x, z): the mean and standard deviation <c>0.1 + 0.9 softplus(.)</c>, each <c>[m, dy]</c>.</summary>
     internal static (Tensor<T> Mean, Tensor<T> Std) Decode(Tensor<T> decoder, Tensor<T> targetZ, Tensor<T> latentSample, int outputDim)
+        => Decode(decoder, targetZ, latentSample, outputDim, classification: false);
+
+    /// <summary>
+    /// The decoder output for each target: a Gaussian mean and standard deviation, or with
+    /// <paramref name="classification"/> one logit per class (the spread is then zero).
+    /// </summary>
+    internal static (Tensor<T> Mean, Tensor<T> Std) Decode(
+        Tensor<T> decoder, Tensor<T> targetZ, Tensor<T> latentSample, int outputDim, bool classification)
     {
         var engine = AiDotNetEngine.Current;
         int m = targetZ.Shape[0];
         int latent = latentSample.Shape[1];
         int offset = 0;
-        var layer = Linear(decoder, ref offset, targetZ.Shape[1] + latent, 2 * outputDim);
+        var layer = Linear(decoder, ref offset, targetZ.Shape[1] + latent, classification ? outputDim : 2 * outputDim);
         var hidden = engine.TensorConcatenate(new[] { targetZ, engine.TensorBroadcastTo(latentSample, new[] { m, latent }) }, 1);
         var output = Affine(hidden, layer);
+        if (classification) return (output, NeuralProcessClasses<T>.NoSpread(output));
         var mean = engine.TensorSlice(output, new[] { 0, 0 }, new[] { m, outputDim });
         var raw = engine.TensorClamp(engine.TensorSlice(output, new[] { 0, outputDim }, new[] { m, outputDim }), Ops.FromDouble(-20), Ops.FromDouble(20));
         var softplus = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(raw), Ops.One));
@@ -296,7 +301,7 @@ internal static class LatentNeuralProcess<T>
     /// </summary>
     internal static Tensor<T> Loss(
         Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, Tensor<T> targetY,
-        int latent, Tensor<T> epsilon, double klWeight)
+        int latent, Tensor<T> epsilon, double klWeight, ILossFunction<T>? classLoss = null)
     {
         var engine = AiDotNetEngine.Current;
         int m = targetY.Shape[0];
@@ -305,7 +310,12 @@ internal static class LatentNeuralProcess<T>
         var (postMean, postStd) = Latent(encoder,
             engine.TensorConcatenate(new[] { contextZ, targetZ }, 0), engine.TensorConcatenate(new[] { contextY, targetY }, 0), latent);
         var sample = engine.TensorAdd(postMean, engine.TensorMultiply(postStd, epsilon));
-        var (mean, std) = Decode(decoder, targetZ, sample, dy);
+        var (mean, std) = Decode(decoder, targetZ, sample, dy, classification: classLoss is not null);
+        var kl = KL(postMean, postStd, priorMean, priorStd);
+
+        // A classification task scores the class logits with the class loss (softmax cross-entropy).
+        if (classLoss is not null)
+            return engine.TensorAdd(NeuralProcessClasses<T>.Loss(classLoss, mean, targetY), engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
 
         // -log N(y; mean, std^2) = log std + (y - mean)^2 / (2 std^2) + log(2 pi) / 2, summed over y, averaged over T.
         var error = engine.TensorSubtract(targetY, mean);
@@ -316,14 +326,22 @@ internal static class LatentNeuralProcess<T>
             engine.Reshape(engine.ReduceSum(engine.Reshape(negLogLik, new[] { 1, m * dy }), new[] { 1 }, keepDims: false), new[] { 1 }),
             Ops.FromDouble(1.0 / m));
 
-        // KL(N(mu_q, s_q^2) || N(mu_p, s_p^2)) = sum log(s_p / s_q) + (s_q^2 + (mu_q - mu_p)^2) / (2 s_p^2) - 1/2.
+        return engine.TensorAdd(reconstruction, engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
+    }
+
+    /// <summary>
+    /// <c>KL(N(mu_q, s_q^2) || N(mu_p, s_p^2)) = sum log(s_p / s_q) + (s_q^2 + (mu_q - mu_p)^2) / (2 s_p^2) - 1/2</c>,
+    /// a one-element tensor.
+    /// </summary>
+    private static Tensor<T> KL(Tensor<T> postMean, Tensor<T> postStd, Tensor<T> priorMean, Tensor<T> priorStd)
+    {
+        var engine = AiDotNetEngine.Current;
         var meanGap = engine.TensorSubtract(postMean, priorMean);
         var klTerms = engine.TensorAddScalar(engine.TensorAdd(
             engine.TensorSubtract(engine.TensorLog(priorStd), engine.TensorLog(postStd)),
             engine.TensorDivide(engine.TensorAdd(engine.TensorMultiply(postStd, postStd), engine.TensorMultiply(meanGap, meanGap)),
                 engine.TensorMultiplyScalar(engine.TensorMultiply(priorStd, priorStd), Ops.FromDouble(2.0)))), Ops.FromDouble(-0.5));
-        var kl = engine.Reshape(engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), new[] { 1 });
-        return engine.TensorAdd(reconstruction, engine.TensorMultiplyScalar(kl, Ops.FromDouble(klWeight / m)));
+        return engine.Reshape(engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), new[] { 1 });
     }
 
     /// <summary>
@@ -331,7 +349,8 @@ internal static class LatentNeuralProcess<T>
     /// <paramref name="epsilons"/>: the average decoder mean, and the total variance mean(std^2) + mean((mean_s - mean)^2).
     /// </summary>
     internal static (Tensor<T> Mean, Tensor<T> Std) Predict(
-        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, int latent, Tensor<T> epsilons)
+        Tensor<T> encoder, Tensor<T> decoder, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, int latent, Tensor<T> epsilons,
+        bool classification = false)
     {
         var engine = AiDotNetEngine.Current;
         int dy = contextY.Shape[1];
@@ -343,13 +362,16 @@ internal static class LatentNeuralProcess<T>
         {
             var eps = engine.TensorSlice(epsilons, new[] { s, 0 }, new[] { 1, latent });
             var sample = engine.TensorAdd(priorMean, engine.TensorMultiply(priorStd, eps));
-            var (mean, std) = Decode(decoder, targetZ, sample, dy);
+            var (mean, std) = Decode(decoder, targetZ, sample, dy, classification);
             means[s] = mean;
             variances[s] = engine.TensorMultiply(std, std);
         }
 
         if (means.Length == 0)
             throw new ArgumentException("At least one latent sample is needed.", nameof(epsilons));
+
+        // Classification: the logarithm of the draws' averaged class probabilities, and their spread.
+        if (classification) return NeuralProcessClasses<T>.Mixture(means);
         var scale = Ops.FromDouble(1.0 / samples);
         var predictiveMean = engine.TensorMultiplyScalar(Sum(means), scale);
 
@@ -394,6 +416,7 @@ internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMet
     private readonly int[] _targetShape;
     private readonly int _latentDim;
     private readonly Tensor<T> _epsilons;
+    private readonly bool _classification;
 
     /// <inheritdoc/>
     public ModelMetadata<T> Metadata { get; } = new ModelMetadata<T>();
@@ -417,7 +440,8 @@ internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMet
         TInput supportInput,
         TOutput supportOutput,
         int latentDim,
-        Tensor<T> epsilons)
+        Tensor<T> epsilons,
+        int classes = 0)
     {
         // Predict pushes the backbone parameters into this model, so it is a copy: holding the meta-learner's
         // MetaModel would let every prediction overwrite the meta-model.
@@ -425,8 +449,10 @@ internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMet
         _backboneParams = (backboneParams ?? throw new ArgumentNullException(nameof(backboneParams))).Clone();
         _encoder = Tensor<T>.FromVector((encoder ?? throw new ArgumentNullException(nameof(encoder))).Clone());
         _decoder = Tensor<T>.FromVector((decoder ?? throw new ArgumentNullException(nameof(decoder))).Clone());
-        _contextY = NeuralProcessHead<T>.Rows(supportOutput);
-        _targetShape = NeuralProcessHead<T>.TargetShape(supportOutput);
+        // A classification head is conditioned on one-hot labels and predicts one logit per class.
+        _classification = classes > 0;
+        _contextY = NeuralProcessClasses<T>.Targets(supportOutput, classes);
+        _targetShape = NeuralProcessClasses<T>.PredictionShape(supportOutput, classes);
         using (new NoGradScope<T>())
         {
             InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
@@ -448,7 +474,7 @@ internal class NPBMLModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMet
         using var noGrad = new NoGradScope<T>();
         InterfaceGuard.Parameterizable(_model).SetParameters(_backboneParams);
         var targetZ = ClassifierOutputs<T>.AsRows(_model.Predict(input));
-        return LatentNeuralProcess<T>.Predict(_encoder, _decoder, _contextZ, _contextY, targetZ, _latentDim, _epsilons);
+        return LatentNeuralProcess<T>.Predict(_encoder, _decoder, _contextZ, _contextY, targetZ, _latentDim, _epsilons, _classification);
     }
 
     /// <inheritdoc/>

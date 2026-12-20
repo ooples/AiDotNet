@@ -29685,3 +29685,4 @@ override AiDotNet.Regression.QuantileRegressionForests<T>.SupportsSoftTree.get -
 override AiDotNet.Regression.M5ModelTree<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.DARTRegression<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.SupportsSoftTree.get -> bool
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.NPBMLAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
