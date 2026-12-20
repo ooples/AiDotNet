@@ -796,7 +796,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         else
         {
-            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig());
+            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig()) { CreatedByDiffusionModel = true };
         }
 
         // Set loss function from options or default
@@ -2286,10 +2286,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <remarks>
     /// <para>
     /// Loads the parameters and the sampling process they were saved with. A version 2 payload records the scheduler
-    /// family and settings: when this model built its own scheduler, a different recorded one replaces it; when the
-    /// caller supplied a scheduler that differs, the load throws rather than sampling under the wrong process. A
-    /// version 1 payload recorded six config values and no family: it loads under the model's default from before that
-    /// default changed (when the values match it), otherwise it must match the current scheduler's config.
+    /// family and settings: when the model's scheduler differs, the load throws rather than sampling under the wrong
+    /// process (unless the base itself created that scheduler, which the recorded one then replaces). A version 1
+    /// payload recorded six config values and no family: it loads under the model's default from before that default
+    /// changed (when the values match it), otherwise it must match the current scheduler's config.
     /// </para>
     /// <para><b>For Beginners:</b> This restores a previously saved model, including how it turns noise into
     /// samples, so a checkpoint keeps producing what it produced when it was saved.</para>

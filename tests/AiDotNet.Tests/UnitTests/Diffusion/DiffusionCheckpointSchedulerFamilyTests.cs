@@ -217,13 +217,21 @@ public class DiffusionCheckpointSchedulerFamilyTests
     }
 
     [Fact]
-    public void ModelDefaults_AreTheModels_CallerSchedulersAreNot()
+    public void CallerSuppliedScheduler_IsNeverMarked()
     {
-        using var defaulted = Diamond();
-        using var supplied = Diamond(new EDMDPMSolverMultistepScheduler<float>(SchedulerConfig<float>.CreateDefault()));
+        var supplied = new EDMDPMSolverMultistepScheduler<float>(SchedulerConfig<float>.CreateDefault());
+        using var model = Diamond(supplied);
+        Assert.Same(supplied, model.Scheduler);
+        Assert.False(supplied.CreatedByDiffusionModel);
 
-        Assert.True(Assert.IsAssignableFrom<NoiseSchedulerBase<float>>(defaulted.Scheduler).CreatedByDiffusionModel);
-        Assert.False(Assert.IsAssignableFrom<NoiseSchedulerBase<float>>(supplied.Scheduler).CreatedByDiffusionModel);
+        // Saving, and loading its own checkpoint back, leaves the caller's scheduler in place and unmarked.
+        Load(model, Save(model));
+        Assert.Same(supplied, model.Scheduler);
+        Assert.False(supplied.CreatedByDiffusionModel);
+
+        // A model's constructor default is the caller's code path too: only schedulers the base creates are marked.
+        using var defaulted = Diamond();
+        Assert.False(Assert.IsAssignableFrom<NoiseSchedulerBase<float>>(defaulted.Scheduler).CreatedByDiffusionModel);
     }
 
     public static IEnumerable<object[]> ModelFamilies() => new[]
@@ -255,7 +263,7 @@ public class DiffusionCheckpointSchedulerFamilyTests
     }
 
     [Fact]
-    public void Version2_RestoresTheRecordedScheduler_IntoAModelThatBuiltItsOwn()
+    public void Version2_ThrowsForAnUnmarkedDifferentScheduler_AndLoadsOnceThatSchedulerIsPassed()
     {
         var config = new SchedulerConfig<float>(1000, 0.00085f, 0.012f, BetaSchedule.ScaledLinear)
         {
@@ -264,12 +272,18 @@ public class DiffusionCheckpointSchedulerFamilyTests
         };
         using var saved = Diamond(new DDIMScheduler<float>(config));
         var expected = saved.Generate(VideoLatent, 2, 5).ToArray();
+        byte[] payload = Save(saved);
 
-        using var restored = Diamond();
-        Assert.IsType<EDMDPMSolverMultistepScheduler<float>>(restored.Scheduler);
-        Load(restored, Save(saved));
+        // The model's own EDM default is not marked, so the load refuses to swap it for the recorded DDIM.
+        using var defaulted = Diamond();
+        var defaultScheduler = defaulted.Scheduler;
+        var ex = Assert.Throws<InvalidOperationException>(() => Load(defaulted, payload));
+        Assert.Contains("'ddim'", ex.Message);
+        Assert.Contains("Pass the checkpoint's scheduler", ex.Message);
+        Assert.Same(defaultScheduler, defaulted.Scheduler);
 
-        Assert.IsType<DDIMScheduler<float>>(restored.Scheduler);
+        using var restored = Diamond(new DDIMScheduler<float>(config));
+        Load(restored, payload);
         Assert.Equal(Record(saved.Scheduler), Record(restored.Scheduler));
         Assert.True(expected.SequenceEqual(restored.Generate(VideoLatent, 2, 5).ToArray()));
     }
@@ -337,8 +351,9 @@ public class DiffusionCheckpointSchedulerFamilyTests
         Assert.Equal(old.GetParameters().ToArray(), loading.GetParameters().ToArray());
         Assert.True(expected.SequenceEqual(loading.Generate(latentShape, 2, 7).ToArray()), name);
 
-        // Saved again, it is a version 2 checkpoint that keeps the legacy process.
-        using var resaved = create(null);
+        // The scheduler the load rebuilt is the base's, and saving again records the legacy process in version 2.
+        Assert.True(Assert.IsAssignableFrom<NoiseSchedulerBase<float>>(loading.Scheduler).CreatedByDiffusionModel);
+        using var resaved = create(oldDefault());
         Load(resaved, Save(loading));
         Assert.Equal(Record(old.Scheduler), Record(resaved.Scheduler));
     }

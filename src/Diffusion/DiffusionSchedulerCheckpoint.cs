@@ -229,13 +229,13 @@ internal static class DiffusionSchedulerCheckpoint<T>
         string? difference = recorded.FindDifference(actual);
         if (difference is null) return current;
 
-        if (!IsModelDefault(current))
+        if (!IsCreatedByDiffusionModel(current))
         {
             throw new InvalidOperationException(
-                $"Scheduler mismatch: the checkpoint was saved with the '{recorded.FamilyId}' scheduler, but this model "
-                + $"was constructed with a different one ({difference}). Loading would sample the weights under a "
-                + "process they were not trained for. Construct the model without a scheduler argument so the "
-                + "checkpoint's scheduler is restored, or pass a scheduler of the same family and settings.");
+                $"Scheduler mismatch: the checkpoint was saved with the '{recorded.FamilyId}' scheduler, but this model's "
+                + $"scheduler differs ({difference}). Loading would sample the weights under a process they were not "
+                + $"saved with. Pass the checkpoint's scheduler ('{recorded.FamilyId}' with the settings above) to the "
+                + "model's constructor through its scheduler argument, then load again.");
         }
 
         return recorded.CreateScheduler();
@@ -243,20 +243,22 @@ internal static class DiffusionSchedulerCheckpoint<T>
 
     /// <summary>
     /// Resolves a version 1 header (six config values, no family) against the loading model: the model's legacy
-    /// default when <paramref name="modelType"/> is listed in <see cref="LegacyDefaults"/>, the loading model built its
-    /// own scheduler and the header matches that legacy default; otherwise the current scheduler, after validating the
-    /// header against it exactly as version 1 did.
+    /// default when <paramref name="modelType"/> is listed in <see cref="LegacyDefaults"/> and the header matches that
+    /// legacy default; otherwise the current scheduler, after validating the header against it exactly as version 1 did.
     /// </summary>
+    /// <remarks>
+    /// The header cannot tell the legacy default from another scheduler with the same six values, and the loading
+    /// model cannot tell its own default from a caller's, so a matching header always reads as the legacy default:
+    /// that is what an unconfigured model saved.
+    /// </remarks>
     internal static INoiseScheduler<T> ResolveVersion1(
         Type modelType, INoiseScheduler<T> current, int trainTimesteps, double betaStart, double betaEnd,
         BetaSchedule betaSchedule, DiffusionPredictionType predictionType, bool clipSample)
     {
-        if (IsModelDefault(current) && TryCreateLegacyDefault(modelType) is { } legacy
+        if (TryCreateLegacyDefault(modelType) is { } legacy
             && Version1Difference(legacy.Config, trainTimesteps, betaStart, betaEnd, betaSchedule, predictionType,
                 clipSample) is null)
         {
-            // The six values cannot tell the legacy default from a caller-supplied scheduler with the same values;
-            // the default is what an unconfigured model saved, so it is the reading that keeps such checkpoints right.
             return Describe(legacy).FindDifference(Describe(current)) is null ? current : legacy;
         }
 
@@ -276,17 +278,22 @@ internal static class DiffusionSchedulerCheckpoint<T>
         for (Type? type = modelType; type is not null; type = type.BaseType)
         {
             var key = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
-            if (LegacyDefaults.TryGetValue(key, out var create)) return create();
+            if (LegacyDefaults.TryGetValue(key, out var create))
+            {
+                var legacy = create();
+                legacy.CreatedByDiffusionModel = true;
+                return legacy;
+            }
         }
 
         return null;
     }
 
     /// <summary>
-    /// Whether the loading model built <paramref name="scheduler"/> itself (its constructor default, or a scheduler an
-    /// earlier load restored), as opposed to a scheduler the caller supplied.
+    /// Whether <see cref="DiffusionModelBase{T}"/> created <paramref name="scheduler"/> (its fallback, or a scheduler
+    /// an earlier load rebuilt), so a load may replace it.
     /// </summary>
-    private static bool IsModelDefault(INoiseScheduler<T> scheduler)
+    private static bool IsCreatedByDiffusionModel(INoiseScheduler<T> scheduler)
         => scheduler is NoiseSchedulerBase<T> owned && owned.CreatedByDiffusionModel;
 
     private static string? Version1Difference(
@@ -560,7 +567,9 @@ internal static class DiffusionSchedulerCheckpoint<T>
                 StepsOffset = StepsOffset,
                 SnrShiftScale = SnrShiftScale,
             };
-            return family.Create(config, new SettingReader(FamilyId, Settings));
+            var scheduler = family.Create(config, new SettingReader(FamilyId, Settings));
+            scheduler.CreatedByDiffusionModel = true;
+            return scheduler;
         }
 
         /// <summary>The first way <paramref name="other"/> differs from this record, or null when it does not.</summary>
