@@ -195,13 +195,8 @@ internal sealed class EoMTNetwork<T>
         if (maskProbabilities is not null && maskProbabilities.Length != c.QueryBlocks)
             throw new ArgumentException("Give one attention-mask probability per query block.", nameof(maskProbabilities));
         int b = images.Shape[0], ch = c.Channels, d = c.EmbedDim;
-        var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
-        var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
-        for (int i = 0; i < ch; i++)
-        {
-            mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
-            scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
-        }
+        var mean = new Tensor<double>(Enumerable.Range(0, ch).Select(i => c.PixelMean[i % c.PixelMean.Length]).ToArray(), new[] { 1, ch, 1, 1 }).Cast<T>();
+        var scale = new Tensor<double>(Enumerable.Range(0, ch).Select(i => 1.0 / c.PixelStd[i % c.PixelStd.Length]).ToArray(), new[] { 1, ch, 1, 1 }).Cast<T>();
         var shape = images.Shape.ToArray();
         var x = _engine.TensorMultiply(_engine.TensorSubtract(images, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(scale, shape));
         var patches = PatchProjection.Forward(x);                                                          // [B, D, gh, gw]
@@ -288,16 +283,16 @@ internal sealed class EoMTNetwork<T>
         Tensor<T> resized;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             resized = SpatialResampling.Resize(_engine, _engine.StopGradient(maskLogits), gh, gw);
-        var logits = resized.Contiguous().ToArray();
-        var blocked = new T[b * tokens * tokens];
+        var logits = resized.Cast<double>().Contiguous().ToArray();
+        var blocked = new double[b * tokens * tokens];
         for (int i = 0; i < b; i++)
             for (int k = 0; k < q; k++)
             {
                 if (probability < 1 && random.NextDouble() > probability) continue;
                 for (int p = 0; p < cells; p++)
-                    if (!(NumOps.ToDouble(logits[(i * q + k) * cells + p]) > 0)) blocked[(i * tokens + k) * tokens + start + p] = NumOps.One;
+                    if (!(logits[(i * q + k) * cells + p] > 0)) blocked[(i * tokens + k) * tokens + start + p] = 1.0;
             }
-        return new Tensor<T>(new[] { b, tokens, tokens }, new Vector<T>(blocked));
+        return new Tensor<double>(blocked, new[] { b, tokens, tokens }).Cast<T>();
     }
 
     // ------------------------------------------------------------------ weights
