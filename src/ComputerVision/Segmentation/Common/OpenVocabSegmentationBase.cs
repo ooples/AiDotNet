@@ -62,6 +62,34 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     private protected IReadOnlyList<string> ActiveClassNames => _queryNames ?? _vocabularyNames;
 
     /// <summary>
+    /// The layers of a frozen pretrained tower (the CLIP backbone the papers keep fixed), or <c>null</c> when nothing is
+    /// frozen. Their parameters are left out of the optimizer's trainable set and their slots are declared frozen, so
+    /// neither gradients nor weight decay change them.
+    /// </summary>
+    private protected virtual IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>>? FrozenLayers => null;
+
+    /// <summary>The parameters with those of <see cref="FrozenLayers"/> removed.</summary>
+    private protected IReadOnlyList<Tensor<T>> WithoutFrozenParameters(IReadOnlyList<Tensor<T>> parameters)
+    {
+        var frozenLayers = FrozenLayers;
+        if (frozenLayers is null) return parameters;
+        var frozen = new HashSet<Tensor<T>>(
+            AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(frozenLayers.Cast<ILayer<T>>().ToList(), -1),
+            TensorReferenceComparer<Tensor<T>>.Instance);
+        return parameters.Where(p => !frozen.Contains(p)).ToList();
+    }
+
+    /// <summary>The role of layer <paramref name="layerIndex"/>: <see cref="AiDotNet.Models.Parameters.ParameterSlotRole.Frozen"/>
+    /// for a trainable layer of <see cref="FrozenLayers"/>, otherwise <paramref name="declared"/>.</summary>
+    private protected AiDotNet.Models.Parameters.ParameterSlotRole FrozenLayerRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+    {
+        var frozenLayers = FrozenLayers;
+        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || frozenLayers is null) return declared;
+        var layer = Layers[layerIndex];
+        return frozenLayers.Any(l => ReferenceEquals(l, layer)) ? AiDotNet.Models.Parameters.ParameterSlotRole.Frozen : declared;
+    }
+
+    /// <summary>
     /// Gets the text encoder whose embeddings the pixel embeddings are compared with.
     /// </summary>
     public ITextEncoder<T> TextEncoder => _textEncoder;

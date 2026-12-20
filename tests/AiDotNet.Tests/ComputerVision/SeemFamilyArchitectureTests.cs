@@ -8,6 +8,8 @@ using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.Helpers;
 using Xunit;
@@ -414,6 +416,26 @@ public class SeemFamilyArchitectureTests
         var output = model.Predict(Image(2, 64));
         Assert.Equal(new[] { 2, 3, 64, 64 }, output.Shape.ToArray());
         AssertTrainStepLearns(model.Predict, model.Train, () => model.GetParameters().ToArray(), Image(2, 64), OneHot(2, 3, 64));
+    }
+
+    [Fact]
+    public void OpenVocabSam_TrainStepWithWeightDecay_LeavesTheClipBackboneUnchanged()
+    {
+        // The paper freezes the CLIP backbone: a step with decoupled weight decay must not shrink its weights either.
+        var optimizer = new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-2, WeightDecay = 0.5 });
+        var model = new OpenVocabSAM<double>(Architecture(64, 3), new DeterministicTextEncoder<double>(8), optimizer, options: new OpenVocabSAMOptions
+        {
+            NumClasses = 3, ChannelDimensions = new[] { 16, 32, 64, 128 }, StageDepths = new[] { 1, 1, 1, 1 },
+            NeckEmbeddingDimension = 32, DecoderDimension = 16,
+        });
+        var clip = model.Network.Encoder.ClipLayers().ToList();
+        Assert.Contains(clip, l => l.GetTrainableParameters().Count > 0);
+        double[] Clip() => clip.SelectMany(l => l.GetParameters().ToArray()).ToArray();
+        var clipBefore = Clip();
+        // Everything else trains, the CLIP tower aside.
+        AssertTrainStepLearns(model.Predict, model.Train, () => model.GetParameters().ToArray(), Image(2, 64), OneHot(2, 3, 64));
+        Assert.Equal(clipBefore, Clip());
     }
 
     // Reference: tools/reference-data/ovsam_reference.py runs HarborYuan/ovsam's OVSAM detector (OpenCLIPBackbone's CLIP

@@ -173,6 +173,22 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
         }
     }
 
+    /// <summary>Every layer of the frozen CLIP tower: the stem's and bottlenecks' convolutions and BatchNorms, and the
+    /// attention pool that classifies the mask regions.</summary>
+    internal IEnumerable<LayerBase<T>> ClipLayers()
+    {
+        foreach (var unit in ClipConvUnits())
+        {
+            yield return unit.Conv;
+            yield return unit.Norm;
+        }
+        yield return PoolPositions;
+        yield return PoolQuery;
+        yield return PoolKey;
+        yield return PoolValue;
+        yield return PoolOutput;
+    }
+
     /// <summary>The frozen CLIP tower's convolution and BatchNorm units: the stem and every bottleneck's.</summary>
     private IEnumerable<ConvBatchNorm> ClipConvUnits()
     {

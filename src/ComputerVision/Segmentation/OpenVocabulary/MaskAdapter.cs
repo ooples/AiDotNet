@@ -293,25 +293,15 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
     /// <inheritdoc/>
     /// <remarks>Mask-Adapter keeps the CLIP tower frozen (in evaluation mode, as FC-CLIP's backbone).</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
-    {
-        if (_network is null) return parameters;
-        var network = _network;
-        var frozen = new HashSet<Tensor<T>>(
-            Training.TapeTrainingStep<T>.CollectParameters((network.Clip.AllLayers()).Cast<ILayer<T>>().ToList(), -1),
-            Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        return parameters.Where(p => !frozen.Contains(p)).ToList();
-    }
+        => WithoutFrozenParameters(parameters);
 
     /// <inheritdoc/>
     /// <remarks>The CLIP tower's layers are declared frozen.</remarks>
     protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
-    {
-        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || _network is null) return declared;
-        var layer = Layers[layerIndex];
-        return _network.Clip.AllLayers().Any(l => ReferenceEquals(l, layer))
-            ? AiDotNet.Models.Parameters.ParameterSlotRole.Frozen
-            : declared;
-    }
+        => FrozenLayerRole(layerIndex, declared);
+
+    /// <summary>The frozen CLIP tower.</summary>
+    private protected override IEnumerable<LayerBase<T>>? FrozenLayers => _network?.Clip.AllLayers();
 
     /// <summary>The native network encodes the names with its prompt templates; only an ONNX export's pixel embeddings
     /// are scored against the plain name embeddings.</summary>

@@ -164,6 +164,20 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
 
     /// <inheritdoc/>
+    /// <remarks>Open-Vocabulary SAM keeps its CLIP backbone frozen (<c>frozen_stages</c>, the backbone in evaluation
+    /// mode): its parameters are not handed to the optimizer, so neither gradients nor weight decay change them.</remarks>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+        => WithoutFrozenParameters(parameters);
+
+    /// <inheritdoc/>
+    /// <remarks>The CLIP backbone's layers are declared frozen.</remarks>
+    protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+        => FrozenLayerRole(layerIndex, declared);
+
+    /// <summary>The frozen CLIP backbone (ResNet and attention pool).</summary>
+    private protected override IEnumerable<LayerBase<T>>? FrozenLayers => _network?.Encoder.ClipLayers();
+
+    /// <inheritdoc/>
     public override Tensor<T> ForwardGpu(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardGpu(input);
     #endregion
 
