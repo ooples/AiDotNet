@@ -35,7 +35,7 @@ namespace AiDotNet.Tests.UnitTests.MetaLearning;
 /// network and the output row get none, and the L1 columns of the regularizer's first block are left out.
 /// </para>
 /// </remarks>
-public class NPBMLAlgorithmTests
+public class NPBMLAlgorithmPaperTests
 {
     private const int Width = 4, Ways = 3, Hidden = 5, SupportRows = 6, QueryRows = 6, Total = 996;
     private static readonly int[] SupportLabels = { 0, 0, 1, 1, 2, 2 };

@@ -636,12 +636,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// <remarks>
     /// Prototypical networks (Snell et al. 2017) take the ways from the labels: one prototype per class present.
     /// P>M>F (Hu et al. 2022) is a prototypical classifier over a pre-trained backbone, so it takes them the same way.
+    /// NPBML (Raymond et al. 2024) sizes its permutation-invariant classifier from the support labels.
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> ClassifierMetaLearnersWithoutClassCount =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
             "ProtoNetsAlgorithm",
             "PMFAlgorithm",
+            "NPBMLAlgorithm",
         };
 
     /// <summary>
@@ -755,10 +757,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// Algorithm 1 meta-learns two other things instead: psi, the initialisation of the GENERATOR that each
     /// task starts from (line 18, lambda_i &lt;- theta), and phi_0, the initialisation of the
     /// compression-lemma network (line 3). Both are declared state on the learner.
+    /// NPBML (Raymond et al., 2024) freezes the pretrained backbone and meta-learns only its own adapt, warp,
+    /// classifier and loss-network weights.
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> MetaLearnersFrozenByDesign =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-        { "CAMLAlgorithm", "SImPaAlgorithm" };
+        { "CAMLAlgorithm", "SImPaAlgorithm", "NPBMLAlgorithm" };
 
     /// <summary>Overridable surface of <c>DeepfakeDetectorTestBase</c>.</summary>
     private static readonly System.Collections.Generic.HashSet<string> DeepfakeDetectorTestBaseMembers =

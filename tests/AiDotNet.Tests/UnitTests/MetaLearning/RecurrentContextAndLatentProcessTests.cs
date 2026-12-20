@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.UnitTests.MetaLearning;
 /// <summary>
 /// #2979 leftovers: ContextMetaRL's recurrent (RL²) context head, against PyTorch. Reference values:
 /// <c>torch._VF.gru_cell</c> + <c>F.cross_entropy</c>, float64. (NPBML's reference tests are in
-/// <see cref="NPBMLAlgorithmTests"/>.)
+/// <see cref="NPBMLAlgorithmPaperTests"/>.)
 /// </summary>
 public class RecurrentContextAndLatentProcessTests
 {
