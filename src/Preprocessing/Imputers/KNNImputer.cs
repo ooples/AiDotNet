@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -106,6 +112,15 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         ScalerTensorOps.EnsureColumnCount(data, _fitData.Columns);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data, _fitData);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data, _fitData);
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var fit = Tensor<T>.FromMatrix(_fitData);
         var missing = MissingMask(x);
@@ -141,6 +156,477 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
     }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, Matrix<T> fitData)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int nFit = fitData.Rows;
+        var result = new Matrix<T>(numRows, numCols);
+        data.AsSpan().CopyTo(result.AsWritableSpan());
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        for (int c = 0; c < numCols; c++) isProcessed[c] = processSet.Contains(c);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double fit = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fitData.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        bool missingIsNaN = double.IsNaN(_missingValue);
+        double missingVal = _missingValue;
+        // Never more donors than fitted rows: nNeighbors may be int.MaxValue.
+        int kMax = Math.Min(_nNeighbors, nFit);
+        bool distanceWeighted = _weights == KNNWeights.Distance;
+
+        // Donor scratch is rented only once a query row actually needs imputation (and nFit > 0); every
+        // successful rent is published to its local before the next one so the finally block returns it.
+        double[]? colMeans = null;
+        double[]? dists = null;
+        double[]? topDists = null;
+        double[]? topVals = null;
+        int[]? donorOrder = null;
+        DonorDistanceComparer? donorComparer = null;
+        try
+        {
+            colMeans = ArrayPool<double>.Shared.Rent(numCols);
+            for (int c = 0; c < numCols; c++)
+            {
+                double sum = 0.0;
+                int cnt = 0;
+                for (int f = 0; f < nFit; f++)
+                {
+                    double fv = Unsafe.Add(ref fit, f * numCols + c);
+                    if (!IsMissingDouble(fv, missingIsNaN, missingVal))
+                    {
+                        sum += fv;
+                        cnt++;
+                    }
+                }
+                colMeans[c] = cnt > 0 ? sum / cnt : 0.0;
+            }
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int rowOff = r * numCols;
+                bool hasMissing = false;
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (isProcessed[c] && IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                    {
+                        hasMissing = true;
+                        break;
+                    }
+                }
+                if (!hasMissing) continue;
+
+                if (nFit == 0)
+                {
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        if (isProcessed[c] && IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                            Unsafe.Add(ref dst, rowOff + c) = 0.0;
+                    }
+                    continue;
+                }
+
+                if (dists is null)
+                {
+                    dists = ArrayPool<double>.Shared.Rent(nFit);
+                    topDists = ArrayPool<double>.Shared.Rent(kMax);
+                    topVals = ArrayPool<double>.Shared.Rent(kMax);
+                    if (kMax > DonorInsertionLimit)
+                    {
+                        donorOrder = ArrayPool<int>.Shared.Rent(nFit);
+                        donorComparer = new DonorDistanceComparer(dists);
+                    }
+                }
+
+                double[] topD = topDists!;
+                double[] topV = topVals!;
+
+                // Compute nan_euclidean distances from query row r to all training rows
+                for (int f = 0; f < nFit; f++)
+                {
+                    int fOff = f * numCols;
+                    double sumSq = 0.0;
+                    int overlap = 0;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        double qv = Unsafe.Add(ref src, rowOff + c);
+                        double fv = Unsafe.Add(ref fit, fOff + c);
+                        if (!IsMissingDouble(qv, missingIsNaN, missingVal) && !IsMissingDouble(fv, missingIsNaN, missingVal))
+                        {
+                            double diff = qv - fv;
+                            sumSq += diff * diff;
+                            overlap++;
+                        }
+                    }
+                    dists[f] = overlap == 0 ? double.NaN : Math.Sqrt((numCols * sumSq) / overlap);
+                }
+
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (!isProcessed[c] || !IsMissingDouble(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                        continue;
+
+                    int found = 0;
+                    if (donorOrder is null)
+                    {
+                        // Small k: insertion into a sorted top-k (strict < keeps the lower row first on ties).
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            double d = dists[f];
+                            if (double.IsNaN(d)) continue;
+                            double fv = Unsafe.Add(ref fit, f * numCols + c);
+                            if (IsMissingDouble(fv, missingIsNaN, missingVal)) continue;
+
+                            if (found < kMax)
+                            {
+                                int pos = found;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                                found++;
+                            }
+                            else if (d < topD[kMax - 1])
+                            {
+                                int pos = kMax - 1;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Large k: sort the usable donors by (distance, training row) - O(N log N) instead of
+                        // the O(N*k) insertion, with the same lower-row tie order as the reference StableOrder.
+                        int nCand = 0;
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            if (double.IsNaN(dists[f])) continue;
+                            if (IsMissingDouble(Unsafe.Add(ref fit, f * numCols + c), missingIsNaN, missingVal)) continue;
+                            donorOrder[nCand++] = f;
+                        }
+                        Array.Sort(donorOrder, 0, nCand, donorComparer);
+                        found = Math.Min(nCand, kMax);
+                        for (int i = 0; i < found; i++)
+                        {
+                            int f = donorOrder[i];
+                            topD[i] = dists[f];
+                            topV[i] = Unsafe.Add(ref fit, f * numCols + c);
+                        }
+                    }
+
+                    if (found == 0)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = colMeans[c];
+                    }
+                    else if (!distanceWeighted)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < found; i++) sum += topV[i];
+                        Unsafe.Add(ref dst, rowOff + c) = sum / found;
+                    }
+                    else
+                    {
+                        if (topD[0] == 0.0)
+                        {
+                            double sum = 0.0;
+                            int zCnt = 0;
+                            for (int i = 0; i < found && topD[i] == 0.0; i++)
+                            {
+                                sum += topV[i];
+                                zCnt++;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = sum / zCnt;
+                        }
+                        else
+                        {
+                            double num = 0.0;
+                            double den = 0.0;
+                            for (int i = 0; i < found; i++)
+                            {
+                                double w = 1.0 / topD[i];
+                                num += w * topV[i];
+                                den += w;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = num / den;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (colMeans is not null) ArrayPool<double>.Shared.Return(colMeans);
+            if (dists is not null) ArrayPool<double>.Shared.Return(dists);
+            if (topDists is not null) ArrayPool<double>.Shared.Return(topDists);
+            if (topVals is not null) ArrayPool<double>.Shared.Return(topVals);
+            if (donorOrder is not null) ArrayPool<int>.Shared.Return(donorOrder);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, Matrix<T> fitData)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int nFit = fitData.Rows;
+        var result = new Matrix<T>(numRows, numCols);
+        data.AsSpan().CopyTo(result.AsWritableSpan());
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        bool[] isProcessed = new bool[numCols];
+        for (int c = 0; c < numCols; c++) isProcessed[c] = processSet.Contains(c);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float fit = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fitData.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        bool missingIsNaN = double.IsNaN(_missingValue);
+        float missingVal = (float)_missingValue;
+        // Never more donors than fitted rows: nNeighbors may be int.MaxValue.
+        int kMax = Math.Min(_nNeighbors, nFit);
+        bool distanceWeighted = _weights == KNNWeights.Distance;
+
+        // Donor scratch is rented only once a query row actually needs imputation (and nFit > 0); every
+        // successful rent is published to its local before the next one so the finally block returns it.
+        double[]? colMeans = null;
+        double[]? dists = null;
+        double[]? topDists = null;
+        double[]? topVals = null;
+        int[]? donorOrder = null;
+        DonorDistanceComparer? donorComparer = null;
+        try
+        {
+            colMeans = ArrayPool<double>.Shared.Rent(numCols);
+            for (int c = 0; c < numCols; c++)
+            {
+                double sum = 0.0;
+                int cnt = 0;
+                for (int f = 0; f < nFit; f++)
+                {
+                    float fv = Unsafe.Add(ref fit, f * numCols + c);
+                    if (!IsMissingFloat(fv, missingIsNaN, missingVal))
+                    {
+                        sum += fv;
+                        cnt++;
+                    }
+                }
+                colMeans[c] = cnt > 0 ? sum / cnt : 0.0;
+            }
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int rowOff = r * numCols;
+                bool hasMissing = false;
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (isProcessed[c] && IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                    {
+                        hasMissing = true;
+                        break;
+                    }
+                }
+                if (!hasMissing) continue;
+
+                if (nFit == 0)
+                {
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        if (isProcessed[c] && IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                            Unsafe.Add(ref dst, rowOff + c) = 0.0f;
+                    }
+                    continue;
+                }
+
+                if (dists is null)
+                {
+                    dists = ArrayPool<double>.Shared.Rent(nFit);
+                    topDists = ArrayPool<double>.Shared.Rent(kMax);
+                    topVals = ArrayPool<double>.Shared.Rent(kMax);
+                    if (kMax > DonorInsertionLimit)
+                    {
+                        donorOrder = ArrayPool<int>.Shared.Rent(nFit);
+                        donorComparer = new DonorDistanceComparer(dists);
+                    }
+                }
+
+                double[] topD = topDists!;
+                double[] topV = topVals!;
+
+                for (int f = 0; f < nFit; f++)
+                {
+                    int fOff = f * numCols;
+                    double sumSq = 0.0;
+                    int overlap = 0;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        float qv = Unsafe.Add(ref src, rowOff + c);
+                        float fv = Unsafe.Add(ref fit, fOff + c);
+                        if (!IsMissingFloat(qv, missingIsNaN, missingVal) && !IsMissingFloat(fv, missingIsNaN, missingVal))
+                        {
+                            double diff = (double)qv - (double)fv;
+                            sumSq += diff * diff;
+                            overlap++;
+                        }
+                    }
+                    dists[f] = overlap == 0 ? double.NaN : Math.Sqrt((numCols * sumSq) / overlap);
+                }
+
+                for (int c = 0; c < numCols; c++)
+                {
+                    if (!isProcessed[c] || !IsMissingFloat(Unsafe.Add(ref src, rowOff + c), missingIsNaN, missingVal))
+                        continue;
+
+                    int found = 0;
+                    if (donorOrder is null)
+                    {
+                        // Small k: insertion into a sorted top-k (strict < keeps the lower row first on ties).
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            double d = dists[f];
+                            if (double.IsNaN(d)) continue;
+                            float fv = Unsafe.Add(ref fit, f * numCols + c);
+                            if (IsMissingFloat(fv, missingIsNaN, missingVal)) continue;
+
+                            if (found < kMax)
+                            {
+                                int pos = found;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                                found++;
+                            }
+                            else if (d < topD[kMax - 1])
+                            {
+                                int pos = kMax - 1;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Large k: sort the usable donors by (distance, training row) - O(N log N) instead of
+                        // the O(N*k) insertion, with the same lower-row tie order as the reference StableOrder.
+                        int nCand = 0;
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            if (double.IsNaN(dists[f])) continue;
+                            if (IsMissingFloat(Unsafe.Add(ref fit, f * numCols + c), missingIsNaN, missingVal)) continue;
+                            donorOrder[nCand++] = f;
+                        }
+                        Array.Sort(donorOrder, 0, nCand, donorComparer);
+                        found = Math.Min(nCand, kMax);
+                        for (int i = 0; i < found; i++)
+                        {
+                            int f = donorOrder[i];
+                            topD[i] = dists[f];
+                            topV[i] = Unsafe.Add(ref fit, f * numCols + c);
+                        }
+                    }
+
+                    if (found == 0)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = (float)colMeans[c];
+                    }
+                    else if (!distanceWeighted)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < found; i++) sum += topV[i];
+                        Unsafe.Add(ref dst, rowOff + c) = (float)(sum / found);
+                    }
+                    else
+                    {
+                        if (topD[0] == 0.0)
+                        {
+                            double sum = 0.0;
+                            int zCnt = 0;
+                            for (int i = 0; i < found && topD[i] == 0.0; i++)
+                            {
+                                sum += topV[i];
+                                zCnt++;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = (float)(sum / zCnt);
+                        }
+                        else
+                        {
+                            double num = 0.0;
+                            double den = 0.0;
+                            for (int i = 0; i < found; i++)
+                            {
+                                double w = 1.0 / topD[i];
+                                num += w * topV[i];
+                                den += w;
+                            }
+                            Unsafe.Add(ref dst, rowOff + c) = (float)(num / den);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (colMeans is not null) ArrayPool<double>.Shared.Return(colMeans);
+            if (dists is not null) ArrayPool<double>.Shared.Return(dists);
+            if (topDists is not null) ArrayPool<double>.Shared.Return(topDists);
+            if (topVals is not null) ArrayPool<double>.Shared.Return(topVals);
+            if (donorOrder is not null) ArrayPool<int>.Shared.Return(donorOrder);
+        }
+
+        return result;
+    }
+
+    /// <summary>Largest k for which the direct path keeps the O(N*k) insertion top-k; above it donors are sorted.</summary>
+    private const int DonorInsertionLimit = 32;
+
+    /// <summary>Orders training-row indices by (distance, row index): the reference StableOrder tie rule.</summary>
+    private sealed class DonorDistanceComparer : IComparer<int>
+    {
+        private readonly double[] _distances;
+
+        public DonorDistanceComparer(double[] distances) => _distances = distances;
+
+        public int Compare(int x, int y)
+        {
+            double dx = _distances[x];
+            double dy = _distances[y];
+            if (dx < dy) return -1;
+            if (dx > dy) return 1;
+            return x.CompareTo(y);
+        }
+    }
+
+    private static bool IsMissingDouble(double value, bool missingIsNaN, double missingVal) =>
+        double.IsNaN(value) || (!missingIsNaN && value == missingVal);
+
+    private static bool IsMissingFloat(float value, bool missingIsNaN, float missingVal) =>
+        float.IsNaN(value) || (!missingIsNaN && value == missingVal);
 
     /// <summary>
     /// The imputed values of column <paramref name="col"/> for the <paramref name="receivers"/> rows.
@@ -198,13 +684,28 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x0 = Engine.TensorWhere(missing, new Tensor<double>(x.Shape.ToArray()), x);
         var f0 = Engine.TensorWhere(fitMissing, new Tensor<double>(fit.Shape.ToArray()), fit);
 
-        // sum present(a)present(b)(a - b)^2 = (a0^2) . present(b) + present(a) . (b0^2) - 2 a0 . b0
-        var sumSq = Engine.TensorAdd(
-            Engine.TensorMatMul(Engine.TensorSquare(x0), Engine.TensorTranspose(fitPresent)),
-            Engine.TensorMatMul(present, Engine.TensorTranspose(Engine.TensorSquare(f0))));
-        sumSq = Engine.TensorSubtract(
-            sumSq, Engine.TensorMultiplyScalar(Engine.TensorMatMul(x0, Engine.TensorTranspose(f0)), 2.0));
-        sumSq = Engine.TensorMax(sumSq, zero);
+        // sum over coordinates present in both of (a - b)^2, accumulated from per-coordinate differences in
+        // coordinate order. The a^2 + b^2 - 2ab expansion cancels catastrophically when large shared
+        // coordinates dominate (e.g. 2^30 offsets), which picked different donors than the direct CPU path.
+        int queries = x.Shape[0];
+        int trainRows = fit.Shape[0];
+        int p = x.Shape[1];
+        var pairShape = new[] { queries, trainRows };
+        var zeros = new Tensor<double>(pairShape);
+        var sumSq = new Tensor<double>(pairShape);
+        for (int c = 0; c < p; c++)
+        {
+            var a = Engine.TensorBroadcastTo(Engine.TensorSlice(x0, new[] { 0, c }, new[] { queries, 1 }), pairShape);
+            var b = Engine.TensorBroadcastTo(
+                Engine.Reshape(Engine.TensorSlice(f0, new[] { 0, c }, new[] { trainRows, 1 }), new[] { 1, trainRows }), pairShape);
+            var bothPresent = Engine.TensorMultiply(
+                Engine.TensorBroadcastTo(Engine.TensorSlice(present, new[] { 0, c }, new[] { queries, 1 }), pairShape),
+                Engine.TensorBroadcastTo(
+                    Engine.Reshape(Engine.TensorSlice(fitPresent, new[] { 0, c }, new[] { trainRows, 1 }), new[] { 1, trainRows }),
+                    pairShape));
+            var diff = Engine.TensorSubtract(a, b);
+            sumSq = Engine.TensorAdd(sumSq, Engine.TensorWhere(bothPresent, Engine.TensorMultiply(diff, diff), zeros));
+        }
 
         var count = Engine.TensorMatMul(present, Engine.TensorTranspose(fitPresent));
         var noOverlap = Engine.TensorEquals(count, zero);

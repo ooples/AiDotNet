@@ -81,10 +81,17 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     private List<Vector<T>> _binEdges;
 
     /// <summary>
-    /// Interaction terms: pairs of features and their joint effect.
-    /// Indexed as: _interactionTerms[(feat1, feat2)][(bin1, bin2)]
+    /// The interaction pairs, flattened as feat1, feat2, feat1, feat2, ...: pair k is (_interactionPairs[2k],
+    /// _interactionPairs[2k + 1]) and its joint effect is _interactionMatrices[k][(coarse bin1, coarse bin2)]. Kept as an
+    /// array and a list (not a tuple-keyed dictionary) so the fitted pairs are part of the model's declared state and
+    /// survive serialization and Clone.
     /// </summary>
-    private Dictionary<(int, int), Matrix<T>> _interactionTerms;
+    private int[] _interactionPairs;
+
+    /// <summary>
+    /// The joint effect of each interaction pair in <see cref="_interactionPairs"/>, in the same order.
+    /// </summary>
+    private List<Matrix<T>> _interactionMatrices;
 
     /// <summary>
     /// The intercept (baseline prediction).
@@ -119,7 +126,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <summary>
     /// Gets the interaction terms.
     /// </summary>
-    public IReadOnlyDictionary<(int, int), Matrix<T>> InteractionTerms => _interactionTerms;
+    public IReadOnlyDictionary<(int, int), Matrix<T>> InteractionTerms
+        => Enumerable.Range(0, _interactionMatrices.Count)
+            .ToDictionary(k => (_interactionPairs[2 * k], _interactionPairs[2 * k + 1]), k => _interactionMatrices[k]);
 
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;  // EBM is not truly tree-based, but uses boosting
@@ -137,7 +146,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         _options = options ?? new ExplainableBoostingMachineOptions();
         _shapeFunctions = [];
         _binEdges = [];
-        _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+        _interactionPairs = [];
+        _interactionMatrices = [];
         _intercept = NumOps.Zero;
         _numFeatures = 0;
     }
@@ -314,12 +324,15 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             _shapeFunctions.Add(new Vector<double>(shapes[f]).AsTensor().Cast<T>().ToVector());
         }
 
-        _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+        _interactionPairs = new int[2 * pairs.Count];
+        _interactionMatrices = new List<Matrix<T>>(pairs.Count);
         for (int p = 0; p < pairs.Count; p++)
         {
             var (f1, f2) = pairs[p];
-            _interactionTerms[(f1, f2)] = new Vector<double>(pairTerms[p]).AsTensor().Cast<T>()
-                .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix();
+            _interactionPairs[2 * p] = f1;
+            _interactionPairs[2 * p + 1] = f2;
+            _interactionMatrices.Add(new Vector<double>(pairTerms[p]).AsTensor().Cast<T>()
+                .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix());
         }
 
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
@@ -351,8 +364,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             prediction = Engine.Add(prediction, RegressionEngineOps.Gather(_shapeFunctions[f], binIndices[f]));
         }
 
-        foreach (var ((f1, f2), interactionMatrix) in _interactionTerms)
+        for (int p = 0; p < _interactionMatrices.Count; p++)
         {
+            int f1 = _interactionPairs[2 * p], f2 = _interactionPairs[2 * p + 1];
+            var interactionMatrix = _interactionMatrices[p];
             // The same bin-to-cell map as the fit
             int[] cells = InteractionCells(binIndices[f1], binIndices[f2], _shapeFunctions[f1].Length,
                 _shapeFunctions[f2].Length, interactionMatrix.Rows, interactionMatrix.Columns);
@@ -742,7 +757,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         double minLeaf = Math.Max(1, _options.MinSamplesPerBin);
         var first = BestPairSplit(sums, counts, rows1, rows2, transpose: false, minLeaf);
         var second = BestPairSplit(sums, counts, rows1, rows2, transpose: true, minLeaf);
-        var best = second.Gain > first.Gain ? second : first;
+        // The two orientations can describe the same partition of the occupied cells (they then differ only on empty
+        // cells); their gains are then equal up to rounding, and rounding must not pick the orientation, or a shifted or
+        // rescaled target would give a different model. The transposed split wins only by more than rounding.
+        var best = second.Gain > first.Gain + 1e-9 * Math.Abs(first.Gain) ? second : first;
 
         var update = new double[rows1 * rows2];
         if (best.Gain <= 0 || best.Cut < 0)
@@ -1034,7 +1052,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 { "OuterIterationsRun", _outerIterationsRun },
                 { "LearningRate", _options.LearningRate },
                 { "MaxBins", _options.MaxBins },
-                { "NumberOfInteractions", _interactionTerms.Count },
+                { "NumberOfInteractions", _interactionMatrices.Count },
                 { "DetectInteractions", _options.DetectInteractions }
             }
         };

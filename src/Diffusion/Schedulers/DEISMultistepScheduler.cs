@@ -70,6 +70,12 @@ public sealed class DEISMultistepScheduler<T> : NoiseSchedulerBase<T>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         ComputeSigmas();
         _modelOutputHistory.Clear();
         _lowerOrderNums = 0;

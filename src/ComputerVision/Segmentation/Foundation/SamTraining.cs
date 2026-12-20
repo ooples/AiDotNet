@@ -140,7 +140,8 @@ internal sealed class SamTraining<T>
                 var loss = objective();
                 total = total is null ? loss : _engine.TensorAdd(total, loss);
             }
-            return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / b));
+            return _engine.TensorMultiplyScalar(
+                total ?? throw new InvalidOperationException("A batch objective has at least one image."), NumOps.FromDouble(1.0 / b));
         };
     }
 

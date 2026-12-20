@@ -10,8 +10,10 @@ namespace AiDotNet.Tests.UnitTests.TimeSeries;
 /// Exact-answer tests for <see cref="TemporalFusionTransformer{T}"/> (issue #2809). No reference library in the
 /// fixture venv implements TFT, so the forward pass is checked against a hand computation instead: the weights are
 /// set so every gated residual network (GRN) reduces to LayerNorm(input + GLU-constant) and the attention to a
-/// uniform average, which leaves a path from the input values to the forecast that is computed below with plain
-/// double arithmetic (embedding + sinusoidal position, LayerNorm, softmax selection, mean attention, pooled head).
+/// uniform average over the positions each one may see (the decoder mask, Lim et al. 2021, Sec. 4.5), which leaves a
+/// path from the input values to the forecast that is computed below with plain double arithmetic (embedding +
+/// sinusoidal position, LayerNorm, the selection weight of the one input variable, which is 1 (Eq. 6), causal mean
+/// attention, pooled head).
 /// </summary>
 /// <remarks>
 /// The weights are written into the model's own tensors by field name (as LSTMVAETests does), so the test does
@@ -28,7 +30,6 @@ public class TemporalFusionTransformerExactAnswerTests
 
     private static readonly double[] EmbW = { 1.0, -0.5, 0.25, 2.0 };
     private static readonly double[] EmbB = { 0.1, 0.0, -0.2, 0.0 };
-    private static readonly double[] SelectBeta = { 0.2, -0.1, 0.0, 0.4 };   // selection logits (constant)
     private static readonly double[] FeatureB5 = { 0.3, -0.2, 0.1, 0.0 };    // GLU value bias; gate = sigmoid(0) = 1/2
     private static readonly double[] PostGamma = { 1.0, 0.5, 2.0, 1.0 };
     private static readonly double[] PostBeta = { 0.0, 0.1, 0.0, -0.1 };
@@ -95,11 +96,12 @@ public class TemporalFusionTransformerExactAnswerTests
 
         Fill(model, "_inputEmbeddingWeight", EmbW);
         Fill(model, "_inputEmbeddingBias", EmbB);
-        SetGrn(GetField(model, "_vsnSelectGrn"), zeros, zeros, SelectBeta);   // output = beta for every row
+        // _vsnSelectGrn keeps its random weights: it emits one logit per input variable and the softmax over this
+        // model's single variable is exactly 1 whatever the logit.
         SetGrn(GetField(model, "_vsnFeatureGrn"), FeatureB5, ones, zeros);   // LN(x + b5/2)
         SetGrn(GetField(model, "_enrichmentGrn"), zeros, ones, zeros);       // LN(x)
         SetGrn(FirstOf(model, "_postAttentionGrns"), zeros, PostGamma, PostBeta);
-        // The one interpretable attention layer (one head): all scores 0 -> uniform attention; values and output
+        // The one interpretable attention layer (one head): all scores 0 -> uniform attention over positions <= t; values and output
         // projection identity, no biases.
         var attention = FirstOf(model, "_attentionLayers");
         Fill(attention, "_queryWeight", 0.0);
@@ -133,11 +135,6 @@ public class TemporalFusionTransformerExactAnswerTests
         var ones = new double[] { 1, 1, 1, 1 };
         var zeros = new double[D];
 
-        double expSum = 0;
-        var sel = new double[D];
-        for (int i = 0; i < D; i++) { sel[i] = Math.Exp(SelectBeta[i]); expSum += sel[i]; }
-        for (int i = 0; i < D; i++) sel[i] /= expSum;
-
         var enriched = new double[L][];
         for (int t = 0; t < L; t++)
         {
@@ -148,19 +145,17 @@ public class TemporalFusionTransformerExactAnswerTests
                 double pe = i % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
                 row[i] = x[t] * EmbW[i] + EmbB[i] + pe + 0.5 * FeatureB5[i];
             }
-            var processed = LayerNorm(row, ones, zeros);
-            var selected = new double[D];
-            for (int i = 0; i < D; i++) selected[i] = processed[i] * sel[i];
+            var selected = LayerNorm(row, ones, zeros);   // the processed variable times its selection weight 1
             enriched[t] = LayerNorm(selected, ones, zeros);
         }
-
-        var attnMean = new double[D];
-        for (int t = 0; t < L; t++)
-            for (int i = 0; i < D; i++) attnMean[i] += enriched[t][i] / L;
 
         var pooled = new double[D];
         for (int t = 0; t < L; t++)
         {
+            // Position t attends uniformly to positions 0..t.
+            var attnMean = new double[D];
+            for (int u = 0; u <= t; u++)
+                for (int i = 0; i < D; i++) attnMean[i] += enriched[u][i] / (t + 1);
             var residual = new double[D];
             for (int i = 0; i < D; i++) residual[i] = enriched[t][i] + attnMean[i];
             var gated = LayerNorm(residual, PostGamma, PostBeta);
