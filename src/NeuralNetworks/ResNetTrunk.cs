@@ -1,4 +1,4 @@
-using AiDotNet.Helpers;
+﻿using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.NeuralNetworks;
@@ -129,6 +129,30 @@ internal sealed class ResNetTrunk<T>
             outputs.Add(x);
         }
         return outputs;
+    }
+
+    /// <summary>The outputs of the first <paramref name="stages"/> stages (C2 onwards) of an image batch, for networks
+    /// that use a truncated trunk (XMem's and DEVA's encoders stop after <c>layer3</c>).</summary>
+    public List<Tensor<T>> Forward(Tensor<T> image, int stages)
+    {
+        if (stages < 1 || stages > Stages.Count) throw new ArgumentOutOfRangeException(nameof(stages));
+        var x = Stem(image);
+        var outputs = new List<Tensor<T>>(stages);
+        for (int s = 0; s < stages; s++)
+        {
+            foreach (var block in Stages[s]) x = Run(block, x);
+            outputs.Add(x);
+        }
+        return outputs;
+    }
+
+    /// <summary>The layers of the stem and the first <paramref name="stages"/> stages, in <see cref="OwnedLayers"/> order.</summary>
+    public IEnumerable<LayerBase<T>> LayersThrough(int stages)
+    {
+        var excluded = new HashSet<LayerBase<T>>(Stages.Skip(stages).SelectMany(stage => stage).SelectMany(block =>
+            new LayerBase<T>?[] { block.Conv1, block.Norm1, block.Conv2, block.Norm2, block.Conv3, block.Norm3, block.DownsampleConv, block.DownsampleNorm })
+            .OfType<LayerBase<T>>());
+        return _owned.Where(layer => !excluded.Contains(layer));
     }
 
     private Tensor<T> Run(Block block, Tensor<T> input)
