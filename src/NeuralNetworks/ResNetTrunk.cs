@@ -225,14 +225,10 @@ internal sealed class ResNetTrunk<T>
             return;
         }
         var frozen = (FrozenBatchNormLayer<T>)norm;
-        var ops = MathHelper.GetNumericOperations<T>();
-        for (int c = 0; c < gamma.Length; c++)
-        {
-            frozen.Scale[c] = ops.FromDouble(gamma[c]);
-            frozen.Shift[c] = ops.FromDouble(beta[c]);
-            frozen.RunningMean[c] = ops.FromDouble(mean[c]);
-            frozen.RunningVariance[c] = ops.FromDouble(variance[c]);
-        }
+        ConversionsHelper.FromDoubles<T>(gamma, frozen.Scale.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(beta, frozen.Shift.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(mean, frozen.RunningMean.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(variance, frozen.RunningVariance.AsWritableSpan());
     }
 
     /// <summary>Loads a torchvision ResNet state dict (<c>conv1</c>, <c>bn1</c>, <c>layerN.i.convK</c>,
