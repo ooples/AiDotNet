@@ -440,7 +440,6 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             if (!inverse)
             {
-                double invStd = standardize ? 1.0 / std : 1.0;
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + col;
@@ -448,7 +447,8 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     if (!double.IsNaN(v))
                     {
                         v = isBoxCox ? BoxCoxScalar(v, lam) : YeoJohnsonScalar(v, lam);
-                        if (standardize) v = (v - mean) * invStd;
+                        // Divide (not multiply by a reciprocal) as the tensor path's TensorDivideScalar does.
+                        if (standardize) v = (v - mean) / std;
                     }
                     Unsafe.Add(ref dst, pos) = v;
                 }
@@ -504,13 +504,16 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 continue;
             }
 
+            // The tensor path runs every stage in float (lambda and the derived exponents rounded by
+            // NumOps.FromDouble, then each add / multiply / divide and each elementary function rounded to float),
+            // so the scalar kernels below round at the same stages; widening them to double changed results near
+            // float rounding boundaries (e.g. 1 + 2^-25 is 1f there).
             double lam = Unsafe.Add(ref lamRef, col);
-            double mean = standardize ? Unsafe.Add(ref meanRef, col) : 0.0;
-            double std = standardize ? Unsafe.Add(ref stdRef, col) : 1.0;
+            float mean = standardize ? Unsafe.Add(ref meanRef, col) : 0f;
+            float std = standardize ? Unsafe.Add(ref stdRef, col) : 1f;
 
             if (!inverse)
             {
-                double invStd = standardize ? 1.0 / std : 1.0;
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + col;
@@ -520,9 +523,9 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         Unsafe.Add(ref dst, pos) = fv;
                         continue;
                     }
-                    double v = isBoxCox ? BoxCoxScalar(fv, lam) : YeoJohnsonScalar(fv, lam);
-                    if (standardize) v = (v - mean) * invStd;
-                    Unsafe.Add(ref dst, pos) = (float)v;
+                    float v = isBoxCox ? BoxCoxScalarF(fv, lam) : YeoJohnsonScalarF(fv, lam);
+                    if (standardize) v = (v - mean) / std;
+                    Unsafe.Add(ref dst, pos) = v;
                 }
             }
             else
@@ -536,13 +539,74 @@ public class PowerTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         Unsafe.Add(ref dst, pos) = fv;
                         continue;
                     }
-                    double v = standardize ? fv * std + mean : fv;
-                    v = isBoxCox ? InverseBoxCoxScalar(v, lam) : InverseYeoJohnsonScalar(v, lam);
-                    Unsafe.Add(ref dst, pos) = (float)v;
+                    float v = standardize ? fv * std + mean : fv;
+                    Unsafe.Add(ref dst, pos) = isBoxCox ? InverseBoxCoxScalarF(v, lam) : InverseYeoJohnsonScalarF(v, lam);
                 }
             }
         }
         return result;
+    }
+
+    // Float kernels: same branches (chosen on the double lambda) as the tensor path, rounding to float after each
+    // operation the tensor path performs on float tensors.
+    private static float BoxCoxScalarF(float x, double lam)
+    {
+        float logX = (float)Math.Log(x);
+        if (Math.Abs(lam) < BoxCoxZero) return logX;
+        float lamF = (float)lam;
+        float t = logX * lamF;
+        return (float)Expm1Scalar(t) / lamF;
+    }
+
+    private static float InverseBoxCoxScalarF(float y, double lam)
+    {
+        if (Math.Abs(lam) < BoxCoxZero) return (float)Math.Exp(y);
+        float lamF = (float)lam;
+        float t = y * lamF;
+        float l = (float)Log1pScalar(t);
+        float q = l / lamF;
+        return (float)Math.Exp(q);
+    }
+
+    private static float YeoJohnsonScalarF(float x, double lam)
+    {
+        if (!(x < 0f))
+        {
+            if (Math.Abs(lam) < Float64Spacing) return (float)Log1pScalar(x);
+            float lamF = (float)lam;
+            float b = x + 1f;
+            float p = (float)Math.Pow(b, lamF);
+            return (p - 1f) / lamF;
+        }
+
+        if (Math.Abs(lam - 2) > Float64Spacing)
+        {
+            float twoMinusLamF = (float)(2 - lam);
+            float b = -x + 1f;
+            float p = (float)Math.Pow(b, twoMinusLamF);
+            return -((p - 1f) / twoMinusLamF);
+        }
+        return -(float)Log1pScalar(-x);
+    }
+
+    private static float InverseYeoJohnsonScalarF(float y, double lam)
+    {
+        if (!(y < 0f))
+        {
+            if (Math.Abs(lam) < Float64Spacing) return (float)Expm1Scalar(y);
+            float lamF = (float)lam;
+            float b = y * lamF + 1f;
+            float p = (float)Math.Pow(b, (float)(1 / lam));
+            return p - 1f;
+        }
+
+        if (Math.Abs(lam - 2) > Float64Spacing)
+        {
+            float b = y * (float)(-(2 - lam)) + 1f;
+            float p = (float)Math.Pow(b, (float)(1 / (2 - lam)));
+            return 1f - p;
+        }
+        return 1f - (float)Math.Exp(-y);
     }
 
     private static double Log1pScalar(double x)

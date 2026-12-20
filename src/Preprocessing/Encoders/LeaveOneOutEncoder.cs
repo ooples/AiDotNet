@@ -180,7 +180,7 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 double prev = keys[0];
                 for (int r = 1; r < numRows; r++)
                 {
-                    if (keys[r] != prev) { nUnique++; prev = keys[r]; }
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
                 }
 
                 var catsVec = new Vector<T>(nUnique);
@@ -197,7 +197,7 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double cat = keys[start];
                     double sum = vals[start];
                     int end = start + 1;
-                    while (end < numRows && keys[end] == cat) { sum += vals[end]; end++; }
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
                     Unsafe.Add(ref dstCats, outIdx) = cat;
                     Unsafe.Add(ref dstSums, outIdx) = sum;
                     Unsafe.Add(ref dstCnts, outIdx) = end - start;
@@ -248,7 +248,7 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 float prev = keys[0];
                 for (int r = 1; r < numRows; r++)
                 {
-                    if (keys[r] != prev) { nUnique++; prev = keys[r]; }
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
                 }
 
                 var catsVec = new Vector<T>(nUnique);
@@ -265,7 +265,7 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float cat = keys[start];
                     float sum = vals[start];
                     int end = start + 1;
-                    while (end < numRows && keys[end] == cat) { sum += vals[end]; end++; }
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
                     Unsafe.Add(ref dstCats, outIdx) = cat;
                     Unsafe.Add(ref dstSums, outIdx) = sum;
                     Unsafe.Add(ref dstCnts, outIdx) = end - start;
@@ -657,34 +657,10 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     }
 
     private static int BinarySearchDouble(ref double sorted, int length, double value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            double c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     private static int BinarySearchFloat(ref float sorted, int length, float value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            float c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     private sealed class CategoryStatistics
     {

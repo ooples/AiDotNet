@@ -347,6 +347,8 @@ public class TargetEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         float[] keys = ArrayPool<float>.Shared.Rent(rows);
         float[] vals = ArrayPool<float>.Shared.Rent(rows);
         float smoothF = (float)_smoothing;
+        // The tensor fit compares float counts with the threshold rounded to float (NumOps.FromDouble).
+        float minLeafF = (float)_minSamplesLeaf;
         try
         {
             for (int ci = 0; ci < columnsToProcess.Length; ci++)
@@ -383,7 +385,7 @@ public class TargetEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     if (r == rows || (keys[r] != keys[r - 1] && !(float.IsNaN(keys[r]) && float.IsNaN(keys[r - 1]))))
                     {
                         int cnt = r - runStart;
-                        float enc = cnt >= _minSamplesLeaf
+                        float enc = cnt >= minLeafF
                             ? (float)((runSum + smoothF * globalMean) / (cnt + smoothF))
                             : globalMean;
                         Unsafe.Add(ref cDst, u) = keys[runStart];

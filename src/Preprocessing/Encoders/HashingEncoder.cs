@@ -44,6 +44,10 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private int _nOutputFeatures;
     private List<int>? _featureIndicesStart;
 
+    // The column selection captured at fit. ColumnIndices is a caller-owned array, so an element changed after
+    // fit must not turn a one-cell pass-through block into an _nComponents-wide hash block (or back).
+    private bool[]? _fittedSelection;
+
     /// <summary>
     /// Gets the number of hash components (output features per encoded column).
     /// </summary>
@@ -89,6 +93,11 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _nInputFeatures = data.Columns;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
         var processSet = new HashSet<int>(columnsToProcess);
+        _fittedSelection = new bool[_nInputFeatures];
+        foreach (int c in columnsToProcess)
+        {
+            if (c >= 0 && c < _nInputFeatures) _fittedSelection[c] = true;
+        }
 
         _featureIndicesStart = new List<int>();
         int currentOutputIndex = 0;
@@ -132,8 +141,7 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         int numRows = data.Rows;
         var result = new T[numRows, _nOutputFeatures];
-        var columnsToProcess = GetColumnsToProcess(data.Columns);
-        var processSet = new HashSet<int>(columnsToProcess);
+        GetColumnsToProcess(data.Columns); // validates the selection against this input; the layout uses the fitted one
 
         // Initialize to zero
         for (int i = 0; i < numRows; i++)
@@ -150,7 +158,7 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int outputStart = _featureIndicesStart[col];
 
-                if (!processSet.Contains(col))
+                if (!IsFittedSelection(col))
                 {
                     // Pass-through
                     result[i, outputStart] = data[i, col];
@@ -188,12 +196,12 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, outCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        GetColumnsToProcess(numCols); // validates the selection against this input; the layout uses the fitted one
         bool[] isProcessed = new bool[numCols];
         int[] startArr = new int[numCols];
         for (int col = 0; col < numCols; col++)
         {
-            isProcessed[col] = processSet.Contains(col);
+            isProcessed[col] = IsFittedSelection(col);
             startArr[col] = starts[col];
         }
 
@@ -236,12 +244,12 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, outCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        GetColumnsToProcess(numCols); // validates the selection against this input; the layout uses the fitted one
         bool[] isProcessed = new bool[numCols];
         int[] startArr = new int[numCols];
         for (int col = 0; col < numCols; col++)
         {
-            isProcessed[col] = processSet.Contains(col);
+            isProcessed[col] = IsFittedSelection(col);
             startArr[col] = starts[col];
         }
 
@@ -300,6 +308,12 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <summary>
     /// Inverse transformation is not supported for hash encoding.
     /// </summary>
+    private bool IsFittedSelection(int col)
+    {
+        var mask = _fittedSelection;
+        return mask is not null && col >= 0 && col < mask.Length && mask[col];
+    }
+
     protected override Matrix<T> InverseTransformCore(Matrix<T> data)
     {
         throw new NotSupportedException("HashingEncoder does not support inverse transformation.");
@@ -315,9 +329,6 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return Array.Empty<string>();
         }
 
-        var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
-        var processSet = new HashSet<int>(columnsToProcess);
-
         var names = new List<string>();
 
         for (int col = 0; col < _nInputFeatures; col++)
@@ -326,7 +337,7 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 ? inputFeatureNames[col]
                 : $"x{col}";
 
-            if (!processSet.Contains(col))
+            if (!IsFittedSelection(col))
             {
                 names.Add(baseName);
                 continue;

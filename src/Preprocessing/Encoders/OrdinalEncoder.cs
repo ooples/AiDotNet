@@ -506,33 +506,11 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int LowerBoundMatchDouble(ref double sorted, int len, double target)
-    {
-        if (double.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len;
-        while (lo < hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            if (Unsafe.Add(ref sorted, mid) < target) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo < len && Unsafe.Add(ref sorted, lo) == target ? lo : -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int LowerBoundMatchFloat(ref float sorted, int len, float target)
-    {
-        if (float.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len;
-        while (lo < hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            if (Unsafe.Add(ref sorted, mid) < target) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo < len && Unsafe.Add(ref sorted, lo) == target ? lo : -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     /// <summary>
     /// Gets the output feature names after transformation.

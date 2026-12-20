@@ -145,7 +145,8 @@ public class BaseNEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, 0);
 
         var engine = Engine;
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Columns >= _nInputFeatures)
         {
             if (typeof(T) == typeof(double))
                 return TransformCoreDouble(data);
@@ -308,34 +309,10 @@ public class BaseNEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     }
 
     private static int BinarySearchDouble(ref double sorted, int length, double value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            double c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     private static int BinarySearchFloat(ref float sorted, int length, float value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            float c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     /// <summary>
     /// Inverse transformation is not supported.

@@ -136,7 +136,8 @@ public class BinaryEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _nOutputFeatures);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Columns >= _nInputFeatures)
         {
             if (typeof(T) == typeof(double))
             {
@@ -197,7 +198,8 @@ public class BinaryEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _nInputFeatures);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Columns >= _nOutputFeatures)
         {
             if (typeof(T) == typeof(double))
             {
@@ -511,37 +513,11 @@ public class BinaryEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int BinarySearchDouble(ref double sorted, int len, double target)
-    {
-        if (double.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            double mv = Unsafe.Add(ref sorted, mid);
-            if (mv < target) lo = mid + 1;
-            else if (mv > target) hi = mid - 1;
-            else return mid;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int BinarySearchFloat(ref float sorted, int len, float target)
-    {
-        if (float.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            float mv = Unsafe.Add(ref sorted, mid);
-            if (mv < target) lo = mid + 1;
-            else if (mv > target) hi = mid - 1;
-            else return mid;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     /// <summary>
     /// Gets the output feature names after transformation.

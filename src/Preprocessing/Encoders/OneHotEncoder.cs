@@ -160,7 +160,8 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _nOutputFeatures);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Columns >= _nInputFeatures && FittedLayoutIsCurrent())
         {
             if (typeof(T) == typeof(double))
             {
@@ -234,7 +235,8 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _nInputFeatures);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Columns >= _nOutputFeatures && FittedLayoutIsCurrent())
         {
             if (typeof(T) == typeof(double))
             {
@@ -291,6 +293,38 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    /// <summary>
+    /// True when the live <see cref="Categories"/> and the current column selection still give the block layout
+    /// recorded at fit. The typed CPU kernels index straight into that layout, so an edited category vector or
+    /// selection leaves the call on the generic path, which sizes every block from the current state.
+    /// </summary>
+    private bool FittedLayoutIsCurrent()
+    {
+        var categories = _categories;
+        var starts = _featureIndicesStart;
+        if (categories is null || starts is null || categories.Count != _nInputFeatures || starts.Count != _nInputFeatures)
+            return false;
+
+        var selected = GetColumnsToProcess(_nInputFeatures);
+        var isSelected = new bool[_nInputFeatures];
+        foreach (int c in selected)
+        {
+            if (c >= 0 && c < _nInputFeatures) isSelected[c] = true;
+        }
+
+        int offset = 0;
+        for (int col = 0; col < _nInputFeatures; col++)
+        {
+            if (starts[col] != offset) return false;
+            var vec = categories[col];
+            if (vec is null) return false;
+            int n = vec.Length;
+            offset += isSelected[col] && n > 0 ? Math.Max(1, _dropFirst ? n - 1 : n) : 1;
+        }
+
+        return offset == _nOutputFeatures;
     }
 
     private static Matrix<T> TransformCoreDouble(
@@ -597,37 +631,11 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int BinarySearchDouble(ref double sorted, int len, double target)
-    {
-        if (double.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            double mv = Unsafe.Add(ref sorted, mid);
-            if (mv < target) lo = mid + 1;
-            else if (mv > target) hi = mid - 1;
-            else return mid;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int BinarySearchFloat(ref float sorted, int len, float target)
-    {
-        if (float.IsNaN(target)) return -1;
-        int lo = 0;
-        int hi = len - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            float mv = Unsafe.Add(ref sorted, mid);
-            if (mv < target) lo = mid + 1;
-            else if (mv > target) hi = mid - 1;
-            else return mid;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     /// <summary>
     /// Gets the output feature names after transformation.

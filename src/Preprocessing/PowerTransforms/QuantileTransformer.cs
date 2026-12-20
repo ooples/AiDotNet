@@ -396,7 +396,8 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 else
                 {
                     double step = 1.0 / (m - 1);
-                    for (int k = 0; k < m - 1; k++) refs[k] = k * step;
+                    // The tensor path casts the linspace references to T, so the float knots are float-rounded.
+                    for (int k = 0; k < m - 1; k++) refs[k] = (float)(k * step);
                     refs[m - 1] = 1.0;
                 }
 

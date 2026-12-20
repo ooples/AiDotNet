@@ -193,7 +193,10 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _powers.Count);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        // The typed kernels build their term descriptors over the selected columns against the fitted power
+        // vectors, so they only run when the two widths agree; otherwise the generic path keeps its behaviour.
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && columnsToProcess.Length == _nInputFeatures)
         {
             if (typeof(T) == typeof(double))
             {
@@ -294,7 +297,13 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     if (e == 1) prod *= v;
                     else if (e == 2) prod *= v * v;
                     else if (e == 3) prod *= v * v * v;
-                    else prod *= Math.Pow(v, e);
+                    else
+                    {
+                        // Repeated multiplication, as the generic path forms x^e = x^(e-1) * x.
+                        double pw = v * v * v;
+                        for (int m = 3; m < e; m++) pw *= v;
+                        prod *= pw;
+                    }
                 }
                 Unsafe.Add(ref dst, dstRow + p) = prod;
             }
@@ -353,7 +362,14 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     if (e == 1) prod *= v;
                     else if (e == 2) prod *= v * v;
                     else if (e == 3) prod *= v * v * v;
-                    else prod *= (float)Math.Pow(v, e);
+                    else
+                    {
+                        // Repeated multiplication rounded in float at each step, as the generic path forms
+                        // x^e = x^(e-1) * x; a double Math.Pow rounded once differs in the last bit.
+                        float pw = v * v * v;
+                        for (int m = 3; m < e; m++) pw *= v;
+                        prod *= pw;
+                    }
                 }
                 Unsafe.Add(ref dst, dstRow + p) = prod;
             }

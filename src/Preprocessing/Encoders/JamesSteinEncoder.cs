@@ -176,13 +176,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         double globalMean = totalSum / numRows;
         _globalMean = Unsafe.As<double, T>(ref globalMean);
 
-        double sumSq = 0.0;
-        for (int r = 0; r < numRows; r++)
-        {
-            double diff = Unsafe.Add(ref tgt, r) - globalMean;
-            sumSq += diff * diff;
-        }
-        double globalStd = Math.Sqrt(sumSq / (numRows - 1));
+        double globalStd = ScaledStdDouble(ref tgt, numRows, globalMean);
         T epsT = PreprocessingTensorOps.Tolerance<T>(1e-10);
         double rootEps = Math.Sqrt(Unsafe.As<T, double>(ref epsT));
         bool degenerateVariance = globalStd < rootEps;
@@ -205,7 +199,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 double prev = keys[0];
                 for (int r = 1; r < numRows; r++)
                 {
-                    if (keys[r] != prev) { nUnique++; prev = keys[r]; }
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
                 }
 
                 var catsVec = new Vector<T>(nUnique);
@@ -220,7 +214,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double cat = keys[start];
                     double sum = vals[start];
                     int end = start + 1;
-                    while (end < numRows && keys[end] == cat) { sum += vals[end]; end++; }
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
                     int count = end - start;
                     double catMean = sum / count;
                     double shrinkage = 1.0;
@@ -252,6 +246,63 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
     }
 
+    /// <summary>
+    /// sigma = ||y - mean|| / sqrt(n - 1) from the max-scaled norm, as the tensor fit does through
+    /// <c>PreprocessingTensorOps.RowNorms</c>: squaring the raw deviations overflows once they pass ~1e154,
+    /// which made sigma infinite and the shrinkage zero.
+    /// </summary>
+    private static double ScaledStdDouble(ref double tgt, int numRows, double globalMean)
+    {
+        double scale = 0.0;
+        for (int r = 0; r < numRows; r++)
+        {
+            double diff = Unsafe.Add(ref tgt, r) - globalMean;
+            if (double.IsNaN(diff)) return double.NaN;
+            double ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0) return 0.0;
+        if (double.IsInfinity(scale)) return double.PositiveInfinity;
+
+        double invScale = 1.0 / scale;
+        bool divide = double.IsInfinity(invScale);
+        double sum = 0.0;
+        for (int r = 0; r < numRows; r++)
+        {
+            double diff = Unsafe.Add(ref tgt, r) - globalMean;
+            double u = divide ? diff / scale : diff * invScale;
+            sum += u * u;
+        }
+        return scale * Math.Sqrt(sum) / Math.Sqrt(numRows - 1);
+    }
+
+    /// <summary>Float counterpart of <see cref="ScaledStdDouble"/>, with the deviations and norm in float.</summary>
+    private static double ScaledStdFloat(ref float tgt, int numRows, float globalMean)
+    {
+        float scale = 0.0f;
+        for (int r = 0; r < numRows; r++)
+        {
+            float diff = Unsafe.Add(ref tgt, r) - globalMean;
+            if (float.IsNaN(diff)) return double.NaN;
+            float ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0f) return 0.0;
+        if (float.IsInfinity(scale)) return double.PositiveInfinity;
+
+        float invScale = 1.0f / scale;
+        bool divide = float.IsInfinity(invScale);
+        double sum = 0.0;
+        for (int r = 0; r < numRows; r++)
+        {
+            float diff = Unsafe.Add(ref tgt, r) - globalMean;
+            float u = divide ? diff / scale : diff * invScale;
+            sum += u * u;
+        }
+        float norm = scale * (float)Math.Sqrt(sum);
+        return norm / (float)Math.Sqrt(numRows - 1);
+    }
+
     private void FitFloat(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
     {
         int numRows = data.Rows;
@@ -264,13 +315,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         float globalMean = (float)(totalSum / numRows);
         _globalMean = Unsafe.As<float, T>(ref globalMean);
 
-        double sumSq = 0.0;
-        for (int r = 0; r < numRows; r++)
-        {
-            double diff = Unsafe.Add(ref tgt, r) - globalMean;
-            sumSq += diff * diff;
-        }
-        double globalStd = Math.Sqrt(sumSq / (numRows - 1));
+        double globalStd = ScaledStdFloat(ref tgt, numRows, globalMean);
         T epsT = PreprocessingTensorOps.Tolerance<T>(1e-10);
         double rootEps = Math.Sqrt(Unsafe.As<T, float>(ref epsT));
         bool degenerateVariance = globalStd < rootEps;
@@ -293,7 +338,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 float prev = keys[0];
                 for (int r = 1; r < numRows; r++)
                 {
-                    if (keys[r] != prev) { nUnique++; prev = keys[r]; }
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
                 }
 
                 var catsVec = new Vector<T>(nUnique);
@@ -308,7 +353,7 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float cat = keys[start];
                     double sum = vals[start];
                     int end = start + 1;
-                    while (end < numRows && keys[end] == cat) { sum += vals[end]; end++; }
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
                     int count = end - start;
                     double catMean = sum / count;
                     double shrinkage = 1.0;
@@ -483,34 +528,10 @@ public class JamesSteinEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     }
 
     private static int BinarySearchDouble(ref double sorted, int length, double value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            double c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     private static int BinarySearchFloat(ref float sorted, int length, float value)
-    {
-        int lo = 0;
-        int hi = length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            float c = Unsafe.Add(ref sorted, mid);
-            if (c == value) return mid;
-            if (c < value) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return -1;
-    }
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     /// <summary>
     /// Inverse transformation is not supported.

@@ -165,16 +165,32 @@ public class InteractionFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, _nOutputFeatures);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
+            // InteractionPairs exposes the live list: size the output from the same pair snapshot the loop
+            // reads (as the generic path sizes its product block from the current count) and check every index
+            // once here, since the kernels read the source without bounds checks.
+            var pairSnapshot = _interactionPairs.ToArray();
+            int inCols = data.Columns;
+            for (int p = 0; p < pairSnapshot.Length; p++)
+            {
+                var (a, b) = pairSnapshot[p];
+                if ((uint)a >= (uint)inCols)
+                    throw new ArgumentOutOfRangeException(nameof(InteractionPairs), $"Interaction pair {p} references column {a}, but the input has {inCols} columns.");
+                if ((uint)b >= (uint)inCols)
+                    throw new ArgumentOutOfRangeException(nameof(InteractionPairs), $"Interaction pair {p} references column {b}, but the input has {inCols} columns.");
+            }
+
+            // With no block at all the generic path returns the fitted width.
+            int outCols = !_includeOriginal && pairSnapshot.Length == 0
+                ? _nOutputFeatures
+                : (_includeOriginal ? inCols : 0) + pairSnapshot.Length;
             if (typeof(T) == typeof(double))
             {
-                return TransformCoreDouble(data, _interactionPairs, _includeOriginal, _nOutputFeatures);
+                return TransformCoreDouble(data, pairSnapshot, _includeOriginal, outCols);
             }
-            if (typeof(T) == typeof(float))
-            {
-                return TransformCoreFloat(data, _interactionPairs, _includeOriginal, _nOutputFeatures);
-            }
+            return TransformCoreFloat(data, pairSnapshot, _includeOriginal, outCols);
         }
 
         var x = Tensor<T>.FromMatrix(data);
@@ -206,11 +222,11 @@ public class InteractionFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return (blocks.Count == 1 ? blocks[0] : engine.TensorConcatenate(blocks.ToArray(), 1)).ToMatrix();
     }
 
-    private static Matrix<T> TransformCoreDouble(Matrix<T> data, List<(int, int)> pairs, bool includeOriginal, int outCols)
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, (int, int)[] pairs, bool includeOriginal, int outCols)
     {
         int rows = data.Rows;
         int inCols = data.Columns;
-        int pairCount = pairs.Count;
+        int pairCount = pairs.Length;
         int pairOffset = includeOriginal ? inCols : 0;
         var result = new Matrix<T>(rows, outCols);
 
@@ -239,11 +255,11 @@ public class InteractionFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return result;
     }
 
-    private static Matrix<T> TransformCoreFloat(Matrix<T> data, List<(int, int)> pairs, bool includeOriginal, int outCols)
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, (int, int)[] pairs, bool includeOriginal, int outCols)
     {
         int rows = data.Rows;
         int inCols = data.Columns;
-        int pairCount = pairs.Count;
+        int pairCount = pairs.Length;
         int pairOffset = includeOriginal ? inCols : 0;
         var result = new Matrix<T>(rows, outCols);
 
