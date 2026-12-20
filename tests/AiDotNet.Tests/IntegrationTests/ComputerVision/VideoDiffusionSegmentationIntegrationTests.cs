@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.Video;
+﻿using AiDotNet.ComputerVision.Segmentation.Video;
 using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -157,7 +157,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ODISESegmentation_Construction_Succeeds()
     {
-        var model = new ODISESegmentation<double>(Arch());
+        var model = new ODISESegmentation<double>(Arch(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyODISE());
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -165,7 +165,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ODISESegmentation_Predict_ReturnsOutput()
     {
-        var model = new ODISESegmentation<double>(Arch());
+        var model = new ODISESegmentation<double>(Arch(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyODISE());
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -174,7 +174,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ODISESegmentation_Dispose_DoesNotThrow()
     {
-        var model = new ODISESegmentation<double>(Arch());
+        var model = new ODISESegmentation<double>(Arch(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyODISE());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

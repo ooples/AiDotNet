@@ -26026,6 +26026,7 @@ public static partial class LayerHelper<T>
         }
     }
 
+
     #endregion
 
     #region InternImage Layers
@@ -26102,6 +26103,7 @@ public static partial class LayerHelper<T>
             }
         }
     }
+
 
     #endregion
 
@@ -26191,7 +26193,9 @@ public static partial class LayerHelper<T>
         }
     }
 
+
     #endregion
+
 
     #region DiffCut Layers
 
@@ -26268,6 +26272,7 @@ public static partial class LayerHelper<T>
             prevChannels = channels;
         }
     }
+
 
     #endregion
 
@@ -26354,44 +26359,20 @@ public static partial class LayerHelper<T>
         }
     }
 
-    #endregion
-
-    #region MaskDINO Layers
-
-    /// <summary>
-    /// Creates the backbone encoder layers for Mask DINO.
-    /// </summary>
-    // MaskDINO (Li et al. 2023) uses a ResNet-50 / Swin backbone — paper-faithful ResNet bottleneck.
 
     #endregion
 
-    #region MixedQueryTransformer Layers
 
-    /// <summary>
-    /// Creates the backbone encoder layers for MixedQueryTransformer.
-    /// </summary>
-    // MixedQueryTransformer uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
 
-    #endregion
 
-    #region UNINEXT Layers
 
-    /// <summary>
-    /// Creates the backbone encoder layers for UNINEXT.
-    /// </summary>
-    // UNINEXT (Yan et al. 2023) uses a ResNet-50 / Swin backbone — build the paper-faithful ResNet
-    // bottleneck backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
 
-    #endregion
 
-    #region KMaXDeepLab Layers
 
-    /// <summary>
-    /// Creates encoder layers for the KMaXDeepLab model.
-    /// </summary>
-    // kMaX-DeepLab (Yu et al. 2022) uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
 
-    #endregion
+
+
+
     #region ODISE Layers
 
     /// <summary>
@@ -26606,6 +26587,7 @@ public static partial class LayerHelper<T>
     /// </summary>
     // SegGPT (Wang et al. 2023) backbone — paper-faithful ResNet bottleneck (ViT variants build elsewhere).
 
+
     #endregion
     #region SEEM Layers
 
@@ -26699,6 +26681,7 @@ public static partial class LayerHelper<T>
                 yield return new BottleneckBlock<T>(baseChannels: baseChannels, stride: b == 0 ? stageStride : 1);
         }
     }
+
 
 
     #endregion
@@ -27300,25 +27283,6 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
-    #region OMGLLaVA Layers
-
-    /// <summary>
-    /// Creates encoder layers for the OMGLLaVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGLLaVAEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateReferringPyramidEncoderLayers(inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the OMGLLaVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGLLaVADecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-        => CreateReferringBottleneckDecoderLayers(decoderDim, numClasses);
-
-    #endregion
     #region PixelLM Layers
 
     /// <summary>
@@ -27424,55 +27388,6 @@ public static partial class LayerHelper<T>
     /// Creates decoder layers for the DiffCutSegmentation model.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDiffCutSegmentationDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region ODISESegmentation Layers
-
-    /// <summary>
-    /// Creates encoder layers for the ODISESegmentation model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateODISESegmentationEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the ODISESegmentation model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateODISESegmentationDecoderLayers(
         int encoderOutputChannels, int decoderDim, int numClasses,
         int featureHeight, int featureWidth)
     {
@@ -34249,4 +34164,6 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
+
+
 }
