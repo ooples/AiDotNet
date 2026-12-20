@@ -29974,3 +29974,8 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.get -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.set -> void
+AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.ImageSegmentation = 0 -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.TemporalPropagation = 1 -> AiDotNet.Enums.DEVATrainingStage

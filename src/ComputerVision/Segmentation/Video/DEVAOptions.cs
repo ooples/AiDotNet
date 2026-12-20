@@ -43,6 +43,7 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
         MaxMemoryFrames = other.MaxMemoryFrames;
         AssociationIoUThreshold = other.AssociationIoUThreshold;
         MaxMissedMerges = other.MaxMissedMerges;
+        TrainingStage = other.TrainingStage;
         ArchitectureOverride = other.ArchitectureOverride;
     }
 
@@ -92,6 +93,21 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
     /// </para>
     /// </remarks>
     public DEVAModelSize ModelSize { get; set; }
+
+    /// <summary>
+    /// Gets or sets which network <c>Train</c> updates: the image-level segmentation model (the default) or the
+    /// temporal propagation model, which the paper trains separately on frame pairs.
+    /// </summary>
+    /// <value>The training stage. The default is <see cref="DEVATrainingStage.ImageSegmentation"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// With <see cref="DEVATrainingStage.TemporalPropagation"/>, each training example is a frame pair: inputs
+    /// <c>[N, 2, C, H, W]</c> (or one pair <c>[2, C, H, W]</c>) with the objects' masks in both frames
+    /// <c>[N, 2, O, H, W]</c> (or <c>[2, O, H, W]</c>). The pair axis comes second so a data loader's batching and
+    /// shuffling along the first axis keep each pair together.
+    /// </para>
+    /// </remarks>
+    public DEVATrainingStage TrainingStage { get; set; } = DEVATrainingStage.ImageSegmentation;
 
     /// <summary>
     /// Gets or sets how many memory pixels each query pixel reads from (XMem's top-k filtering). Default: 30
@@ -170,6 +186,8 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
             throw new ArgumentOutOfRangeException(nameof(AssociationIoUThreshold), AssociationIoUThreshold, "The association IoU must be a fraction in [0, 1].");
         if (MaxMissedMerges < 1)
             throw new ArgumentOutOfRangeException(nameof(MaxMissedMerges), MaxMissedMerges, "At least one missed integration must be allowed.");
+        if (!Enum.IsDefined(typeof(DEVATrainingStage), TrainingStage))
+            throw new ArgumentOutOfRangeException(nameof(TrainingStage), TrainingStage, "Unknown DEVA training stage.");
     }
 
     /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
