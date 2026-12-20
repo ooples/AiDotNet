@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,16 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var classIndex = FilterStatisticTensorOps.ClassIndex(target, out int nClasses);
         var observed = FeatureScoringTensorOps.JointCounts(
             FeatureScoringTensorOps.ScaledBins(FilterStatisticTensorOps.AsTensor(data), _nBins), _nBins,
@@ -91,7 +107,193 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         if (_selectedIndices is null)
             throw new InvalidOperationException("ChiSquare has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (n == 0 || p == 0)
+        {
+            _chiSquareScores = new Vector<T>(p);
+            int numSel = Math.Min(_nFeaturesToSelect, p);
+            var sel = new int[numSel];
+            for (int k = 0; k < numSel; k++) sel[k] = k;
+            _selectedIndices = sel;
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        int bins = _nBins;
+        int[] yCodes = ArrayPool<int>.Shared.Rent(n);
+        var classMap = new Dictionary<double, int>();
+        int classCount = 0;
+
+        ReadOnlySpan<double> ySpanD = isDouble ? Unsafe.As<Vector<double>>(target).AsSpan() : default;
+        ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
+        for (int i = 0; i < n; i++)
+        {
+            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            if (!classMap.TryGetValue(yv, out int cid))
+            {
+                cid = classCount++;
+                classMap[yv] = cid;
+            }
+            yCodes[i] = cid;
+        }
+
+        int[] yCounts = ArrayPool<int>.Shared.Rent(Math.Max(1, classCount));
+        int[] xCounts = ArrayPool<int>.Shared.Rent(bins);
+        int[] joint = ArrayPool<int>.Shared.Rent(Math.Max(1, bins * classCount));
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(yCounts, 0, classCount);
+            for (int i = 0; i < n; i++)
+                yCounts[yCodes[i]]++;
+
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            double invN = 1.0 / n;
+            int jointLen = bins * classCount;
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                double xMin = isDouble ? Unsafe.Add(ref xRefD, j) : Unsafe.Add(ref xRefF, j);
+                double xMax = xMin;
+                for (int i = 1; i < n; i++)
+                {
+                    double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
+                    if (v < xMin) xMin = v;
+                    if (v > xMax) xMax = v;
+                }
+
+                Array.Clear(xCounts, 0, bins);
+                Array.Clear(joint, 0, jointLen);
+                double xRange = xMax - xMin;
+                double xScale = xRange > 1e-10 ? bins / xRange : 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
+                    int xb = xScale == 0.0 ? 0 : (int)Math.Truncate((v - xMin) * xScale);
+                    if (xb < 0) xb = 0;
+                    else if (xb >= bins) xb = bins - 1;
+                    xCounts[xb]++;
+                    joint[xb * classCount + yCodes[i]]++;
+                }
+
+                double chi2 = 0.0;
+                for (int xb = 0; xb < bins; xb++)
+                {
+                    int xc = xCounts[xb];
+                    if (xc == 0) continue;
+                    double xcOverN = xc * invN;
+                    int rowBase = xb * classCount;
+                    for (int c = 0; c < classCount; c++)
+                    {
+                        int yc = yCounts[c];
+                        if (yc == 0) continue;
+                        double expected = xcOverN * yc;
+                        if (expected > 0.0)
+                        {
+                            double diff = joint[rowBase + c] - expected;
+                            chi2 += (diff * diff) / expected;
+                        }
+                    }
+                }
+                scores[j] = chi2;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> dst = Unsafe.As<Vector<double>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = scores[j];
+            }
+            else
+            {
+                Span<float> dst = Unsafe.As<Vector<float>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = (float)scores[j];
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = scores[i2].CompareTo(scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++)
+                selected[k] = order[k];
+            Array.Sort(selected);
+
+            _chiSquareScores = scoreVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(yCodes);
+            ArrayPool<int>.Shared.Return(yCounts);
+            ArrayPool<int>.Shared.Return(xCounts);
+            ArrayPool<int>.Shared.Return(joint);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

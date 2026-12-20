@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -60,6 +66,16 @@ public class InterquartileRange<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, data.Rows, data.Columns);
+            return;
+        }
+
         var engine = Engine;
         var x = FilterStatisticTensorOps.AsTensor(data);
 
@@ -83,7 +99,188 @@ public class InterquartileRange<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         if (_selectedIndices is null)
             throw new InvalidOperationException("InterquartileRange has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        if (n == 0 || p == 0)
+        {
+            _q1Values = new Vector<T>(p);
+            _q3Values = new Vector<T>(p);
+            _iqrValues = new Vector<T>(p);
+            int numSel = Math.Min(_nFeaturesToSelect, p);
+            var sel = new int[numSel];
+            for (int k = 0; k < numSel; k++) sel[k] = k;
+            _selectedIndices = sel;
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] q1Arr = ArrayPool<double>.Shared.Rent(p);
+        double[] q3Arr = ArrayPool<double>.Shared.Rent(p);
+        double[] iqrArr = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            double pos1 = 0.25 * (n - 1);
+            int lo1 = (int)Math.Floor(pos1);
+            int hi1 = lo1 + 1 < n ? lo1 + 1 : n - 1;
+            double frac1 = pos1 - lo1;
+
+            double pos3 = 0.75 * (n - 1);
+            int lo3 = (int)Math.Floor(pos3);
+            int hi3 = lo3 + 1 < n ? lo3 + 1 : n - 1;
+            double frac3 = pos3 - lo3;
+
+            for (int j = 0; j < p; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    colBuf[i] = isDouble
+                        ? Unsafe.Add(ref xRefD, i * p + j)
+                        : Unsafe.Add(ref xRefF, i * p + j);
+                }
+                Array.Sort(colBuf, 0, n);
+                double q1 = colBuf[lo1] + frac1 * (colBuf[hi1] - colBuf[lo1]);
+                double q3 = colBuf[lo3] + frac3 * (colBuf[hi3] - colBuf[lo3]);
+                q1Arr[j] = q1;
+                q3Arr[j] = q3;
+                iqrArr[j] = q3 - q1;
+            }
+
+            var q1Vec = new Vector<T>(p);
+            var q3Vec = new Vector<T>(p);
+            var iqrVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> q1Dst = Unsafe.As<Vector<double>>(q1Vec).AsWritableSpan();
+                Span<double> q3Dst = Unsafe.As<Vector<double>>(q3Vec).AsWritableSpan();
+                Span<double> iqrDst = Unsafe.As<Vector<double>>(iqrVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    q1Dst[j] = q1Arr[j];
+                    q3Dst[j] = q3Arr[j];
+                    iqrDst[j] = iqrArr[j];
+                }
+            }
+            else
+            {
+                Span<float> q1Dst = Unsafe.As<Vector<float>>(q1Vec).AsWritableSpan();
+                Span<float> q3Dst = Unsafe.As<Vector<float>>(q3Vec).AsWritableSpan();
+                Span<float> iqrDst = Unsafe.As<Vector<float>>(iqrVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    q1Dst[j] = (float)q1Arr[j];
+                    q3Dst[j] = (float)q3Arr[j];
+                    iqrDst[j] = (float)iqrArr[j];
+                }
+            }
+
+            int limit = Math.Min(_nFeaturesToSelect, p);
+            int candCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (iqrArr[j] >= _minIQR)
+                    order[candCount++] = j;
+            }
+
+            int[] selected;
+            if (candCount > 0)
+            {
+                Array.Sort(order, 0, candCount, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = iqrArr[i2].CompareTo(iqrArr[i1]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+                int take = Math.Min(candCount, limit);
+                selected = new int[take];
+                for (int k = 0; k < take; k++) selected[k] = order[k];
+                Array.Sort(selected);
+            }
+            else
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = iqrArr[i2].CompareTo(iqrArr[i1]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+                selected = new int[limit];
+                for (int k = 0; k < limit; k++) selected[k] = order[k];
+                Array.Sort(selected);
+            }
+
+            _q1Values = q1Vec;
+            _q3Values = q3Vec;
+            _iqrValues = iqrVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(q1Arr);
+            ArrayPool<double>.Shared.Return(q3Arr);
+            ArrayPool<double>.Shared.Return(iqrArr);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
