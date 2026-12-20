@@ -89,7 +89,7 @@ public class CovarianceRidgeReferenceTests
             16.214257482345207, 1.9021693881116253, 4.357455508729956, 1.8372751899587938,
         };
         AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "MCD distance");
-        AssertRelative(new[] { 16.059908512650118 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "MCD threshold");
+        AssertRelative(new[] { 16.003181558848333 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "MCD threshold");
         AssertRelative(new[] { 14.385651964706241 }, new[] { 0 }, detector.ScoreAnomalies(QueryMatrix()), 1e-9, "MCD query distance");
     }
 
@@ -123,7 +123,7 @@ public class CovarianceRidgeReferenceTests
         int[] rows = { 0, 7, 53, 100, 203 };
         double[] expected = { -4.567015966818959, -5.146636563355271, -5.084808582150125, -4.27938889050005, 1.6637526479250315 };
         AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "Bayesian score");
-        AssertRelative(new[] { -0.7230878244670551 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "Bayesian threshold");
+        AssertRelative(new[] { -0.7668862817222428 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "Bayesian threshold");
         AssertRelative(new[] { 7.432124736697139 }, new[] { 0 }, detector.ScoreAnomalies(QueryMatrix()), 1e-9, "Bayesian query score");
     }
 

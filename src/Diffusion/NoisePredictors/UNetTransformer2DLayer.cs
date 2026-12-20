@@ -28,6 +28,11 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// without <c>encoder_hidden_states</c> (AudioLDM's transformers). The contexts reach the site concatenated along the
 /// feature axis in slot order.
 /// </para>
+/// <para>
+/// With <c>onlyCrossAttention</c> (diffusers' <c>only_cross_attention</c>, the Stable Diffusion x4 upscaler's outer
+/// levels) each block's first attention also attends to the text context instead of to the site's tokens, so the
+/// block holds two cross-attentions.
+/// </para>
 /// </remarks>
 [ElementWiseShape(Note = "The spatial transformer is a residual block; it preserves [B, C, H, W].")]
 internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
@@ -36,6 +41,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     private readonly int[] _contextWidths;
     private readonly int _headCount;
     private readonly int _depth;
+    private readonly bool _onlyCrossAttention;
     private readonly List<Tower> _towers;
 
     private sealed class TransformerBlock
@@ -94,8 +100,9 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     /// <param name="contextDimension">The width of the cross-attention context (the text encoder's hidden size).</param>
     /// <param name="headCount">The attention heads; must divide <paramref name="channels"/>.</param>
     /// <param name="depth">The number of transformer blocks.</param>
-    internal UNetTransformer2DLayer(int channels, int contextDimension, int headCount, int depth = 1)
-        : this(channels, new[] { contextDimension }, headCount, depth)
+    /// <param name="onlyCrossAttention">Whether each block's first attention also attends to the context.</param>
+    internal UNetTransformer2DLayer(int channels, int contextDimension, int headCount, int depth = 1, bool onlyCrossAttention = false)
+        : this(channels, new[] { contextDimension }, headCount, depth, onlyCrossAttention)
     {
         if (contextDimension <= 0) throw new ArgumentOutOfRangeException(nameof(contextDimension));
     }
@@ -105,7 +112,10 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     /// <param name="contextWidths">Each transformer's context width; 0 attends to the site's own tokens.</param>
     /// <param name="headCount">The attention heads; must divide <paramref name="channels"/>.</param>
     /// <param name="depth">The number of blocks in each transformer.</param>
-    internal UNetTransformer2DLayer(int channels, int[] contextWidths, int headCount, int depth = 1)
+    /// <param name="onlyCrossAttention">
+    /// Whether each block's first attention also attends to the context (diffusers' <c>only_cross_attention</c>).
+    /// </param>
+    internal UNetTransformer2DLayer(int channels, int[] contextWidths, int headCount, int depth = 1, bool onlyCrossAttention = false)
         : base([channels, -1, -1], [channels, -1, -1])
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
@@ -119,6 +129,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
         _contextWidths = (int[])contextWidths.Clone();
         _headCount = headCount;
         _depth = depth;
+        _onlyCrossAttention = onlyCrossAttention;
 
         int feedForwardWidth = checked(channels * 4);
         _towers = new List<Tower>(_contextWidths.Length);
@@ -130,7 +141,8 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
                 blocks.Add(new TransformerBlock
                 {
                     Norm1 = new LayerNormalizationLayer<T>(channels),
-                    SelfAttention = new DiffusionAttentionLayer<T>(channels, channels, headCount),
+                    SelfAttention = new DiffusionAttentionLayer<T>(
+                        channels, onlyCrossAttention && contextWidth > 0 ? contextWidth : channels, headCount),
                     Norm2 = new LayerNormalizationLayer<T>(channels),
                     CrossAttention = new DiffusionAttentionLayer<T>(channels, contextWidth == 0 ? channels : contextWidth, headCount),
                     Norm3 = new LayerNormalizationLayer<T>(channels),
@@ -281,7 +293,10 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
 
         foreach (var block in tower.Blocks)
         {
-            tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens)));
+            if (!_onlyCrossAttention || tower.ContextWidth == 0)
+                tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens)));
+            else if (context is not null)
+                tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens), context));
             if (tower.ContextWidth == 0)
             {
                 // diffusers' attn2 without encoder_hidden_states attends to its own (normalized) input.
@@ -331,6 +346,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
         metadata["ContextDimension"] = string.Join(",", _contextWidths.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         metadata["HeadCount"] = _headCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["Depth"] = _depth.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["OnlyCrossAttention"] = _onlyCrossAttention ? "true" : "false";
         return metadata;
     }
 

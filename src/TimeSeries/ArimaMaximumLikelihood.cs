@@ -349,12 +349,15 @@ internal static class ArimaMaximumLikelihood
     /// chosen from the ordinary least squares residuals (the errors, not the series: a trending regressor would
     /// otherwise call for differencing the regression already explains), then the series and the regressors are
     /// differenced alike and <see cref="FitRegression"/> fits the rest. The mean (drift after one difference) is
-    /// fitted when <paramref name="fitIntercept"/> and at most one difference is taken.
+    /// fitted when <paramref name="fitIntercept"/> and at most one difference is taken; with
+    /// <paramref name="levelOnly"/> (a deterministic part that is a level and no trend) only when no difference is
+    /// taken, since differencing turns the constant into a drift, a linear trend that a trending regressor would then
+    /// lose its coefficient to.
     /// </summary>
     internal static double[] FitRegressionWithOrders(
         double[] y, double[][] columns, int configuredPeriod, bool detectPeriod, int d, int seasonalD,
         int p, int q, int seasonalP, int seasonalQ, bool fitIntercept, int maxIterations, double tolerance,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool levelOnly = false)
     {
         int n = y.Length;
         double[] ordinary = LeastSquares(WithOnes(columns, true, n), y, null);
@@ -376,7 +379,7 @@ internal static class ArimaMaximumLikelihood
             columns.Select(column => ArimaEstimation.ApplyDifferencing(column, polynomial)).ToArray(),
             Math.Max(0, p), Math.Max(0, q),
             period >= 2 ? Math.Max(0, seasonalP) : 0, period >= 2 ? Math.Max(0, seasonalQ) : 0, period,
-            fitIntercept && fitD + fitSeasonalD <= 1, maxIterations, tolerance, cancellationToken);
+            fitIntercept && fitD + fitSeasonalD <= (levelOnly ? 0 : 1), maxIterations, tolerance, cancellationToken);
     }
 
     // The concentrated (σ²) log-likelihood of the regression with ARMA errors at unconstrained parameters u, with the

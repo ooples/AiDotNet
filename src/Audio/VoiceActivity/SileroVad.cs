@@ -123,24 +123,9 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     private readonly ILossFunction<T> _lossFunction;
 
     /// <summary>
-    /// Detection threshold (0-1).
-    /// </summary>
-    private double _threshold;
-
-    /// <summary>
     /// Frame size in samples.
     /// </summary>
     private readonly int _frameSize;
-
-    /// <summary>
-    /// Minimum speech duration in milliseconds.
-    /// </summary>
-    private int _minSpeechDurationMs;
-
-    /// <summary>
-    /// Minimum silence duration in milliseconds.
-    /// </summary>
-    private int _minSilenceDurationMs;
 
     /// <summary>
     /// Number of convolutional filters.
@@ -195,42 +180,24 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <exception cref="ArgumentOutOfRangeException">The value is not in [0, 1].</exception>
     public double Threshold
     {
-        get => _threshold;
-        set
-        {
-            if (double.IsNaN(value) || value < 0.0 || value > 1.0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Threshold must be a probability in [0, 1].");
-            _threshold = value;
-            _options.Threshold = value;
-        }
+        get => _options.Threshold;
+        set => _options.Threshold = value;
     }
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSpeechDurationMs
     {
-        get => _minSpeechDurationMs;
-        set
-        {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum speech duration cannot be negative.");
-            _minSpeechDurationMs = value;
-            _options.MinSpeechDurationMs = value;
-        }
+        get => _options.MinSpeechDurationMs;
+        set => _options.MinSpeechDurationMs = value;
     }
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public int MinSilenceDurationMs
     {
-        get => _minSilenceDurationMs;
-        set
-        {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Minimum silence duration cannot be negative.");
-            _minSilenceDurationMs = value;
-            _options.MinSilenceDurationMs = value;
-        }
+        get => _options.MinSilenceDurationMs;
+        set => _options.MinSilenceDurationMs = value;
     }
 
     #endregion
@@ -265,9 +232,6 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
 
         SampleRate = _options.SampleRate;
         _frameSize = _options.FrameSize;
-        _threshold = _options.Threshold;
-        _minSpeechDurationMs = _options.MinSpeechDurationMs;
-        _minSilenceDurationMs = _options.MinSilenceDurationMs;
 
         // Default architecture parameters (not used in ONNX mode)
         _convFilters = _options.ConvFilters;
@@ -306,9 +270,6 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
 
         SampleRate = _options.SampleRate;
         _frameSize = _options.FrameSize;
-        _threshold = _options.Threshold;
-        _minSpeechDurationMs = _options.MinSpeechDurationMs;
-        _minSilenceDurationMs = _options.MinSilenceDurationMs;
 
         _convFilters = _options.ConvFilters;
         _lstmHiddenDim = _options.LstmHiddenDim;
@@ -408,7 +369,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public bool DetectSpeech(Tensor<T> audioFrame)
     {
         var prob = GetSpeechProbability(audioFrame);
-        return NumOps.ToDouble(prob) >= _threshold;
+        return NumOps.ToDouble(prob) >= _options.Threshold;
     }
 
     /// <inheritdoc/>
@@ -438,8 +399,8 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         var segments = new List<(int, int)>();
 
         // long arithmetic: a duration of minutes times the sample rate overflows int.
-        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
-        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSpeechFrames = ((long)_options.MinSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_options.MinSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
         int? segmentStart = null;
         int speechCount = 0;
@@ -465,7 +426,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
             frameProbabilities[f] = GetSpeechProbability(frameTensor);
         }
 
-        int[] speechMask = VadEngineOps.SpeechMask(frameProbabilities, _threshold);
+        int[] speechMask = VadEngineOps.SpeechMask(frameProbabilities, _options.Threshold);
         for (int f = 0; f < frameCount; f++)
         {
             int i = f * _frameSize;
@@ -536,7 +497,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public (bool IsSpeech, T Probability) ProcessChunk(Tensor<T> audioChunk)
     {
         var prob = GetSpeechProbability(audioChunk);
-        var isSpeech = NumOps.ToDouble(prob) >= _threshold;
+        var isSpeech = NumOps.ToDouble(prob) >= _options.Threshold;
 
         // Apply hangover logic
         if (isSpeech)
@@ -551,8 +512,8 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         }
 
         // long arithmetic: a duration of minutes times the sample rate overflows int.
-        long minSpeechFrames = ((long)_minSpeechDurationMs * SampleRate) / (1000L * _frameSize);
-        long minSilenceFrames = ((long)_minSilenceDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSpeechFrames = ((long)_options.MinSpeechDurationMs * SampleRate) / (1000L * _frameSize);
+        long minSilenceFrames = ((long)_options.MinSilenceDurationMs * SampleRate) / (1000L * _frameSize);
 
         // Each transition requires the current frame to agree with it, as DetectSpeechSegments does: with a zero
         // (or sub-frame) minimum duration the opposite run counter is 0, which must not flip the state by itself.
@@ -766,7 +727,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
 
         metadata.SetProperty("SampleRate", SampleRate);
         metadata.SetProperty("FrameSize", _frameSize);
-        metadata.SetProperty("Threshold", _threshold);
+        metadata.SetProperty("Threshold", _options.Threshold);
         metadata.SetProperty("ConvFilters", _convFilters);
         metadata.SetProperty("LstmHiddenDim", _lstmHiddenDim);
         metadata.SetProperty("NumLstmLayers", _numLstmLayers);

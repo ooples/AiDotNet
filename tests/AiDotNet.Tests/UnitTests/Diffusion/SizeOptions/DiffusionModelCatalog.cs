@@ -261,8 +261,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.BrushNetModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.BrushNetXModel"] = 2651131947L,
-        // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) reading 8 input channels, + the SDXL VAE; no reference config has been checked.
-        ["AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel"] = 2651129067L,
+        // diffusers 0.36 from_config: UNet2DConditionModel from the stabilityai/sd-turbo unet config, which GaParmar/img2img-turbo loads (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel"] = 949564587L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.DiffEditModel"] = 943174827L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -291,8 +291,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.PaintByExampleModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.Pix2PixZeroModel"] = 943174827L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 9 (865,925,124) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 949578987L,
+        // diffusers 0.36 from_config: UNet2DConditionModel from the PowerPaint-v1 unet config (JunhaoZhuang/PowerPaint-v1, packaged for diffusers as Sanster/PowerPaint-V1-stable-diffusion-inpainting: SD 1.5 inpainting, in_channels 9, cross_attention_dim 768; 859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.PowerPaintModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.PromptToPromptModel"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
@@ -359,8 +359,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.SuperResolution.DiffBIRModel"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.SuperResolution.PASDModel"] = 949576107L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 7 (865,919,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.SuperResolution.SDUpscalerModel"] = 949573227L,
+        // diffusers 0.36 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-x4-upscaler unet config (473,398,020) + AutoencoderKL from its vae config (55,325,927).
+        ["AiDotNet.Diffusion.SuperResolution.SDUpscalerModel"] = 528723947L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.SuperResolution.SUPIRModel"] = 2651117547L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config with in_channels 8 (865,922,244) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).

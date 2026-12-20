@@ -1231,8 +1231,8 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
             _kernels = AllocateLazyWeight(kShape, () => TensorAllocator.RentPinned<T>(kShape));
             _biases = UseBias ? AllocateLazyWeight(bShape) : new Tensor<T>([0]);
 
-            // Initialize weights (fills _kernels and _biases with He-uniform values)
-            InitializeWeights();
+            // Initialize weights (fills _kernels and _biases with He-uniform values), unless a restore overwrites them next.
+            if (!InitializationOverwrittenByRestore) InitializeWeights();
 
             // Register trainable parameters with the engine for GPU persistence
             RegisterTrainableParameter(_kernels, PersistentTensorRole.Weights);
@@ -1241,6 +1241,10 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
             _isInitialized = true;
         }
     }
+
+    /// <inheritdoc />
+    /// <remarks>The kernels and biases are the whole parameter vector and the layer draws nothing else.</remarks>
+    private protected override bool RestoreOverwritesAllInitializedValues => true;
 
     private void InitializeWeights()
     {
