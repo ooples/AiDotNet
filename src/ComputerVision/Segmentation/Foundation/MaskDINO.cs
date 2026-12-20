@@ -44,9 +44,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// config): a ResNet-50 (or Swin-L) backbone; the MaskDINOEncoder, a 6-layer multi-scale deformable encoder (2048-wide
 /// FFNs) over res3-res5 and one extra stride-64 level, with a one-level FPN to the stride-4 mask features; and the
 /// MaskDINODecoder, which selects 300 queries from the encoder's top proposals and refines them and their boxes through
-/// 9 deformable decoder layers, predicting sigmoid class scores and dot-product masks after each. Training here runs the
-/// semantic cross-entropy on MaskFormer's semantic inference; the denoising queries (and their label embedding) and the
-/// Hungarian box/mask losses of the paper are not implemented.
+/// 9 deformable decoder layers, predicting sigmoid class scores, dot-product masks and (look-forward-twice) boxes after
+/// each. Training without a custom loss runs the paper's criterion: Hungarian matching and focal class, mask BCE and
+/// Dice, box L1 and GIoU losses on the encoder proposals, the initial queries and every layer, plus the mask denoising
+/// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
+/// terms use every pixel rather than 12544 sampled points.
 /// </para>
 /// </remarks>
 /// <example>
@@ -314,7 +316,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network.Forward(batched, encoderOutput: true), target, _options.NumClasses, _options.IgnoreIndex,
+        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
             Common.MaskDinoLossWeights.MaskDino);
     }
 
