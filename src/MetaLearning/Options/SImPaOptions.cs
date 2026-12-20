@@ -56,7 +56,11 @@ public class SImPaOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOption
     public int CheckpointFrequency { get; set; } = 500;
     /// <inheritdoc cref="IMetaLearnerOptions{T}.UseFirstOrder"/>
     public bool UseFirstOrder { get; set; } = true;
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the inner and outer loops; null uses categorical cross-entropy when the meta-model's outputs are
+    /// probabilities (its own default loss is categorical cross-entropy), and softmax cross-entropy on its raw scores
+    /// otherwise.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
     /// Must stay null: this algorithm's meta-update is part of the method rather than a plain gradient step, so a

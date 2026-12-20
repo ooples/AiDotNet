@@ -52,7 +52,11 @@ public class MetaLoRAOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
     /// the first-order meta-gradient, so its constructor rejects <c>false</c>.
     /// </summary>
     public bool UseFirstOrder { get; set; } = true;
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the inner and outer loops; null uses categorical cross-entropy when the meta-model's outputs are
+    /// probabilities (its own default loss is categorical cross-entropy), and softmax cross-entropy on its raw scores
+    /// otherwise.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
     /// Optimizer for the meta-update. When set, it takes the outer step at its own learning rate (so
