@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -83,6 +89,17 @@ public class CuckooSearchFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (_fitnessFunc is null
+            && data.Rows > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -274,7 +291,301 @@ public class CuckooSearchFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         if (_selectedIndices is null)
             throw new InvalidOperationException("CuckooSearchFS has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private static readonly double CachedLevySigma = Math.Pow(
+        (SpecialFunctions.Gamma(1.5) * Math.Sin(Math.PI * 0.5 / 2)) /
+        (SpecialFunctions.Gamma(0.75) * 0.5 * Math.Pow(2, 0.25)),
+        2);
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)
+    {
+        int n = data.Rows;
+        int pop = _populationSize;
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        double[] corr = ArrayPool<double>.Shared.Rent(p);
+        byte[] nests = ArrayPool<byte>.Shared.Rent(pop * p);
+        byte[] sortedNests = ArrayPool<byte>.Shared.Rent(pop * p);
+        double[] fitness = ArrayPool<double>.Shared.Rent(pop);
+        double[] sortedFitness = ArrayPool<double>.Shared.Rent(pop);
+        byte[] bestSolution = ArrayPool<byte>.Shared.Rent(p);
+        byte[] newSol = ArrayPool<byte>.Shared.Rent(p);
+        double[] importances = ArrayPool<double>.Shared.Rent(p);
+        int[] randKeys = ArrayPool<int>.Shared.Rent(p);
+        int[] featIdx = ArrayPool<int>.Shared.Rent(p);
+        int[] popOrder = ArrayPool<int>.Shared.Rent(pop);
+        try
+        {
+            ComputeAbsTargetCorrelationsCpuFast(data, target, n, p, corr);
+            Array.Clear(importances, 0, p);
+
+            int maxInitSel = Math.Min(_nFeaturesToSelect + 3, p);
+            int bestNest = 0;
+            for (int i = 0; i < pop; i++)
+            {
+                int rowOff = i * p;
+                Array.Clear(nests, rowOff, p);
+                int nSelected = random.Next(1, maxInitSel);
+                for (int j = 0; j < p; j++) { randKeys[j] = random.Next(); featIdx[j] = j; }
+                Array.Sort(featIdx, 0, p, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = randKeys[a].CompareTo(randKeys[b]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+                for (int k = 0; k < nSelected; k++)
+                    nests[rowOff + featIdx[k]] = 1;
+
+                double f = EvaluateFitnessCpuFast(nests, rowOff, p, corr, _nFeaturesToSelect);
+                fitness[i] = f;
+                if (f > fitness[bestNest]) bestNest = i;
+            }
+
+            double bestFitness = fitness[bestNest];
+            Buffer.BlockCopy(nests, bestNest * p, bestSolution, 0, p);
+            int nToAbandon = (int)(pop * _discoveryProbability);
+            double sigma = CachedLevySigma;
+            const double TwoPi = 2.0 * Math.PI;
+
+            for (int iter = 0; iter < _nIterations; iter++)
+            {
+                for (int i = 0; i < pop; i++)
+                {
+                    int rowOff = i * p;
+                    int ones = 0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double u1 = 1.0 - random.NextDouble();
+                        double u2 = 1.0 - random.NextDouble();
+                        double u = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(TwoPi * u2) * sigma;
+                        double v1 = 1.0 - random.NextDouble();
+                        double v2 = 1.0 - random.NextDouble();
+                        double v = Math.Abs(Math.Sqrt(-2.0 * Math.Log(v1)) * Math.Sin(TwoPi * v2));
+                        double levy = u / Math.Pow(v, 0.5);
+                        double step = levy * (bestSolution[j] != 0 ? 1.0 : -1.0) * 0.1;
+                        double prob = 1.0 / (1.0 + Math.Exp(-step));
+                        byte bit = random.NextDouble() < prob ? nests[rowOff + j] : (byte)(1 - nests[rowOff + j]);
+                        if (random.NextDouble() < 0.3)
+                            bit = bestSolution[j];
+                        newSol[j] = bit;
+                        ones += bit;
+                    }
+
+                    if (ones == 0)
+                        newSol[random.Next(p)] = 1;
+
+                    double newFit = EvaluateFitnessCpuFast(newSol, 0, p, corr, _nFeaturesToSelect);
+                    for (int j = 0; j < p; j++)
+                        if (newSol[j] != 0) importances[j] += newFit;
+
+                    if (newFit > fitness[i])
+                    {
+                        Buffer.BlockCopy(newSol, 0, nests, rowOff, p);
+                        fitness[i] = newFit;
+                        if (newFit > bestFitness)
+                        {
+                            bestFitness = newFit;
+                            Buffer.BlockCopy(newSol, 0, bestSolution, 0, p);
+                        }
+                    }
+                }
+
+                for (int i = 0; i < pop; i++) popOrder[i] = i;
+                Array.Sort(popOrder, 0, pop, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = fitness[a].CompareTo(fitness[b]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+
+                for (int i = 0; i < pop; i++)
+                {
+                    int src = popOrder[i];
+                    Buffer.BlockCopy(nests, src * p, sortedNests, i * p, p);
+                    sortedFitness[i] = fitness[src];
+                }
+
+                for (int i = 0; i < nToAbandon; i++)
+                {
+                    int rowOff = i * p;
+                    Array.Clear(sortedNests, rowOff, p);
+                    int nSelected = random.Next(1, maxInitSel);
+                    for (int j = 0; j < p; j++) { randKeys[j] = random.Next(); featIdx[j] = j; }
+                    Array.Sort(featIdx, 0, p, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = randKeys[a].CompareTo(randKeys[b]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    for (int k = 0; k < nSelected; k++)
+                        sortedNests[rowOff + featIdx[k]] = 1;
+                    sortedFitness[i] = EvaluateFitnessCpuFast(sortedNests, rowOff, p, corr, _nFeaturesToSelect);
+                }
+
+                Buffer.BlockCopy(sortedNests, 0, nests, 0, pop * p);
+                Array.Copy(sortedFitness, fitness, pop);
+            }
+
+            _bestFitness = NumOps.FromDouble(bestFitness);
+            var impVec = new Vector<T>(p);
+            var impSpan = impVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double iRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref iRef, j) = importances[j];
+            }
+            else
+            {
+                ref float iRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref iRef, j) = (float)importances[j];
+            }
+            _featureImportances = impVec;
+
+            int selCount = 0;
+            for (int j = 0; j < p; j++)
+                if (bestSolution[j] != 0) selCount++;
+
+            if (selCount > _nFeaturesToSelect)
+            {
+                int[] cand = new int[selCount];
+                int pos = 0;
+                for (int j = 0; j < p; j++)
+                    if (bestSolution[j] != 0) cand[pos++] = j;
+                Array.Sort(cand, (a, b) =>
+                {
+                    int cmp = importances[b].CompareTo(importances[a]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+                var selected = new int[_nFeaturesToSelect];
+                Array.Copy(cand, selected, _nFeaturesToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                var selected = new int[selCount];
+                int pos = 0;
+                for (int j = 0; j < p; j++)
+                    if (bestSolution[j] != 0) selected[pos++] = j;
+                _selectedIndices = selected;
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(corr);
+            ArrayPool<byte>.Shared.Return(nests);
+            ArrayPool<byte>.Shared.Return(sortedNests);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<double>.Shared.Return(sortedFitness);
+            ArrayPool<byte>.Shared.Return(bestSolution);
+            ArrayPool<byte>.Shared.Return(newSol);
+            ArrayPool<double>.Shared.Return(importances);
+            ArrayPool<int>.Shared.Return(randKeys);
+            ArrayPool<int>.Shared.Return(featIdx);
+            ArrayPool<int>.Shared.Return(popOrder);
+        }
+    }
+
+    private static double EvaluateFitnessCpuFast(
+        byte[] mask, int rowOff, int p, double[] corr, int nFeaturesToSelect)
+    {
+        int cnt = 0;
+        double sum = 0.0;
+        for (int j = 0; j < p; j++)
+        {
+            if (mask[rowOff + j] != 0)
+            {
+                cnt++;
+                sum += corr[j];
+            }
+        }
+        if (cnt == 0) return double.NegativeInfinity;
+        double penalty = cnt > nFeaturesToSelect ? 0.1 * (cnt - nFeaturesToSelect) : 0.0;
+        return sum / cnt - penalty;
+    }
+
+    private static void ComputeAbsTargetCorrelationsCpuFast(
+        Matrix<T> data, Vector<T> target, int n, int p, double[] scores)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        double yMean = 0.0, yVar = 0.0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
+            if (yVar <= 1e-10) { Array.Clear(scores, 0, p); return; }
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+                double xVar = 0.0, cov = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    xVar += dx * dx; cov += dx * dy;
+                }
+                scores[j] = xVar > 1e-10 ? Math.Abs(cov / Math.Sqrt(xVar * yVar)) : 0.0;
+            }
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
+            if (yVar <= 1e-10) { Array.Clear(scores, 0, p); return; }
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+                double xVar = 0.0, cov = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    xVar += dx * dx; cov += dx * dy;
+                }
+                scores[j] = xVar > 1e-10 ? Math.Abs(cov / Math.Sqrt(xVar * yVar)) : 0.0;
+            }
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />
