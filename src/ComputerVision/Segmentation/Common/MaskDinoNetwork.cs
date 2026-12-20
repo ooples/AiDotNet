@@ -7,20 +7,22 @@ using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
-/// <summary>One prediction of the Mask DINO decoder: class logits <c>[B, N, K]</c> (sigmoid, no void) and mask logits
-/// <c>[B, N, h * w]</c> at the mask-feature resolution.</summary>
+/// <summary>One prediction of the Mask DINO decoder: class logits <c>[B, N, K]</c> (sigmoid, no void), mask logits
+/// <c>[B, N, h * w]</c> at the mask-feature resolution and boxes <c>[B, N, 4]</c> (normalized cx, cy, w, h).</summary>
 internal sealed class MaskDinoPrediction<T>
 {
-    internal MaskDinoPrediction(Tensor<T> classLogits, Tensor<T> maskLogits, int height, int width)
+    internal MaskDinoPrediction(Tensor<T> classLogits, Tensor<T> maskLogits, Tensor<T> boxes, int height, int width)
     {
         ClassLogits = classLogits;
         MaskLogits = maskLogits;
+        Boxes = boxes;
         Height = height;
         Width = width;
     }
 
     internal Tensor<T> ClassLogits { get; }
     internal Tensor<T> MaskLogits { get; }
+    internal Tensor<T> Boxes { get; }
     internal int Height { get; }
     internal int Width { get; }
 }
@@ -221,14 +223,19 @@ internal sealed class MaskDinoNetwork<T>
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Encode(Tensor<T> image)
         => PixelDecoder.Forward(Backbone.Forward(image));
 
-    public IReadOnlyList<MaskDinoPrediction<T>> Forward(Tensor<T> image)
+    public IReadOnlyList<MaskDinoPrediction<T>> Forward(Tensor<T> image, bool encoderOutput = false)
     {
         var (maskFeatures, levels) = Encode(image);
-        return Decode(maskFeatures, levels);
+        return Decode(maskFeatures, levels, encoderOutput);
     }
 
-    /// <summary>The decoder's predictions: the initial queries', then one per layer (the last is the output).</summary>
-    public IReadOnlyList<MaskDinoPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels)
+    /// <summary>
+    /// The decoder's predictions: the initial queries', then one per layer (the last is the output). With
+    /// <paramref name="encoderOutput"/> and two-stage selection, the encoder's own prediction for the selected tokens
+    /// (<c>interm_outputs</c>, with gradient to the encoder heads) comes first; only the training loss reads it.
+    /// </summary>
+    public IReadOnlyList<MaskDinoPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
+        bool encoderOutput = false)
     {
         var engine = _engine;
         var c = Configuration;
@@ -254,6 +261,7 @@ internal sealed class MaskDinoNetwork<T>
         int boxStart = FixedHeadLayers;
         var contents = new List<Tensor<T>>(2);
         var boxes = new List<Tensor<T>>(2);
+        MaskDinoPrediction<T>? interm = null;
         if (c.SelectedQueries > 0)
         {
             var (proposals, valid) = Proposals(shapes, b);
@@ -279,6 +287,7 @@ internal sealed class MaskDinoNetwork<T>
 
             contents.Add(engine.TensorConcatenate(selectedContent, 0));
             boxes.Add(engine.TensorConcatenate(selectedBoxes, 0));
+            if (encoderOutput) interm = EncoderPrediction(outputMemory, coordUnselected, indices, k, pixel, maskH, maskW);
         }
 
         if (c.LearnableQueries > 0)
@@ -293,10 +302,9 @@ internal sealed class MaskDinoNetwork<T>
         var reference = engine.TensorSigmoid(boxes.Count == 1 ? boxes[0] : engine.TensorConcatenate(boxes.ToArray(), 1));
         int queries = target.Shape[1];
 
-        var predictions = new List<MaskDinoPrediction<T>>(c.DecoderLayers + 1)
-        {
-            Heads(Rows(_heads[6], target), pixel, maskH, maskW),                               // initial_pred
-        };
+        var predictions = new List<MaskDinoPrediction<T>>(c.DecoderLayers + 2);
+        if (interm is not null) predictions.Add(interm);
+        predictions.Add(Heads(Rows(_heads[6], target), reference, pixel, maskH, maskW));      // initial_pred, ref0 boxes
         for (int l = 0; l < c.DecoderLayers; l++)
         {
             var queryPosition = Rows(_heads[8], Rows(_heads[7], BoxSineEmbedding(reference, d / 2)));
@@ -307,17 +315,41 @@ internal sealed class MaskDinoNetwork<T>
             var refined = engine.TensorSigmoid(engine.TensorAdd(Box(boxStart + 3 * layerBox, target), DetrHeads<T>.InverseSigmoid(reference)));
             reference = engine.StopGradient(refined);
             // hs are the decoder-normed intermediate outputs; forward_prediction_heads normalizes them again.
-            predictions.Add(Heads(Rows(_heads[6], Rows(_heads[6], target)), pixel, maskH, maskW));
+            predictions.Add(Heads(Rows(_heads[6], Rows(_heads[6], target)), refined, pixel, maskH, maskW));
         }
 
         return predictions;
     }
 
-    private MaskDinoPrediction<T> Heads(Tensor<T> normalized, Tensor<T> pixel, int height, int width)
+    private MaskDinoPrediction<T> Heads(Tensor<T> normalized, Tensor<T> boxes, Tensor<T> pixel, int height, int width)
     {
         var classLogits = Rows(_heads[2], normalized);
         var maskEmbed = Rows(_heads[5], Rows(_heads[4], Rows(_heads[3], normalized)));
-        return new MaskDinoPrediction<T>(classLogits, _engine.TensorMatMul(maskEmbed, pixel), height, width);
+        return new MaskDinoPrediction<T>(classLogits, _engine.TensorMatMul(maskEmbed, pixel), boxes, height, width);
+    }
+
+    /// <summary>
+    /// MaskDINODecoder's <c>interm_outputs</c>: the prediction heads on the undetached selected encoder tokens
+    /// (<c>tgt_undetach</c>) with the undetached selected proposal boxes (<c>refpoint_embed_undetach.sigmoid()</c>).
+    /// </summary>
+    private MaskDinoPrediction<T> EncoderPrediction(Tensor<T> outputMemory, Tensor<T> coordUnselected, Tensor<int> indices, int k,
+        Tensor<T> pixel, int height, int width)
+    {
+        var engine = _engine;
+        int b = outputMemory.Shape[0], tokens = outputMemory.Shape[1], d = outputMemory.Shape[2];
+        var content = new Tensor<T>[b];
+        var coords = new Tensor<T>[b];
+        for (int i = 0; i < b; i++)
+        {
+            var rows = engine.Reshape(engine.TensorSlice(indices, new[] { i, 0 }, new[] { 1, k }), new[] { k });
+            var memoryRow = engine.Reshape(engine.TensorSlice(outputMemory, new[] { i, 0, 0 }, new[] { 1, tokens, d }), new[] { tokens, d });
+            var coordRow = engine.Reshape(engine.TensorSlice(coordUnselected, new[] { i, 0, 0 }, new[] { 1, tokens, 4 }), new[] { tokens, 4 });
+            content[i] = engine.Reshape(engine.TensorIndexSelectDiff(memoryRow, rows, 0), new[] { 1, k, d });
+            coords[i] = engine.Reshape(engine.TensorIndexSelectDiff(coordRow, rows, 0), new[] { 1, k, 4 });
+        }
+
+        return Heads(Rows(_heads[6], engine.TensorConcatenate(content, 0)), engine.TensorSigmoid(engine.TensorConcatenate(coords, 0)),
+            pixel, height, width);
     }
 
     private Tensor<T> Box(int start, Tensor<T> x) => Rows(_heads[start + 2], Rows(_heads[start + 1], Rows(_heads[start], x)));
