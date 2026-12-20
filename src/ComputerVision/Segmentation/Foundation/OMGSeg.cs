@@ -444,28 +444,8 @@ internal sealed class OMGSegNetwork<T>
 
     internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
-        var rows = new double[classes][];
-        for (int k = 0; k < classes; k++)
-        {
-            var v = new double[dim];
-            for (int i = 0; i < dim; i++)
-            {
-                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-                v[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-            }
-            for (int j = 0; j < (k < dim ? k : 0); j++) // orthonormal while the space has room
-            {
-                double dot = 0;
-                for (int i = 0; i < dim; i++) dot += v[i] * rows[j][i];
-                for (int i = 0; i < dim; i++) v[i] -= dot * rows[j][i];
-            }
-            double norm = Math.Sqrt(v.Sum(x => x * x));
-            for (int i = 0; i < dim; i++) v[i] /= norm;
-            rows[k] = v;
-        }
-        var table = new double[dim * (classes + 1)];
-        for (int k = 0; k < classes; k++)
-            for (int i = 0; i < dim; i++) table[i * (classes + 1) + k] = rows[k][i];
-        return new Tensor<double>(new[] { dim, classes + 1 }, new Vector<double>(table)).Cast<T>();
+        var engine = AiDotNetEngine.Current;
+        var columns = Common.TextEmbeddingClassifier.FixedUnitColumns<T>(classes, dim, random);
+        return engine.TensorConcatenate(new[] { columns, new Tensor<T>(new[] { dim, 1 }) }, 1);       // zero background column
     }
 }
