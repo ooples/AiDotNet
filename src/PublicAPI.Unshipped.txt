@@ -24889,7 +24889,6 @@ AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.GroundedSegment(AiDotNet.Vi
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SegmentWithText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! classNames) -> AiDotNet.Interfaces.OpenVocabSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.LISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.LISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions? options = null) -> void
-*REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
@@ -24897,13 +24896,82 @@ AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.GroundedSegment(AiDotNet.Vi
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.PixelLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.VideoLISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.VideoLISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions? options = null) -> void
-*REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.ChannelDimensions.get -> int[]!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.ChannelDimensions.set -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.DecoderDimension.get -> int
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.DecoderDimension.set -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.EncoderDepths.get -> int[]!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.EncoderDepths.set -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.TokenizerPath.get -> string?
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.TokenizerPath.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.TokenizerModel.get -> byte[]?
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.TokenizerModel.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipPatchSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipPatchSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipHidden.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipHidden.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipIntermediate.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.ClipIntermediate.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmVocabSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmVocabSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmHidden.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmHidden.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmIntermediate.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmIntermediate.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmRmsEpsilon.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LlmRmsEpsilon.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraRank.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraRank.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraAlpha.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraAlpha.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraDropout.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.LoraDropout.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderDim.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderDim.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderDepth.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderDepth.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamEncoderHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamGlobalAttentionBlocks.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamGlobalAttentionBlocks.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamPromptDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamPromptDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamDecoderMlpDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions.SamDecoderMlpDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.SparseFrames.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.SparseFrames.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.DenseFrames.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions.DenseFrames.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateLISADecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateLISAEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateVideoLISADecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
