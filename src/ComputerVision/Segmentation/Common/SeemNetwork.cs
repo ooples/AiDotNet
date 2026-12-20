@@ -818,15 +818,36 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>
-    /// One mask's logits per class <c>[B, K, h, w]</c> from the prompt-free object queries, for batched prediction and
-    /// training: each class takes the queries' masks weighted by the softmax over queries of their logits for that class
-    /// (the reference's argmax, made differentiable; the weights sharpen as the logit scale grows). It does not run the
-    /// grounding decoder of <see cref="DecodeGrounding"/>, where the class name's tokens self-attend with the queries.
+    /// One mask's logits per class <c>[B, K, h, w]</c> through the grounding decoder (<see cref="DecodeGrounding"/>), as the
+    /// reference grounds a target name: for every image and class, the class embedding is the prompt's one token, the
+    /// decoder runs with it, and the queries are scored against it (<see cref="GroundingSimilarity"/>). At inference the
+    /// best-scoring query's mask is taken (the reference's arg-max, <see cref="BestQueryMask"/>); with
+    /// <paramref name="differentiable"/> the queries' masks are weighted by the softmax over queries of their scores, so
+    /// training reaches the decoder, the queries and the class embeddings through the same grounding path.
     /// </summary>
-    internal Tensor<T> GroundedMaskLogits(Prediction prediction, int h, int w)
+    internal Tensor<T> ClassGroundedMaskLogits(Tensor<T> images, int h, int w, bool differentiable)
     {
-        int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = Configuration.Classes;
-        return GroundedMasks(prediction, _engine.TensorSlice(prediction.ClassLogits, new[] { 0, 0, 0 }, new[] { b, n, k }), h, w);
+        int b = images.Shape[0], k = Configuration.Classes;
+        var resized = Resized(images);
+        var perImage = new Tensor<T>[b];
+        for (int i = 0; i < b; i++)
+        {
+            var image = b == 1 ? resized
+                : _engine.TensorSlice(resized, new[] { i, 0, 0, 0 }, new[] { 1, resized.Shape[1], resized.Shape[2], resized.Shape[3] });
+            var features = Encode(image);
+            var perClass = new Tensor<T>[k];
+            for (int j = 0; j < k; j++)
+            {
+                var prompt = ClassEmbedding(j);
+                var grounding = DecodeGrounding(features, prompt);
+                var similarity = GroundingSimilarity(grounding, prompt);                                       // [N, 1]
+                perClass[j] = differentiable
+                    ? GroundedMasks(grounding, _engine.Reshape(similarity, new[] { 1, similarity.Shape[0], 1 }), h, w)
+                    : _engine.Reshape(BestQueryMask(grounding, similarity, h, w), new[] { 1, 1, h, w });
+            }
+            perImage[i] = k == 1 ? perClass[0] : _engine.TensorConcatenate(perClass, 1);
+        }
+        return b == 1 ? perImage[0] : _engine.TensorConcatenate(perImage, 0);
     }
 
     /// <summary>One mask's logits per prompt <c>[B, T, h, w]</c> from the queries' logits for the prompts <c>[B, N, T]</c>:

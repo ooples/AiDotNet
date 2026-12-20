@@ -45,9 +45,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// Target names and text prompts are embedded by a supplied <see cref="ITextEncoder{T}"/> (PubMedBERT in the reference)
 /// and projected into the joint space by the trained <c>lang_proj</c>; without an encoder each target's embedding is a
 /// learned row of a class-embedding table. <see cref="SegmentWithText"/> grounds a prompt;
-/// <see cref="SegmentationModelBase{T}.Predict"/> returns one grounded mask's logits per class <c>[K, H, W]</c> (each class
-/// takes the queries' masks weighted by how well their class embeddings match the class, the reference's arg-max made
-/// differentiable). The default loss is the reference's binary cross-entropy plus Dice on those masks.
+/// <see cref="SegmentationModelBase{T}.Predict"/> grounds every target name the same way and returns one mask's logits per
+/// class <c>[K, H, W]</c>: the class embedding is the prompt's token in the grounding decoder and the best-matching
+/// query's mask is taken, as the reference does. Training runs the same grounding decoder with the arg-max replaced by
+/// the softmax over queries of their grounding scores; the default loss is the reference's binary cross-entropy plus
+/// Dice on those masks.
 /// </para>
 /// </remarks>
 /// <example>
@@ -221,12 +223,23 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     {
         bool hasBatch = input.Rank == 4;
         var x = hasBatch ? input : AddBatchDimension(input);
-        var masks = Network.GroundedMaskLogits(Network.Run(x), x.Shape[2], x.Shape[3]);
+        Tensor<T> masks;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            masks = Network.ClassGroundedMaskLogits(x, x.Shape[2], x.Shape[3], differentiable: false);
         return hasBatch ? masks : RemoveBatchDimension(masks);
     }
 
     /// <inheritdoc />
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardForTraining(input);
+    /// <remarks>Training runs the same grounding decoder as <see cref="Forward"/>, with the arg-max over queries
+    /// replaced by the softmax-weighted masks so the loss reaches every query.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!_useNativeMode) return base.ForwardForTraining(input);
+        bool hasBatch = input.Rank == 4;
+        var x = hasBatch ? input : AddBatchDimension(input);
+        var masks = Network.ClassGroundedMaskLogits(x, x.Shape[2], x.Shape[3], differentiable: true);
+        return hasBatch ? masks : RemoveBatchDimension(masks);
+    }
 
     /// <summary>The reference's mask loss: binary cross-entropy plus Dice on the mask logits.</summary>
     private static ILossFunction<T> MaskLoss() => new CompositeLossWithLogits<T>(

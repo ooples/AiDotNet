@@ -348,10 +348,21 @@ public class SeemFamilyArchitectureTests
         model.LoadTorchWeights(SegmentationReferenceData.Source());
 
         var image = ReferenceImage();
-        data.AssertMatches("Predict", expected.GetProperty("class_weighted_masks"), model.Predict(image), ReferenceTolerance);
+        // Inference grounds every class name through the grounding decoder and takes the best query's mask.
+        var predicted = model.Predict(image);
+        data.AssertMatches("Predict", expected.GetProperty("class_grounded_masks"), predicted, ReferenceTolerance);
         var result = model.SegmentWithText(image.Reshape(new[] { 3, ReferenceHeight, ReferenceWidth }), "class 1");
         data.AssertMatches("SegmentWithText", expected.GetProperty("class_prompt_probabilities"),
             result.Probabilities.Reshape(new[] { 1, 1, ReferenceHeight, ReferenceWidth }), ReferenceTolerance);
+        // Predict's class-1 map is that same grounded prompt.
+        var classOne = predicted.Contiguous().ToArray().Skip(ReferenceHeight * ReferenceWidth).Take(ReferenceHeight * ReferenceWidth).ToArray();
+        var prompted = result.Probabilities.Contiguous().ToArray();
+        for (int p = 0; p < prompted.Length; p++)
+            Assert.True(Math.Abs(1.0 / (1.0 + Math.Exp(-classOne[p])) - prompted[p]) <= 1e-12, $"Predict and SegmentWithText differ at {p}.");
+
+        // Training runs the same grounding decoder, the arg-max over queries replaced by their softmax-weighted masks.
+        data.AssertMatches("ForwardForTraining", expected.GetProperty("class_grounded_soft_masks"), model.ForwardForTraining(image),
+            ReferenceTolerance);
     }
 
     // ------------------------------------------------------------------ Open-Vocabulary SAM

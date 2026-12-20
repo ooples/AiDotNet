@@ -282,13 +282,25 @@ def semantic_log_scores(logits, masks):
     return torch.log(scores + 1e-8)
 
 
-def class_weighted_masks(logits, masks):
-    """AiDotNet's BiomedParse.Predict on the reference's object-query outputs: per class, the masks resized to the
-    image and weighted by the softmax over queries of the class logits (a differentiable form of the grounding argmax;
-    not a reference function)."""
-    masks = F.interpolate(masks, size=(HEIGHT, WIDTH), mode="bilinear", align_corners=False)
-    weights = F.softmax(logits[..., :CLASSES], dim=1)
-    return torch.einsum("bqc,bqhw->bchw", weights, masks)
+def class_grounded_masks(predictor, multi_scale, mask_features):
+    """BiomedParse's per-class inference: every class name grounded on its own (its class-embedding row is the prompt's
+    one token, task "grounding_eval"), the queries scored with vl_similarity. Returns the arg-max query's mask logits
+    per class (the reference's grounding inference, what Predict returns) and the softmax-over-queries weighted masks
+    (AiDotNet's differentiable training form of that arg-max; not a reference function), both resized to the image."""
+    table = ref.value("sem_seg_head.predictor.lang_encoder.default_text_embeddings", [CLASSES + 1, 32])
+    hard, soft = [], []
+    for k in range(CLASSES):
+        token = table[k:k + 1]
+        extra = {"grounding_tokens": token[:, None], "grounding_nonzero_mask": torch.zeros(1, 1, dtype=torch.bool)}
+        outputs = predictor(multi_scale, mask_features, task="grounding_eval", extra=extra)
+        v_emb = outputs["pred_captions"][0]
+        v_emb = v_emb / (v_emb.norm(dim=-1, keepdim=True) + 1e-7)
+        t_emb = token / (token.norm(dim=-1, keepdim=True) + 1e-7)
+        out_prob = predictor.lang_encoder.logit_scale.exp() * v_emb @ t_emb.t()                    # [N, 1]
+        masks = F.interpolate(outputs["pred_masks"], size=(HEIGHT, WIDTH), mode="bilinear", align_corners=False)[0]
+        hard.append(masks[int(out_prob.max(0)[1])])
+        soft.append(torch.einsum("n,nhw->hw", F.softmax(out_prob[:, 0], dim=0), masks))
+    return torch.stack(hard)[None], torch.stack(soft)[None]
 
 
 def prompt_masks():
@@ -318,7 +330,9 @@ def run_case(model, decoder_name, text_dim, grounding_queries):
         cases["object_logits_layer0"] = ref.record(outputs["aux_outputs"][0]["pred_logits"], 1)
         cases["semantic_log_scores"] = ref.record(semantic_log_scores(outputs["pred_logits"], outputs["pred_masks"]), stride)
         if decoder_name == "seem_demo":
-            cases["class_weighted_masks"] = ref.record(class_weighted_masks(outputs["pred_logits"], outputs["pred_masks"]), stride)
+            hard, soft = class_grounded_masks(predictor, multi_scale, mask_features)
+            cases["class_grounded_masks"] = ref.record(hard, stride)
+            cases["class_grounded_soft_masks"] = ref.record(soft, stride)
 
         # A text prompt: its token embeddings (in the text encoder's width when lang_proj maps them) and its
         # class embedding (the last token's), as get_text_token_embeddings(norm=False) returns them.
