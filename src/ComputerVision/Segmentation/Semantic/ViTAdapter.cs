@@ -148,7 +148,12 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
     /// A native model at an explicit embedding width, stage depths and decode-head width, for tests that need the
     /// paper's topology at a size that fits a unit test. Production code uses the <see cref="ViTAdapterModelSize"/> presets.
     /// </summary>
-    internal ViTAdapter(NeuralNetworkArchitecture<T> architecture, ViTAdapterOptions options, int embedDim, int[] depths, int decoderDim)
+    /// <remarks>Built through <see cref="WithWidths"/>; private so the clone plan, which rebuilds a model through its
+    /// public and internal constructors, keeps deriving the widths from the options.</remarks>
+    internal static ViTAdapter<T> WithWidths(NeuralNetworkArchitecture<T> architecture, ViTAdapterOptions options, int embedDim, int[] depths, int decoderDim)
+        => new(architecture, options, embedDim, depths, decoderDim);
+
+    private ViTAdapter(NeuralNetworkArchitecture<T> architecture, ViTAdapterOptions options, int embedDim, int[] depths, int decoderDim)
         : base(architecture, null, null, Validated(options).NumClasses)
     {
         _options = options;
