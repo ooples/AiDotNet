@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,16 @@ public class RoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Discretize data and round the decisions to integer classes
         var engine = Engine;
@@ -222,7 +238,299 @@ public class RoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         if (_selectedIndices is null)
             throw new InvalidOperationException("RoughSetSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int[] codes = ArrayPool<int>.Shared.Rent(p * n);
+        double[] labels = ArrayPool<double>.Shared.Rent(n);
+        double[] degrees = ArrayPool<double>.Shared.Rent(p);
+        int[] byDep = ArrayPool<int>.Shared.Rent(p);
+        int[] baseGroup = ArrayPool<int>.Shared.Rent(n);
+        int[] nextGroup = ArrayPool<int>.Shared.Rent(n);
+        long[] keys = ArrayPool<long>.Shared.Rent(n);
+        int[] rowIdx = ArrayPool<int>.Shared.Rent(n);
+        int[] reduct = ArrayPool<int>.Shared.Rent(p);
+        bool[] inReduct = ArrayPool<bool>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double scaleBins = _nBins - 1.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) labels[r] = Math.Round(Unsafe.Add(ref tRef, r));
+                for (int j = 0; j < p; j++)
+                {
+                    double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < cMin) cMin = v;
+                        if (v > cMax) cMax = v;
+                    }
+                    int colOff = j * n;
+                    double range = cMax - cMin;
+                    if (range > 1e-10)
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            int bin = (int)Math.Floor((Unsafe.Add(ref dRef, r * p + j) - cMin) / range * scaleBins);
+                            codes[colOff + r] = bin < 0 ? 0 : (bin >= _nBins ? _nBins - 1 : bin);
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(codes, colOff, n);
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) labels[r] = Math.Round((double)Unsafe.Add(ref tRef, r));
+                for (int j = 0; j < p; j++)
+                {
+                    double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < cMin) cMin = v;
+                        if (v > cMax) cMax = v;
+                    }
+                    int colOff = j * n;
+                    double range = cMax - cMin;
+                    if (range > 1e-10)
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            int bin = (int)Math.Floor((Unsafe.Add(ref dRef, r * p + j) - cMin) / range * scaleBins);
+                            codes[colOff + r] = bin < 0 ? 0 : (bin >= _nBins ? _nBins - 1 : bin);
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(codes, colOff, n);
+                    }
+                }
+            }
+
+            // Single-feature dependency degrees
+            Array.Clear(baseGroup, 0, n);
+            for (int j = 0; j < p; j++)
+            {
+                int posSize = RefineAndPositiveRegionSize(baseGroup, codes, j, labels, n, _nBins, keys, rowIdx, nextGroup);
+                degrees[j] = (double)posSize / n;
+                byDep[j] = j;
+            }
+
+            var degVec = new Vector<T>(p);
+            var degSpan = degVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(degSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dRef, j) = degrees[j];
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(degSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dRef, j) = (float)degrees[j];
+            }
+            _dependencyDegrees = degVec;
+
+            Array.Sort(byDep, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = degrees[b].CompareTo(degrees[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            // Full dependency over all p features
+            Array.Clear(baseGroup, 0, n);
+            int fullPos = 0;
+            for (int j = 0; j < p; j++)
+            {
+                fullPos = RefineAndPositiveRegionSize(baseGroup, codes, j, labels, n, _nBins, keys, rowIdx, nextGroup);
+                Array.Copy(nextGroup, baseGroup, n);
+            }
+            double fullDependency = (double)fullPos / n;
+
+            // Greedy forward selection maintaining incremental baseGroup
+            Array.Clear(baseGroup, 0, n);
+            Array.Clear(inReduct, 0, p);
+            int reductCount = 0;
+            double currentDependency = 0.0;
+
+            while (currentDependency < fullDependency - 1e-6 && reductCount < p)
+            {
+                int bestFeature = -1;
+                double bestIncrease = 0.0;
+
+                for (int j = 0; j < p; j++)
+                {
+                    if (inReduct[j]) continue;
+                    int posSize = RefineAndPositiveRegionSize(baseGroup, codes, j, labels, n, _nBins, keys, rowIdx, nextGroup);
+                    double increase = (double)posSize / n - currentDependency;
+                    if (increase > bestIncrease)
+                    {
+                        bestIncrease = increase;
+                        bestFeature = j;
+                    }
+                }
+
+                if (bestFeature < 0 || bestIncrease < 1e-6)
+                    break;
+
+                RefineAndPositiveRegionSize(baseGroup, codes, bestFeature, labels, n, _nBins, keys, rowIdx, nextGroup);
+                Array.Copy(nextGroup, baseGroup, n);
+                reduct[reductCount++] = bestFeature;
+                inReduct[bestFeature] = true;
+                currentDependency += bestIncrease;
+            }
+
+            // Backward pruning
+            for (int i = reductCount - 1; i >= 0; i--)
+            {
+                if (reductCount <= 1) break;
+                int removedFeat = reduct[i];
+                Array.Clear(baseGroup, 0, n);
+                int posSize = 0;
+                for (int m = 0; m < reductCount; m++)
+                {
+                    if (m == i) continue;
+                    posSize = RefineAndPositiveRegionSize(baseGroup, codes, reduct[m], labels, n, _nBins, keys, rowIdx, nextGroup);
+                    Array.Copy(nextGroup, baseGroup, n);
+                }
+
+                double testDep = (double)posSize / n;
+                if (Math.Abs(testDep - currentDependency) < 1e-6)
+                {
+                    inReduct[removedFeat] = false;
+                    for (int m = i + 1; m < reductCount; m++)
+                        reduct[m - 1] = reduct[m];
+                    reductCount--;
+                }
+            }
+
+            // Adjust size to _maxFeatures
+            if (reductCount < _maxFeatures)
+            {
+                for (int i = 0; i < p && reductCount < _maxFeatures; i++)
+                {
+                    int j = byDep[i];
+                    if (!inReduct[j])
+                    {
+                        inReduct[j] = true;
+                        reduct[reductCount++] = j;
+                    }
+                }
+                var selected = new int[reductCount];
+                Array.Copy(reduct, selected, reductCount);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else if (reductCount > _maxFeatures)
+            {
+                var selected = new int[_maxFeatures];
+                int w = 0;
+                for (int i = 0; i < p && w < _maxFeatures; i++)
+                {
+                    int j = byDep[i];
+                    if (inReduct[j]) selected[w++] = j;
+                }
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                var selected = new int[reductCount];
+                Array.Copy(reduct, selected, reductCount);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(codes);
+            ArrayPool<double>.Shared.Return(labels);
+            ArrayPool<double>.Shared.Return(degrees);
+            ArrayPool<int>.Shared.Return(byDep);
+            ArrayPool<int>.Shared.Return(baseGroup);
+            ArrayPool<int>.Shared.Return(nextGroup);
+            ArrayPool<long>.Shared.Return(keys);
+            ArrayPool<int>.Shared.Return(rowIdx);
+            ArrayPool<int>.Shared.Return(reduct);
+            ArrayPool<bool>.Shared.Return(inReduct);
+        }
+    }
+
+    private static int RefineAndPositiveRegionSize(
+        int[] baseGroup, int[] codes, int feature, double[] labels, int n, int nBins,
+        long[] keys, int[] rowIdx, int[] outGroup)
+    {
+        int colOff = feature * n;
+        for (int r = 0; r < n; r++)
+        {
+            keys[r] = (long)baseGroup[r] * nBins + codes[colOff + r];
+            rowIdx[r] = r;
+        }
+
+        Array.Sort(rowIdx, 0, n, Comparer<int>.Create((a, b) => keys[a].CompareTo(keys[b])));
+
+        int posCount = 0;
+        int groupId = 0;
+        int start = 0;
+        while (start < n)
+        {
+            long k = keys[rowIdx[start]];
+            double firstLabel = labels[rowIdx[start]];
+            bool consistent = true;
+            int end = start;
+            while (end < n && keys[rowIdx[end]] == k)
+            {
+                int r = rowIdx[end];
+                outGroup[r] = groupId;
+                if (labels[r] != firstLabel) consistent = false;
+                end++;
+            }
+            if (consistent) posCount += (end - start);
+            groupId++;
+            start = end;
+        }
+
+        return posCount;
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />

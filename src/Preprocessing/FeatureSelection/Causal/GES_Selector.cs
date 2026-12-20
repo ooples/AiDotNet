@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -66,6 +72,16 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var X = new double[n, p];
         var y = new double[n];
@@ -281,7 +297,310 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         if (_selectedIndices is null)
             throw new InvalidOperationException("GES_Selector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] gram = ArrayPool<double>.Shared.Rent(p * p);
+        double[] xty = ArrayPool<double>.Shared.Rent(p);
+        double[] aug = ArrayPool<double>.Shared.Rent(p * (p + 1));
+        double[] beta = ArrayPool<double>.Shared.Rent(p);
+        int[] parents = ArrayPool<int>.Shared.Rent(p);
+        int[] testParents = ArrayPool<int>.Shared.Rent(p);
+        bool[] inParents = ArrayPool<bool>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double ySum = 0.0, yty = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    double yv = Unsafe.Add(ref tRef, r);
+                    yVals[r] = yv;
+                    ySum += yv;
+                    yty += yv * yv;
+                }
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++)
+                        xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    double yv = Unsafe.Add(ref tRef, r);
+                    yVals[r] = yv;
+                    ySum += yv;
+                    yty += yv * yv;
+                }
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++)
+                        xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+
+            double yMean = ySum / n;
+            double emptyRss = 0.0;
+            for (int r = 0; r < n; r++) { double dy = yVals[r] - yMean; emptyRss += dy * dy; }
+
+            // Precompute Gram X'X and X'y once
+            for (int a = 0; a < p; a++)
+            {
+                int offA = a * n;
+                double sxy = 0.0;
+                for (int r = 0; r < n; r++) sxy += xCols[offA + r] * yVals[r];
+                xty[a] = sxy;
+
+                for (int b = a; b < p; b++)
+                {
+                    int offB = b * n;
+                    double dot = 0.0;
+                    for (int r = 0; r < n; r++) dot += xCols[offA + r] * xCols[offB + r];
+                    gram[a * p + b] = dot;
+                    gram[b * p + a] = dot;
+                }
+            }
+
+            double logN = Math.Log(n);
+            double emptyBic = -n * Math.Log(emptyRss / n + 1e-10) - _penaltyDiscount * logN;
+            Array.Clear(inParents, 0, p);
+            int parentCount = 0;
+            double currentScore = emptyBic;
+
+            // Forward phase
+            bool improved = true;
+            while (improved)
+            {
+                improved = false;
+                int bestAdd = -1;
+                double bestScore = currentScore;
+
+                for (int j = 0; j < p; j++)
+                {
+                    if (inParents[j]) continue;
+                    Array.Copy(parents, testParents, parentCount);
+                    testParents[parentCount] = j;
+                    double score = ComputeBicFromGram(gram, xty, yty, testParents, parentCount + 1, p, n, logN, _penaltyDiscount, aug, beta);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestAdd = j;
+                    }
+                }
+
+                if (bestAdd >= 0)
+                {
+                    parents[parentCount++] = bestAdd;
+                    inParents[bestAdd] = true;
+                    currentScore = bestScore;
+                    improved = true;
+                }
+            }
+
+            // Backward phase
+            improved = true;
+            while (improved)
+            {
+                improved = false;
+                int bestRemovePos = -1;
+                double bestScore = currentScore;
+
+                for (int idx = 0; idx < parentCount; idx++)
+                {
+                    int k = parentCount - 1;
+                    double score;
+                    if (k == 0)
+                    {
+                        score = emptyBic;
+                    }
+                    else
+                    {
+                        int w = 0;
+                        for (int m = 0; m < parentCount; m++)
+                            if (m != idx) testParents[w++] = parents[m];
+                        score = ComputeBicFromGram(gram, xty, yty, testParents, k, p, n, logN, _penaltyDiscount, aug, beta);
+                    }
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestRemovePos = idx;
+                    }
+                }
+
+                if (bestRemovePos >= 0)
+                {
+                    inParents[parents[bestRemovePos]] = false;
+                    for (int m = bestRemovePos + 1; m < parentCount; m++)
+                        parents[m - 1] = parents[m];
+                    parentCount--;
+                    currentScore = bestScore;
+                    improved = true;
+                }
+            }
+
+            var causalScores = new double[p];
+            for (int i = 0; i < parentCount; i++)
+            {
+                int j = parents[i];
+                int colOff = j * n;
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++) xMean += xCols[colOff + r];
+                xMean /= n;
+                double sxx = 0.0, sxy = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xd = xCols[colOff + r] - xMean;
+                    double yd = yVals[r] - yMean;
+                    sxx += xd * xd;
+                    sxy += xd * yd;
+                }
+                causalScores[j] = (sxx > 1e-10 && emptyRss > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * emptyRss)) : 0.0;
+            }
+            _causalScores = causalScores;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = causalScores[b].CompareTo(causalScores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(gram);
+            ArrayPool<double>.Shared.Return(xty);
+            ArrayPool<double>.Shared.Return(aug);
+            ArrayPool<double>.Shared.Return(beta);
+            ArrayPool<int>.Shared.Return(parents);
+            ArrayPool<int>.Shared.Return(testParents);
+            ArrayPool<bool>.Shared.Return(inParents);
+        }
+    }
+
+    private static double ComputeBicFromGram(
+        double[] gram, double[] xty, double yty, int[] subset, int k, int p, int n, double logN, double penaltyDiscount,
+        double[] aug, double[] beta)
+    {
+        int stride = k + 1;
+        for (int i = 0; i < k; i++)
+        {
+            int fi = subset[i];
+            int rowOff = i * stride;
+            int gRow = fi * p;
+            for (int j = 0; j < k; j++)
+                aug[rowOff + j] = gram[gRow + subset[j]];
+            aug[rowOff + i] += 1e-6;
+            aug[rowOff + k] = xty[fi];
+        }
+
+        for (int col = 0; col < k; col++)
+        {
+            int maxRow = col;
+            double maxAbs = Math.Abs(aug[col * stride + col]);
+            for (int row = col + 1; row < k; row++)
+            {
+                double v = Math.Abs(aug[row * stride + col]);
+                if (v > maxAbs) { maxAbs = v; maxRow = row; }
+            }
+
+            if (maxRow != col)
+            {
+                int r1 = col * stride, r2 = maxRow * stride;
+                for (int j = 0; j <= k; j++)
+                {
+                    double tmp = aug[r1 + j];
+                    aug[r1 + j] = aug[r2 + j];
+                    aug[r2 + j] = tmp;
+                }
+            }
+
+            double diag = aug[col * stride + col];
+            if (Math.Abs(diag) < 1e-10)
+                continue;
+
+            for (int row = col + 1; row < k; row++)
+            {
+                double factor = aug[row * stride + col] / diag;
+                int rOff = row * stride, cOff = col * stride;
+                for (int j = col; j <= k; j++)
+                    aug[rOff + j] -= factor * aug[cOff + j];
+            }
+        }
+
+        for (int i = k - 1; i >= 0; i--)
+        {
+            int rOff = i * stride;
+            double s = aug[rOff + k];
+            for (int j = i + 1; j < k; j++)
+                s -= aug[rOff + j] * beta[j];
+            double diag = aug[rOff + i];
+            beta[i] = Math.Abs(diag) > 1e-10 ? s / diag : s;
+        }
+
+        double rss = yty;
+        for (int i = 0; i < k; i++)
+        {
+            double bi = beta[i];
+            int fi = subset[i];
+            rss -= 2.0 * bi * xty[fi];
+            int gRow = fi * p;
+            double q = 0.0;
+            for (int j = 0; j < k; j++)
+                q += beta[j] * gram[gRow + subset[j]];
+            rss += bi * q;
+        }
+        if (rss < 0.0) rss = 0.0;
+
+        return -n * Math.Log(rss / n + 1e-10) - penaltyDiscount * (k + 1) * logN;
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />
