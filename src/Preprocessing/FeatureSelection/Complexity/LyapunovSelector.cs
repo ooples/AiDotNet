@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -70,6 +76,16 @@ public class LyapunovSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
         int minLength = (_embeddingDimension - 1) * _delay + 20;
         if (n < minLength)
             throw new ArgumentException($"Need at least {minLength} samples.");
+
+        if (p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
 
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
@@ -201,7 +217,149 @@ public class LyapunovSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
         if (_selectedIndices is null)
             throw new InvalidOperationException("LyapunovSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] lyap = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            int m = _embeddingDimension;
+            int delay = _delay;
+            int numVectors = n - (m - 1) * delay;
+            int minTimeSep = m * delay;
+            int reference = numVectors - 10;
+            int lastNeighbour = numVectors - 5;
+            var dataSpan = data.AsSpan();
+
+            for (int j = 0; j < p; j++)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int r = 0; r < n; r++) colBuf[r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int r = 0; r < n; r++) colBuf[r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+
+                if (numVectors < 10 || reference <= 0)
+                {
+                    lyap[j] = 0.0;
+                    continue;
+                }
+
+                double divergenceSum = 0.0;
+                int divergenceCount = 0;
+
+                for (int i = 0; i < reference; i++)
+                {
+                    double bestDistSq = double.PositiveInfinity;
+                    int bestK = -1;
+
+                    for (int k = 0; k < numVectors; k++)
+                    {
+                        if (Math.Abs(k - i) < minTimeSep) continue;
+                        double sq = 0.0;
+                        for (int d = 0; d < m; d++)
+                        {
+                            double diff = colBuf[i + d * delay] - colBuf[k + d * delay];
+                            sq += diff * diff;
+                        }
+                        if (sq > 0.0 && sq < bestDistSq)
+                        {
+                            bestDistSq = sq;
+                            bestK = k;
+                        }
+                    }
+
+                    if (bestK < 0 || bestK >= lastNeighbour)
+                        continue;
+
+                    double minDist = Math.Sqrt(bestDistSq);
+                    for (int step = 1; step <= 5; step++)
+                    {
+                        int iStep = i + step;
+                        int kStep = bestK + step;
+                        double sq = 0.0;
+                        for (int d = 0; d < m; d++)
+                        {
+                            double diff = colBuf[iStep + d * delay] - colBuf[kStep + d * delay];
+                            sq += diff * diff;
+                        }
+                        if (sq > 0.0)
+                        {
+                            double dist = Math.Sqrt(sq);
+                            divergenceSum += Math.Log(dist / minDist) / step;
+                            divergenceCount++;
+                        }
+                    }
+                }
+
+                lyap[j] = divergenceCount > 0 ? divergenceSum / divergenceCount : 0.0;
+            }
+
+            var lyapVec = new Vector<T>(p);
+            var lyapSpan = lyapVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lyapSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref lRef, j) = lyap[j];
+            }
+            else
+            {
+                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lyapSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref lRef, j) = (float)lyap[j];
+            }
+            _lyapunovValues = lyapVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = lyap[b].CompareTo(lyap[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(lyap);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />
