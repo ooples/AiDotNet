@@ -29646,3 +29646,12 @@ override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ForwardForTrai
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.RegisterComponents() -> void
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
