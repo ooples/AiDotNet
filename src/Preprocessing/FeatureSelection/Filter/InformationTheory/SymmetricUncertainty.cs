@@ -212,17 +212,27 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         if (v > maxVal) maxVal = v;
                     }
 
-                    double width = (maxVal - minVal) / nBins;
+                    // Same arithmetic as the reference FeatureScoringTensorOps.EqualWidthBins: a range that overflows
+                    // is halved first, the width is range / bins, and the position is truncated (not multiplied by
+                    // a rounded reciprocal), so bin membership at the boundaries is unchanged.
+                    double scale = 1.0;
+                    double lo = minVal;
+                    double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        lo = minVal * 0.5;
+                        range = maxVal * 0.5 - lo;
+                    }
+                    double width = range / nBins;
                     if (width < 1e-10) width = 1.0;
-                    double invWidth = 1.0 / width;
 
                     Array.Clear(binCounts, 0, nBins);
                     Array.Clear(jointCounts, 0, jointLen);
                     for (int i = 0; i < n; i++)
                     {
-                        int b = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + f) - minVal) * invWidth);
-                        if (b < 0) b = 0;
-                        else if (b > maxBin) b = maxBin;
+                        double pos = Math.Truncate((Unsafe.Add(ref dRef, i * p + f) * scale - lo) / width);
+                        int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                         binCounts[b]++;
                         jointCounts[b * nClasses + classIndex[i]]++;
                     }
@@ -239,17 +249,27 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         if (v > maxVal) maxVal = v;
                     }
 
-                    double width = (maxVal - minVal) / nBins;
-                    if (width < 1e-10) width = 1.0;
-                    double invWidth = 1.0 / width;
+                    // Float arithmetic in the reference order (FeatureScoringTensorOps.EqualWidthBins on float).
+                    float scaleF = 1.0f;
+                    float loF = (float)minVal;
+                    float hiF = (float)maxVal;
+                    float rangeF = hiF - loF;
+                    if (float.IsInfinity(rangeF))
+                    {
+                        scaleF = 0.5f;
+                        loF *= 0.5f;
+                        hiF *= 0.5f;
+                        rangeF = hiF - loF;
+                    }
+                    float widthF = rangeF / nBins;
+                    if (widthF < (float)1e-10) widthF = 1.0f;
 
                     Array.Clear(binCounts, 0, nBins);
                     Array.Clear(jointCounts, 0, jointLen);
                     for (int i = 0; i < n; i++)
                     {
-                        int b = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + f) - minVal) * invWidth);
-                        if (b < 0) b = 0;
-                        else if (b > maxBin) b = maxBin;
+                        double pos = Math.Truncate((float)((float)(Unsafe.Add(ref dRef, i * p + f) * scaleF - loF) / widthF));
+                        int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                         binCounts[b]++;
                         jointCounts[b * nClasses + classIndex[i]]++;
                     }
@@ -308,32 +328,14 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

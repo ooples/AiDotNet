@@ -78,8 +78,10 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
             engine.GetType() == typeof(CpuEngine) &&
             !GraphMode.IsActive &&
             GradientTape<T>.Current is null &&
-            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+            typeof(T) == typeof(double))
         {
+            // float stays on the tensor path: it rounds each class mean to float before subtracting them, which
+            // the double-accumulating fast path cannot reproduce (the published score and ranking would change).
             FitFastCpu(data, target, n, p);
             IsFitted = true;
             return;
@@ -308,32 +310,14 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

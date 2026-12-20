@@ -133,7 +133,16 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
     {
         double epsilon = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
-        int nn = n * n;
+        // The n-by-n centred target matrix is indexed with int; reject a sample count whose square would wrap
+        // before renting or doing any pairwise work, exactly as the reference CPU helper does.
+        long cells = (long)n * n;
+        if (cells > int.MaxValue)
+        {
+            throw new ArgumentException(
+                $"The {n}x{n} distance matrix is too large to index ({cells} cells exceed {int.MaxValue}).", "x");
+        }
+        int nn = (int)cells;
+        bool isFloat = typeof(T) == typeof(float);
         double invN = 1.0 / n;
         double invNN = 1.0 / ((double)n * n);
 
@@ -194,11 +203,14 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             }
 
             double yVariance = yVarSum * invNN;
+            // float: the reference rounds every variance and covariance to float before the strict checks and the
+            // ratio, so a variance that only clears epsilon in double must not count as usable.
+            if (isFloat) yVariance = (float)yVariance;
             Array.Clear(scores, 0, p);
 
             if (yVariance > epsilon)
             {
-                double sqrtYVar = Math.Sqrt(yVariance);
+                double sqrtYVar = isFloat ? (float)Math.Sqrt(yVariance) : Math.Sqrt(yVariance);
                 var dataSpan = data.AsSpan();
                 bool isDouble = typeof(T) == typeof(double);
 
@@ -253,12 +265,20 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     }
 
                     double xVariance = xVarSum * invNN;
+                    if (isFloat) xVariance = (float)xVariance;
                     if (xVariance > epsilon)
                     {
                         double dcov2 = dcovSum * invNN;
-                        double denom = Math.Sqrt(xVariance) * sqrtYVar;
-                        double ratio = dcov2 / denom;
-                        scores[f] = ratio > 0.0 ? Math.Sqrt(ratio) : 0.0;
+                        if (isFloat)
+                        {
+                            float denomF = (float)Math.Sqrt(xVariance) * (float)sqrtYVar;
+                            scores[f] = (float)Math.Sqrt((float)((float)dcov2 / denomF));
+                        }
+                        else
+                        {
+                            double denom = Math.Sqrt(xVariance) * sqrtYVar;
+                            scores[f] = Math.Sqrt(dcov2 / denom);
+                        }
                     }
                 }
             }
@@ -291,32 +311,14 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

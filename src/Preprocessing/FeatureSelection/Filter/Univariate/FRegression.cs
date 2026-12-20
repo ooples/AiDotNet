@@ -164,7 +164,6 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         double[] sxy = ArrayPool<double>.Shared.Rent(p);
         double[] r2Vals = ArrayPool<double>.Shared.Rent(p);
         double[] fStats = ArrayPool<double>.Shared.Rent(p);
-        double[] pVals = ArrayPool<double>.Shared.Rent(p);
 
         try
         {
@@ -237,7 +236,6 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             double invDfRes = 1.0 / dfResidual;
             bool hasSsTotal = ssTotal > 1e-10;
             double invSsTotal = hasSsTotal ? 1.0 / ssTotal : 0.0;
-            int sigCount = 0;
 
             for (int f = 0; f < p; f++)
             {
@@ -255,59 +253,43 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
                 else
                     fStat = 0.0;
 
-                double pVal = FSurvivalScalar(fStat, dfResidual);
                 r2Vals[f] = r2;
                 fStats[f] = fStat;
-                pVals[f] = pVal;
-                if (pVal < _pValueThreshold) sigCount++;
             }
 
             var r2Vec = new Vector<T>(p);
             var fVec = new Vector<T>(p);
-            var pVec = new Vector<T>(p);
             if (typeof(T) == typeof(double))
             {
                 ref double r2Ref = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(r2Vec.AsWritableSpan()));
                 ref double fRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fVec.AsWritableSpan()));
-                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pVec.AsWritableSpan()));
                 for (int f = 0; f < p; f++)
                 {
                     Unsafe.Add(ref r2Ref, f) = r2Vals[f];
                     Unsafe.Add(ref fRef, f) = fStats[f];
-                    Unsafe.Add(ref pRef, f) = pVals[f];
                 }
             }
             else
             {
                 ref float r2Ref = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(r2Vec.AsWritableSpan()));
                 ref float fRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fVec.AsWritableSpan()));
-                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pVec.AsWritableSpan()));
                 for (int f = 0; f < p; f++)
                 {
                     Unsafe.Add(ref r2Ref, f) = (float)r2Vals[f];
                     Unsafe.Add(ref fRef, f) = (float)fStats[f];
-                    Unsafe.Add(ref pRef, f) = (float)pVals[f];
                 }
             }
 
+            // p-values, significance and ranking through the reference helpers (direct CPU for float/double), from
+            // the published T statistics: float input compares float p-values with the float-converted threshold
+            // and ranks float values, so ties at float precision keep the lower index as on the tensor path
+            var fStatistics = Tensor<T>.FromVector(fVec);
+            var pValues = FilterStatisticTensorOps.FSurvival(fStatistics, 1, dfResidual);
             _rSquaredValues = r2Vec;
             _fStatistics = fVec;
-            _pValues = pVec;
-
-            int k = Math.Min(_nFeaturesToSelect, p);
-            if (sigCount >= k)
-            {
-                for (int f = 0; f < p; f++)
-                {
-                    if (!(pVals[f] < _pValueThreshold))
-                        pVals[f] = double.MaxValue;
-                }
-                _selectedIndices = SelectBottomKIndicesSorted(pVals, p, k);
-            }
-            else
-            {
-                _selectedIndices = SelectTopKIndicesSorted(fStats, p, k);
-            }
+            _pValues = pValues.ToVector();
+            _selectedIndices = FilterStatisticTensorOps.SignificantOrTopK(
+                pValues, NumOps.FromDouble(_pValueThreshold), fStatistics, _nFeaturesToSelect);
         }
         finally
         {
@@ -316,123 +298,6 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             ArrayPool<double>.Shared.Return(sxy);
             ArrayPool<double>.Shared.Return(r2Vals);
             ArrayPool<double>.Shared.Return(fStats);
-            ArrayPool<double>.Shared.Return(pVals);
-        }
-    }
-
-    private static double FSurvivalScalar(double f, double d2)
-    {
-        if (double.IsNaN(f)) return double.NaN;
-        if (double.IsPositiveInfinity(f)) return 0.0;
-        if (f <= 0.0) return 1.0;
-        double scaled = f / d2;
-        double x = 1.0 / (1.0 + scaled);
-        double oneMinusX = 1.0 / (1.0 + 1.0 / scaled);
-        return RegularizedIncompleteBetaScalar(d2 * 0.5, 0.5, x, oneMinusX);
-    }
-
-    private static double RegularizedIncompleteBetaScalar(double a, double b, double x, double oneMinusX)
-    {
-        if (x <= 0.0) return 0.0;
-        if (x >= 1.0) return 1.0;
-        double bt = Math.Exp(LogGammaScalar(a + b) - LogGammaScalar(a) - LogGammaScalar(b) + a * Math.Log(x) + b * Math.Log(oneMinusX));
-        if (x < (a + 1.0) / (a + b + 2.0))
-            return bt * BetaContinuedFraction(a, b, x) / a;
-        return 1.0 - bt * BetaContinuedFraction(b, a, oneMinusX) / b;
-    }
-
-    private static double BetaContinuedFraction(double a, double b, double x)
-    {
-        const double fpMin = 1e-30;
-        const double eps = 3e-15;
-        double qab = a + b;
-        double qap = a + 1.0;
-        double qam = a - 1.0;
-        double c = 1.0;
-        double d = 1.0 - qab * x / qap;
-        if (Math.Abs(d) < fpMin) d = fpMin;
-        d = 1.0 / d;
-        double h = d;
-        for (int m = 1; m <= 200; m++)
-        {
-            int m2 = 2 * m;
-            double aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-            d = 1.0 + aa * d;
-            if (Math.Abs(d) < fpMin) d = fpMin;
-            c = 1.0 + aa / c;
-            if (Math.Abs(c) < fpMin) c = fpMin;
-            d = 1.0 / d;
-            h *= d * c;
-            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-            d = 1.0 + aa * d;
-            if (Math.Abs(d) < fpMin) d = fpMin;
-            c = 1.0 + aa / c;
-            if (Math.Abs(c) < fpMin) c = fpMin;
-            d = 1.0 / d;
-            double del = d * c;
-            h *= del;
-            if (Math.Abs(del - 1.0) < eps) break;
-        }
-        return h;
-    }
-
-    private static double LogGammaScalar(double x)
-    {
-        double z = x - 1.0;
-        double ser = 0.99999999999980993
-            + 676.5203681218851 / (z + 1.0)
-            - 1259.1392167224028 / (z + 2.0)
-            + 771.32342877765313 / (z + 3.0)
-            - 176.61502916214059 / (z + 4.0)
-            + 12.507343278686905 / (z + 5.0)
-            - 0.13857109526572012 / (z + 6.0)
-            + 9.9843695780195716e-6 / (z + 7.0)
-            + 1.5056327351493116e-7 / (z + 8.0);
-        double t = z + 7.5;
-        return 0.5 * Math.Log(2.0 * Math.PI) + (z + 0.5) * Math.Log(t) - t + Math.Log(ser);
-    }
-
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
-
-    private static int[] SelectBottomKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[a].CompareTo(scores[b]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
         }
     }
 
@@ -440,6 +305,7 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

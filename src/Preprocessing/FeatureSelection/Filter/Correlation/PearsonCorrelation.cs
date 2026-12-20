@@ -281,6 +281,7 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             var outMat = new Matrix<T>(numRows, numCols);
             if (numRows == 0 || numCols == 0) return outMat;
             int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
             var srcSpan = data.AsSpan();
             var dstSpan = outMat.AsWritableSpan();
             var sel = _selectedIndices;

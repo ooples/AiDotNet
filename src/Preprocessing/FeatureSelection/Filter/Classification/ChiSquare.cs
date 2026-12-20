@@ -136,7 +136,6 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         ref double dstChi = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(chiVec.AsWritableSpan()));
         T tolT = PreprocessingTensorOps.Tolerance<T>(1e-10);
         double tol = Unsafe.As<T, double>(ref tolT);
-        double invN = 1.0 / n;
         int maxBin = nBins - 1;
 
         try
@@ -153,7 +152,6 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                 }
                 double range = maxVal - minVal;
                 bool varying = range > tol;
-                double scale = varying ? maxBin / range : 0.0;
 
                 Array.Clear(table, 0, nBins * nClasses);
                 Array.Clear(binCounts, 0, nBins);
@@ -162,8 +160,9 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                     int bin = 0;
                     if (varying)
                     {
+                        // Same order as the reference RangeScaledBinOneHot: ((x - min) / range) * (bins - 1), floored
                         double v = Unsafe.Add(ref srcX, i * p + j);
-                        bin = (int)Math.Floor((v - minVal) * scale);
+                        bin = (int)Math.Floor(((v - minVal) / range) * maxBin);
                         if (bin < 0) bin = 0;
                         else if (bin > maxBin) bin = maxBin;
                     }
@@ -180,7 +179,7 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                     int bOff = b * nClasses;
                     for (int c = 0; c < nClasses; c++)
                     {
-                        double expected = bc * classCounts[c] * invN;
+                        double expected = (double)bc * classCounts[c] / n;
                         if (expected > 0.0)
                         {
                             double diff = table[bOff + c] - expected;
@@ -195,7 +194,7 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             _chiSquareScores = chiVec;
             var df = PreprocessingTensorOps.Filled(new[] { p }, NumOps.FromDouble((nBins - 1) * (nClasses - 1)));
             _pValues = FeatureScoringTensorOps.ChiSquaredSurvival(Tensor<T>.FromVector(chiVec), df).ToVector();
-            _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+            _selectedIndices = FilterFastPathOps.TopKIndicesSorted<T>(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
         }
         finally
         {
@@ -223,25 +222,24 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         var chiVec = new Vector<T>(p);
         ref float dstChi = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(chiVec.AsWritableSpan()));
         T tolT = PreprocessingTensorOps.Tolerance<T>(1e-10);
-        double tol = Unsafe.As<T, float>(ref tolT);
-        double invN = 1.0 / n;
+        float tolF = Unsafe.As<T, float>(ref tolT);
         int maxBin = nBins - 1;
 
         try
         {
             for (int j = 0; j < p; j++)
             {
-                double minVal = double.PositiveInfinity;
-                double maxVal = double.NegativeInfinity;
+                float minValF = float.PositiveInfinity;
+                float maxValF = float.NegativeInfinity;
                 for (int i = 0; i < n; i++)
                 {
-                    double v = Unsafe.Add(ref srcX, i * p + j);
-                    if (v < minVal) minVal = v;
-                    if (v > maxVal) maxVal = v;
+                    float v = Unsafe.Add(ref srcX, i * p + j);
+                    if (v < minValF) minValF = v;
+                    if (v > maxValF) maxValF = v;
                 }
-                double range = maxVal - minVal;
-                bool varying = range > tol;
-                double scale = varying ? maxBin / range : 0.0;
+                float rangeF = maxValF - minValF;
+                bool varying = rangeF > tolF;
+                float maxBinF = maxBin;
 
                 Array.Clear(table, 0, nBins * nClasses);
                 Array.Clear(binCounts, 0, nBins);
@@ -250,8 +248,10 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                     int bin = 0;
                     if (varying)
                     {
-                        double v = Unsafe.Add(ref srcX, i * p + j);
-                        bin = (int)Math.Floor((v - minVal) * scale);
+                        // Same order and float rounding as the reference RangeScaledBinOneHot on float tensors
+                        float v = Unsafe.Add(ref srcX, i * p + j);
+                        float scaled = (float)((float)((float)(v - minValF) / rangeF) * maxBinF);
+                        bin = (int)Math.Floor(scaled);
                         if (bin < 0) bin = 0;
                         else if (bin > maxBin) bin = maxBin;
                     }
@@ -268,7 +268,7 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                     int bOff = b * nClasses;
                     for (int c = 0; c < nClasses; c++)
                     {
-                        double expected = bc * classCounts[c] * invN;
+                        double expected = (double)bc * classCounts[c] / n;
                         if (expected > 0.0)
                         {
                             double diff = table[bOff + c] - expected;
@@ -283,7 +283,7 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             _chiSquareScores = chiVec;
             var df = PreprocessingTensorOps.Filled(new[] { p }, NumOps.FromDouble((nBins - 1) * (nClasses - 1)));
             _pValues = FeatureScoringTensorOps.ChiSquaredSurvival(Tensor<T>.FromVector(chiVec), df).ToVector();
-            _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+            _selectedIndices = FilterFastPathOps.TopKIndicesSorted<T>(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
         }
         finally
         {
@@ -291,35 +291,6 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             ArrayPool<int>.Shared.Return(table);
             ArrayPool<int>.Shared.Return(binCounts);
             ArrayPool<double>.Shared.Return(scoreArr);
-        }
-    }
-
-    private static int[] SelectTopKIndices(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int j = 0; j < p; j++) order[j] = j;
-            Array.Sort(order, 0, p, new DescScoreComparer(scores));
-            var sel = new int[k];
-            Array.Copy(order, 0, sel, 0, k);
-            Array.Sort(sel);
-            return sel;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
-
-    private sealed class DescScoreComparer : IComparer<int>
-    {
-        private readonly double[] _scores;
-        public DescScoreComparer(double[] scores) => _scores = scores;
-        public int Compare(int a, int b)
-        {
-            int cmp = _scores[b].CompareTo(_scores[a]);
-            return cmp != 0 ? cmp : a.CompareTo(b);
         }
     }
 
@@ -343,6 +314,7 @@ public class ChiSquare<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             var outMat = new Matrix<T>(numRows, numCols);
             if (numRows == 0 || numCols == 0) return outMat;
             int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
             var srcSpan = data.AsSpan();
             var dstSpan = outMat.AsWritableSpan();
             var sel = _selectedIndices;

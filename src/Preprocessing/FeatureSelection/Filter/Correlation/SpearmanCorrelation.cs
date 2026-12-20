@@ -112,15 +112,15 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         ref double srcY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
 
         double[] vals = ArrayPool<double>.Shared.Rent(n);
-        int[] idx = ArrayPool<int>.Shared.Rent(n);
+        double[] sorted = ArrayPool<double>.Shared.Rent(n);
         double[] yRanks = ArrayPool<double>.Shared.Rent(n);
         double[] xRanks = ArrayPool<double>.Shared.Rent(n);
         double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
         try
         {
-            for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref srcY, i); idx[i] = i; }
-            ComputeAverageRanks(vals, idx, yRanks, n);
-            double yMean = (n + 1) * 0.5;
+            for (int i = 0; i < n; i++) vals[i] = Unsafe.Add(ref srcY, i);
+            ComputeAverageRanks(vals, sorted, yRanks, n, IsFloat);
+            double yMean = RankMean(yRanks, n);
             double syy = 0.0;
             for (int i = 0; i < n; i++) { double dy = yRanks[i] - yMean; syy += dy * dy; }
 
@@ -129,13 +129,14 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
             for (int j = 0; j < p; j++)
             {
-                for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref srcX, i * p + j); idx[i] = i; }
-                ComputeAverageRanks(vals, idx, xRanks, n);
+                for (int i = 0; i < n; i++) vals[i] = Unsafe.Add(ref srcX, i * p + j);
+                ComputeAverageRanks(vals, sorted, xRanks, n, IsFloat);
+                double xMean = RankMean(xRanks, n);
                 double sxy = 0.0;
                 double sxx = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double dx = xRanks[i] - yMean;
+                    double dx = xRanks[i] - xMean;
                     double dy = yRanks[i] - yMean;
                     sxy += dx * dy;
                     sxx += dx * dx;
@@ -151,7 +152,7 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         finally
         {
             ArrayPool<double>.Shared.Return(vals);
-            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<double>.Shared.Return(sorted);
             ArrayPool<double>.Shared.Return(yRanks);
             ArrayPool<double>.Shared.Return(xRanks);
             ArrayPool<double>.Shared.Return(scoreArr);
@@ -164,15 +165,15 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         ref float srcY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
 
         double[] vals = ArrayPool<double>.Shared.Rent(n);
-        int[] idx = ArrayPool<int>.Shared.Rent(n);
+        double[] sorted = ArrayPool<double>.Shared.Rent(n);
         double[] yRanks = ArrayPool<double>.Shared.Rent(n);
         double[] xRanks = ArrayPool<double>.Shared.Rent(n);
         double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
         try
         {
-            for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref srcY, i); idx[i] = i; }
-            ComputeAverageRanks(vals, idx, yRanks, n);
-            double yMean = (n + 1) * 0.5;
+            for (int i = 0; i < n; i++) vals[i] = Unsafe.Add(ref srcY, i);
+            ComputeAverageRanks(vals, sorted, yRanks, n, IsFloat);
+            double yMean = RankMean(yRanks, n);
             double syy = 0.0;
             for (int i = 0; i < n; i++) { double dy = yRanks[i] - yMean; syy += dy * dy; }
 
@@ -181,13 +182,14 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
             for (int j = 0; j < p; j++)
             {
-                for (int i = 0; i < n; i++) { vals[i] = Unsafe.Add(ref srcX, i * p + j); idx[i] = i; }
-                ComputeAverageRanks(vals, idx, xRanks, n);
+                for (int i = 0; i < n; i++) vals[i] = Unsafe.Add(ref srcX, i * p + j);
+                ComputeAverageRanks(vals, sorted, xRanks, n, IsFloat);
+                double xMean = RankMean(xRanks, n);
                 double sxy = 0.0;
                 double sxx = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double dx = xRanks[i] - yMean;
+                    double dx = xRanks[i] - xMean;
                     double dy = yRanks[i] - yMean;
                     sxy += dx * dy;
                     sxx += dx * dx;
@@ -203,56 +205,82 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         finally
         {
             ArrayPool<double>.Shared.Return(vals);
-            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<double>.Shared.Return(sorted);
             ArrayPool<double>.Shared.Return(yRanks);
             ArrayPool<double>.Shared.Return(xRanks);
             ArrayPool<double>.Shared.Return(scoreArr);
         }
     }
 
-    private static void ComputeAverageRanks(double[] vals, int[] idx, double[] ranks, int n)
+    private static readonly bool IsFloat = typeof(T) == typeof(float);
+
+    // Average ranks with the reference tolerance (FeatureScoringTensorOps.AverageRanks): with
+    // below = #{v <= x - tol} and upTo = #{v < x + tol}, rank = (below + upTo + 1) / 2, where x -/+ tol are
+    // evaluated in T (float for float input). Values within 1e-10 of each other therefore share their rank
+    // bounds exactly as on the tensor path, without chaining adjacent near-ties into one group.
+    private static void ComputeAverageRanks(double[] vals, double[] sorted, double[] ranks, int n, bool isFloat)
     {
-        Array.Sort(vals, idx, 0, n);
-        int i = 0;
-        while (i < n)
+        Array.Copy(vals, sorted, n);
+        Array.Sort(sorted, 0, n);
+        const double tol = 1e-10;
+        float tolF = (float)tol;
+        for (int i = 0; i < n; i++)
         {
-            int j = i + 1;
-            double v = vals[i];
-            while (j < n && vals[j] == v) j++;
-            double avgRank = (i + j - 1) * 0.5 + 1.0;
-            for (int k = i; k < j; k++) ranks[idx[k]] = avgRank;
-            i = j;
+            double x = vals[i];
+            double lo, hi;
+            if (isFloat)
+            {
+                float xf = (float)x;
+                lo = (float)(xf - tolF);
+                hi = (float)(xf + tolF);
+            }
+            else
+            {
+                lo = x - tol;
+                hi = x + tol;
+            }
+
+            int below = CountAtMost(sorted, n, lo);
+            int upTo = CountBelow(sorted, n, hi);
+            ranks[i] = (below + upTo + 1) * 0.5;
         }
     }
 
-    private static int[] SelectTopKIndices(double[] scores, int p, int k)
+    // #{v <= value} in an ascending array (searchsorted, right side)
+    private static int CountAtMost(double[] sorted, int n, double value)
     {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
+        int lo = 0, hi = n;
+        while (lo < hi)
         {
-            for (int j = 0; j < p; j++) order[j] = j;
-            Array.Sort(order, 0, p, new DescScoreComparer(scores));
-            var sel = new int[k];
-            Array.Copy(order, 0, sel, 0, k);
-            Array.Sort(sel);
-            return sel;
+            int mid = (lo + hi) >> 1;
+            if (sorted[mid] <= value) lo = mid + 1;
+            else hi = mid;
         }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
+        return lo;
     }
 
-    private sealed class DescScoreComparer : IComparer<int>
+    // #{v < value} in an ascending array (searchsorted, left side)
+    private static int CountBelow(double[] sorted, int n, double value)
     {
-        private readonly double[] _scores;
-        public DescScoreComparer(double[] scores) => _scores = scores;
-        public int Compare(int a, int b)
+        int lo = 0, hi = n;
+        while (lo < hi)
         {
-            int cmp = _scores[b].CompareTo(_scores[a]);
-            return cmp != 0 ? cmp : a.CompareTo(b);
+            int mid = (lo + hi) >> 1;
+            if (sorted[mid] < value) lo = mid + 1;
+            else hi = mid;
         }
+        return lo;
     }
+
+    private static double RankMean(double[] ranks, int n)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) sum += ranks[i];
+        return sum / n;
+    }
+
+    private static int[] SelectTopKIndices(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
@@ -274,6 +302,7 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             var outMat = new Matrix<T>(numRows, numCols);
             if (numRows == 0 || numCols == 0) return outMat;
             int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
             var srcSpan = data.AsSpan();
             var dstSpan = outMat.AsWritableSpan();
             var sel = _selectedIndices;

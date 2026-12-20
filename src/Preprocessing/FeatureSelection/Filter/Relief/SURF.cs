@@ -170,70 +170,21 @@ public class SURF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
 
     private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
     {
-        double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         double[] xNorm = ArrayPool<double>.Shared.Rent(n * p);
         int[] classLabels = ArrayPool<int>.Shared.Rent(n);
         double[] weights = ArrayPool<double>.Shared.Rent(p);
         double[]? fullDist = n <= 1024 ? ArrayPool<double>.Shared.Rent(n * n) : null;
         double[]? rowDist = fullDist is null ? ArrayPool<double>.Shared.Rent(n) : null;
 
+        bool isFloat = typeof(T) == typeof(float);
+
         try
         {
+            // Range scaling identical to the reference FeatureScoringTensorOps.RangeScaled (divides by the range and
+            // halves a column whose range overflows, so a span past double.MaxValue does not turn into NaN)
             var dataSpan = data.AsSpan();
-            if (typeof(T) == typeof(double))
-            {
-                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int f = 0; f < p; f++)
-                {
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
-                    for (int i = 1; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                    double range = maxVal - minVal;
-                    if (range > tol)
-                    {
-                        double invRange = 1.0 / range;
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = 0.0;
-                    }
-                }
-            }
-            else
-            {
-                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int f = 0; f < p; f++)
-                {
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
-                    for (int i = 1; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                    double range = maxVal - minVal;
-                    if (range > tol)
-                    {
-                        double invRange = 1.0 / range;
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = 0.0;
-                    }
-                }
-            }
+            for (int f = 0; f < p; f++)
+                FilterFastPathOps.RangeScaleColumn<T>(dataSpan, n, p, f, xNorm);
 
             var ySpan = target.AsSpan();
             if (typeof(T) == typeof(double))
@@ -264,7 +215,8 @@ public class SURF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                             double diff = xNorm[iOff + f] - xNorm[jOff + f];
                             dSq += diff * diff;
                         }
-                        double d = Math.Sqrt(dSq);
+                        // float: the reference compares float distances, so round them to float here as well
+                        double d = isFloat ? (float)Math.Sqrt(dSq) : Math.Sqrt(dSq);
                         fullDist[i * n + j] = d;
                         fullDist[j * n + i] = d;
                     }
@@ -303,14 +255,18 @@ public class SURF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                                 double diff = xNorm[iOff + f] - xNorm[jOff + f];
                                 dSq += diff * diff;
                             }
-                            sumPair += Math.Sqrt(dSq);
+                            sumPair += isFloat ? (float)Math.Sqrt(dSq) : Math.Sqrt(dSq);
                         }
                     }
                 }
                 meanPairDist = (2.0 * sumPair) / ((double)s * (s - 1));
             }
 
-            double threshold = meanPairDist * _distanceThreshold;
+            // float: the reference forms the threshold in float (mean distance and factor both rounded to float) and
+            // compares float distances against it, so a factor just below 1 can round to 1 and keep a boundary peer
+            double threshold = isFloat
+                ? (float)((float)meanPairDist * (float)_distanceThreshold)
+                : meanPairDist * _distanceThreshold;
             Array.Clear(weights, 0, p);
 
             for (int i = 0; i < n; i++)
@@ -365,7 +321,7 @@ public class SURF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                             double diff = xNorm[iOff + f] - xNorm[jOff + f];
                             dSq += diff * diff;
                         }
-                        double d = Math.Sqrt(dSq);
+                        double d = isFloat ? (float)Math.Sqrt(dSq) : Math.Sqrt(dSq);
                         rowDist[j] = d;
                         if (d <= threshold)
                         {
@@ -417,32 +373,14 @@ public class SURF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

@@ -399,6 +399,10 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
             neighIdx = ArrayPool<int>.Shared.Rent(numClasses * k);
             neighCount = ArrayPool<int>.Shared.Rent(numClasses);
             Array.Clear(weights, 0, p);
+            // Sorted insertion is cheapest for a few neighbours, but costs O(k) per candidate; a large k (up to
+            // n - 1) uses a bounded max-heap per class instead and sorts the retained neighbours afterwards, so
+            // they are accumulated in the same (distance, row) order either way.
+            bool useHeap = k > InsertionNeighborLimit;
 
             for (int iter = 0; iter < m; iter++)
             {
@@ -421,7 +425,19 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
                     int c = classIndex[j];
                     int cnt = neighCount[c];
                     int baseOff = c * k;
-                    if (cnt < k)
+                    if (useHeap)
+                    {
+                        if (cnt < k)
+                        {
+                            HeapPush(neighDist, neighIdx, baseOff, cnt, distSq, j);
+                            neighCount[c] = cnt + 1;
+                        }
+                        else if (NeighborAfter(neighDist[baseOff], neighIdx[baseOff], distSq, j))
+                        {
+                            HeapSiftDown(neighDist, neighIdx, baseOff, k, distSq, j);
+                        }
+                    }
+                    else if (cnt < k)
                     {
                         int pos = cnt;
                         while (pos > 0)
@@ -468,6 +484,12 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
                             neighIdx[baseOff + pos] = j;
                         }
                     }
+                }
+
+                if (useHeap)
+                {
+                    for (int c = 0; c < numClasses; c++)
+                        HeapSortAscending(neighDist, neighIdx, c * k, neighCount[c]);
                 }
 
                 int coeffRow = ic * numClasses;
@@ -519,32 +541,70 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    private const int InsertionNeighborLimit = 16;
+
+    // Whether neighbour (dA, iA) orders after (dB, iB): farther, or equally far with a higher row index.
+    private static bool NeighborAfter(double dA, int iA, double dB, int iB) => dA > dB || (dA == dB && iA > iB);
+
+    // Adds (d, j) to the max-heap (by distance, then row) held in dist/idx[baseOff .. baseOff + count).
+    private static void HeapPush(double[] dist, int[] idx, int baseOff, int count, double d, int j)
     {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
+        int pos = count;
+        while (pos > 0)
         {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
+            int parent = (pos - 1) >> 1;
+            double pd = dist[baseOff + parent];
+            int pi = idx[baseOff + parent];
+            if (!NeighborAfter(d, j, pd, pi)) break;
+            dist[baseOff + pos] = pd;
+            idx[baseOff + pos] = pi;
+            pos = parent;
         }
-        finally
+        dist[baseOff + pos] = d;
+        idx[baseOff + pos] = j;
+    }
+
+    // Replaces the root of the max-heap of size count with (d, j) and restores the heap order.
+    private static void HeapSiftDown(double[] dist, int[] idx, int baseOff, int count, double d, int j)
+    {
+        int pos = 0;
+        while (true)
         {
-            ArrayPool<int>.Shared.Return(order);
+            int child = 2 * pos + 1;
+            if (child >= count) break;
+            int right = child + 1;
+            if (right < count && NeighborAfter(dist[baseOff + right], idx[baseOff + right], dist[baseOff + child], idx[baseOff + child]))
+                child = right;
+            if (!NeighborAfter(dist[baseOff + child], idx[baseOff + child], d, j)) break;
+            dist[baseOff + pos] = dist[baseOff + child];
+            idx[baseOff + pos] = idx[baseOff + child];
+            pos = child;
+        }
+        dist[baseOff + pos] = d;
+        idx[baseOff + pos] = j;
+    }
+
+    // Sorts the max-heap of size count ascending by (distance, row) in place.
+    private static void HeapSortAscending(double[] dist, int[] idx, int baseOff, int count)
+    {
+        for (int end = count - 1; end > 0; end--)
+        {
+            double d = dist[baseOff + end];
+            int j = idx[baseOff + end];
+            dist[baseOff + end] = dist[baseOff];
+            idx[baseOff + end] = idx[baseOff];
+            HeapSiftDown(dist, idx, baseOff, end, d, j);
         }
     }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

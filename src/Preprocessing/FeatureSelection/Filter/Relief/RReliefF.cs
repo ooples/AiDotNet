@@ -193,7 +193,6 @@ public class RReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
 
     private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p, int m, Random random)
     {
-        double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         double[] xNorm = ArrayPool<double>.Shared.Rent(n * p);
         double[] yNorm = ArrayPool<double>.Shared.Rent(n);
         int[] randKeys = ArrayPool<int>.Shared.Rent(n);
@@ -207,111 +206,13 @@ public class RReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
 
         try
         {
+            // Range scaling identical to the reference FeatureScoringTensorOps.RangeScaled (divides by the range and
+            // halves a column whose range overflows, so a span past double.MaxValue does not turn into NaN)
             var dataSpan = data.AsSpan();
-            if (typeof(T) == typeof(double))
-            {
-                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int f = 0; f < p; f++)
-                {
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
-                    for (int i = 1; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                    double range = maxVal - minVal;
-                    if (range > tol)
-                    {
-                        double invRange = 1.0 / range;
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = 0.0;
-                    }
-                }
-            }
-            else
-            {
-                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int f = 0; f < p; f++)
-                {
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
-                    for (int i = 1; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                    double range = maxVal - minVal;
-                    if (range > tol)
-                    {
-                        double invRange = 1.0 / range;
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = 0.0;
-                    }
-                }
-            }
+            for (int f = 0; f < p; f++)
+                FilterFastPathOps.RangeScaleColumn<T>(dataSpan, n, p, f, xNorm);
 
-            var ySpan = target.AsSpan();
-            double yMin;
-            double yMax;
-            if (typeof(T) == typeof(double))
-            {
-                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-                yMin = Unsafe.Add(ref yRef, 0);
-                yMax = yMin;
-                for (int i = 1; i < n; i++)
-                {
-                    double v = Unsafe.Add(ref yRef, i);
-                    if (v < yMin) yMin = v;
-                    if (v > yMax) yMax = v;
-                }
-                double yRange = yMax - yMin;
-                if (yRange > tol)
-                {
-                    double invYRange = 1.0 / yRange;
-                    for (int i = 0; i < n; i++)
-                        yNorm[i] = (Unsafe.Add(ref yRef, i) - yMin) * invYRange;
-                }
-                else
-                {
-                    Array.Clear(yNorm, 0, n);
-                }
-            }
-            else
-            {
-                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-                yMin = Unsafe.Add(ref yRef, 0);
-                yMax = yMin;
-                for (int i = 1; i < n; i++)
-                {
-                    double v = Unsafe.Add(ref yRef, i);
-                    if (v < yMin) yMin = v;
-                    if (v > yMax) yMax = v;
-                }
-                double yRange = yMax - yMin;
-                if (yRange > tol)
-                {
-                    double invYRange = 1.0 / yRange;
-                    for (int i = 0; i < n; i++)
-                        yNorm[i] = (Unsafe.Add(ref yRef, i) - yMin) * invYRange;
-                }
-                else
-                {
-                    Array.Clear(yNorm, 0, n);
-                }
-            }
+            FilterFastPathOps.RangeScaleColumn<T>(target.AsSpan(), n, 1, 0, yNorm);
 
             for (int i = 0; i < n; i++)
             {
@@ -452,32 +353,14 @@ public class RReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();

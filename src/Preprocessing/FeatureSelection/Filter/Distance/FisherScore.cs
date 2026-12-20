@@ -163,11 +163,15 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref double srcY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
 
-        double[] uniq = ArrayPool<double>.Shared.Rent(n);
-        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
-        double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
+        // Each rental happens inside the try whose finally returns it, so a failing later Rent cannot strand it
+        double[]? uniq = null;
+        int[]? classIndex = null;
+        double[]? scoreArr = null;
         try
         {
+            uniq = ArrayPool<double>.Shared.Rent(n);
+            classIndex = ArrayPool<int>.Shared.Rent(n);
+            scoreArr = ArrayPool<double>.Shared.Rent(p);
             for (int i = 0; i < n; i++) uniq[i] = Unsafe.Add(ref srcY, i);
             Array.Sort(uniq, 0, n);
             int k = 1;
@@ -176,12 +180,15 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
                 if (uniq[i] != uniq[k - 1]) uniq[k++] = uniq[i];
             }
 
-            int[] counts = ArrayPool<int>.Shared.Rent(k);
-            Array.Clear(counts, 0, k);
-            double[] groupSums = ArrayPool<double>.Shared.Rent(k);
-            double[] groupMeans = ArrayPool<double>.Shared.Rent(k);
+            int[]? counts = null;
+            double[]? groupSums = null;
+            double[]? groupMeans = null;
             try
             {
+                counts = ArrayPool<int>.Shared.Rent(k);
+                Array.Clear(counts, 0, k);
+                groupSums = ArrayPool<double>.Shared.Rent(k);
+                groupMeans = ArrayPool<double>.Shared.Rent(k);
                 for (int i = 0; i < n; i++)
                 {
                     int ci = Array.BinarySearch(uniq, 0, k, Unsafe.Add(ref srcY, i));
@@ -230,16 +237,16 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             }
             finally
             {
-                ArrayPool<int>.Shared.Return(counts);
-                ArrayPool<double>.Shared.Return(groupSums);
-                ArrayPool<double>.Shared.Return(groupMeans);
+                if (counts is not null) ArrayPool<int>.Shared.Return(counts);
+                if (groupSums is not null) ArrayPool<double>.Shared.Return(groupSums);
+                if (groupMeans is not null) ArrayPool<double>.Shared.Return(groupMeans);
             }
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(uniq);
-            ArrayPool<int>.Shared.Return(classIndex);
-            ArrayPool<double>.Shared.Return(scoreArr);
+            if (uniq is not null) ArrayPool<double>.Shared.Return(uniq);
+            if (classIndex is not null) ArrayPool<int>.Shared.Return(classIndex);
+            if (scoreArr is not null) ArrayPool<double>.Shared.Return(scoreArr);
         }
     }
 
@@ -248,11 +255,15 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         ref float srcX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref float srcY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
 
-        float[] uniq = ArrayPool<float>.Shared.Rent(n);
-        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
-        double[] scoreArr = ArrayPool<double>.Shared.Rent(p);
+        // Each rental happens inside the try whose finally returns it, so a failing later Rent cannot strand it
+        float[]? uniq = null;
+        int[]? classIndex = null;
+        double[]? scoreArr = null;
         try
         {
+            uniq = ArrayPool<float>.Shared.Rent(n);
+            classIndex = ArrayPool<int>.Shared.Rent(n);
+            scoreArr = ArrayPool<double>.Shared.Rent(p);
             for (int i = 0; i < n; i++) uniq[i] = Unsafe.Add(ref srcY, i);
             Array.Sort(uniq, 0, n);
             int k = 1;
@@ -261,12 +272,15 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
                 if (uniq[i] != uniq[k - 1]) uniq[k++] = uniq[i];
             }
 
-            int[] counts = ArrayPool<int>.Shared.Rent(k);
-            Array.Clear(counts, 0, k);
-            double[] groupSums = ArrayPool<double>.Shared.Rent(k);
-            double[] groupMeans = ArrayPool<double>.Shared.Rent(k);
+            int[]? counts = null;
+            double[]? groupSums = null;
+            double[]? groupMeans = null;
             try
             {
+                counts = ArrayPool<int>.Shared.Rent(k);
+                Array.Clear(counts, 0, k);
+                groupSums = ArrayPool<double>.Shared.Rent(k);
+                groupMeans = ArrayPool<double>.Shared.Rent(k);
                 for (int i = 0; i < n; i++)
                 {
                     int ci = Array.BinarySearch(uniq, 0, k, Unsafe.Add(ref srcY, i));
@@ -315,47 +329,21 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             }
             finally
             {
-                ArrayPool<int>.Shared.Return(counts);
-                ArrayPool<double>.Shared.Return(groupSums);
-                ArrayPool<double>.Shared.Return(groupMeans);
+                if (counts is not null) ArrayPool<int>.Shared.Return(counts);
+                if (groupSums is not null) ArrayPool<double>.Shared.Return(groupSums);
+                if (groupMeans is not null) ArrayPool<double>.Shared.Return(groupMeans);
             }
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(uniq);
-            ArrayPool<int>.Shared.Return(classIndex);
-            ArrayPool<double>.Shared.Return(scoreArr);
+            if (uniq is not null) ArrayPool<float>.Shared.Return(uniq);
+            if (classIndex is not null) ArrayPool<int>.Shared.Return(classIndex);
+            if (scoreArr is not null) ArrayPool<double>.Shared.Return(scoreArr);
         }
     }
 
-    private static int[] SelectTopKIndices(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int j = 0; j < p; j++) order[j] = j;
-            Array.Sort(order, 0, p, new DescScoreComparer(scores));
-            var sel = new int[k];
-            Array.Copy(order, 0, sel, 0, k);
-            Array.Sort(sel);
-            return sel;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
-
-    private sealed class DescScoreComparer : IComparer<int>
-    {
-        private readonly double[] _scores;
-        public DescScoreComparer(double[] scores) => _scores = scores;
-        public int Compare(int a, int b)
-        {
-            int cmp = _scores[b].CompareTo(_scores[a]);
-            return cmp != 0 ? cmp : a.CompareTo(b);
-        }
-    }
+    private static int[] SelectTopKIndices(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     /// <summary>
     /// Fits and transforms the data.
@@ -383,6 +371,7 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             var outMat = new Matrix<T>(numRows, numCols);
             if (numRows == 0 || numCols == 0) return outMat;
             int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
             var srcSpan = data.AsSpan();
             var dstSpan = outMat.AsWritableSpan();
             var sel = _selectedIndices;

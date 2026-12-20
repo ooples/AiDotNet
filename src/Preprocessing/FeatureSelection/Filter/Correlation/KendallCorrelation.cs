@@ -101,6 +101,8 @@ public class KendallCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         IsFitted = true;
     }
 
+    private const double KendallTieTolerance = 1e-10;
+
     private void FitFastDouble(Matrix<T> data, Vector<T> target, int n, int p)
     {
         ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
@@ -128,11 +130,14 @@ public class KendallCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     {
                         double dx = xa - colBuf[b];
                         double dy = ya - Unsafe.Add(ref srcY, b);
-                        if (dx == 0.0)
+                        // Differences below 1e-10 in magnitude are ties, as in the reference PairSigns
+                        bool tieX = Math.Abs(dx) < KendallTieTolerance;
+                        bool tieY = Math.Abs(dy) < KendallTieTolerance;
+                        if (tieX)
                         {
-                            if (dy != 0.0) tiedX++;
+                            if (!tieY) tiedX++;
                         }
-                        else if (dy == 0.0)
+                        else if (tieY)
                         {
                             tiedY++;
                         }
@@ -189,17 +194,21 @@ public class KendallCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     float ya = Unsafe.Add(ref srcY, a);
                     for (int b = a + 1; b < n; b++)
                     {
-                        float dx = xa - colBuf[b];
-                        float dy = ya - Unsafe.Add(ref srcY, b);
-                        if (dx == 0.0f)
+                        // The reference widens float to double before subtracting and treats differences below
+                        // 1e-10 in magnitude as ties (KendallTau / PairSigns)
+                        double dx = (double)xa - colBuf[b];
+                        double dy = (double)ya - Unsafe.Add(ref srcY, b);
+                        bool tieX = Math.Abs(dx) < KendallTieTolerance;
+                        bool tieY = Math.Abs(dy) < KendallTieTolerance;
+                        if (tieX)
                         {
-                            if (dy != 0.0f) tiedX++;
+                            if (!tieY) tiedX++;
                         }
-                        else if (dy == 0.0f)
+                        else if (tieY)
                         {
                             tiedY++;
                         }
-                        else if ((dx > 0.0f) == (dy > 0.0f))
+                        else if ((dx > 0.0) == (dy > 0.0))
                         {
                             concordant++;
                         }
@@ -227,34 +236,8 @@ public class KendallCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         }
     }
 
-    private static int[] SelectTopKIndices(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int j = 0; j < p; j++) order[j] = j;
-            Array.Sort(order, 0, p, new DescScoreComparer(scores));
-            var sel = new int[k];
-            Array.Copy(order, 0, sel, 0, k);
-            Array.Sort(sel);
-            return sel;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
-
-    private sealed class DescScoreComparer : IComparer<int>
-    {
-        private readonly double[] _scores;
-        public DescScoreComparer(double[] scores) => _scores = scores;
-        public int Compare(int a, int b)
-        {
-            int cmp = _scores[b].CompareTo(_scores[a]);
-            return cmp != 0 ? cmp : a.CompareTo(b);
-        }
-    }
+    private static int[] SelectTopKIndices(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
@@ -276,6 +259,7 @@ public class KendallCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             var outMat = new Matrix<T>(numRows, numCols);
             if (numRows == 0 || numCols == 0) return outMat;
             int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
             var srcSpan = data.AsSpan();
             var dstSpan = outMat.AsWritableSpan();
             var sel = _selectedIndices;

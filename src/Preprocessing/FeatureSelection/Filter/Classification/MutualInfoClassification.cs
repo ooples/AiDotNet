@@ -269,27 +269,31 @@ public class MutualInfoClassification<T> : TransformerBase<T, Matrix<T>, Matrix<
             else
             {
                 ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                float tolF = (float)tol;
+                float binScaleF = maxBin;
                 for (int f = 0; f < p; f++)
                 {
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
+                    float minVal = Unsafe.Add(ref dRef, f);
+                    float maxVal = minVal;
                     for (int i = 1; i < n; i++)
                     {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        float v = Unsafe.Add(ref dRef, i * p + f);
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
 
-                    double range = maxVal - minVal;
+                    // Range, subtraction, division and scaling stay in float, as the reference
+                    // RangeScaledBinOneHot does on float tensors, so the floored bin is unchanged at the boundaries.
+                    float range = maxVal - minVal;
                     Array.Clear(binCounts, 0, nBins);
                     Array.Clear(jointCounts, 0, jointLen);
 
-                    if (range > tol)
+                    if (range > tolF)
                     {
                         for (int i = 0; i < n; i++)
                         {
-                            double v = Unsafe.Add(ref dRef, i * p + f);
-                            int b = (int)Math.Floor((v - minVal) / range * binScale);
+                            float v = Unsafe.Add(ref dRef, i * p + f);
+                            int b = (int)Math.Floor((float)((float)((float)(v - minVal) / range) * binScaleF));
                             if (b < 0) b = 0;
                             else if (b > maxBin) b = maxBin;
                             binCounts[b]++;
@@ -354,32 +358,14 @@ public class MutualInfoClassification<T> : TransformerBase<T, Matrix<T>, Matrix<
         }
     }
 
-    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
-    {
-        int[] order = ArrayPool<int>.Shared.Rent(p);
-        try
-        {
-            for (int i = 0; i < p; i++) order[i] = i;
-            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
-            {
-                int cmp = scores[b].CompareTo(scores[a]);
-                return cmp != 0 ? cmp : a.CompareTo(b);
-            }));
-            var selected = new int[k];
-            Array.Copy(order, 0, selected, 0, k);
-            Array.Sort(selected);
-            return selected;
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(order);
-        }
-    }
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
 
     private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
     {
         int rows = data.Rows;
         int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
         int dstCols = selectedIndices.Length;
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
