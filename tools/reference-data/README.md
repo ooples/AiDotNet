@@ -140,6 +140,25 @@ The other generators download the upstream files they need at the commits pinned
 JJGO/UniverSeg, constantinpape/torch-em, hustvl/Vim and, for `medsegdiffv2_reference.py`, KidsWithTokens/MedSegDiff). Every generator writes its fixture atomically (a temporary
 file, then a rename), so an interrupted run leaves the committed fixture intact.
 
+### Stage 5 and 6 segmentation references (#3064)
+
+These run in the same environment (torch 2.15.0+cpu, numpy, timm 1.0.32, einops, torchvision) and share the weight
+and input formulas in `_segmentation_reference.py` with the C# helper `SegmentationReferenceData`. Each downloads the
+upstream files it needs at a pinned commit and replaces the heavy frameworks (detectron2, fvcore, mmcv, mmengine,
+triton) with small pure-PyTorch shims inside the script; the text towers are not run, both sides use a fixed
+class-embedding table.
+
+| Script | Fixture | Reference implementation |
+|---|---|---|
+| `pidnet_vmamba_reference.py` | `ComputerVision/ReferenceData/pidnet_vmamba_reference.json` | XuJiacong/PIDNet@4c158cf2 `models/pidnet.py`; MzeroMiko/VMamba@2ed52ead `Backbone_VSSM` with its pure-PyTorch cross and selective scans; mmsegmentation@b040e147 `UPerHead` / `FCNHead` on a re-implemented `BaseDecodeHead` and `ConvModule` |
+| `open_vocab_reference.py` | `ComputerVision/ReferenceData/open_vocab_reference.json` | MendelXu/SAN@e19262d1, KU-CVLAB/CAT-Seg@6d3a188a, xb534/SED@db20d93c, hustvl/MaskAdapter@c0516d8a, open_clip v2.16.0@37b729bc |
+| `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
+| `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+
+```
+python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate
+```
+
 ## Regenerate a fixture
 
 Add `--write`:
