@@ -79,12 +79,18 @@ internal sealed record SeemConfiguration
     /// The configuration a SEEM-family model's options select: <paramref name="preset"/>'s backbone (and the reference's
     /// decoder sizes) unless an option overrides it. <paramref name="channelDimensions"/> are the four backbone stage
     /// widths (each twice the previous); <paramref name="decoderDimension"/> sets the pixel decoder, mask, query and joint
-    /// widths together, as the reference configs do (512).
+    /// widths together, as the reference configs do (512). <paramref name="dropRate"/> is the backbone's dropout
+    /// (<see cref="FocalNetConfiguration.DropRate"/>); <paramref name="classNames"/>, when given, must name every class.
     /// </summary>
     internal static SeemConfiguration ForOptions(FocalNetConfiguration preset, int height, int width, int channels, int classes,
         int[]? channelDimensions, int[]? stageDepths, int? focalLevels, int? decoderDimension, int? queries, int? decoderLayers,
-        int? pixelDecoderLayers, int? heads, int? feedForward, int? textDim = null)
+        int? pixelDecoderLayers, int? heads, int? feedForward, int? textDim = null, double dropRate = 0.0,
+        IReadOnlyList<string>? classNames = null)
     {
+        // A text prompt without an encoder picks the named class's embedding row; a short or long name list would pick
+        // the wrong row (or the background), so the count is checked whether or not a text encoder is supplied.
+        if (classNames is not null && classNames.Count != classes)
+            throw new ArgumentException($"Expected {classes} class names, got {classNames.Count}.", nameof(classNames));
         if (channelDimensions is not null && (channelDimensions.Length != 4 || channelDimensions.Any(w => w < 1)))
             throw new ArgumentException("FocalNet has four positive stage widths.", nameof(channelDimensions));
         if (stageDepths is not null && (stageDepths.Length != 4 || stageDepths.Any(d => d < 1)))
@@ -98,6 +104,7 @@ internal sealed record SeemConfiguration
                 ? null : channelDimensions.ToArray(),
             Depths = stageDepths?.ToArray() ?? preset.Depths,
             FocalLevel = focalLevels ?? preset.FocalLevel,
+            DropRate = dropRate,
         };
         int dim = decoderDimension ?? 512;
         return new SeemConfiguration
@@ -869,27 +876,34 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>Bilinear samples (<c>point_sample</c>, <c>align_corners=True</c>) of <c>[1, C, H, W]</c> at normalized
-    /// points: <c>[P, C]</c>.</summary>
+    /// points: <c>[P, C]</c>. Each point gathers its four neighbouring pixel features and combines them with the bilinear
+    /// weights (taps outside the map get weight zero), so the cost is <c>O(P·C)</c> rather than a dense <c>[P, H·W]</c>
+    /// selection matrix.</summary>
     private Tensor<T> Sample(Tensor<T> map, IReadOnlyList<(double Y, double X)> points)
     {
         int ch = map.Shape[1], h = map.Shape[2], w = map.Shape[3], p = points.Count;
-        var weights = new double[p * h * w];
+        var index = new Tensor<int>(new[] { p * 4 });
+        var weights = new double[p * 4];
         for (int i = 0; i < p; i++)
         {
             double y = points[i].Y * (h - 1), x = points[i].X * (w - 1);
             int y0 = (int)Math.Floor(y), x0 = (int)Math.Floor(x);
             double fy = y - y0, fx = x - x0;
-            void Tap(int yy, int xx, double weight)
+            void Tap(int slot, int yy, int xx, double weight)
             {
-                if (yy >= 0 && yy < h && xx >= 0 && xx < w) weights[i * h * w + yy * w + xx] += weight;
+                bool inside = yy >= 0 && yy < h && xx >= 0 && xx < w;
+                index[i * 4 + slot] = inside ? yy * w + xx : 0;
+                weights[i * 4 + slot] = inside ? weight : 0.0;
             }
-            Tap(y0, x0, (1 - fy) * (1 - fx));
-            Tap(y0, x0 + 1, (1 - fy) * fx);
-            Tap(y0 + 1, x0, fy * (1 - fx));
-            Tap(y0 + 1, x0 + 1, fy * fx);
+            Tap(0, y0, x0, (1 - fy) * (1 - fx));
+            Tap(1, y0, x0 + 1, (1 - fy) * fx);
+            Tap(2, y0 + 1, x0, fy * (1 - fx));
+            Tap(3, y0 + 1, x0 + 1, fy * fx);
         }
-        var select = new Tensor<double>(weights, new[] { p, h * w }).Cast<T>();
-        return _engine.TensorMatMul(select, _engine.TensorTranspose(_engine.Reshape(map, new[] { ch, h * w })));
+        var pixels = _engine.TensorTranspose(_engine.Reshape(map, new[] { ch, h * w }));                          // [H·W, C]
+        var taps = _engine.Reshape(_engine.TensorIndexSelect(pixels, index, 0), new[] { p, 4, ch });
+        var tapWeights = _engine.TensorBroadcastTo(new Tensor<double>(weights, new[] { p, 4, 1 }).Cast<T>(), new[] { p, 4, ch });
+        return _engine.ReduceSum(_engine.TensorMultiply(taps, tapWeights), new[] { 1 }, keepDims: false);
     }
 
     /// <summary>Masked cross-attention of the queries to scale <paramref name="level"/>: a query attends where the previous

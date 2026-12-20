@@ -194,6 +194,13 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
             _queryNames = null;
         }
 
+        if (OutputsLogProbabilities)
+        {
+            // log(score + 1e-8) back to the score the log was taken of.
+            var probabilities = Engine.TensorAddScalar(Engine.TensorExp(logits), NumOps.FromDouble(-MaskClassificationOps.LogEpsilon));
+            return BuildProbabilityResult(Engine, probabilities, classNames);
+        }
+
         return OutputsProbabilities
             ? BuildProbabilityResult(Engine, logits, classNames)
             : BuildResult(Engine, NumOps, logits, classNames, ScoresNamesIndependently);
@@ -219,6 +226,18 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     /// it directly instead of applying a softmax or sigmoid.
     /// </remarks>
     internal virtual bool OutputsProbabilities => false;
+
+    /// <summary>
+    /// Whether Predict returns the log of per-name scores, <c>log(score + 1e-8)</c>
+    /// (<see cref="MaskClassificationOps.LogEpsilon"/>), rather than logits.
+    /// </summary>
+    /// <remarks>
+    /// A mask-classification model trained on its semantic inference as log scores (Open-Vocabulary SAM's
+    /// <c>log(p(name) · sigmoid(mask) + 1e-8)</c>) returns a negative score even for a confident pixel, so reading it as
+    /// a logit would empty a single name's mask; <see cref="SegmentWithText"/> takes it back to the score and reads that
+    /// as <see cref="OutputsProbabilities"/> does.
+    /// </remarks>
+    internal virtual bool OutputsLogProbabilities => false;
 
     /// <summary>
     /// Whether the forward scores pixel embeddings with <see cref="ClassifyPixels"/>, so <see cref="SegmentWithText"/>
