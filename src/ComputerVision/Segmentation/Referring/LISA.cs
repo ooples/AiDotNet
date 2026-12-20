@@ -1,4 +1,5 @@
-﻿using System.IO;
+using System.IO;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -35,6 +36,19 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 /// </para>
 /// <para>
 /// <b>Reference:</b> Lai et al., "LISA: Reasoning Segmentation via Large Language Model", CVPR 2024.
+/// </para>
+/// <para>
+/// <b>Architecture</b> (dvlab-research/LISA, LISA-7B-v1): LLaVA-Lightning-7B-v1-1, that is the frozen CLIP ViT-L/14
+/// tower at 224 (16x16 patches, hidden state -2), a linear <c>mm_projector</c> and LLaMA-7B (32,004 tokens) with LoRA
+/// r 8 on q_proj and v_proj; the last hidden state that predicts <c>[SEG]</c> goes through <c>text_hidden_fcs</c>
+/// (Linear(4096, 4096)-ReLU-Linear(4096, 256)) and prompts SAM ViT-H's prompt encoder and mask decoder (see
+/// <see cref="LisaNetwork{T}"/>). <see cref="SegmentFromExpression"/> runs the LLM on LISA's validation prompt
+/// (LLaVA v1 with <c>&lt;im_start&gt;</c>/<c>&lt;im_end&gt;</c>, "What is ... in this image? Please output segmentation
+/// mask." answered "[SEG].") and returns SAM's mask; <see cref="NeuralNetworkBase{T}.Predict"/> does so for every class
+/// name and returns one mask logit map per class. Images are pixel values in 0..1. The text is tokenized with the
+/// SentencePiece model of <see cref="LISAOptions.TokenizerPath"/> or <see cref="LISAOptions.TokenizerModel"/>, and as
+/// LLaMA byte pieces otherwise. The <c>textEncoder</c> the constructors take only serves the base class's class-name
+/// vocabulary; LISA's own path does not read it. The default loss is LISA's mask loss (2 x sigmoid BCE + 0.5 x Dice).
 /// </para>
 /// </remarks>
 /// <example>
@@ -78,19 +92,23 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     private readonly LISAOptions _options;
 
     #region Fields
-    // Only LISA's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from ReferringSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    // Only LISA's OWN state lives here. _height, _width, _channels, _numClasses, _useNativeMode, _onnxModelPath,
+    // _onnxSession, _optimizer, _disposed and _encoderLayerEnd come from ReferringSegmentationBase -> SegmentationModelBase.
+    private LisaNetwork<T>? _network;
+    private LlmPromptTokenizer? _tokenizer;
+    private HashSet<Tensor<T>>? _trainable;
+    private HashSet<ILayer<T>>? _trainableLayers;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode and MaxTextLength (512)
     // are all inherited and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>CLIP, the LLM, SAM and <c>text_hidden_fcs</c>.</summary>
+    internal LisaNetwork<T> Network => _network ?? throw new InvalidOperationException("LISA has no native network in ONNX mode.");
+
+    private LlmPromptTokenizer Tokenizer => _tokenizer ??= LlmPromptTokenizer.Create(_options.TokenizerPath, _options.TokenizerModel, bosId: 1, byteOffset: 3);
     #endregion
 
     #region Constructors
@@ -98,9 +116,9 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     /// Initializes LISA in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="textEncoder">CLIP-style text encoder whose embeddings the pixel embeddings are scored against; the decoder emits embeddings of its TextEmbeddingDimension.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
+    /// <param name="textEncoder">CLIP-style text encoder for the base class's class-name vocabulary; LISA's own path reads the text through its LLM.</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: the paper's AdamW).</param>
+    /// <param name="lossFunction">Loss function (default: LISA's mask loss, 2 x sigmoid BCE + 0.5 x Dice on the mask logits).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -114,16 +132,12 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         LISAOptions? options = null)
         // The base resolves height/width/channels/numClasses/native-mode from the architecture and
         // defaults `optimizer` lazily via CreateDefaultOptimizer(), so null is passed straight through.
-        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new LISAOptions()))
+        : base(architecture, optimizer, lossFunction ?? MaskLoss(), textEncoder, Validated(options ??= new LISAOptions()))
     {
         _options = options; Options = _options;
-        // LISA's own fallback input geometry is 1024x1024, not the base's 512.
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
-        _dropRate = _options.DropRate;
-        _channelDims = [64, 128, 320, 768];
-        _depths = [2, 2, 4, 12];
-        _decoderDim = 256;
+        // LISA's own fallback input geometry is SAM's 1024x1024, not the base's 512.
+        if (architecture.InputHeight <= 0) _height = _options.SamImageSize;
+        if (architecture.InputWidth <= 0) _width = _options.SamImageSize;
         InitializeLayers();
     }
 
@@ -131,7 +145,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     /// Initializes LISA in ONNX (inference-only) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="textEncoder">CLIP-style text encoder whose embeddings the pixel embeddings are scored against; the decoder emits embeddings of its TextEmbeddingDimension.</param>
+    /// <param name="textEncoder">CLIP-style text encoder for the base class's class-name vocabulary.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
     /// <param name="options">Model options, or <c>null</c> for the defaults.</param>
     /// <remarks>
@@ -151,13 +165,8 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         : base(architecture, onnxModelPath, textEncoder, Validated(options ??= new LISAOptions()), maxTextLength: 512)
     {
         _options = options; Options = _options;
-        // LISA's own fallback input geometry is 1024x1024, not the base's 512.
-        if (architecture.InputHeight <= 0) _height = 1024;
-        if (architecture.InputWidth <= 0) _width = 1024;
-        _dropRate = _options.DropRate;
-        _channelDims = [64, 128, 320, 768];
-        _depths = [2, 2, 4, 12];
-        _decoderDim = 256;
+        if (architecture.InputHeight <= 0) _height = _options.SamImageSize;
+        if (architecture.InputWidth <= 0) _width = _options.SamImageSize;
         InitializeLayers();
     }
 
@@ -186,16 +195,127 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     #endregion
 
     #region Private Methods
-    /// <inheritdoc />
+    /// <summary>LISA's mask loss (<c>bce_loss_weight</c> 2.0, <c>dice_loss_weight</c> 0.5) on the mask logits; the LLM's
+    /// text cross-entropy needs the answer tokens, which a mask target does not carry.</summary>
+    private static ILossFunction<T> MaskLoss() => new CompositeLossWithLogits<T>(
+        (new BinaryCrossEntropyLoss<T>(), 2.0),
+        (new DiceLoss<T>(), 0.5));
+
+    /// <summary>The network sizes the options describe.</summary>
+    internal static LisaConfiguration Configuration(LISAOptions o) => new()
+    {
+        Clip = new ClipVisionConfiguration
+        {
+            ImageSize = o.ClipImageSize, PatchSize = o.ClipPatchSize, Hidden = o.ClipHidden, Layers = o.ClipLayers,
+            Heads = o.ClipHeads, Intermediate = o.ClipIntermediate,
+        },
+        Llm = new LlamaConfiguration
+        {
+            VocabSize = o.LlmVocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers, Heads = o.LlmHeads, KeyValueHeads = o.LlmHeads,
+            Intermediate = o.LlmIntermediate, RmsEpsilon = o.LlmRmsEpsilon, LoraRank = o.LoraRank, LoraAlpha = o.LoraAlpha, LoraDropout = o.LoraDropout,
+        },
+        Sam = SamConfiguration.For(Enums.SAMModelSize.ViTHuge) with
+        {
+            ImageSize = o.SamImageSize, EncoderDim = o.SamEncoderDim, EncoderDepth = o.SamEncoderDepth, EncoderHeads = o.SamEncoderHeads,
+            GlobalAttention = (int[])o.SamGlobalAttentionBlocks.Clone(), OutChannels = o.SamPromptDimension, DecoderMlp = o.SamDecoderMlpDimension,
+        },
+        ProjectorDepth = 1,
+    };
+
+    /// <summary>
+    /// The mask logits <c>[B, K, H, W]</c> of the K class names: each runs as a referring expression.
+    /// </summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        features = ClassifyPixels(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        var names = _options.ResolveClassNames();
+        var perImage = new List<Tensor<T>>(input.Shape[0]);
+        for (int b = 0; b < input.Shape[0]; b++)
+        {
+            var image = Engine.TensorSlice(input, new[] { b, 0, 0, 0 }, new[] { 1, input.Shape[1], input.Shape[2], input.Shape[3] });
+            perImage.Add(MaskLogits(image, names.Select(QuestionIds).ToList()));
+        }
+        var logits = perImage.Count == 1 ? perImage[0] : Engine.TensorConcatenate(perImage.ToArray(), 0);
+        // A recorded reshape, so an unbatched output stays on the autodiff tape.
+        return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.Skip(1).ToArray());
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardGpu(Tensor<T> input) => Forward(input);
+
+    /// <summary>The mask logits <c>[1, E, H, W]</c> of one image <c>[1, C, H, W]</c> for each prompt.</summary>
+    private Tensor<T> MaskLogits(Tensor<T> image, IReadOnlyList<(int[] Before, int[] After)> prompts)
+    {
+        var network = Network;
+        int h = image.Shape[2], w = image.Shape[3];
+        var tokens = network.ImageTokens(network.ClipInput(image));
+        var (samInput, inputH, inputW) = network.SamInput(image);
+        var embedding = network.Sam.EncodeImage(samInput);
+        var masks = new Tensor<T>[prompts.Count];
+        for (int k = 0; k < prompts.Count; k++)
+        {
+            var seg = network.SegEmbedding(prompts[k].Before, tokens, prompts[k].After);
+            masks[k] = network.DecodeMask(seg, embedding, inputH, inputW, h, w);
+        }
+        return masks.Length == 1 ? masks[0] : Engine.TensorConcatenate(masks, 1);
+    }
+
+    /// <summary>
+    /// LISA's validation prompt (LLaVA v1 with <c>&lt;im_start&gt;</c> and <c>&lt;im_end&gt;</c>, the last ids but one and two):
+    /// the ids before the image tokens and the ids after them, the answer "[SEG]." included.
+    /// </summary>
+    private (int[] Before, int[] After) QuestionIds(string expression)
+    {
+        const string system = "A chat between a curious human and an artificial intelligence assistant. "
+            + "The assistant gives helpful, detailed, and polite answers to the human's questions.";
+        int vocabulary = _options.LlmVocabSize, imageStart = vocabulary - 3, imageEnd = vocabulary - 2, seg = vocabulary - 1;
+        var before = Tokenizer.Encode(system + " USER: ", withBos: true).Concat(new[] { imageStart }).ToArray();
+        var question = Tokenizer.Encode($"\nWhat is {expression} in this image? Please output segmentation mask. ASSISTANT:", withBos: false);
+        var after = new[] { imageEnd }.Concat(question).Concat(new[] { seg }).Concat(Tokenizer.Encode(".", withBos: false)).ToArray();
+        return (before, after);
+    }
+
+    /// <summary>Only the modules LISA's training updates (<see cref="LisaNetwork{T}.TrainableLayers"/>).</summary>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
+    {
+        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
+            TensorReferenceComparer<Tensor<T>>.Instance);
+        return candidates.Where(_trainable.Contains).ToList();
+    }
+
+    /// <summary>The frozen modules (CLIP, the projector, the LLM's base weights, SAM's image and prompt encoders) are frozen parameters of the model.</summary>
+    protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+    {
+        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || _network is null) return declared;
+        _trainableLayers ??= new HashSet<ILayer<T>>(_network.TrainableLayers());
+        return _trainableLayers.Contains(Layers[layerIndex]) ? declared : AiDotNet.Models.Parameters.ParameterSlotRole.Frozen;
+    }
+
+    /// <inheritdoc />
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        if (_network is not null) _network.Training = isTraining;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Adds SAM's prompt-encoder Fourier matrix, which is not a layer parameter.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        SamNetwork<T>.DeclareFourierMatrix(state, () => _network?.Sam);
+    }
+
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
+    {
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -218,7 +338,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
 
     #region Abstract Implementation
     /// <summary>
-    /// Initializes the encoder and decoder layers.
+    /// Builds LISA's network: CLIP, the projector, the LLM, SAM and <c>text_hidden_fcs</c>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -228,17 +348,16 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateLISAEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateLISADecoderLayers(_channelDims[^1], _decoderDim, TextEmbeddingDimension, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("LISA builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new LisaNetwork<T>(Engine, layers, Configuration(_options));
+        _network.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = _network.ClipLayers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -268,8 +387,23 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     /// <inheritdoc/>
     public override bool SupportsConversation => true;
 
-    // SegmentFromExpression comes from ReferringSegmentationBase: the expression's CLIP text embedding
-    // is scored against the decoder's pixel embeddings and the sigmoid mask is thresholded.
+    /// <summary>
+    /// Segments what <paramref name="expression"/> refers to: the LLM reads the image and the request, and its
+    /// <c>[SEG]</c> state prompts SAM.
+    /// </summary>
+    public override ReferringSegmentationResult<T> SegmentFromExpression(Tensor<T> image, string expression)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (expression is null) throw new ArgumentNullException(nameof(expression));
+        if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
+        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
+        Tensor<T> logits;
+        using (InferenceMode.Enter())
+        {
+            logits = MaskLogits(batched, new[] { QuestionIds(expression) });
+        }
+        return BuildResult(Engine, NumOps, RemoveBatchDimension(logits), _maskThreshold, expression);
+    }
 
     /// <inheritdoc/>
     public override ReferringSegmentationResult<T> SegmentFromConversation(

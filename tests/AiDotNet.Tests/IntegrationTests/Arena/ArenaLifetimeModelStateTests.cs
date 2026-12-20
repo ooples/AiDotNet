@@ -49,7 +49,7 @@ public class ArenaLifetimeModelStateTests
     public Task ReferringSegmenter_ConstructedInsideAnArena_TrainsAfterReset()
         => AssertTrainsAfterArenaReset(
             () => new LISA<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
-                NetworkComplexity.Deep, 0, 32, 32, 3, 0), new DeterministicTextEncoder<double>()), new[] { 1, 3, 32, 32 });
+                NetworkComplexity.Deep, 0, 32, 32, 3, 0), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(1)), new[] { 1, 3, 32, 32 });
 
     [Fact(Timeout = 120000)]
     public Task DeepFilterNet_FirstForwardInsideAnArena_TrainsAfterReset()

@@ -522,7 +522,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task LISA_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new LISAOptions { NumClasses = 5 });
+        using var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -727,7 +727,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task LISA_Train_Unbatched3DInput_DoesNotThrow()
     {
-        using var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new LISAOptions { NumClasses = 5 });
+        using var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(5));
         var input = Rand(42, 3, 32, 32);
         var predicted = model.Predict(input);
         var expected = Rand(99, predicted.Shape.ToArray());
@@ -894,7 +894,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new VideoLISAOptions { NumClasses = 5 });
+        using var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

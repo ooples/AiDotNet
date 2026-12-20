@@ -542,7 +542,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task LISA_ReferringInterface_SegmentFromExpression()
     {
-        var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new LISAOptions { NumClasses = 5 });
+        var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(5));
         var referring = (IReferringSegmentation<float>)model;
         var result = referring.SegmentFromExpression(Rand(1, 3, 32, 32), "the red car on the left");
         Assert.NotNull(result);
@@ -551,7 +551,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_ReferringInterface_SegmentFromExpression()
     {
-        var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new VideoLISAOptions { NumClasses = 5 });
+        var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa(5));
         var referring = (IReferringSegmentation<float>)model;
         var result = referring.SegmentFromExpression(Rand(1, 3, 32, 32), "the person walking");
         Assert.NotNull(result);

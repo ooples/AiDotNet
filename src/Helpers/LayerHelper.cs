@@ -27939,7 +27939,7 @@ public static partial class LayerHelper<T>
     #region LISA Layers
 
     /// <summary>
-    /// Creates encoder layers for the LISA model.
+    /// Creates the generic referring-segmentation pyramid encoder layers (OMG-LLaVA's until its rebuild).
     /// </summary>
     private static IEnumerable<ILayer<T>> CreateReferringPyramidEncoderLayers(
         int inputHeight, int inputWidth, int[] channelDims, int[] depths)
@@ -27990,70 +27990,12 @@ public static partial class LayerHelper<T>
         yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
     }
 
-    /// <summary>
-    /// Creates encoder layers for the LISA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateLISAEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateReferringPyramidEncoderLayers(inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the LISA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateLISADecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-        => CreateReferringBottleneckDecoderLayers(decoderDim, numClasses);
-
     #endregion
     #region VideoLISA Layers
 
     /// <summary>
-    /// Creates encoder layers for the VideoLISA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateVideoLISAEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateReferringPyramidEncoderLayers(inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the VideoLISA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateVideoLISADecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        // The paper uses SAM's promptable mask decoder to return dense masks. Reverse the
-        // encoder's 32x spatial reduction (2x, 2x, 2x, then 4x) instead of leaving logits
-        // at the 1/32-resolution bottleneck.
-        var silu = new SiLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, activationFunction: null);
-        yield return new GroupNormalizationLayer<T>(ChooseVideoLISAGroupCount(decoderDim), decoderDim);
-        yield return new ActivationLayer<T>(silu);
-
-        for (int stage = 0; stage < 3; stage++)
-        {
-            yield return new DeconvolutionalLayer<T>(decoderDim, 4, 2, 1, activationFunction: new IdentityActivation<T>());
-            yield return new GroupNormalizationLayer<T>(ChooseVideoLISAGroupCount(decoderDim), decoderDim);
-            yield return new ActivationLayer<T>(silu);
-            yield return new ResidualLayer<T>(
-                new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null), silu);
-        }
-
-        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: new IdentityActivation<T>());
-        yield return new GroupNormalizationLayer<T>(ChooseVideoLISAGroupCount(decoderDim), decoderDim);
-        yield return new ActivationLayer<T>(silu);
-        yield return new ResidualLayer<T>(
-            new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null), silu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    /// <summary>
     /// Selects a GroupNorm group count that keeps at least four channels in each group.
-    /// VideoLISA reaches a 1x1 bottleneck, where a one-channel group would contain only one
+    /// The referring pyramid reaches a 1x1 bottleneck, where a one-channel group would contain only one
     /// value and therefore normalize the entire visual signal to zero.
     /// </summary>
     private static int ChooseVideoLISAGroupCount(int numChannels)

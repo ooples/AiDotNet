@@ -128,7 +128,10 @@ public class OpenVocabSAMTests : SegmentationTestBase<float>
             });
 }
 
-/// <summary>Manual scaffold for LISA (Lai et al. 2024).</summary>
+/// <summary>
+/// Manual scaffold for LISA (Lai et al. 2024): the paper's CLIP tower, LLaMA with LoRA, text_hidden_fcs and SAM at
+/// test width (the paper's 7B LLM, ViT-L and SAM ViT-H are far beyond a unit-test budget).
+/// </summary>
 public class LISATests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -137,7 +140,7 @@ public class LISATests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new LISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new LISAOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(TextQueriedScaffold.NumClasses));
 }
 
 /// <summary>Manual scaffold for OMG-LLaVA (Zhang et al. 2024).</summary>
@@ -191,8 +194,8 @@ public class PixelLMTests : SegmentationTestBase<float>
 }
 
 /// <summary>
-/// Manual scaffold for VideoLISA (Bai et al. 2024), at the reduced width and depth its generated
-/// fixture used: the paper-default 70.8M-parameter model overruns the per-test CPU budget.
+/// Manual scaffold for VideoLISA (Bai et al. 2024): LISA's network on a Phi-3-style LLM with fused-qkv LoRA, the
+/// two-layer projector and Sparse Dense Sampling, at test width (the paper's 3.8B model is far beyond a unit-test budget).
 /// </summary>
 public class VideoLISATests : SegmentationTestBase<float>
 {
@@ -202,14 +205,5 @@ public class VideoLISATests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new VideoLISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new VideoLISAOptions
-            {
-                NumClasses = TextQueriedScaffold.NumClasses,
-                DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
-                EncoderDepths = new[] { 1, 1, 1, 1 },
-                DecoderDimension = 32,
-                LearningRate = 1e-4,
-                WeightDecay = 1e-4
-            });
+            options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa(TextQueriedScaffold.NumClasses));
 }
