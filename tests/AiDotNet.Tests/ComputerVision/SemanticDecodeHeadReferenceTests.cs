@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation;
@@ -16,7 +16,7 @@ namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
 /// The decode heads of SegFormer (All-MLP head), InternImage / ViT-Adapter / ViT-CoMer (UperNet) and the
-/// parameter-free segmenters of DiffCut and DiffSeg: analytic parameter counts of the paper configurations against the
+/// training-free pipelines of DiffCut and DiffSeg: analytic parameter counts of the paper configurations against the
 /// published figures, the same formulas against the built networks, output shapes, and a training step.
 /// </summary>
 public class SemanticDecodeHeadReferenceTests
@@ -173,39 +173,107 @@ public class SemanticDecodeHeadReferenceTests
 
     // ---------------------------------------------------------------- DiffCut, DiffSeg (no learned decoder)
 
-    [Fact(Timeout = 300000)]
-    public async System.Threading.Tasks.Task DiffCut_HasNoDecoderParameters_AndATrainingStepMovesPredictions()
+    private static DiffCutOptions TinyDiffCut() => new()
     {
-        await System.Threading.Tasks.Task.Yield();
-        var model = new DiffCut<double>(Architecture(64, 3), options: new DiffCutOptions { NumClasses = 3, DropRate = 0.0 });
-        var encoder = LayerHelper<double>.CreateDiffCutEncoderLayers(3, 64, 64, new[] { 64, 128, 256, 512 }, new[] { 2, 2, 4, 2 }).ToList();
-        Assert.Equal(encoder.Count, model.Layers.Count);
-        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
-        AssertTrainingStepMovesPredictions(model, 3, 64);
+        NumClasses = 6, Seed = 3,
+        ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 },
+        AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16,
+    };
+
+    private static DiffSegOptions TinyDiffSeg() => new()
+    {
+        NumClasses = 6, Seed = 3,
+        ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 },
+        AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4,
+    };
+
+    // Two flat halves: something to separate.
+    private static Tensor<double> Halves(int size)
+    {
+        var values = new double[3 * size * size];
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    values[(c * size + y) * size + x] = x < size / 2 ? 0.1 + 0.2 * c : 0.9 - 0.3 * c + 0.01 * Math.Sin(y);
+        return new Tensor<double>(values, new[] { 1, 3, size, size });
     }
 
     [Fact]
-    public void DiffCutNormalizedCut_SeparatesTwoDisconnectedGroups()
+    public void DiffCut_PaperConfig_IsTheSsd1BEncoderAndSdxlVae()
     {
-        // Six patches in two groups of orthogonal unit features: one cut, NCut 0, then nothing left to cut.
-        int c = 2, n = 6;
-        var features = new double[c * n];
-        for (int j = 0; j < n; j++) features[(j < 3 ? 0 : 1) * n + j] = 1;
-        var labels = DiffCutRecursiveNormalizedCut.Segment(features, c, n, DiffCutRecursiveNormalizedCut.Tau, DiffCutRecursiveNormalizedCut.Alpha, out int count);
-        Assert.Equal(2, count);
-        Assert.Single(labels.Take(3).Distinct());
-        Assert.Single(labels.Skip(3).Distinct());
-        Assert.NotEqual(labels[0], labels[5]);
+        var c = DiffCut<double>.Configuration(new DiffCutOptions());
+        Assert.Equal(413_179_520L, AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutNetwork<double>.UNetParameterCount(c));
+        Assert.Equal(34_163_664L, AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutNetwork<double>.VaeParameterCount(c));
+        Assert.Equal(1024, c.ImageSize);
+        Assert.Equal(new[] { 320, 640, 1280 }, c.BlockChannels);
     }
 
     [Fact(Timeout = 300000)]
-    public async System.Threading.Tasks.Task DiffSeg_HasNoDecoderParameters_AndATrainingStepMovesPredictions()
+    public async System.Threading.Tasks.Task DiffCut_TinyCountIsTheFormula_AndTheOutputScoresSegmentsAtInputResolution()
     {
         await System.Threading.Tasks.Task.Yield();
-        var model = new DiffSeg<double>(Architecture(64, 3), options: new DiffSegOptions { NumClasses = 3, DropRate = 0.0 });
-        Assert.Equal(DiffSeg<double>.StageEnds(new[] { 2, 2, 2, 2 })[3], model.Layers.Count);
-        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
-        AssertTrainingStepMovesPredictions(model, 3, 64);
+        using var model = new DiffCut<double>(Architecture(48, 6), options: TinyDiffCut());
+        var output = model.Predict(Halves(48));
+        Assert.Equal(AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutNetwork<double>.ParameterCount(DiffCut<double>.Configuration(TinyDiffCut())),
+            (long)model.ParameterCount);
+        Assert.Equal(new[] { 1, 6, 48, 48 }, output.Shape.ToArray());
+        var values = output.ToArray();
+        Assert.All(values, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        // Channel 0 is the largest segment: a cosine of normalized features, never the -2 filler.
+        Assert.All(values.Take(48 * 48), v => Assert.InRange(v, -1.0001, 1.0001));
+        Assert.False(model.SupportsTraining);
+        Assert.Throws<NotSupportedException>(() => model.Train(Halves(48), output));
+    }
+
+    [Fact]
+    public void DiffSeg_PaperConfig_IsTheSdV14UNetAndVae()
+    {
+        var c = DiffSeg<double>.Configuration(new DiffSegOptions());
+        // diffusers UNet2DConditionModel from the CompVis/stable-diffusion-v1-4 unet config: 859,520,964.
+        Assert.Equal(859_520_964L, DiffSegNetwork<double>.UNetParameterCount(c));
+        // The SD VAE's encoder (34,163,592) and quant_conv (72).
+        Assert.Equal(34_163_664L, DiffSegNetwork<double>.VaeParameterCount(c));
+        Assert.Equal(64, c.LatentSize);
+        Assert.Equal(300, c.Timestep);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task DiffSeg_TinyUNetIsTheLibrarySdUNet_AndItsCountIsTheFormula()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var c = DiffSeg<double>.Configuration(TinyDiffSeg());
+        // The library's SD U-Net at the same tiny widths (attention at the first level and the middle, as SD v1.x).
+        var unet = new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(inputChannels: 4, baseChannels: 32,
+            channelMultipliers: new[] { 1, 2 }, numResBlocks: 2, attentionResolutions: new[] { 1 }, contextDim: 32, numHeads: 2,
+            inputHeight: 8, seed: 3);
+        unet.PredictNoise(new Tensor<double>(new[] { 1, 4, 8, 8 }), 300, new Tensor<double>(new[] { 1, 77, 32 }));
+        Assert.Equal(DiffSegNetwork<double>.UNetParameterCount(c), unet.ParameterCount);
+
+        using var model = new DiffSeg<double>(Architecture(64, 6), options: TinyDiffSeg());
+        var output = model.Predict(Halves(64));
+        Assert.Equal(DiffSegNetwork<double>.ParameterCount(c), (long)model.ParameterCount);
+        Assert.Equal(new[] { 1, 6, 64, 64 }, output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        Assert.False(model.SupportsTraining);
+        Assert.Throws<NotSupportedException>(() => model.Train(Halves(64), output));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task DiffSeg_TapsOneHeadAveragedSelfAttentionMapPerResolution()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        using var model = new DiffSeg<double>(Architecture(64, 6), options: TinyDiffSeg());
+        var maps = model.Network.AttentionMaps(Halves(64));
+        // Latent 8x8: the first level's five transformers (2 down, 3 up) at 8x8, the middle one at 4x4.
+        Assert.Equal(new[] { 64, 16 }, maps.Select(m => m.Shape[1]).ToArray());
+        foreach (var map in maps)
+        {
+            int n = map.Shape[1];
+            Assert.Equal(new[] { 1, n, n }, map.Shape.ToArray());
+            var values = map.ToArray();
+            for (int q = 0; q < n; q++)
+                Assert.Equal(1.0, values.Skip(q * n).Take(n).Sum(), 9);
+        }
     }
 
     [Fact]
