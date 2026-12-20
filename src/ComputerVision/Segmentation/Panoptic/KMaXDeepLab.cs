@@ -393,7 +393,8 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // The shape validates the semantic decoder widths, rates and dropout.
         var semantic = new Common.SemanticDecoderShape(options.SemanticAsppDimension, options.SemanticAtrousRates,
             options.SemanticDecoderDimension, options.SemanticLowLevelProjections, options.SemanticHeadDimension,
-            options.NumClasses, options.SemanticAsppDropRate);
+            // deeplab2's auxiliary semantic head predicts the classes plus void (num_classes + 1); void is never a target.
+            options.NumClasses + 1, options.SemanticAsppDropRate);
 
         var loss = new Common.KMaXLossSettings
         {
@@ -568,6 +569,27 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     private Tensor<T> SoftmaxOverClusters(Tensor<T> maskLogits)
         => Engine.TensorPermute(Engine.TensorSoftmax(Engine.TensorPermute(maskLogits, new[] { 0, 2, 1 }), 2), new[] { 0, 2, 1 });
+
+    /// <summary>
+    /// The analytic parameter count of the paper network for <paramref name="options"/>, by component: the backbone, the
+    /// pixel decoder, the transformer decoder with its heads (stages reading the stride-32, 16 and 8 pixel-decoder
+    /// outputs, the final predictor the stride-4 output) and the auxiliary semantic decoder (ASPP on res5, fusions of
+    /// res3 and res2), which only training uses.
+    /// </summary>
+    internal static (long Backbone, long PixelDecoder, long TransformerDecoder, long AuxiliarySemantic) ParameterCountBreakdown(
+        KMaXDeepLabOptions options, int inputChannels = 3)
+    {
+        var (backbone, channels, pixelDecoder) = ArchitectureSettings(options, inputChannels);
+        var (_, pixelDim, stages) = ValidateHead(options);
+        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim);
+        var scales = Enumerable.Range(0, 3).Select(pixelDecoder.OutputChannels).ToArray();
+        var stageInputs = Enumerable.Range(0, stages).Select(t => scales[t * scales.Length / stages]).ToArray();
+        return (backbone.ParameterCount(),
+            pixelDecoder.ParameterCount(channels),
+            Common.KMaXTransformerDecoder.ParameterCount(decoder, options.NumClusterCenters, stageInputs,
+                pixelDecoder.OutputChannels(KMaXPixelDecoderShape.Stages - 1)),
+            semantic.ParameterCount(channels[3], new[] { channels[1], channels[0] }.Take(options.SemanticLowLevelProjections.Length).ToArray()));
+    }
 
     private static (Common.MultiScaleBackboneConfiguration Backbone, int[] Channels, KMaXPixelDecoderShape PixelDecoder)
         ArchitectureSettings(KMaXDeepLabOptions options, int inputChannels)

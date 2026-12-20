@@ -48,8 +48,16 @@ public class MaskQueryTransformerArchitectureTests
     // UniVS R50: Mask2Former R50 with 200 queries (HuggingFace Mask2FormerForUniversalSegmentation), 80 classes.
     private const long UniVsR50 = 44_074_577;
 
-    // kMaX-DeepLab R50's pixel decoder (kmax_r50.yaml: DEC_LAYERS [1, 5, 1, 1], DEC_CHANNELS [512, 256, 128, 64]).
+    // kMaX-DeepLab R50, COCO panoptic (133 classes), bytedance/kmax-deeplab's kmax_r50.yaml: the torchvision ResNet-50,
+    // the pixel decoder (DEC_LAYERS [1, 5, 1, 1], DEC_CHANNELS [512, 256, 128, 64]), the transformer decoder with its
+    // heads (DEC_LAYERS [2, 2, 2], 128 cluster centers, 134-way class head) and the auxiliary semantic head (134 outputs).
+    private const long KMaXR50Backbone = 23_508_032;
     private const long KMaXR50PixelDecoder = 21_151_040;
+    private const long KMaXR50TransformerDecoder = 11_921_048;
+    private const long KMaXR50AuxiliarySemantic = 15_856_742;
+
+    // The reference total (72,436,862) less the training-only auxiliary semantic head: the paper's 57M (Table 1).
+    private const long KMaXR50Inference = 56_580_120;
 
     private static NeuralNetworkArchitecture<double> Arch(int size = Size, List<ILayer<double>>? layers = null) =>
         new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
@@ -142,12 +150,17 @@ public class MaskQueryTransformerArchitectureTests
     }
 
     [Fact]
-    public void KMaXDeepLab_PaperPixelDecoder_MatchesTheReferenceParameterCount()
+    public void KMaXDeepLab_PaperConfiguration_MatchesTheReferenceParameterCount()
     {
-        var options = new KMaXDeepLabOptions();
-        var shape = new KMaXPixelDecoderShape(options.PixelDecoderLayers, options.PixelDecoderChannels);
-        Assert.Equal(KMaXR50PixelDecoder, shape.ParameterCount(MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }).Channels));
-        Assert.Equal(256, shape.OutputChannels(KMaXPixelDecoderShape.Stages - 1));
+        var options = new KMaXDeepLabOptions { NumClasses = 133 };
+        Assert.Equal(128, options.NumClusterCenters);
+        Assert.Equal(6, options.NumKMeansIterations);
+        var (backbone, pixelDecoder, transformerDecoder, semantic) = KMaXDeepLab<double>.ParameterCountBreakdown(options);
+        Assert.Equal(KMaXR50Backbone, backbone);
+        Assert.Equal(KMaXR50PixelDecoder, pixelDecoder);
+        Assert.Equal(KMaXR50TransformerDecoder, transformerDecoder);
+        Assert.Equal(KMaXR50AuxiliarySemantic, semantic);
+        Assert.Equal(KMaXR50Inference, backbone + pixelDecoder + transformerDecoder);
     }
 
     // ---- tiny built configurations ----
@@ -219,6 +232,12 @@ public class MaskQueryTransformerArchitectureTests
         var shape = new KMaXPixelDecoderShape(options.PixelDecoderLayers, options.PixelDecoderChannels);
         Assert.Equal(shape.ParameterCount(new[] { 8, 8, 16, 16 }),
             TapeTrainingStep<double>.CollectParameters(pixelDecoder, -1).Sum(p => p.Length));
+
+        // Two stages over the stride-32 and stride-16 outputs (32 channels each); the final predictor reads 8 channels.
+        var decoder = model.GetDecoderLayers();
+        var decoderShape = new KMaXDecoderShape(4, 8, 2, 16, Classes + 1, 6, options.VoidPriorProbability);
+        Assert.Equal(KMaXTransformerDecoder.ParameterCount(decoderShape, 3, new[] { 32, 32 }, 8),
+            TapeTrainingStep<double>.CollectParameters(decoder, -1).Sum(p => p.Length));
 
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y), KMaXTarget());
     }
