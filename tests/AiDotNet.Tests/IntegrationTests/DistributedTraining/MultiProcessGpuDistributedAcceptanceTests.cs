@@ -276,6 +276,11 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 if (spec.Mode == "Benchmark4LayerMlp")
                 {
                     AiDotNetEngine.SetDeterministicMode(false);
+                    // The PyTorch DDP replay (bench_pytorch_ddp_gloo.py) runs strict FP32 GEMMs (allow_tf32=False) and
+                    // compares this ledger's losses at FP32 tolerance. TF32 GEMMs, on by default on Ampere+, round each
+                    // product to a 10-bit mantissa; through five Adam warmup steps that moved the losses 1e-5..7e-5 off
+                    // the FP32 trajectory. cuBLAS reads the switch when the backend is created, so set it before that.
+                    AiDotNet.Tensors.Engines.DirectGpu.CudaBackendOptions.AllowTf32 = false;
                     AiDotNet.Tensors.Helpers.CpuParallelSettings.MaxDegreeOfParallelism =
                         Math.Max(1, Environment.ProcessorCount / Math.Max(1, spec.WorldSize));
                 }
@@ -2350,6 +2355,7 @@ public static class Program
                 ["ParamBytesFp32"] = 50_360_320,
                 ["Optimizer"] = "AdamOptimizer(lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8)",
                 ["Loss"] = "MeanSquaredErrorLoss(sample-weighted across ranks)",
+                ["Tf32"] = false,
             },
             ["protocol"] = new Dictionary<string, object>
             {
