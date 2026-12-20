@@ -26124,13 +26124,14 @@ public static partial class LayerHelper<T>
 
             if (stage == 0)
             {
-                // InternImage stem: two 3×3 stride-2 convolutions with GELU,
-                // rather than a ViT-style 7×7 stride-4 patch projection.
+                // InternImage StemLayer: conv 3×3/2 -> LN -> GELU -> conv 3×3/2 -> LN, rather than a
+                // ViT-style 7×7 stride-4 patch projection. There is no activation after the second norm.
                 int stemChannels = System.Math.Max(1, channels / 2);
                 yield return new ConvolutionalLayer<T>(stemChannels, 3, 2, 1, identity);
+                foreach (var norm in InternImageChannelNorm(stemChannels)) yield return norm;
                 yield return new ActivationLayer<T>((IActivationFunction<T>)new GELUActivation<T>());
                 yield return new ConvolutionalLayer<T>(channels, 3, 2, 1, identity);
-                yield return new ActivationLayer<T>((IActivationFunction<T>)new GELUActivation<T>());
+                foreach (var norm in InternImageChannelNorm(channels)) yield return norm;
                 h = (h + 1) / 2;
                 h = (h + 1) / 2;
                 w = (w + 1) / 2;
@@ -26138,9 +26139,9 @@ public static partial class LayerHelper<T>
             }
             else
             {
-                // Stage transition: normalized blocks on either side protect
-                // the 3×3 stride-2 channel expansion.
+                // InternImage DownsampleLayer: conv 3×3/2 -> LN.
                 yield return new ConvolutionalLayer<T>(channels, 3, 2, 1, identity);
+                foreach (var norm in InternImageChannelNorm(channels)) yield return norm;
                 h = (h + 1) / 2;
                 w = (w + 1) / 2;
             }
@@ -26152,7 +26153,22 @@ public static partial class LayerHelper<T>
             {
                 yield return new InternImageBlockLayer<T>(channels, dcnGroups);
             }
+
+            // Every pre-norm (post_norm=False) InternImage stage ends in a LayerNorm. The blocks only ever
+            // add to the residual stream, so without it the stream reaching the next downsample (and,
+            // after stage 4, the decoder) grows with depth: across the Tiny model's 30 blocks the
+            // unnormalized features made one optimizer step at the paper's rate overshoot.
+            foreach (var norm in InternImageChannelNorm(channels)) yield return norm;
         }
+    }
+
+    // LayerNorm over the channel axis of [B, C, H, W] (the official build_norm_layer(C, 'LN') with
+    // channels_first in/out, eps 1e-6): move channels last, normalize, move them back.
+    private static IEnumerable<ILayer<T>> InternImageChannelNorm(int channels)
+    {
+        yield return new TransposeLayer<T>(new[] { 1, 2, 0 });
+        yield return new LayerNormalizationLayer<T>(channels, epsilon: 1e-6);
+        yield return new TransposeLayer<T>(new[] { 2, 0, 1 });
     }
 
     /// <summary>
