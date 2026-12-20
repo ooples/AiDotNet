@@ -1278,12 +1278,6 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             return node.Prediction;
         }
 
-        double temperature = Options.SoftTreeTemperature;
-        if (!(temperature > 0))
-        {
-            throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
-        }
-
         double x = NumOps.ToDouble(features[node.FeatureIndex]);
         if (double.IsNaN(x))
         {
@@ -1291,8 +1285,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             return SoftPredict(node.Right, features);
         }
 
-        double z = (NumOps.ToDouble(node.SplitValue) - x) / temperature;
-        double left = z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
+        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue), x, Options.SoftTreeTemperature);
         double blended = left * NumOps.ToDouble(SoftPredict(node.Left, features))
             + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features));
         return NumOps.FromDouble(blended);
@@ -1316,4 +1309,40 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         _disposed = true;
     }
 
+}
+
+/// <summary>
+/// The sigmoid gate of a soft split (Irsoy et al. 2012; Frosst and Hinton 2017), shared by every tree model that
+/// honors <see cref="DecisionTreeOptions.UseSoftTree"/>: a row goes left with weight
+/// <c>sigma((threshold - x) / temperature)</c> and right with the rest. As the temperature goes to 0 the gate becomes
+/// the hard split's step (left below the threshold, right above it).
+/// </summary>
+internal static class SoftSplit
+{
+    /// <summary>The weight with which a row whose split feature is <paramref name="x"/> goes left.</summary>
+    /// <param name="threshold">The split threshold.</param>
+    /// <param name="x">The row's value of the split feature. A missing value (NaN) goes right, as in a hard split.</param>
+    /// <param name="temperature">The gate's temperature; must be positive.</param>
+    /// <exception cref="InvalidOperationException">The temperature is not positive.</exception>
+    internal static double LeftWeight(double threshold, double x, double temperature)
+    {
+        ValidateTemperature(temperature);
+        if (double.IsNaN(x))
+        {
+            return 0.0;
+        }
+
+        double z = (threshold - x) / temperature;
+        return z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
+    }
+
+    /// <summary>Throws unless <paramref name="temperature"/> is positive.</summary>
+    /// <exception cref="InvalidOperationException">The temperature is not positive.</exception>
+    internal static void ValidateTemperature(double temperature)
+    {
+        if (!(temperature > 0))
+        {
+            throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
+        }
+    }
 }

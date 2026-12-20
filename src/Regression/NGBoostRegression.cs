@@ -139,7 +139,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Trains the NGBoost model using natural gradient boosting.
     /// </summary>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
         {

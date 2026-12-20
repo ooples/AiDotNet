@@ -133,6 +133,17 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;  // EBM is not truly tree-based, but uses boosting
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Opt-in soft shape functions, after NODE-GAM (Chang, Caruana and Goldenberg, ICLR 2022): with
+    /// <see cref="AsyncDecisionTreeRegressionBase{T}.UseSoftTree"/> set, each main-effect shape function, a step
+    /// function <c>f(x) = s_0 + sum_k (s_{k+1} - s_k) 1[x &gt;= e_k]</c> over the bin edges <c>e_k</c>, is predicted
+    /// with every step replaced by the sigmoid gate <c>sigma((x - e_k) / SoftTreeTemperature)</c>, so the prediction
+    /// varies smoothly in each feature. The fit is unchanged (InterpretML's boosting of exact bins); pair terms keep
+    /// their exact cells. The default is the exact step functions.
+    /// </remarks>
+    protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// Initializes a new instance of ExplainableBoostingMachineRegression.
     /// </summary>
@@ -178,7 +189,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// fitted, since every bag would repeat it.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         _numFeatures = x.Columns;
         int n = x.Rows;
@@ -442,8 +453,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         var binIndices = new int[_numFeatures][];
         for (int f = 0; f < _numFeatures; f++)
         {
-            binIndices[f] = BinIndices(f, Engine.GetColumn(input, f));
-            prediction = Engine.Add(prediction, RegressionEngineOps.Gather(_shapeFunctions[f], binIndices[f]));
+            var column = Engine.GetColumn(input, f);
+            binIndices[f] = BinIndices(f, column);
+            prediction = Engine.Add(prediction, MainEffect(f, column, binIndices[f]));
         }
 
         for (int p = 0; p < _interactionMatrices.Count; p++)
@@ -503,7 +515,11 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         var contributions = Vector<T>.Concatenate(Enumerable.Range(0, _numFeatures)
-            .Select(f => RegressionEngineOps.Gather(_shapeFunctions[f], BinIndices(f, sample.GetSubVector(f, 1))))
+            .Select(f =>
+            {
+                var value = sample.GetSubVector(f, 1);
+                return MainEffect(f, value, BinIndices(f, value));
+            })
             .ToList());
 
         return contributions.Select((value, f) => (f, value)).ToDictionary(entry => entry.f, entry => entry.value);
@@ -607,6 +623,56 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
             _binEdges.Add(new Vector<T>(edges));
         }
+    }
+
+    /// <summary>
+    /// The main-effect contribution of feature <paramref name="featureIndex"/> for each of <paramref name="values"/>:
+    /// the shape function's value in the value's bin, or with <see cref="AsyncDecisionTreeRegressionBase{T}.UseSoftTree"/>
+    /// set, the shape function with every step at a bin edge replaced by a sigmoid gate.
+    /// </summary>
+    private Vector<T> MainEffect(int featureIndex, Vector<T> values, int[] bins)
+    {
+        var shape = _shapeFunctions[featureIndex];
+        if (!UseSoftTree)
+        {
+            return RegressionEngineOps.Gather(shape, bins);
+        }
+
+        return new Vector<T>(SoftShape(
+            DecisionTreeRegression<T>.ToDoubles(shape), DecisionTreeRegression<T>.ToDoubles(_binEdges[featureIndex]),
+            DecisionTreeRegression<T>.ToDoubles(values), bins, Options.SoftTreeTemperature).Select(NumOps.FromDouble));
+    }
+
+    /// <summary>
+    /// The soft shape function <c>s_0 + sum_k (s_{k+1} - s_k) sigma((x - e_k) / temperature)</c> at each value. A
+    /// missing value keeps its exact bin, as the hard shape function places it.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Per value, a sum of one sigmoid gate per bin edge; the shape functions are short and per-feature.")]
+    private static double[] SoftShape(double[] shape, double[] edges, double[] values, int[] bins, double temperature)
+    {
+        SoftSplit.ValidateTemperature(temperature);
+        var result = new double[values.Length];
+        int steps = Math.Min(edges.Length, shape.Length - 1);
+        for (int i = 0; i < values.Length; i++)
+        {
+            double x = values[i];
+            if (double.IsNaN(x) || steps <= 0)
+            {
+                result[i] = shape[Math.Min(Math.Max(bins[i], 0), shape.Length - 1)];
+                continue;
+            }
+
+            double value = shape[0];
+            for (int k = 0; k < steps; k++)
+            {
+                // The gate toward the upper bin: 1 - sigma((e_k - x) / temperature) = sigma((x - e_k) / temperature).
+                value += (shape[k + 1] - shape[k]) * (1.0 - SoftSplit.LeftWeight(edges[k], x, temperature));
+            }
+
+            result[i] = value;
+        }
+
+        return result;
     }
 
     /// <summary>

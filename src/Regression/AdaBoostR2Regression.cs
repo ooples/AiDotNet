@@ -180,7 +180,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// with each tree specializing in different aspects of the problem.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         _ensemble.Clear();
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);

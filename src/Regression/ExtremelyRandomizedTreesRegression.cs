@@ -210,7 +210,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// ```
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         _trees.Clear();
         // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in

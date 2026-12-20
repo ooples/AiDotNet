@@ -186,7 +186,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// ```
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         // Note: Tree-based methods handle regularization through tree structure parameters
         // (MaxDepth, MinSamplesSplit, etc.), not through data transformation

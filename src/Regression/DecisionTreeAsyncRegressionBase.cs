@@ -200,7 +200,25 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// After training, the model will have learned how to use the features to predict the target values.
     /// </para>
     /// </remarks>
-    public abstract Task TrainAsync(Matrix<T> x, Vector<T> y);
+    /// <exception cref="NotSupportedException"><see cref="UseSoftTree"/> is set on a model that cannot blend its
+    /// predictions by sigmoid gates.</exception>
+    public Task TrainAsync(Matrix<T> x, Vector<T> y)
+    {
+        // Every training route (Train, TrainAsync, the model builder) passes through here, so an option preset in the
+        // options object is checked too. The check runs after construction, so it can ask SupportsSoftTree without a
+        // virtual call from a constructor.
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
+        return TrainCoreAsync(x, y);
+    }
+
+    /// <summary>
+    /// Trains the model on <paramref name="x"/> and <paramref name="y"/>. Called by <see cref="TrainAsync"/> after
+    /// it has validated the options.
+    /// </summary>
+    /// <param name="x">The input features matrix.</param>
+    /// <param name="y">The target values vector.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    protected abstract Task TrainCoreAsync(Matrix<T> x, Vector<T> y);
 
     /// <summary>
     /// Asynchronously makes predictions using the trained model.
@@ -269,7 +287,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public void Train(Matrix<T> x, Vector<T> y)
     {
-        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         Task.Run(() => TrainAsync(x, y)).GetAwaiter().GetResult();
     }
 
@@ -1174,7 +1191,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </summary>
     protected virtual bool SupportsSoftTree => false;
 
-    private void ThrowIfSoftTreeUnsupported(bool useSoftTree)
+    private protected void ThrowIfSoftTreeUnsupported(bool useSoftTree)
     {
         if (useSoftTree && !SupportsSoftTree)
         {

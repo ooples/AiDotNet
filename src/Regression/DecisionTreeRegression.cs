@@ -1371,6 +1371,57 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     }
 
     /// <summary>
+    /// The soft-tree leaf weights of every row of <paramref name="input"/>: each leaf reached with the product of the
+    /// sigmoid gates (<see cref="SoftSplit"/>) on its path, numbered as <see cref="ApplyLeaves"/> numbers them. The
+    /// weights of a row sum to 1; as the temperature goes to 0 they become the single leaf the hard walk reaches.
+    /// </summary>
+    /// <param name="input">The rows to place.</param>
+    /// <param name="leafNumbers">The leaf numbering, extended with any leaf not yet numbered.</param>
+    /// <returns>Per row, the (leaf number, weight) pairs with positive weight.</returns>
+    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and multiplies scalar gates along each path.")]
+    internal List<(int Leaf, double Weight)>[] SoftLeafWeights(Matrix<T> input, Dictionary<DecisionTreeNode<T>, int> leafNumbers)
+    {
+        double temperature = Options.SoftTreeTemperature;
+        SoftSplit.ValidateTemperature(temperature);
+        var result = new List<(int Leaf, double Weight)>[input.Rows];
+        var stack = new Stack<(DecisionTreeNode<T> Node, double Weight)>();
+        for (int row = 0; row < input.Rows; row++)
+        {
+            var features = input.GetRowReadOnlySpan(row);
+            var weights = new List<(int Leaf, double Weight)>();
+            if (Root != null)
+            {
+                stack.Push((Root, 1.0));
+            }
+
+            while (stack.Count > 0)
+            {
+                var (node, weight) = stack.Pop();
+                if (node.IsLeaf)
+                {
+                    if (!leafNumbers.TryGetValue(node, out int number))
+                    {
+                        number = leafNumbers.Count;
+                        leafNumbers[node] = number;
+                    }
+
+                    weights.Add((number, weight));
+                    continue;
+                }
+
+                double left = SoftSplit.LeftWeight(
+                    NumOps.ToDouble(node.SplitValue), NumOps.ToDouble(features[node.FeatureIndex]), temperature);
+                if (left > 0 && node.Left != null) stack.Push((node.Left, weight * left));
+                if (left < 1 && node.Right != null) stack.Push((node.Right, weight * (1.0 - left)));
+            }
+
+            result[row] = weights;
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Predicts the target value for one row of <paramref name="input"/> by traversing the decision tree,
     /// reading only the features on the row's root-to-leaf path.
     /// </summary>
