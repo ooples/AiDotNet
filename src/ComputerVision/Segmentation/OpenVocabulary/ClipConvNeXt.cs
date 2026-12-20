@@ -1,4 +1,6 @@
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -17,7 +19,9 @@ internal sealed class ConvNeXtBlock<T>
     internal ConvNeXtBlock(OpenVocabLayerFactory<T> factory, int channels, int kernelSize, double layerScale)
     {
         if (factory is null) throw new ArgumentNullException(nameof(factory));
+        _engine = factory.Engine;
         Channels = channels;
+        KernelSize = kernelSize;
         Depthwise = factory.Conv(channels, channels, kernelSize, 1, kernelSize / 2, bias: true, groups: channels);
         Norm = factory.LayerNorm(channels, 1e-6);
         Expand = factory.Linear(channels, 4 * channels);
@@ -25,7 +29,11 @@ internal sealed class ConvNeXtBlock<T>
         Scale = factory.Table(channels, layerScale);
     }
 
+    private readonly IEngine _engine;
+
     internal int Channels { get; }
+
+    internal int KernelSize { get; }
 
     internal ConvolutionalLayer<T> Depthwise { get; private set; }
 
@@ -46,6 +54,24 @@ internal sealed class ConvNeXtBlock<T>
 
     /// <summary>The block's layers.</summary>
     internal IEnumerable<LayerBase<T>> AllLayers() => new LayerBase<T>[] { Depthwise, Norm, Expand, Project, Scale };
+
+    /// <summary>
+    /// Loads the block from a PyTorch state dict under <paramref name="prefix"/>: timm's names (<c>conv_dw</c>,
+    /// <c>norm</c>, <c>mlp.fc1</c>, <c>mlp.fc2</c>, <c>gamma</c>) when <paramref name="timmNames"/>, otherwise the
+    /// original ConvNeXt repository's that SED and Mask-Adapter copy (<c>dwconv</c>, <c>norm</c>, <c>pwconv1</c>,
+    /// <c>pwconv2</c>, <c>gamma</c>).
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix, bool timmNames)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        int c = Channels;
+        string dw = timmNames ? "conv_dw" : "dwconv", fc1 = timmNames ? "mlp.fc1" : "pwconv1", fc2 = timmNames ? "mlp.fc2" : "pwconv2";
+        TorchParameters.Conv2d(Depthwise, source, prefix + dw + ".weight", new[] { c, 1, KernelSize, KernelSize }, prefix + dw + ".bias");
+        TorchParameters.LayerNorm(_engine, Norm, source, prefix + "norm.weight", prefix + "norm.bias");
+        TorchParameters.Linear(_engine, Expand, c, 4 * c, source, prefix + fc1 + ".weight", prefix + fc1 + ".bias");
+        TorchParameters.Linear(_engine, Project, 4 * c, c, source, prefix + fc2 + ".weight", prefix + fc2 + ".bias");
+        TorchParameters.Linear(Scale, 1, c, source, prefix + "gamma", new[] { c });
+    }
 
     /// <summary>The block on <c>[B, C, H, W]</c>.</summary>
     internal Tensor<T> Forward(Tensor<T> x)
@@ -116,6 +142,7 @@ internal sealed class ClipConvNeXt<T>
         if (c.Dims.Length != 4 || c.Depths.Length != 4 || c.Depths.Any(d => d < 1) || c.Dims.Any(d => d < 1))
             throw new ArgumentException("The ConvNeXt tower has four stages of at least one block.", nameof(configuration));
         Configuration = c;
+        _engine = factory.Engine;
         Stem = factory.Conv(3, c.Dims[0], 4, 4, 0);
         StemNorm = factory.LayerNorm(c.Dims[0], 1e-6);
         for (int s = 0; s < 4; s++)
@@ -143,6 +170,8 @@ internal sealed class ClipConvNeXt<T>
             HeadProjection = factory.LinearWithoutBias(last, e);
         }
     }
+
+    private readonly IEngine _engine;
 
     internal ClipConvNeXtConfiguration Configuration { get; }
 
@@ -189,6 +218,44 @@ internal sealed class ClipConvNeXt<T>
         yield return HeadNorm;
         if (HeadFc is not null) yield return HeadFc;
         yield return HeadProjection;
+    }
+
+    /// <summary>
+    /// Loads the tower from a PyTorch state dict: <paramref name="trunk"/> prefixes timm's ConvNeXt (<c>stem.0</c>,
+    /// <c>stem.1</c>, <c>stages.{s}.downsample.0/1</c>, <c>stages.{s}.blocks.{i}</c>, <c>head.norm</c>) and
+    /// <paramref name="head"/> open_clip's projection (<c>proj</c>, or <c>mlp.fc1</c> and <c>mlp.fc2</c> for the MLP head):
+    /// open_clip's <c>visual.trunk.</c> and <c>visual.head.</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string trunk, string head)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        TorchParameters.Conv2d(Stem, source, trunk + "stem.0.weight", new[] { c.Dims[0], 3, 4, 4 }, trunk + "stem.0.bias");
+        TorchParameters.LayerNorm(_engine, StemNorm, source, trunk + "stem.1.weight", trunk + "stem.1.bias");
+        for (int s = 0; s < Stages.Count; s++)
+        {
+            var stage = Stages[s];
+            string p = trunk + "stages." + s.ToString(CultureInfo.InvariantCulture) + ".";
+            if (stage.DownsampleNorm is not null && stage.Downsample is not null)
+            {
+                TorchParameters.LayerNorm(_engine, stage.DownsampleNorm, source, p + "downsample.0.weight", p + "downsample.0.bias");
+                TorchParameters.Conv2d(stage.Downsample, source, p + "downsample.1.weight", new[] { c.Dims[s], c.Dims[s - 1], 2, 2 },
+                    p + "downsample.1.bias");
+            }
+            for (int i = 0; i < stage.Blocks.Count; i++)
+                stage.Blocks[i].LoadTorchWeights(source, p + "blocks." + i.ToString(CultureInfo.InvariantCulture) + ".", timmNames: true);
+        }
+        TorchParameters.LayerNorm(_engine, HeadNorm, source, trunk + "head.norm.weight", trunk + "head.norm.bias");
+        int last = c.Dims[3], e = c.OutputDim;
+        if (HeadFc is not null)
+        {
+            TorchParameters.Linear(_engine, HeadFc, last, 2 * e, source, head + "mlp.fc1.weight", head + "mlp.fc1.bias");
+            TorchParameters.Linear(HeadProjection, 2 * e, e, source, head + "mlp.fc2.weight");
+        }
+        else
+        {
+            TorchParameters.Linear(HeadProjection, last, e, source, head + "proj.weight");
+        }
     }
 
     /// <summary>The four stage outputs (<c>res2</c> to <c>res5</c>, strides 4 to 32) of <c>[B, 3, H, W]</c> images.</summary>

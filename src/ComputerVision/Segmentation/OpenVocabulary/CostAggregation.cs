@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -27,6 +29,7 @@ internal sealed class ClassAggregationLayer<T>
     {
         if (factory is null) throw new ArgumentNullException(nameof(factory));
         if (hidden % heads != 0) throw new ArgumentException("The hidden width must divide by the head count.", nameof(heads));
+        _engine = factory.Engine;
         Hidden = hidden; GuidanceDim = guidance; Heads = heads; Pooling = pooling; PadLength = padLength;
         Query = factory.Linear(hidden + guidance, hidden);
         Key = factory.Linear(hidden + guidance, hidden);
@@ -41,6 +44,8 @@ internal sealed class ClassAggregationLayer<T>
             if (guidance > 0) PaddingGuidance = factory.Table(guidance, 0.0);
         }
     }
+
+    private readonly IEngine _engine;
 
     internal int Hidden { get; }
     internal int GuidanceDim { get; }
@@ -64,6 +69,26 @@ internal sealed class ClassAggregationLayer<T>
         long total = 2 * ((h + g) * h + h) + (h * h + h) + (h * 4 * h + 4 * h) + (4 * h * h + h) + 4 * h;
         if (padLength > 0) total += h + g;
         return total;
+    }
+
+    /// <summary>
+    /// Loads the layer from a PyTorch state dict under <paramref name="prefix"/> (a <c>ClassTransformerLayer</c>:
+    /// <c>attention.q/k/v</c>, <c>MLP.0</c>, <c>MLP.2</c>, <c>norm1</c>, <c>norm2</c>, and CAT-Seg's
+    /// <c>padding_tokens</c> and <c>padding_guidance</c>).
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        int h = Hidden, g = GuidanceDim;
+        TorchParameters.Linear(_engine, Query, h + g, h, source, prefix + "attention.q.weight", prefix + "attention.q.bias");
+        TorchParameters.Linear(_engine, Key, h + g, h, source, prefix + "attention.k.weight", prefix + "attention.k.bias");
+        TorchParameters.Linear(_engine, Value, h, h, source, prefix + "attention.v.weight", prefix + "attention.v.bias");
+        TorchParameters.Linear(_engine, Fc1, h, 4 * h, source, prefix + "MLP.0.weight", prefix + "MLP.0.bias");
+        TorchParameters.Linear(_engine, Fc2, 4 * h, h, source, prefix + "MLP.2.weight", prefix + "MLP.2.bias");
+        TorchParameters.LayerNorm(_engine, Norm1, source, prefix + "norm1.weight", prefix + "norm1.bias");
+        TorchParameters.LayerNorm(_engine, Norm2, source, prefix + "norm2.weight", prefix + "norm2.bias");
+        if (PaddingTokens is not null) TorchParameters.Linear(PaddingTokens, 1, h, source, prefix + "padding_tokens", new[] { 1, 1, h });
+        if (PaddingGuidance is not null) TorchParameters.Linear(PaddingGuidance, 1, g, source, prefix + "padding_guidance", new[] { 1, 1, g });
     }
 
     /// <summary>The layer on cost embeddings <c>[B, T, C, H, W]</c> with text guidance <c>[B, T, G]</c> (or none).</summary>
@@ -153,18 +178,34 @@ internal sealed class GuidedDoubleConv<T>
     {
         if (factory is null) throw new ArgumentNullException(nameof(factory));
         if (outputs < 16) throw new ArgumentException("DoubleConv's GroupNorm needs at least 16 channels (one group).", nameof(outputs));
+        Inputs = inputs;
+        Outputs = outputs;
         Conv1 = factory.Conv(inputs, outputs, 3, 1, 1, bias: false);
         Norm1 = factory.GroupNorm(outputs / 16, outputs);
         Conv2 = factory.Conv(outputs, outputs, 3, 1, 1, bias: false);
         Norm2 = factory.GroupNorm(outputs / 16, outputs);
     }
 
+    internal int Inputs { get; }
+    internal int Outputs { get; }
     internal ConvolutionalLayer<T> Conv1 { get; private set; }
     internal GroupNormalizationLayer<T> Norm1 { get; private set; }
     internal ConvolutionalLayer<T> Conv2 { get; private set; }
     internal GroupNormalizationLayer<T> Norm2 { get; private set; }
 
     internal static long ParameterCount(int inputs, int outputs) => 9L * inputs * outputs + 9L * outputs * outputs + 4L * outputs;
+
+    /// <summary>Loads <c>DoubleConv.double_conv</c> (<c>0</c> and <c>3</c> the bias-free convolutions, <c>1</c> and
+    /// <c>4</c> the GroupNorms) from a PyTorch state dict under <paramref name="prefix"/>.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        int inputs = Inputs, outputs = Outputs;
+        TorchParameters.Conv2d(Conv1, source, prefix + "0.weight", new[] { outputs, inputs, 3, 3 }, null);
+        Norm1.LoadAffine(source, prefix + "1.weight", prefix + "1.bias");
+        TorchParameters.Conv2d(Conv2, source, prefix + "3.weight", new[] { outputs, outputs, 3, 3 }, null);
+        Norm2.LoadAffine(source, prefix + "4.weight", prefix + "4.bias");
+    }
 
     internal Tensor<T> Forward(Tensor<T> x)
     {

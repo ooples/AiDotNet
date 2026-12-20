@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -70,6 +72,7 @@ internal sealed class ClipVisionTransformer<T>
         if (c.Layers < 1 || c.PatchSize < 1 || c.PositionGrid < 1 || c.OutputDim < 1)
             throw new ArgumentException("The CLIP tower needs at least one block and positive sizes.", nameof(configuration));
         Configuration = c;
+        _engine = factory.Engine;
         int w = c.Width;
         double scale = 1.0 / Math.Sqrt(w);
         PatchEmbedding = factory.Conv(3, w, c.PatchSize, c.PatchSize, 0, bias: false);
@@ -91,6 +94,8 @@ internal sealed class ClipVisionTransformer<T>
         PostNorm = factory.LayerNorm(w, 1e-5);
         Projection = factory.LinearWithoutBias(w, c.OutputDim, scale);
     }
+
+    private readonly IEngine _engine;
 
     internal ClipVisionTransformerConfiguration Configuration { get; }
 
@@ -198,6 +203,53 @@ internal sealed class ClipVisionTransformer<T>
         }
         yield return PostNorm;
         yield return Projection;
+    }
+
+    /// <summary>
+    /// Loads the tower from a PyTorch state dict in the layout of OpenAI's <c>VisionTransformer</c>:
+    /// <paramref name="stem"/> prefixes <c>conv1</c>, <c>class_embedding</c>, <c>positional_embedding</c> and
+    /// <c>ln_pre</c>; <paramref name="block"/> gives block i's prefix (<c>ln_1</c>, <c>attn</c>, <c>ln_2</c>,
+    /// <c>mlp.c_fc</c>, <c>mlp.c_proj</c>); <paramref name="head"/> prefixes <c>ln_post</c> and <c>proj</c>.
+    /// </summary>
+    /// <remarks>
+    /// OpenAI's and open_clip's <c>nn.MultiheadAttention</c> (SAN) store the packed <c>in_proj_weight</c>
+    /// (<paramref name="packedProjection"/>); CAT-Seg's attention keeps <c>q_proj_weight</c>, <c>k_proj_weight</c> and
+    /// <c>v_proj_weight</c> apart. Both store the packed <c>in_proj_bias</c>.
+    /// </remarks>
+    internal void LoadTorchWeights(TorchTensorSource source, string stem, Func<int, string> block, string head, bool packedProjection)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (block is null) throw new ArgumentNullException(nameof(block));
+        var c = Configuration;
+        int w = c.Width, rows = c.PositionGrid * c.PositionGrid + 1;
+        TorchParameters.Conv2d(PatchEmbedding, source, stem + "conv1.weight", new[] { w, 3, c.PatchSize, c.PatchSize }, null);
+        TorchParameters.Linear(ClassEmbedding, 1, w, source, stem + "class_embedding", new[] { w });
+        TorchParameters.Linear(PositionalEmbedding, 1, rows * w, source, stem + "positional_embedding", new[] { rows, w });
+        TorchParameters.LayerNorm(_engine, PreNorm, source, stem + "ln_pre.weight", stem + "ln_pre.bias");
+        string[] names = { "q", "k", "v" };
+        for (int i = 0; i < Blocks.Count; i++)
+        {
+            var b = Blocks[i];
+            string p = block(i);
+            TorchParameters.LayerNorm(_engine, b.Norm1, source, p + "ln_1.weight", p + "ln_1.bias");
+            double[] bias = source.Read(p + "attn.in_proj_bias", new[] { 3 * w });
+            double[] packed = packedProjection ? source.Read(p + "attn.in_proj_weight", new[] { 3 * w, w }) : Array.Empty<double>();
+            var projections = new[] { b.Query, b.Key, b.Value };
+            for (int j = 0; j < 3; j++)
+            {
+                double[] weight = packedProjection
+                    ? packed.Skip(j * w * w).Take(w * w).ToArray()
+                    : source.Read(p + "attn." + names[j] + "_proj_weight", new[] { w, w });
+                TorchParameters.Linear(_engine, projections[j], w, w, weight, bias.Skip(j * w).Take(w).ToArray());
+            }
+            TorchParameters.Linear(_engine, b.Output, w, w, source, p + "attn.out_proj.weight", p + "attn.out_proj.bias");
+            TorchParameters.LayerNorm(_engine, b.Norm2, source, p + "ln_2.weight", p + "ln_2.bias");
+            TorchParameters.Linear(_engine, b.Fc, w, 4 * w, source, p + "mlp.c_fc.weight", p + "mlp.c_fc.bias");
+            TorchParameters.Linear(_engine, b.Projection, 4 * w, w, source, p + "mlp.c_proj.weight", p + "mlp.c_proj.bias");
+        }
+        TorchParameters.LayerNorm(_engine, PostNorm, source, head + "ln_post.weight", head + "ln_post.bias");
+        // proj is a [width, output] parameter applied as x @ proj: the layer's own [in, out] layout.
+        TorchParameters.Parameters(Projection, source, head + "proj", new[] { w, c.OutputDim });
     }
 
     /// <summary><c>ln_post</c> then the projection, on tokens <c>[..., width]</c>.</summary>

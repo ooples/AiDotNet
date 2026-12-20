@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -60,6 +62,7 @@ internal sealed class MaskAdapterNetwork<T> : ILayerAliasOwner<T>
         if (c.MaskInChannels % 4 != 0 || c.MaskInChannels < 4) throw new ArgumentException("MASK_IN_CHANNELS must be a positive multiple of 4.", nameof(configuration));
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
         Configuration = c;
+        _engine = factory.Engine;
         Clip = new ClipConvNeXt<T>(factory, c.Clip);
         int e = c.Clip.OutputDim, quarter = c.MaskInChannels / 4;
         Downscale1 = factory.Conv(1, quarter, 3, 2, 1);
@@ -73,6 +76,8 @@ internal sealed class MaskAdapterNetwork<T> : ILayerAliasOwner<T>
         Final = factory.Conv(c.Channels, c.OutputMaps, 1);
         VoidEmbedding = factory.Table(textDim, factory.Normal(1.0));
     }
+
+    private readonly IEngine _engine;
 
     internal MaskAdapterConfiguration Configuration { get; }
 
@@ -105,6 +110,30 @@ internal sealed class MaskAdapterNetwork<T> : ILayerAliasOwner<T>
         long total = (9 * q + q) + 2 * q + (9 * q * m + m) + 2 * m + (m * e + e);
         total += e * ch + ch + c.Blocks * ConvNeXtBlock<T>.ParameterCount(c.Channels, 7) + 2 * ch + ch * c.OutputMaps + c.OutputMaps;
         return total;
+    }
+
+    /// <summary>
+    /// Loads the network from a Mask-Adapter checkpoint's state dict (hustvl/MaskAdapter): open_clip's ConvNeXt tower
+    /// under <c>backbone.clip_model.visual.</c>, the adapter (<c>MASKAdapterHead</c>) under <c>mask_adapter.</c> and
+    /// <c>void_embedding.weight</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        Clip.LoadTorchWeights(source, "backbone.clip_model.visual.trunk.", "backbone.clip_model.visual.head.");
+        const string a = "mask_adapter.";
+        int e = c.Clip.OutputDim, m = c.MaskInChannels, q = m / 4, ch = c.Channels;
+        TorchParameters.Conv2d(Downscale1, source, a + "mask_downscaling.0.weight", new[] { q, 1, 3, 3 }, a + "mask_downscaling.0.bias");
+        TorchParameters.LayerNorm(_engine, DownscaleNorm1, source, a + "mask_downscaling.1.weight", a + "mask_downscaling.1.bias");
+        TorchParameters.Conv2d(Downscale2, source, a + "mask_downscaling.3.weight", new[] { m, q, 3, 3 }, a + "mask_downscaling.3.bias");
+        TorchParameters.LayerNorm(_engine, DownscaleNorm2, source, a + "mask_downscaling.4.weight", a + "mask_downscaling.4.bias");
+        TorchParameters.Conv2d(Downscale3, source, a + "mask_downscaling.6.weight", new[] { e, m, 1, 1 }, a + "mask_downscaling.6.bias");
+        TorchParameters.Conv2d(Fuse, source, a + "fuse.weight", new[] { ch, e, 1, 1 }, a + "fuse.bias");
+        for (int i = 0; i < Blocks.Count; i++) Blocks[i].LoadTorchWeights(source, $"{a}cnext{i + 1}.", timmNames: false);
+        TorchParameters.LayerNorm(_engine, Norm, source, a + "norm.weight", a + "norm.bias");
+        TorchParameters.Conv2d(Final, source, a + "final.weight", new[] { c.OutputMaps, ch, 1, 1 }, a + "final.bias");
+        TorchParameters.Linear(VoidEmbedding, 1, e, source, "void_embedding.weight", new[] { 1, e });
     }
 
     /// <summary>CLIP's features of images resized to the CLIP resolution: the last stage <c>[B, C5, h, w]</c> and the dense

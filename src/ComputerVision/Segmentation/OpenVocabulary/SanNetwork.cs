@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -129,6 +131,7 @@ internal sealed class SanNetwork<T> : ILayerAliasOwner<T>
         if (c.ImageHeight % c.SidePatchSize != 0 || c.ImageWidth % c.SidePatchSize != 0)
             throw new ArgumentException("The image size must be a multiple of the side adapter's patch.", nameof(configuration));
         Configuration = c;
+        _engine = factory.Engine;
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
 
         Clip = new ClipVisionTransformer<T>(factory, c.Clip);
@@ -157,6 +160,8 @@ internal sealed class SanNetwork<T> : ILayerAliasOwner<T>
         BiasScaling = factory.Linear(1, 1);
         BackgroundEmbedding = factory.Table(textDim, factory.Normal(1.0 / Math.Sqrt(textDim)));
     }
+
+    private readonly IEngine _engine;
 
     internal SanConfiguration Configuration { get; }
 
@@ -204,6 +209,64 @@ internal sealed class SanNetwork<T> : ILayerAliasOwner<T>
         }
         total += Mlp(e) + Mlp(e) + Mlp(e * c.Clip.Heads) + 2 + textDim;
         return total;
+    }
+
+    /// <summary>
+    /// Loads the network from a SAN checkpoint's state dict (MendelXu/SAN): <c>clip_visual_extractor.</c> (the CLIP stem
+    /// and the first <c>FEATURE_LAST_LAYER_IDX</c> blocks), <c>clip_rec_head.</c> (the remaining blocks, renumbered from
+    /// 0, <c>ln_post</c> and <c>proj</c>), <c>side_adapter_network.</c> (the timm ViT without its class token, the
+    /// queries, the fusion layers and the mask decoder) and <c>ov_classifier.bg_embed</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        int f = c.FeatureLastLayer;
+        Clip.LoadTorchWeights(source, "clip_visual_extractor.",
+            i => i < f ? $"clip_visual_extractor.resblocks.{i}." : $"clip_rec_head.resblocks.{i - f}.", "clip_rec_head.", packedProjection: true);
+
+        const string side = "side_adapter_network.";
+        const string vit = side + "vit_model.";
+        int d = c.SideWidth, grid = (c.ImageHeight / c.SidePatchSize) * (c.ImageWidth / c.SidePatchSize);
+        TorchParameters.Conv2d(SidePatchEmbedding, source, vit + "patch_embed.proj.weight", new[] { d, 3, c.SidePatchSize, c.SidePatchSize },
+            vit + "patch_embed.proj.bias");
+        TorchParameters.Linear(SidePositions, 1, grid * d, source, vit + "pos_embed", new[] { 1, grid, d });
+        for (int i = 0; i < SideBlocks.Count; i++)
+        {
+            var b = SideBlocks[i];
+            string p = $"{vit}blocks.{i}.";
+            TorchParameters.LayerNorm(_engine, b.Norm1, source, p + "norm1.weight", p + "norm1.bias");
+            TorchParameters.Linear(_engine, b.Qkv, d, 3 * d, source, p + "attn.qkv.weight", p + "attn.qkv.bias");
+            TorchParameters.Linear(_engine, b.Projection, d, d, source, p + "attn.proj.weight", p + "attn.proj.bias");
+            TorchParameters.LayerNorm(_engine, b.Norm2, source, p + "norm2.weight", p + "norm2.bias");
+            TorchParameters.Linear(_engine, b.Fc1, d, 4 * d, source, p + "mlp.fc1.weight", p + "mlp.fc1.bias");
+            TorchParameters.Linear(_engine, b.Fc2, 4 * d, d, source, p + "mlp.fc2.weight", p + "mlp.fc2.bias");
+        }
+        TorchParameters.Linear(QueryEmbedding, 1, c.Queries * d, source, side + "query_embed", new[] { 1, c.Queries, d });
+        TorchParameters.Linear(QueryPositions, 1, c.Queries * d, source, side + "query_pos_embed", new[] { 1, c.Queries, d });
+        int width = c.Clip.Width;
+        for (int i = 0; i < Fusions.Count; i++)
+        {
+            string p = $"{side}fusion_layers.layer_{c.FusionMap[i].Side}.input_proj.";
+            TorchParameters.LayerNorm(_engine, Fusions[i].Norm, source, p + "0.weight", p + "0.bias");
+            TorchParameters.Conv2d(Fusions[i].Projection, source, p + "1.weight", new[] { d, width, 1, 1 }, p + "1.bias");
+        }
+
+        const string decoder = side + "mask_decoder.";
+        int e = c.DecoderChannels, layers = c.DecoderLayers;
+        int Inputs(int i) => i == 0 ? d : e;
+        for (int i = 0; i < layers; i++)
+        {
+            int outputs = e, attention = i == layers - 1 ? e * c.Clip.Heads : e;
+            TorchParameters.Linear(_engine, QueryMlp[i], Inputs(i), outputs, source, $"{decoder}query_mlp.layers.{i}.weight", $"{decoder}query_mlp.layers.{i}.bias");
+            TorchParameters.Conv2d(PixelMlp[i], source, $"{decoder}pix_mlp.layers.{i}.weight", new[] { outputs, Inputs(i), 1, 1 },
+                $"{decoder}pix_mlp.layers.{i}.bias");
+            TorchParameters.Conv2d(AttentionMlp[i], source, $"{decoder}attn_mlp.layers.{i}.weight", new[] { attention, Inputs(i), 1, 1 },
+                $"{decoder}attn_mlp.layers.{i}.bias");
+        }
+        TorchParameters.Linear(_engine, BiasScaling, 1, 1, source, decoder + "bias_scaling.weight", decoder + "bias_scaling.bias");
+        int textDim = c.Clip.OutputDim;
+        TorchParameters.Linear(BackgroundEmbedding, 1, textDim, source, "ov_classifier.bg_embed", new[] { 1, textDim });
     }
 
     /// <summary>

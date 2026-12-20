@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -134,6 +136,8 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
             throw new ArgumentException("CAT-Seg's decoder has two stages.", nameof(configuration));
         if (textDim != c.Clip.OutputDim) throw new ArgumentException("The CLIP projection must map to the text embedding width.", nameof(textDim));
         Configuration = c;
+        _engine = factory.Engine;
+        _textDim = textDim;
         Clip = new ClipVisionTransformer<T>(factory, c.Clip);
         int width = c.Clip.Width;
         Upsample1 = factory.ConvTranspose(width, c.DecoderGuidanceDims[0], 2, 2);
@@ -167,6 +171,9 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         }
         Head = factory.Conv(inputs, 1, 3, 1, 1);
     }
+
+    private readonly IEngine _engine;
+    private readonly int _textDim;
 
     internal CatSegConfiguration Configuration { get; }
 
@@ -214,6 +221,63 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         return total + inputs * 9 + 1;
     }
 
+    /// <summary>
+    /// Loads the network from a CAT-Seg checkpoint's state dict (KU-CVLAB/CAT-Seg): the CLIP image tower under
+    /// <c>sem_seg_head.predictor.clip_model.visual.</c> (separate query, key and value weights), the guidance upsamplers
+    /// <c>upsample1</c> and <c>upsample2</c>, and the aggregator under <c>sem_seg_head.predictor.transformer.</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        const string visual = "sem_seg_head.predictor.clip_model.visual.";
+        Clip.LoadTorchWeights(source, visual, i => $"{visual}transformer.resblocks.{i}.", visual, packedProjection: false);
+        Upsample1.Load(source, "upsample1.weight", "upsample1.bias");
+        Upsample2.Load(source, "upsample2.weight", "upsample2.bias");
+
+        const string t = "sem_seg_head.predictor.transformer.";
+        int h = c.Hidden, a = c.AppearanceGuidance;
+        for (int i = 0; i < Aggregators.Count; i++)
+        {
+            var layer = Aggregators[i];
+            string p = $"{t}layers.{i}.";
+            LoadSwin(source, layer.First, p + "swin_block.block_1.");
+            LoadSwin(source, layer.Second, p + "swin_block.block_2.");
+            TorchParameters.LayerNorm(_engine, layer.GuidanceNorm, source, p + "swin_block.guidance_norm.weight", p + "swin_block.guidance_norm.bias");
+            layer.Classes.LoadTorchWeights(source, p + "attention.");
+        }
+        TorchParameters.Conv2d(CostEmbedding, source, t + "conv1.weight", new[] { h, c.Prompts, 7, 7 }, t + "conv1.bias");
+        TorchParameters.Conv2d(GuidanceProjection, source, t + "guidance_projection.0.weight", new[] { a, _textDim, 3, 3 },
+            t + "guidance_projection.0.bias");
+        TorchParameters.Linear(_engine, TextGuidanceProjection, _textDim, c.TextGuidance, source, t + "text_guidance_projection.0.weight",
+            t + "text_guidance_projection.0.bias");
+        for (int i = 0; i < DecoderGuidanceProjections.Count; i++)
+            TorchParameters.Conv2d(DecoderGuidanceProjections[i], source, $"{t}decoder_guidance_projection.{i}.0.weight",
+                new[] { c.DecoderGuidanceProjDims[i], c.DecoderGuidanceDims[i], 3, 3 }, $"{t}decoder_guidance_projection.{i}.0.bias");
+        for (int i = 0; i < Decoders.Count; i++)
+        {
+            string p = $"{t}decoder{i + 1}.";
+            Decoders[i].Up.Load(source, p + "up.weight", p + "up.bias");
+            Decoders[i].Conv.LoadTorchWeights(source, p + "conv.double_conv.");
+        }
+        TorchParameters.Conv2d(Head, source, t + "head.weight", new[] { 1, c.DecoderDims[1], 3, 3 }, t + "head.bias");
+    }
+
+    // timm-style names of CAT-Seg's SwinTransformerBlock: norm1, attn.q/k/v/proj, norm2, mlp.fc1/fc2.
+    private void LoadSwin(TorchTensorSource source, SwinBlock block, string prefix)
+    {
+        var c = Configuration;
+        int h = c.Hidden, qk = h + c.AppearanceGuidance;
+        TorchParameters.LayerNorm(_engine, block.Norm1, source, prefix + "norm1.weight", prefix + "norm1.bias");
+        TorchParameters.Linear(_engine, block.Query, qk, h, source, prefix + "attn.q.weight", prefix + "attn.q.bias");
+        TorchParameters.Linear(_engine, block.Key, qk, h, source, prefix + "attn.k.weight", prefix + "attn.k.bias");
+        TorchParameters.Linear(_engine, block.Value, h, h, source, prefix + "attn.v.weight", prefix + "attn.v.bias");
+        TorchParameters.Linear(_engine, block.Projection, h, h, source, prefix + "attn.proj.weight", prefix + "attn.proj.bias");
+        TorchParameters.LayerNorm(_engine, block.Norm2, source, prefix + "norm2.weight", prefix + "norm2.bias");
+        TorchParameters.Linear(_engine, block.Fc1, h, 4 * h, source, prefix + "mlp.fc1.weight", prefix + "mlp.fc1.bias");
+        TorchParameters.Linear(_engine, block.Fc2, 4 * h, h, source, prefix + "mlp.fc2.weight", prefix + "mlp.fc2.bias");
+    }
+
     /// <summary>The per-class logits <c>[B, T, H / 4, W / 4]</c> of images resized to the CLIP resolution, against
     /// normalized text embeddings <c>[T, P, D]</c>.</summary>
     internal Tensor<T> Forward(Tensor<T> images, Tensor<T> text)
@@ -221,6 +285,14 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         var engine = AiDotNetEngine.Current;
         var c = Configuration;
         int b = images.Shape[0], width = c.Clip.Width, t = text.Shape[0];
+        if (c.PadLength > 0 && t > c.PadLength && b > 1)
+        {
+            // CAT-Seg keeps each image's own pad_len highest-cost classes (topk per batch row), so the images run one by one.
+            var perImage = new Tensor<T>[b];
+            int[] size = { 1, images.Shape[1], images.Shape[2], images.Shape[3] };
+            for (int i = 0; i < b; i++) perImage[i] = Forward(engine.TensorSlice(images, new[] { i, 0, 0, 0 }, size), text);
+            return engine.TensorConcatenate(perImage, 0);
+        }
         var clipInput = OpenVocabOps.Resize(images, c.ClipResolution, c.ClipResolution);
         var (tokens, gh, gw) = Clip.Embed(clipInput);
         var intermediate = new Tensor<T>[2];
@@ -375,7 +447,7 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         return new Tensor<T>(new[] { nh * nw, area, area }, new Vector<T>(values));
     }
 
-    // The pad_len classes with the highest maximum cost over prompts and pixels (summed over the batch for one shared set).
+    // The pad_len classes with the highest maximum cost over prompts and pixels (of one image: Forward splits batches).
     private static int[] TopClasses(Tensor<T> cost, int count)
     {
         var engine = AiDotNetEngine.Current;
