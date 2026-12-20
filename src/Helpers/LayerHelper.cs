@@ -26026,7 +26026,6 @@ public static partial class LayerHelper<T>
         }
     }
 
-
     #endregion
 
     #region InternImage Layers
@@ -26103,7 +26102,6 @@ public static partial class LayerHelper<T>
             }
         }
     }
-
 
     #endregion
 
@@ -26193,208 +26191,8 @@ public static partial class LayerHelper<T>
         }
     }
 
-
     #endregion
 
-
-    #region DiffCut Layers
-
-    /// <summary>
-    /// Creates the DiffCut encoder layers using diffusion UNet features.
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffCut.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffCut extracts features from a diffusion model's UNet and applies
-    /// Normalized Cut (graph-based segmentation) to produce zero-shot semantic segmentation
-    /// without any training labels. The encoder captures diffusion features at multiple scales.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Couairon et al., "DiffCut: Catalyzing Zero-Shot Semantic Segmentation
-    /// with Diffusion Features and Recursive Normalized Cut", NeurIPS 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffCutEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 4, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // UNet-style residual block approximation
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
-
-
-    #endregion
-
-    #region DiffSeg Layers
-
-    /// <summary>
-    /// Creates the DiffSeg encoder layers using diffusion self-attention features.
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffSeg.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffSeg produces unsupervised segmentation by merging self-attention
-    /// maps from a diffusion model. It doesn't need any training labels — the segmentation
-    /// emerges directly from the diffusion model's internal attention patterns.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Tian et al., "DiffSeg: A Segmentation Model for Skin Lesions Based
-    /// on Diffusion Difference", arXiv 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffSegEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 2, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // Self-attention feature extraction (diffusion attention map merging)
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                // FFN
-                int ffnDim = channels * 4;
-                yield return new ConvolutionalLayer<T>(
-                    ffnDim,
-                    1, 1, 0,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    1, 1, 0,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
-
-
-    #endregion
-
-
-    #region OneFormer Layers
-
-    /// <summary>
-    /// Creates encoder layers for OneFormer's backbone with text-conditioned features.
-    /// </summary>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropPathRate">Maximum stochastic-depth (drop-path) rate. Applied with the
-    /// paper's linear schedule across all transformer blocks — 0 at the first block, rising to this
-    /// value at the last (Swin-L for OneFormer uses 0.3).</param>
-    /// <returns>Encoder layers for OneFormer.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> OneFormer builds on Mask2Former's encoder but adds text conditioning
-    /// that allows switching between semantic, instance, and panoptic tasks at inference time.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Jain et al., "OneFormer: One Transformer to Rule Universal Image
-    /// Segmentation", CVPR 2023.
-    /// </para>
-    /// </remarks>
-    // OneFormer (Cheng et al. 2022, "One Transformer to Rule Universal Image Segmentation") uses a
-    // Swin-L transformer backbone (embed 192, depths [2,2,18,2], heads [6,12,24,48]). Build the
-    // paper-faithful Swin backbone (patch embed → W-MSA/SW-MSA blocks with alternating shifted windows
-    // → patch merging), then a tokens→spatial adapter (reshape [B,L,C]→[B,fH,fW,C] then transpose to
-    // [B,C,fH,fW]) so OneFormer's conv-based decoder receives [B,C,H,W] features at the /32 stride.
-    // Replaces the earlier hand-rolled full-width-3×3 conv stack (1536→1536 3×3 = 21M-param convs).
-
-
-    #endregion
 
 
     #region MaskDINO Layers
@@ -26407,8 +26205,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-
-
     #region MixedQueryTransformer Layers
 
     /// <summary>
@@ -26418,7 +26214,6 @@ public static partial class LayerHelper<T>
 
 
     #endregion
-
 
     #region UNINEXT Layers
 
@@ -26430,8 +26225,6 @@ public static partial class LayerHelper<T>
 
 
     #endregion
-
-
 
     #region KMaXDeepLab Layers
 

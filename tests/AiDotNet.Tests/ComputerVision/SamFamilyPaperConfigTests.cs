@@ -342,12 +342,12 @@ public class SamFamilyPaperConfigTests
         // tue-mps/coco_panoptic_eomt_large_640 model.safetensors (without the loss's empty_weight and the
         // attn_mask_probs buffers); the paper's Tables 1-4 give 316M.
         Assert.Equal(316_695_686L, EoMTCount(large));
-        // Table 3: ViT-B 93M and ViT-S 24M (COCO, 640).
+        // tue-mps/coco_panoptic_eomt_{base,small}_640_2x model.safetensors (the paper's Table 3 lists 93M and 24M).
         var b = EoMT<double>.Configuration(new EoMTOptions { ModelSize = EoMTModelSize.Base }, 640, 640, 3);
         var s = EoMT<double>.Configuration(new EoMTOptions { ModelSize = EoMTModelSize.Small }, 640, 640, 3);
         Assert.Equal(3, b.QueryBlocks);
-        Assert.Equal(93L, (long)Math.Round(EoMTCount(b) / 1e6));
-        Assert.Equal(24L, (long)Math.Round(EoMTCount(s) / 1e6));
+        Assert.Equal(93_663_110L, EoMTCount(b));
+        Assert.Equal(23_975_942L, EoMTCount(s));
     }
 
     private static EoMTOptions TinyEoMT() => new()
