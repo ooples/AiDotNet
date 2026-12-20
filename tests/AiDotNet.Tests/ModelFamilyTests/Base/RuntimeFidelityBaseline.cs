@@ -795,7 +795,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Semantic.SegNeXt`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Semantic.SegNeXt`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMer`1::DropRate", OptionSensitivityOutcome.Insensitive },
