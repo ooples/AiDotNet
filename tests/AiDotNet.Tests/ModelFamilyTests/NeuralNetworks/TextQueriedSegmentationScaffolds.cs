@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.ComputerVision.Segmentation.Referring;
@@ -140,7 +140,8 @@ public class LISATests : SegmentationTestBase<float>
             options: new LISAOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
 }
 
-/// <summary>Manual scaffold for OMG-LLaVA (Zhang et al. 2024).</summary>
+/// <summary>Manual scaffold for OMG-LLaVA (Zhang et al. 2024): the paper's network (OMG-Seg, InternLM2 with LoRA, the
+/// projectors) at test width.</summary>
 public class OMGLLaVATests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -149,7 +150,7 @@ public class OMGLLaVATests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new OMGLLaVA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new OMGLLaVAOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA(TextQueriedScaffold.NumClasses));
 }
 
 /// <summary>

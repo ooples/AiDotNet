@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -666,7 +666,24 @@ internal static class Mask2FormerTransformerDecoder
             throw new ArgumentException($"The initial queries must be [{b}, {numQueries}, {d}].", nameof(initialQueries));
         var queryPosition = engine.TensorBroadcastTo(
             engine.Reshape(layers[start + spec.QueryEmbedIndex].Forward(identity), new[] { 1, numQueries, d }), queryShape);
+        return RunWithQueries(layers, start, spec, levels, maskFeatures, maskHeight, maskWidth, query, queryPosition);
+    }
 
+    /// <summary>
+    /// Runs the decoder from given queries and query positions <c>[B, M, D]</c> instead of its learned tables: the path
+    /// OMG-LLaVA takes for the queries its LLM's <c>[SEG]</c> tokens project into the decoder's space. <c>M</c> need not
+    /// be the decoder's query count.
+    /// </summary>
+    internal static IReadOnlyList<Mask2FormerPrediction<T>> RunWithQueries<T>(
+        IReadOnlyList<ILayer<T>> layers, int start, Mask2FormerDecoderSpec spec, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
+        Tensor<T> maskFeatures, int maskHeight, int maskWidth, Tensor<T> query, Tensor<T> queryPosition)
+    {
+        if (query is null) throw new ArgumentNullException(nameof(query));
+        if (queryPosition is null) throw new ArgumentNullException(nameof(queryPosition));
+        var engine = AiDotNetEngine.Current;
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1];
+        if (query.Rank != 3 || query.Shape[0] != b || query.Shape[2] != d || !query.Shape.ToArray().SequenceEqual(queryPosition.Shape.ToArray()))
+            throw new ArgumentException($"The queries and their positions must both be [{b}, M, {d}].", nameof(query));
         Tensor<T>? levelEmbedding = spec.Levels > 1
             ? layers[start + spec.LevelIndex].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, spec.Levels, 1), spec.Levels))
             : null;                                                                                        // [L, D]
