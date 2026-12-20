@@ -98,7 +98,7 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
     // model (one class) keeps the base's binary cross-entropy, whose standard step has a learning signal.
     private readonly bool _paperObjective;
     // The loss in place after construction. A loss configured later (SetLossFunction) replaces it and takes the standard step.
-    private readonly ILossFunction<T> _constructedLoss;
+    private readonly ILossFunction<T>? _constructedLoss;
     private PIDNetNetwork<T>? _network;
     #endregion
 

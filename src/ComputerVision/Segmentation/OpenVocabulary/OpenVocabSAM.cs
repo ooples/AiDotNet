@@ -175,7 +175,7 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
         => FrozenLayerRole(layerIndex, declared);
 
     /// <summary>The frozen CLIP backbone (ResNet and attention pool).</summary>
-    private protected override IEnumerable<LayerBase<T>>? FrozenLayers => _network?.Encoder.ClipLayers();
+    private protected override IEnumerable<LayerBase<T>>? FrozenLayers() => _network?.Encoder.ClipLayers();
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardGpu(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardGpu(input);

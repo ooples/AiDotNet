@@ -882,7 +882,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     private Tensor<T> Sample(Tensor<T> map, IReadOnlyList<(double Y, double X)> points)
     {
         int ch = map.Shape[1], h = map.Shape[2], w = map.Shape[3], p = points.Count;
-        var index = new Tensor<int>(new[] { p * 4 });
+        var indices = new int[p * 4];
         var weights = new double[p * 4];
         for (int i = 0; i < p; i++)
         {
@@ -892,7 +892,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
             void Tap(int slot, int yy, int xx, double weight)
             {
                 bool inside = yy >= 0 && yy < h && xx >= 0 && xx < w;
-                index[i * 4 + slot] = inside ? yy * w + xx : 0;
+                indices[i * 4 + slot] = inside ? yy * w + xx : 0;
                 weights[i * 4 + slot] = inside ? weight : 0.0;
             }
             Tap(0, y0, x0, (1 - fy) * (1 - fx));
@@ -900,6 +900,7 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
             Tap(2, y0 + 1, x0, fy * (1 - fx));
             Tap(3, y0 + 1, x0 + 1, fy * fx);
         }
+        var index = new Tensor<int>(indices, new[] { p * 4 });
         var pixels = _engine.TensorTranspose(_engine.Reshape(map, new[] { ch, h * w }));                          // [H·W, C]
         var taps = _engine.Reshape(_engine.TensorIndexSelect(pixels, index, 0), new[] { p, 4, ch });
         var tapWeights = _engine.TensorBroadcastTo(new Tensor<double>(weights, new[] { p, 4, 1 }).Cast<T>(), new[] { p, 4, ch });

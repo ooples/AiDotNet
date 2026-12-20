@@ -301,7 +301,7 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         => FrozenLayerRole(layerIndex, declared);
 
     /// <summary>The frozen CLIP tower.</summary>
-    private protected override IEnumerable<LayerBase<T>>? FrozenLayers => _network?.Clip.AllLayers();
+    private protected override IEnumerable<LayerBase<T>>? FrozenLayers() => _network?.Clip.AllLayers();
 
     /// <summary>The native network encodes the names with its prompt templates; only an ONNX export's pixel embeddings
     /// are scored against the plain name embeddings.</summary>
