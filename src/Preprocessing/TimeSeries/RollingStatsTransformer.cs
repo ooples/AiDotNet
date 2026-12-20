@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -99,6 +105,18 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
             return new Tensor<T>(new[] { 0, outputFeatures });
         }
 
+        if (data.Rank <= 2
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && PercentilesInUnitRange())
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+        }
+
         // Create output tensor
         var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
 
@@ -170,6 +188,337 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(1, GetMaxWindowSize());
+        double[] validBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] sortBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] devBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int statsPerFeature = CountEnabledStats();
+            int[] windows = WindowSizes;
+            var stats = _enabledStats;
+            bool needsSort = (stats & (RollingStatistics.Median | RollingStatistics.IQR | RollingStatistics.MAD
+                | RollingStatistics.FirstQuartile | RollingStatistics.ThirdQuartile)) != 0 || _percentiles.Length > 0;
+
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = statsPerFeature * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        int n = 0;
+                        double sum = 0.0;
+                        double minVal = double.PositiveInfinity;
+                        double maxVal = double.NegativeInfinity;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            if (srcT < 0) continue;
+                            double v = Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            if (!double.IsNaN(v))
+                            {
+                                validBuf[n++] = v;
+                                sum += v;
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+
+                        WriteWindowStatsDouble(validBuf, sortBuf, devBuf, n, sum, minVal, maxVal, needsSort, ref dst, rowOff, ref outCol);
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(validBuf);
+            ArrayPool<double>.Shared.Return(sortBuf);
+            ArrayPool<double>.Shared.Return(devBuf);
+        }
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastFloat(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(1, GetMaxWindowSize());
+        double[] validBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] sortBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] devBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        double[] outBuf = ArrayPool<double>.Shared.Rent(Math.Max(1, CountEnabledStats()));
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int statsPerFeature = CountEnabledStats();
+            int[] windows = WindowSizes;
+            var stats = _enabledStats;
+            bool needsSort = (stats & (RollingStatistics.Median | RollingStatistics.IQR | RollingStatistics.MAD
+                | RollingStatistics.FirstQuartile | RollingStatistics.ThirdQuartile)) != 0 || _percentiles.Length > 0;
+
+            ref double outBufRef = ref MemoryMarshal.GetReference(outBuf.AsSpan());
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = statsPerFeature * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = float.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        int n = 0;
+                        double sum = 0.0;
+                        double minVal = double.PositiveInfinity;
+                        double maxVal = double.NegativeInfinity;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            if (srcT < 0) continue;
+                            float fv = Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            if (!float.IsNaN(fv))
+                            {
+                                double v = fv;
+                                validBuf[n++] = v;
+                                sum += v;
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+
+                        int tmpCol = 0;
+                        WriteWindowStatsDouble(validBuf, sortBuf, devBuf, n, sum, minVal, maxVal, needsSort, ref outBufRef, 0, ref tmpCol);
+                        for (int k = 0; k < tmpCol; k++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)outBuf[k];
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(validBuf);
+            ArrayPool<double>.Shared.Return(sortBuf);
+            ArrayPool<double>.Shared.Return(devBuf);
+            ArrayPool<double>.Shared.Return(outBuf);
+        }
+        return output;
+    }
+
+    private void WriteWindowStatsDouble(
+        double[] validBuf, double[] sortBuf, double[] devBuf, int n,
+        double sum, double minVal, double maxVal, bool needsSort,
+        ref double dst, int rowOff, ref int outCol)
+    {
+        var stats = _enabledStats;
+        bool hasValid = n > 0;
+        double mean = hasValid ? sum / n : double.NaN;
+
+        double variance = double.NaN;
+        double std = double.NaN;
+        if (n >= 2 && (stats & (RollingStatistics.StandardDeviation | RollingStatistics.Variance | RollingStatistics.Skewness | RollingStatistics.Kurtosis)) != 0)
+        {
+            double sumSq = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double d = validBuf[i] - mean;
+                sumSq += d * d;
+            }
+            variance = sumSq / (n - 1);
+            std = Math.Sqrt(variance);
+        }
+
+        if (needsSort && hasValid)
+        {
+            Array.Copy(validBuf, 0, sortBuf, 0, n);
+            Array.Sort(sortBuf, 0, n);
+        }
+
+        if ((stats & RollingStatistics.Mean) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = mean;
+
+        if ((stats & RollingStatistics.Median) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? SortedMedian(sortBuf, n) : double.NaN;
+
+        if ((stats & RollingStatistics.StandardDeviation) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = std;
+
+        if ((stats & RollingStatistics.Variance) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = variance;
+
+        if ((stats & RollingStatistics.Min) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? minVal : double.NaN;
+
+        if ((stats & RollingStatistics.Max) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? maxVal : double.NaN;
+
+        if ((stats & RollingStatistics.Sum) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? sum : double.NaN;
+
+        if ((stats & RollingStatistics.Count) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = n;
+
+        if ((stats & RollingStatistics.Range) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? maxVal - minVal : double.NaN;
+
+        if ((stats & RollingStatistics.Skewness) != 0)
+        {
+            double skew = double.NaN;
+            if (n >= 3)
+            {
+                if (std < 1e-10) skew = 0.0;
+                else
+                {
+                    double sumCubed = 0.0;
+                    double invStd = 1.0 / std;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double z = (validBuf[i] - mean) * invStd;
+                        sumCubed += z * z * z;
+                    }
+                    skew = (n / ((n - 1.0) * (n - 2.0))) * sumCubed;
+                }
+            }
+            Unsafe.Add(ref dst, rowOff + outCol++) = skew;
+        }
+
+        if ((stats & RollingStatistics.Kurtosis) != 0)
+        {
+            double kurt = double.NaN;
+            if (n >= 4)
+            {
+                if (std < 1e-10) kurt = 0.0;
+                else
+                {
+                    double sumFourth = 0.0;
+                    double invStd = 1.0 / std;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double z = (validBuf[i] - mean) * invStd;
+                        double z2 = z * z;
+                        sumFourth += z2 * z2;
+                    }
+                    double k = (double)n * (n + 1.0) / ((n - 1.0) * (n - 2.0) * (n - 3.0)) * sumFourth;
+                    double adj = 3.0 * (n - 1.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0));
+                    kurt = k - adj;
+                }
+            }
+            Unsafe.Add(ref dst, rowOff + outCol++) = kurt;
+        }
+
+        if ((stats & RollingStatistics.IQR) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? SortedPercentile(sortBuf, n, 0.75) - SortedPercentile(sortBuf, n, 0.25) : double.NaN;
+
+        if ((stats & RollingStatistics.MAD) != 0)
+        {
+            double mad = double.NaN;
+            if (hasValid)
+            {
+                double med = SortedMedian(sortBuf, n);
+                for (int i = 0; i < n; i++) devBuf[i] = Math.Abs(validBuf[i] - med);
+                Array.Sort(devBuf, 0, n);
+                mad = SortedMedian(devBuf, n);
+            }
+            Unsafe.Add(ref dst, rowOff + outCol++) = mad;
+        }
+
+        if ((stats & RollingStatistics.FirstQuartile) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? SortedPercentile(sortBuf, n, 0.25) : double.NaN;
+
+        if ((stats & RollingStatistics.ThirdQuartile) != 0)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? SortedPercentile(sortBuf, n, 0.75) : double.NaN;
+
+        for (int pi = 0; pi < _percentiles.Length; pi++)
+            Unsafe.Add(ref dst, rowOff + outCol++) = hasValid ? SortedPercentile(sortBuf, n, _percentiles[pi]) : double.NaN;
+    }
+
+    private static double SortedMedian(double[] sorted, int n) =>
+        (n & 1) == 1 ? sorted[n >> 1] : (sorted[(n >> 1) - 1] + sorted[n >> 1]) * 0.5;
+
+    /// <summary>
+    /// The percentile array is the caller's (mutable) options array and is validated only at
+    /// construction. SortedPercentile indexes a pooled buffer longer than the window, so a value
+    /// outside [0, 1] would read stale slots instead of failing like ComputePercentile does;
+    /// such configurations run the reference path.
+    /// </summary>
+    private bool PercentilesInUnitRange()
+    {
+        double[] percentiles = _percentiles;
+        for (int i = 0; i < percentiles.Length; i++)
+        {
+            double p = percentiles[i];
+            if (!(p >= 0.0 && p <= 1.0)) return false;
+        }
+        return true;
+    }
+
+    private static double SortedPercentile(double[] sorted, int n, double percentile)
+    {
+        if (n == 1) return sorted[0];
+        double rank = percentile * (n - 1);
+        int lower = (int)Math.Floor(rank);
+        int upper = (int)Math.Ceiling(rank);
+        if (lower == upper) return sorted[lower];
+        double weight = rank - lower;
+        return sorted[lower] * (1.0 - weight) + sorted[upper] * weight;
     }
 
     /// <inheritdoc />

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -104,6 +110,22 @@ public class WOEEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         _nInputFeatures = data.Columns;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && data.Rows > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitDouble(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitFloat(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+        }
 
         // Count total events (1s) and non-events (0s)
         var y = Tensor<T>.FromVector(target);
@@ -236,6 +258,219 @@ public class WOEEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return ivValues;
+    }
+
+    private void FitDouble(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        ref double ySrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        byte[] isEvent = ArrayPool<byte>.Shared.Rent(rows);
+        double[] keys = ArrayPool<double>.Shared.Rent(rows);
+        byte[] evCopy = ArrayPool<byte>.Shared.Rent(rows);
+        try
+        {
+            int totalEvents = 0;
+            int totalNonEvents = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                double yv = Unsafe.Add(ref ySrc, r);
+                if (Math.Abs(yv - 1.0) < 1e-10)
+                {
+                    isEvent[r] = 1;
+                    totalEvents++;
+                }
+                else if (Math.Abs(yv) < 1e-10)
+                {
+                    isEvent[r] = 0;
+                    totalNonEvents++;
+                }
+                else
+                {
+                    throw new ArgumentException($"Target must be binary (0 or 1). Found value: {yv}");
+                }
+            }
+
+            if (totalEvents == 0 || totalNonEvents == 0)
+            {
+                throw new ArgumentException("Target must contain both classes (0 and 1).");
+            }
+
+            _woeValues = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+            ref double xSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                for (int r = 0; r < rows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref xSrc, r * cols + col);
+                    evCopy[r] = isEvent[r];
+                }
+                Array.Sort(keys, evCopy, 0, rows);
+
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (keys[r] != keys[r - 1] && !(double.IsNaN(keys[r]) && double.IsNaN(keys[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var woeVec = new Vector<T>(unique);
+                ref double cDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref double wDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(woeVec.AsWritableSpan()));
+
+                double denomEvents = totalEvents + _regularization * unique;
+                double denomNonEvents = totalNonEvents + _regularization * unique;
+
+                int u = 0;
+                int runStart = 0;
+                int runEvents = evCopy[0];
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (keys[r] != keys[r - 1] && !(double.IsNaN(keys[r]) && double.IsNaN(keys[r - 1]))))
+                    {
+                        int cnt = r - runStart;
+                        int nonEv = cnt - runEvents;
+                        double distEv = (runEvents + _regularization) / denomEvents;
+                        double distNonEv = (nonEv + _regularization) / denomNonEvents;
+                        double w = Math.Log(distEv / distNonEv);
+                        if (w < -5.0) w = -5.0;
+                        else if (w > 5.0) w = 5.0;
+                        Unsafe.Add(ref cDst, u) = keys[runStart];
+                        Unsafe.Add(ref wDst, u) = w;
+                        u++;
+                        if (r < rows)
+                        {
+                            runStart = r;
+                            runEvents = evCopy[r];
+                        }
+                    }
+                    else
+                    {
+                        runEvents += evCopy[r];
+                    }
+                }
+
+                _woeValues[col] = new CategoryValueMap<T>(catVec, woeVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(isEvent);
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<byte>.Shared.Return(evCopy);
+        }
+    }
+
+    private void FitFloat(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        ref float ySrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        float tol = (float)NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+        byte[] isEvent = ArrayPool<byte>.Shared.Rent(rows);
+        float[] keys = ArrayPool<float>.Shared.Rent(rows);
+        byte[] evCopy = ArrayPool<byte>.Shared.Rent(rows);
+        try
+        {
+            int totalEvents = 0;
+            int totalNonEvents = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                float yv = Unsafe.Add(ref ySrc, r);
+                if (Math.Abs(yv - 1f) < tol)
+                {
+                    isEvent[r] = 1;
+                    totalEvents++;
+                }
+                else if (Math.Abs(yv) < tol)
+                {
+                    isEvent[r] = 0;
+                    totalNonEvents++;
+                }
+                else
+                {
+                    throw new ArgumentException($"Target must be binary (0 or 1). Found value: {yv}");
+                }
+            }
+
+            if (totalEvents == 0 || totalNonEvents == 0)
+            {
+                throw new ArgumentException("Target must contain both classes (0 and 1).");
+            }
+
+            _woeValues = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+            ref float xSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                for (int r = 0; r < rows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref xSrc, r * cols + col);
+                    evCopy[r] = isEvent[r];
+                }
+                Array.Sort(keys, evCopy, 0, rows);
+
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (keys[r] != keys[r - 1] && !(float.IsNaN(keys[r]) && float.IsNaN(keys[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var woeVec = new Vector<T>(unique);
+                ref float cDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref float wDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(woeVec.AsWritableSpan()));
+
+                double denomEvents = totalEvents + _regularization * unique;
+                double denomNonEvents = totalNonEvents + _regularization * unique;
+
+                int u = 0;
+                int runStart = 0;
+                int runEvents = evCopy[0];
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (keys[r] != keys[r - 1] && !(float.IsNaN(keys[r]) && float.IsNaN(keys[r - 1]))))
+                    {
+                        int cnt = r - runStart;
+                        int nonEv = cnt - runEvents;
+                        double distEv = (runEvents + _regularization) / denomEvents;
+                        double distNonEv = (nonEv + _regularization) / denomNonEvents;
+                        double w = Math.Log(distEv / distNonEv);
+                        if (w < -5.0) w = -5.0;
+                        else if (w > 5.0) w = 5.0;
+                        Unsafe.Add(ref cDst, u) = keys[runStart];
+                        Unsafe.Add(ref wDst, u) = (float)w;
+                        u++;
+                        if (r < rows)
+                        {
+                            runStart = r;
+                            runEvents = evCopy[r];
+                        }
+                    }
+                    else
+                    {
+                        runEvents += evCopy[r];
+                    }
+                }
+
+                _woeValues[col] = new CategoryValueMap<T>(catVec, woeVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(isEvent);
+            ArrayPool<float>.Shared.Return(keys);
+            ArrayPool<byte>.Shared.Return(evCopy);
+        }
     }
 
     /// <summary>

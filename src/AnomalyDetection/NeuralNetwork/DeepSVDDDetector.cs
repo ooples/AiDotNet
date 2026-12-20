@@ -19,9 +19,10 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Initialize network and compute center from initial encodings
-/// 2. Train network to minimize distance of normal points to center
-/// 3. Anomaly score is the distance to the center
+/// 1. Pretrain the network as the encoder of an autoencoder (reconstruction loss)
+/// 2. Fix the center at the mean output of the pretrained network (coordinates near 0 lifted to +-0.1)
+/// 3. Train the network to minimize the mean squared distance of the training points to the center
+/// 4. Anomaly score is the squared distance to the center
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -51,8 +52,9 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: bias-free layers and a fixed, eps-lifted center (Ruff et al. 2018).</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>Version 1: bias-free layers and a fixed, eps-lifted center (Ruff et al. 2018). Version 2: autoencoder
+    /// pretraining, affine-free batch normalization, LeakyReLU and weight decay as in the reference implementation.</remarks>
+    private protected override int ScoringVersion => 2;
 
     private readonly int _hiddenDim;
     private readonly int _outputDim;
@@ -68,6 +70,16 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _w2;
     [AiDotNet.Attributes.TrainableParameter]
     private Matrix<T>? _w3;
+
+    // Running statistics of the affine-free batch normalization after the two hidden layers
+    [Buffer]
+    private Vector<T>? _bnMean1;
+    [Buffer]
+    private Vector<T>? _bnVar1;
+    [Buffer]
+    private Vector<T>? _bnMean2;
+    [Buffer]
+    private Vector<T>? _bnVar2;
 
     // Hypersphere center
     [Buffer]
@@ -138,22 +150,22 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        int n = X.Rows;
         _inputDim = X.Columns;
 
         // Normalize data and store normalization parameters
         var (normalizedData, means, stds) = NormalizeData(X);
         _dataMeans = means;
         _dataStds = stds;
+        var values = AnomalyTensorOps.ToTensor(normalizedData);
 
-        // Initialize network weights
-        InitializeWeights();
-
-        // The center is the mean initial output and stays fixed during training (Ruff et al. 2018, Section 3.3)
-        _center = ComputeCenter(normalizedData);
-
-        // Train network
-        TrainNetwork(normalizedData);
+        // Ruff et al. (2018), Section 4.1: pretrain the network as the encoder of an autoencoder, keep its weights,
+        // then fix the center at the mean output of the pretrained network and train on the one-class objective.
+        var encoder = new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random);
+        var decoder = new BiasFreeMlp(new[] { _outputDim, _hiddenDim, _hiddenDim, _inputDim }, _random);
+        PretrainAutoencoder(encoder, decoder, values);
+        _center = ComputeCenter(encoder.Forward(values, training: false));
+        TrainOneClass(encoder, values, _center);
+        StoreEncoder(encoder);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -180,115 +192,243 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     {
         if (_inputDim > 0 && _w1 is null)
         {
-            InitializeWeights();
+            StoreEncoder(new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random));
         }
     }
 
-    private void InitializeWeights()
+    // Copies the encoder's weights and batch-norm running statistics into the detector's persisted fields.
+    private void StoreEncoder(BiasFreeMlp encoder)
     {
-        double scale1 = Math.Sqrt(2.0 / (_inputDim + _hiddenDim));
-        double scale2 = Math.Sqrt(2.0 / (_hiddenDim + _hiddenDim));
-        double scale3 = Math.Sqrt(2.0 / (_hiddenDim + _outputDim));
-
-        _w1 = InitializeMatrix(_inputDim, _hiddenDim, scale1);
-        _w2 = InitializeMatrix(_hiddenDim, _hiddenDim, scale2);
-        _w3 = InitializeMatrix(_hiddenDim, _outputDim, scale3);
-    }
-
-    private Matrix<T> InitializeMatrix(int rows, int cols, double scale)
-    {
-        var matrix = new Matrix<T>(rows, cols);
-        SeededNoiseTensors.WriteStandardNormal(matrix.AsWritableSpan(), _random, scale);
-        return matrix;
+        _w1 = encoder.Weights[0].ToMatrix();
+        _w2 = encoder.Weights[1].ToMatrix();
+        _w3 = encoder.Weights[2].ToMatrix();
+        _bnMean1 = encoder.RunningMeans[0].ToVector();
+        _bnVar1 = encoder.RunningVars[0].ToVector();
+        _bnMean2 = encoder.RunningMeans[1].ToVector();
+        _bnVar2 = encoder.RunningVars[1].ToVector();
     }
 
     // Mean network output over the rows of data, with coordinates closer to 0 than eps = 0.1 moved to +-eps (Ruff et
-    // al. 2018; pyod DeepSVDD._init_c): a center coordinate at 0 is reachable by zero weights on a bias-free network.
-    private Vector<T> ComputeCenter(Matrix<T> data)
+    // al. 2018; Deep-SVDD-PyTorch init_center_c): a center coordinate at 0 is reachable by zero weights on a bias-free
+    // network. Exact zeros go to +eps.
+    internal static Vector<T> ComputeCenter(Tensor<T> outputs)
     {
-        var engine = Engine;
-        var (_, _, output) = Forward(AnomalyTensorOps.ToTensor(data));
-        var center = engine.ReduceMean(output, new[] { 0 }, false);
-        T eps = NumOps.FromDouble(0.1);
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var center = engine.ReduceMean(outputs, new[] { 0 }, false);
+        int dim = center.Length;
+        T eps = numOps.FromDouble(0.1);
         var small = engine.TensorLessThan(engine.TensorAbs(center), eps);
-        var negative = engine.TensorLessThan(center, NumOps.Zero);
-        var positive = engine.TensorGreaterThan(center, NumOps.Zero);
-        var lifted = engine.TensorWhere(engine.TensorMultiply(small, negative),
-            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { _outputDim }), NumOps.Negate(eps)), center);
-        lifted = engine.TensorWhere(engine.TensorMultiply(small, positive),
-            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { _outputDim }), eps), lifted);
+        var negative = engine.TensorLessThan(center, numOps.Zero);
+        var lifted = engine.TensorWhere(small,
+            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { dim }), eps), center);
+        lifted = engine.TensorWhere(engine.TensorMultiply(small, negative),
+            engine.TensorMultiplyScalar(Tensor<T>.CreateOnes(new[] { dim }), numOps.Negate(eps)), lifted);
         return lifted.ToVector();
     }
 
-    // Batched bias-free forward pass: h1 = ReLU(x W1), h2 = ReLU(h1 W2), output = h2 W3 (linear).
-    private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Forward(Tensor<T> x)
+    // Autoencoder pretraining on the mean squared reconstruction error (Ruff et al. 2018, Section 4.1: 150 + 100
+    // epochs, the learning rate divided by 10 for the last 100, weight decay 1e-6).
+    private void PretrainAutoencoder(BiasFreeMlp encoder, BiasFreeMlp decoder, Tensor<T> values)
     {
-        var w1 = _w1;
-        var w2 = _w2;
-        var w3 = _w3;
-        if (w1 == null || w2 == null || w3 == null)
-        {
-            throw new InvalidOperationException("Weights not initialized.");
-        }
-
         var engine = Engine;
-        var h1 = engine.TensorMax(engine.TensorMatMul(x, Tensor<T>.FromMatrix(w1)), NumOps.Zero);
-        var h2 = engine.TensorMax(engine.TensorMatMul(h1, Tensor<T>.FromMatrix(w2)), NumOps.Zero);
-        var output = engine.TensorMatMul(h2, Tensor<T>.FromMatrix(w3));
-        return (h1, h2, output);
+        T scale = NumOps.FromDouble(2.0 / _inputDim);
+        RunEpochs(values, 150.0 / 250.0, (x, lr) =>
+        {
+            var reconstruction = decoder.Forward(encoder.Forward(x, training: true), training: true);
+            T rowScale = NumOps.Divide(scale, NumOps.FromDouble(x.Shape[0]));
+            var dReconstruction = engine.TensorMultiplyScalar(engine.TensorSubtract(reconstruction, x), rowScale);
+            var dCode = decoder.Backward(dReconstruction);
+            encoder.Backward(dCode);
+            decoder.Step(lr);
+            encoder.Step(lr);
+        });
     }
 
-    private void TrainNetwork(Matrix<T> data)
+    // One-class Deep SVDD objective mean_i ||phi(x_i) - c||^2 + weight decay (Ruff et al. 2018, Eq. 4; 250 + 100
+    // epochs, the learning rate divided by 10 for the last 100).
+    private void TrainOneClass(BiasFreeMlp encoder, Tensor<T> values, Vector<T> center)
     {
-        var center = _center;
-        if (_w1 == null || _w2 == null || _w3 == null || center == null)
-        {
-            throw new InvalidOperationException("Weights or center not initialized.");
-        }
-
         var engine = Engine;
-        int n = data.Rows;
-        int batchSize = Math.Min(32, n);
-        var values = AnomalyTensorOps.ToTensor(data);
-        T two = NumOps.FromDouble(2);
+        RunEpochs(values, 250.0 / 350.0, (x, lr) =>
+        {
+            var output = encoder.Forward(x, training: true);
+            T rowScale = NumOps.FromDouble(2.0 / x.Shape[0]);
+            encoder.Backward(engine.TensorMultiplyScalar(
+                AnomalyTensorOps.SubtractRow(output, center.AsTensor()), rowScale));
+            encoder.Step(lr);
+        });
+    }
 
+    // Shuffled mini-batches of 32 for the configured number of epochs; the learning rate drops by 10 once the given
+    // fraction of the epochs has run (the paper's two-phase schedule).
+    private void RunEpochs(Tensor<T> values, double milestoneFraction, Action<Tensor<T>, T> trainBatch)
+    {
+        int n = values.Shape[0];
+        int batchSize = Math.Min(32, n);
+        int milestone = (int)(_epochs * milestoneFraction);
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
+            T lr = NumOps.FromDouble(epoch < milestone ? _learningRate : _learningRate * 0.1);
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
-
             for (int batch = 0; batch < n; batch += batchSize)
             {
                 int actualBatchSize = Math.Min(batchSize, n - batch);
                 var batchRows = new int[actualBatchSize];
                 Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
-                var x = AnomalyTensorOps.SelectRows(values, batchRows);
-                var (h1, h2, output) = Forward(x);
-
-                // Gradient of the loss ||output - center||^2, summed over the batch, back-propagated through
-                // the output layer and the two ReLU layers
-                var dOutput = engine.TensorMultiplyScalar(AnomalyTensorOps.SubtractRow(output, center.AsTensor()), two);
-                var w2 = Tensor<T>.FromMatrix(_w2);
-                var w3 = Tensor<T>.FromMatrix(_w3);
-                var dW3 = engine.TensorMatMul(engine.TensorTranspose(h2), dOutput);
-                var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOutput, engine.TensorTranspose(w3)),
-                    engine.TensorGreaterThan(h2, NumOps.Zero));
-                var dW2 = engine.TensorMatMul(engine.TensorTranspose(h1), dH2);
-                var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w2)),
-                    engine.TensorGreaterThan(h1, NumOps.Zero));
-                var dW1 = engine.TensorMatMul(engine.TensorTranspose(x), dH1);
-
-                // Update weights: w = w - lr * g with lr = learningRate / batch size
-                T lr = NumOps.FromDouble(_learningRate / actualBatchSize);
-                _w1 = Step(Tensor<T>.FromMatrix(_w1), dW1, lr).ToMatrix();
-                _w2 = Step(w2, dW2, lr).ToMatrix();
-                _w3 = Step(w3, dW3, lr).ToMatrix();
+                trainBatch(AnomalyTensorOps.SelectRows(values, batchRows), lr);
             }
         }
     }
 
-    // weights - lr * gradients
-    private Tensor<T> Step(Tensor<T> weights, Tensor<T> gradients, T lr)
-        => Engine.TensorSubtract(weights, Engine.TensorMultiplyScalar(gradients, lr));
+    // Scoring-time forward pass of the stored encoder (batch norm with its running statistics).
+    private Tensor<T> Encode(Tensor<T> x)
+    {
+        if (_w1 == null || _w2 == null || _w3 == null || _bnMean1 == null || _bnVar1 == null
+            || _bnMean2 == null || _bnVar2 == null)
+        {
+            throw new InvalidOperationException("Weights not initialized.");
+        }
+
+        var engine = Engine;
+        var h1 = BiasFreeMlp.NormalizeActivate(engine.TensorMatMul(x, Tensor<T>.FromMatrix(_w1)),
+            _bnMean1.AsTensor(), _bnVar1.AsTensor());
+        var h2 = BiasFreeMlp.NormalizeActivate(engine.TensorMatMul(h1, Tensor<T>.FromMatrix(_w2)),
+            _bnMean2.AsTensor(), _bnVar2.AsTensor());
+        return engine.TensorMatMul(h2, Tensor<T>.FromMatrix(_w3));
+    }
+
+    /// <summary>
+    /// The bias-free network of the reference implementation (Deep-SVDD-PyTorch): every hidden layer is
+    /// x W, batch normalization without affine parameters (eps 1e-4, momentum 0.1), then LeakyReLU (slope 0.01);
+    /// the output layer is linear. Trained with SGD and weight decay 1e-6.
+    /// </summary>
+    private sealed class BiasFreeMlp
+    {
+        private const double BatchNormEps = 1e-4;
+        private const double Momentum = 0.1;
+        private const double LeakySlope = 0.01;
+        private const double WeightDecay = 1e-6;
+
+        private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+        private static IEngine Eng => AiDotNetEngine.Current;
+
+        private readonly Tensor<T>[] _gradients;
+        private readonly Tensor<T>[] _inputs;
+        private readonly Tensor<T>[] _normalized;
+        private readonly Tensor<T>[] _invStd;
+
+        public Tensor<T>[] Weights { get; }
+        public Tensor<T>[] RunningMeans { get; }
+        public Tensor<T>[] RunningVars { get; }
+
+        public BiasFreeMlp(int[] dims, Random random)
+        {
+            int layers = dims.Length - 1;
+            Weights = new Tensor<T>[layers];
+            RunningMeans = new Tensor<T>[layers - 1];
+            RunningVars = new Tensor<T>[layers - 1];
+            _gradients = new Tensor<T>[layers];
+            _inputs = new Tensor<T>[layers];
+            _normalized = new Tensor<T>[layers - 1];
+            _invStd = new Tensor<T>[layers - 1];
+            for (int k = 0; k < layers; k++)
+            {
+                var w = new Matrix<T>(dims[k], dims[k + 1]);
+                SeededNoiseTensors.WriteStandardNormal(w.AsWritableSpan(), random,
+                    Math.Sqrt(2.0 / (dims[k] + dims[k + 1])));
+                Weights[k] = Tensor<T>.FromMatrix(w);
+                if (k < layers - 1)
+                {
+                    RunningMeans[k] = new Tensor<T>(new[] { dims[k + 1] });
+                    RunningVars[k] = Tensor<T>.CreateOnes(new[] { dims[k + 1] });
+                }
+            }
+        }
+
+        // (z - mean) / sqrt(var + eps), then LeakyReLU.
+        public static Tensor<T> NormalizeActivate(Tensor<T> z, Tensor<T> mean, Tensor<T> variance)
+        {
+            var invStd = Eng.TensorReciprocal(Eng.TensorSqrt(Eng.TensorAddScalar(variance, Ops.FromDouble(BatchNormEps))));
+            return Eng.LeakyReLU(AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.SubtractRow(z, mean), invStd),
+                Ops.FromDouble(LeakySlope));
+        }
+
+        public Tensor<T> Forward(Tensor<T> x, bool training)
+        {
+            var h = x;
+            for (int k = 0; k < Weights.Length; k++)
+            {
+                _inputs[k] = h;
+                var z = Eng.TensorMatMul(h, Weights[k]);
+                if (k == Weights.Length - 1)
+                {
+                    return z;
+                }
+
+                Tensor<T> mean = RunningMeans[k];
+                Tensor<T> variance = RunningVars[k];
+                if (training)
+                {
+                    int rows = z.Shape[0];
+                    mean = Eng.ReduceMean(z, new[] { 0 }, false);
+                    variance = Eng.ReduceMean(Eng.TensorSquare(AnomalyTensorOps.SubtractRow(z, mean)), new[] { 0 }, false);
+                    var unbiased = Eng.TensorMultiplyScalar(variance, Ops.FromDouble(rows > 1 ? rows / (rows - 1.0) : 1.0));
+                    RunningMeans[k] = Blend(RunningMeans[k], mean);
+                    RunningVars[k] = Blend(RunningVars[k], unbiased);
+                }
+
+                _invStd[k] = Eng.TensorReciprocal(Eng.TensorSqrt(Eng.TensorAddScalar(variance, Ops.FromDouble(BatchNormEps))));
+                _normalized[k] = AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.SubtractRow(z, mean), _invStd[k]);
+                h = Eng.LeakyReLU(_normalized[k], Ops.FromDouble(LeakySlope));
+            }
+
+            return h;
+        }
+
+        // Back-propagates dOutput through a training-mode Forward, storing the weight gradients; returns dInput.
+        public Tensor<T> Backward(Tensor<T> dOutput)
+        {
+            var d = dOutput;
+            for (int k = Weights.Length - 1; k >= 0; k--)
+            {
+                if (k < Weights.Length - 1)
+                {
+                    var zn = _normalized[k];
+                    var slope = Eng.TensorAddScalar(
+                        Eng.TensorMultiplyScalar(Eng.TensorGreaterThan(zn, Ops.Zero), Ops.FromDouble(1 - LeakySlope)),
+                        Ops.FromDouble(LeakySlope));
+                    d = Eng.TensorMultiply(d, slope);
+
+                    // Batch-norm backward: (d - mean(d) - zn * mean(d * zn)) / std
+                    var meanD = Eng.ReduceMean(d, new[] { 0 }, false);
+                    var meanDz = Eng.ReduceMean(Eng.TensorMultiply(d, zn), new[] { 0 }, false);
+                    d = AnomalyTensorOps.MultiplyRow(
+                        Eng.TensorSubtract(AnomalyTensorOps.SubtractRow(d, meanD), AnomalyTensorOps.MultiplyRow(zn, meanDz)),
+                        _invStd[k]);
+                }
+
+                _gradients[k] = Eng.TensorMatMul(Eng.TensorTranspose(_inputs[k]), d);
+                d = Eng.TensorMatMul(d, Eng.TensorTranspose(Weights[k]));
+            }
+
+            return d;
+        }
+
+        // w = w - lr * (g + weightDecay * w)
+        public void Step(T lr)
+        {
+            for (int k = 0; k < Weights.Length; k++)
+            {
+                var g = Eng.TensorAdd(_gradients[k], Eng.TensorMultiplyScalar(Weights[k], Ops.FromDouble(WeightDecay)));
+                Weights[k] = Eng.TensorSubtract(Weights[k], Eng.TensorMultiplyScalar(g, lr));
+            }
+        }
+
+        private static Tensor<T> Blend(Tensor<T> running, Tensor<T> batch)
+            => Eng.TensorAdd(Eng.TensorMultiplyScalar(running, Ops.FromDouble(1 - Momentum)),
+                Eng.TensorMultiplyScalar(batch, Ops.FromDouble(Momentum)));
+    }
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
@@ -320,7 +460,7 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         var engine = Engine;
         var normalized = AnomalyTensorOps.DivideRow(
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), dataMeans.AsTensor()), dataStds.AsTensor());
-        var (_, _, output) = Forward(normalized);
+        var output = Encode(normalized);
         return engine.ReduceSum(engine.TensorSquare(AnomalyTensorOps.SubtractRow(output, center.AsTensor())),
             new[] { 1 }, false).ToVector();
     }

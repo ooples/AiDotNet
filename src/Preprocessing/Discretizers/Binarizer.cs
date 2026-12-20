@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -82,6 +88,25 @@ public class Binarizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, NumOps.ToDouble(_threshold), GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, (float)NumOps.ToDouble(_threshold), GetColumnsToProcess(numColumns));
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var columns = new List<Tensor<T>>(numColumns);
 
@@ -94,6 +119,74 @@ public class Binarizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, double threshold, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? (v > threshold ? 1.0 : 0.0) : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, float threshold, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? (v > threshold ? 1f : 0f) : v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
     }
 
     /// <summary>

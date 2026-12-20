@@ -329,13 +329,35 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         if (loss is null) throw new ArgumentNullException(nameof(loss));
         var network = qNetwork as NeuralNetworkBase<T>
             ?? throw new ArgumentException($"The Q-network must derive from NeuralNetworkBase<T> to train on a custom loss; got {qNetwork.GetType().Name}.", nameof(qNetwork));
-        var mask = TakenActionMask(takenActions, actionCount);
-        var targets = Tensor<T>.FromVector(tdTargets);
+        if (takenActions is null) throw new ArgumentNullException(nameof(takenActions));
+        if (tdTargets is null) throw new ArgumentNullException(nameof(tdTargets));
+        if (tdTargets.Length != takenActions.Count)
+            throw new ArgumentException(
+                $"Expected one TD target per transition ({takenActions.Count}); got {tdTargets.Length}.", nameof(tdTargets));
+
+        // The taken actions travel IN the target, not in the loss closure: a compiled step binds its input and target
+        // afresh every step but freezes every other tensor its loss reads. A mask captured by the closure was the first
+        // batch's mask for the whole run, so every later update regressed the first batch's actions onto the new TD
+        // targets: which action an agent took stopped mattering (its exploration options changed nothing) and DQN could
+        // not learn a two-armed bandit. Row i is [one-hot(a_i), y_i].
+        var engine = AiDotNetEngine.Current;
+        var packed = engine.Concat(new[]
+        {
+            TakenActionMask(takenActions, actionCount),
+            engine.Reshape(Tensor<T>.FromVector(tdTargets), new[] { tdTargets.Length, 1 }),
+        }, 1);
+
         // The standard custom tape step (not TrainWithCustomLoss) so the network's own gradient clipping (MaxGradNorm)
         // still bounds the update, as it did when the agents called Train.
-        return network.TrainCustomTapeStep(states, targets, network.ForwardForTraining,
-            (q, y) => loss.ComputeTapeLoss(TakenActionValues(q, mask), y));
+        return network.TrainCustomTapeStep(states, packed, network.ForwardForTraining,
+            (q, y) => loss.ComputeTapeLoss(
+                TakenActionValues(q, SliceColumns(y, 0, actionCount)),
+                AiDotNetEngine.Current.Reshape(SliceColumns(y, actionCount, 1), new[] { y.Shape[0] })));
     }
+
+    /// <summary>Columns [<paramref name="start"/>, <paramref name="start"/> + <paramref name="width"/>) of a [rows, columns] tensor.</summary>
+    private static Tensor<T> SliceColumns(Tensor<T> matrix, int start, int width) =>
+        AiDotNetEngine.Current.TensorSlice(matrix, new[] { 0, start }, new[] { matrix.Shape[0], width });
 
     /// <summary>
     /// The loss between the Q-values of the taken actions and their TD targets, and its gradient with respect to each

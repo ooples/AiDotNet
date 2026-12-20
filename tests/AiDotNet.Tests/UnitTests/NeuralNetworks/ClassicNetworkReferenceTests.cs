@@ -129,6 +129,21 @@ public class ClassicNetworkReferenceTests
     }
 
     [Fact]
+    public void Hopfield_PatternsStoredOneCallAtATime_GiveTheSameMemoryAsStoredTogether()
+    {
+        // Hebbian storage is a sum over patterns: storing the two patterns in separate calls must give the same
+        // W = (1/2)(p1 p1^T + p2 p2^T) as storing them together, not let the second call replace the first.
+        var hopfield = new HopfieldNetwork<double>(Architecture(8, 8), 8);
+        hopfield.Train(new System.Collections.Generic.List<Vector<double>> { new Vector<double>(new double[] { 1, -1, 1, -1, 1, -1, 1, -1 }) });
+        hopfield.Train(new System.Collections.Generic.List<Vector<double>> { new Vector<double>(new double[] { 1, 1, 1, 1, -1, -1, -1, -1 }) });
+
+        var weights = Values(Field<Tensor<double>>(hopfield, "_weights"));
+        Assert.Equal(HebbianReference.Length, weights.Length);
+        for (int i = 0; i < weights.Length; i++)
+            Assert.Equal(HebbianReference[i], weights[i], 12);
+    }
+
+    [Fact]
     public void TabDpt_RejectsABackboneWithNoTokenMixing()
     {
         // NumLayers = 0 without feature attention leaves the [CLS] readout identical for every row.

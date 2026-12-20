@@ -272,29 +272,69 @@ public static class LayerCloning
 
     internal static Random CloneRandom(Random source)
     {
-        var clone = MemberwiseCloneMethod.Invoke(source, null) as Random
-            ?? throw new InvalidOperationException("MemberwiseClone of a Random did not return a Random.");
+        if (source is null) throw new ArgumentNullException(nameof(source));
 
-        // .NET Framework's Random stores its mutable seed table in an int[]; modern runtimes use
-        // primitive state fields or a private implementation object. Deep-copy both representations
-        // so source and clone advance identically but never consume one shared mutable stream.
-        for (Type? type = source.GetType(); type is not null; type = type.BaseType)
+        // A deep copy of the whole object graph, every reference remapped onto its copy. One level of
+        // MemberwiseClone was not enough: a Random SUBCLASS (RandomHelper's seeded LockedRandom) keeps its state in
+        // a private implementation object that points back at its owner and holds the seed table in a nested struct,
+        // so the shallow copy still advanced, and read, the SOURCE's stream. .NET Framework's Random keeps the table
+        // directly in an int[]; both shapes are covered here.
+        var copies = new Dictionary<object, object>(AiDotNet.Helpers.TensorReferenceComparer<object>.Instance);
+        return (Random)DeepCopyGraph(source, copies);
+    }
+
+    private static object DeepCopyGraph(object value, Dictionary<object, object> copies)
+    {
+        var type = value.GetType();
+        if (type.IsPrimitive || type.IsEnum || value is string || value is Type || value is Delegate)
+            return value;
+        if (copies.TryGetValue(value, out var existing)) return existing;
+
+        if (value is Array array)
         {
-            foreach (var field in type.GetFields(
-                         BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
-                         | BindingFlags.DeclaredOnly))
+            var arrayCopy = (Array)array.Clone();
+            copies[value] = arrayCopy;
+            var elementType = type.GetElementType();
+            if (array.Rank == 1 && elementType is not null && !elementType.IsPrimitive && !elementType.IsEnum)
             {
-                object? value = field.GetValue(source);
-                if (value is Array array)
-                    field.SetValue(clone, array.Clone());
-                else if (value is not null
-                         && !field.FieldType.IsValueType
-                         && field.FieldType != typeof(string))
-                    field.SetValue(clone, MemberwiseCloneMethod.Invoke(value, null));
+                for (int i = array.GetLowerBound(0); i <= array.GetUpperBound(0); i++)
+                {
+                    if (array.GetValue(i) is { } element)
+                        arrayCopy.SetValue(DeepCopyGraph(element, copies), i);
+                }
             }
+            return arrayCopy;
         }
 
-        return (clone ?? throw new InvalidOperationException("clone is null where it is required."));
+        var copy = MemberwiseCloneMethod.Invoke(value, null)
+            ?? throw new InvalidOperationException($"MemberwiseClone of a {type.Name} returned null.");
+        copies[value] = copy;
+        DeepCopyFields(copy, type, copies);
+        return copy;
+    }
+
+    private static void DeepCopyFields(object target, Type type, Dictionary<object, object> copies)
+    {
+        for (Type? t = type; t is not null && t != typeof(object); t = t.BaseType)
+        {
+            foreach (var field in t.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
+                                              | BindingFlags.DeclaredOnly))
+            {
+                if (field.FieldType.IsPrimitive || field.FieldType.IsEnum) continue;
+                object? value = field.GetValue(target);
+                if (value is null) continue;
+                if (field.FieldType.IsValueType)
+                {
+                    // A struct field (Random's CompatPrng) arrives boxed; copy what it references, then store it back.
+                    DeepCopyFields(value, value.GetType(), copies);
+                    field.SetValue(target, value);
+                }
+                else
+                {
+                    field.SetValue(target, DeepCopyGraph(value, copies));
+                }
+            }
+        }
     }
 
     private static int? DeriveCloneSeed(int? sourceSeed)

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,19 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
         int p = data.Columns;
 
         var engine = Engine;
+        if (n > 0 && p > 0 &&
+            engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            typeof(T) == typeof(double))
+        {
+            // float stays on the tensor path: it rounds each class mean to float before subtracting them, which
+            // the double-accumulating fast path cannot reproduce (the published score and ranking would change).
+            FitFastCpu(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var X = Tensor<T>.FromMatrix(data);
 
         // Split samples by class (target < 0.5 is class 0)
@@ -116,7 +135,220 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
         if (_selectedIndices is null)
             throw new InvalidOperationException("PointBiserial has not been fitted.");
 
+        if (data.Rows > 0 && _selectedIndices.Length > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsFastCpu(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        byte[] isClass1 = ArrayPool<byte>.Shared.Rent(n);
+        double[] sum0 = ArrayPool<double>.Shared.Rent(p);
+        double[] sum1 = ArrayPool<double>.Shared.Rent(p);
+        double[] meanAll = ArrayPool<double>.Shared.Rent(p);
+        double[] sqDiff = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            int n1 = 0;
+            var ySpan = target.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref yRef, i) >= 0.5)
+                    {
+                        isClass1[i] = 1;
+                        n1++;
+                    }
+                    else
+                    {
+                        isClass1[i] = 0;
+                    }
+                }
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref yRef, i) >= 0.5f)
+                    {
+                        isClass1[i] = 1;
+                        n1++;
+                    }
+                    else
+                    {
+                        isClass1[i] = 0;
+                    }
+                }
+            }
+
+            int n0 = n - n1;
+            if (n0 < 2 || n1 < 2)
+            {
+                _correlations = new Vector<T>(p);
+                int k = Math.Min(_nFeaturesToSelect, p);
+                var idx = new int[k];
+                for (int i = 0; i < k; i++) idx[i] = i;
+                _selectedIndices = idx;
+                return;
+            }
+
+            Array.Clear(sum0, 0, p);
+            Array.Clear(sum1, 0, p);
+            Array.Clear(sqDiff, 0, p);
+
+            var dataSpan = data.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    double[] targetSum = isClass1[i] != 0 ? sum1 : sum0;
+                    for (int f = 0; f < p; f++)
+                        targetSum[f] += Unsafe.Add(ref dRef, rowOff + f);
+                }
+
+                double invN = 1.0 / n;
+                for (int f = 0; f < p; f++)
+                    meanAll[f] = (sum0[f] + sum1[f]) * invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int f = 0; f < p; f++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + f) - meanAll[f];
+                        sqDiff[f] += diff * diff;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    double[] targetSum = isClass1[i] != 0 ? sum1 : sum0;
+                    for (int f = 0; f < p; f++)
+                        targetSum[f] += Unsafe.Add(ref dRef, rowOff + f);
+                }
+
+                double invN = 1.0 / n;
+                for (int f = 0; f < p; f++)
+                    meanAll[f] = (sum0[f] + sum1[f]) * invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int f = 0; f < p; f++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + f) - meanAll[f];
+                        sqDiff[f] += diff * diff;
+                    }
+                }
+            }
+
+            double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+            double invN0 = 1.0 / n0;
+            double invN1 = 1.0 / n1;
+            double invNTotal = 1.0 / n;
+            double sqrtPq = Math.Sqrt((double)n0 * n1 / ((double)n * n));
+
+            for (int f = 0; f < p; f++)
+            {
+                double stdTotal = Math.Sqrt(sqDiff[f] * invNTotal);
+                if (stdTotal >= tol)
+                {
+                    double mean0 = sum0[f] * invN0;
+                    double mean1 = sum1[f] * invN1;
+                    scores[f] = Math.Abs((mean1 - mean0) / stdTotal * sqrtPq);
+                }
+                else
+                {
+                    scores[f] = 0.0;
+                }
+            }
+
+            var corrVec = new Vector<T>(p);
+            var corrSpan = corrVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref cRef, f) = scores[f];
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrSpan));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref cRef, f) = (float)scores[f];
+            }
+
+            _correlations = corrVec;
+            _selectedIndices = SelectTopKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(isClass1);
+            ArrayPool<double>.Shared.Return(sum0);
+            ArrayPool<double>.Shared.Return(sum1);
+            ArrayPool<double>.Shared.Return(meanAll);
+            ArrayPool<double>.Shared.Return(sqDiff);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
+
+    private static Matrix<T> SelectColumnsFastCpu(Matrix<T> data, int[] selectedIndices)
+    {
+        int rows = data.Rows;
+        int srcCols = data.Columns;
+        FilterFastPathOps.ValidateSelectedColumns(selectedIndices, srcCols);
+        int dstCols = selectedIndices.Length;
+        var result = new Matrix<T>(rows, dstCols);
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < rows; r++)
+            {
+                int sOff = r * srcCols;
+                int dOff = r * dstCols;
+                for (int c = 0; c < dstCols; c++)
+                    Unsafe.Add(ref dRef, dOff + c) = Unsafe.Add(ref sRef, sOff + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
