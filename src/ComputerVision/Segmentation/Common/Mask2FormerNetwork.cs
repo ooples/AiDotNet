@@ -740,22 +740,25 @@ internal sealed class Mask2FormerNetwork<T>
 
     /// <summary>
     /// The value of the objective a model of this family trains, for <see cref="ITrainingObjectiveProvider{T}"/>: the
-    /// set-prediction loss when the model trains it, else the configured loss on the prediction. Nothing is recorded
+    /// set-prediction loss when Train runs it, else the standard objective Train then descends (the configured loss on
+    /// the training forward, through <see cref="NeuralNetworkBase{T}.EvaluateTrainingObjective"/>). Nothing is recorded
     /// for gradients and no parameter changes; the caller's training mode (dropout) is kept.
     /// </summary>
-    /// <param name="setPredictionLoss">The model's set-prediction loss of <c>(input, target)</c>, or null when the model
-    /// was given a loss function and trains that instead.</param>
-    /// <param name="predict">The model's prediction, read when <paramref name="setPredictionLoss"/> is null.</param>
-    /// <param name="loss">The configured loss.</param>
-    internal static T EvaluateTrainingObjective(Func<Tensor<T>, Tensor<T>, Tensor<T>>? setPredictionLoss,
-        Func<Tensor<T>, Tensor<T>> predict, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
+    /// <param name="model">The model.</param>
+    /// <param name="setPredictionLoss">The model's set-prediction loss of <c>(input, target)</c>, or null when its Train
+    /// takes the standard step (a loss function was given to the constructor).</param>
+    /// <param name="input">The objective input.</param>
+    /// <param name="target">The training target.</param>
+    internal static T EvaluateTrainingObjective(NeuralNetworkBase<T> model, Func<Tensor<T>, Tensor<T>, Tensor<T>>? setPredictionLoss,
+        Tensor<T> input, Tensor<T> target)
     {
+        if (model is null) throw new ArgumentNullException(nameof(model));
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
+        if (setPredictionLoss is null) return model.EvaluateTrainingObjective(input, target);
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGradient = new NoGradScope<T>();
-        var value = setPredictionLoss is not null ? setPredictionLoss(input, target) : loss.ComputeTapeLoss(predict(input), target);
-        return value[0];
+        return setPredictionLoss(input, target)[0];
     }
 
     /// <summary>

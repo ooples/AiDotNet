@@ -337,11 +337,15 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!TrainsSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _usesSetPredictionLoss && _network is not null;
 
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
@@ -349,10 +353,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     /// <inheritdoc/>
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
 
-    /// <summary>The objective Train descends: the set-prediction loss, or the configured loss when one was given.</summary>
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(
-            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, Predict, LossFunction, input, target);
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
 
     /// <summary>The set-prediction loss of one training batch on the semantic task.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
