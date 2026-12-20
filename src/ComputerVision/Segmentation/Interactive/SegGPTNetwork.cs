@@ -249,6 +249,7 @@ internal sealed class SegGPTNetwork<T> : ILayerAliasOwner<T>
     /// <summary>The weights <c>[1, gh, gw, 1]</c> that keep a mask-stream patch and that replace it by the mask token:
     /// the first <c>N/2</c> patches (raster order) are kept and the rest masked, HuggingFace's default
     /// <c>bool_masked_pos</c>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Builds the constant patch-mask weights once per grid.")]
     private static (Tensor<T> Keep, Tensor<T> Masked) MaskWeights(int gh, int gw)
     {
         int n = gh * gw, visible = n / 2;
@@ -376,6 +377,7 @@ internal sealed class SegGPTNetwork<T> : ILayerAliasOwner<T>
     /// and relative-position tables N(0, 0.02²) (its truncation at ±2 never binds), the five tokens N(0, 0.02²), biases
     /// zero, LayerNorms one and zero.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One-time weight initialization from host random draws.")]
     internal void Initialize(Random random)
     {
         if (random is null) throw new ArgumentNullException(nameof(random));
