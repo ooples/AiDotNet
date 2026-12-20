@@ -68,7 +68,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("OMG-Seg: Is One Model Good Enough For All Segmentation?", "https://arxiv.org/abs/2401.10229", Year = 2024, Authors = "Li et al.")]
-public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
+public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly OMGSegOptions _options;
 
@@ -206,6 +206,17 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the configured loss when one was given.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(
+            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, Predict, LossFunction, input, target);
 
     /// <summary>The set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -735,6 +736,26 @@ internal sealed class Mask2FormerNetwork<T>
             prediction.MaskLogits, prediction.Height, prediction.Width, height, width));               // [B, N, HW]
         var scores = engine.TensorMatMul(engine.TensorPermute(probabilities, new[] { 0, 2, 1 }), masks); // [B, K, HW]
         return engine.Reshape(scores, new[] { b, k, height, width });
+    }
+
+    /// <summary>
+    /// The value of the objective a model of this family trains, for <see cref="ITrainingObjectiveProvider{T}"/>: the
+    /// set-prediction loss when the model trains it, else the configured loss on the prediction. Nothing is recorded
+    /// for gradients and no parameter changes; the caller's training mode (dropout) is kept.
+    /// </summary>
+    /// <param name="setPredictionLoss">The model's set-prediction loss of <c>(input, target)</c>, or null when the model
+    /// was given a loss function and trains that instead.</param>
+    /// <param name="predict">The model's prediction, read when <paramref name="setPredictionLoss"/> is null.</param>
+    /// <param name="loss">The configured loss.</param>
+    internal static T EvaluateTrainingObjective(Func<Tensor<T>, Tensor<T>, Tensor<T>>? setPredictionLoss,
+        Func<Tensor<T>, Tensor<T>> predict, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGradient = new NoGradScope<T>();
+        var value = setPredictionLoss is not null ? setPredictionLoss(input, target) : loss.ComputeTapeLoss(predict(input), target);
+        return value[0];
     }
 
     /// <summary>

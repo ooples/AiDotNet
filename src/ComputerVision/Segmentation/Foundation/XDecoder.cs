@@ -1,4 +1,5 @@
-﻿using AiDotNet.LearningRateSchedulers;
+﻿using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -77,7 +78,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Zou et al. 2023: AdamW in pretraining with an initial learning rate of 1e-4.")]
-public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>
+public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly XDecoderOptions _options;
 
@@ -231,6 +232,17 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the configured loss when one was given.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(
+            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, Predict, LossFunction, input, target);
 
     /// <summary>The set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

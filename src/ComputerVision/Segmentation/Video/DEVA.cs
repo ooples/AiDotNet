@@ -1,4 +1,5 @@
-﻿using AiDotNet.LearningRateSchedulers;
+﻿using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -84,7 +85,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2023, Sec. 4: main training uses a learning rate of 1e-5 for "
                         + "150,000 iterations.")]
-public partial class DEVA<T> : Common.VideoSegmentationBase<T>
+public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly DEVAOptions _options;
 
@@ -241,6 +242,17 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the configured loss when one was given.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(
+            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, Predict, LossFunction, input, target);
 
     /// <summary>The image-level model's set-prediction loss of one training batch.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

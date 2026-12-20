@@ -80,7 +80,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
                 Source = "Jain et al. 2023, Sec. 4: when training on ADE20K and Cityscapes, AdamW with "
                         + "a base learning rate of 0.0001, poly learning rate decay and a weight decay "
                         + "of 0.1. The polynomial power is not stated, so none is declared.")]
-public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
+public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly OneFormerOptions _options;
 
@@ -342,6 +342,17 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the configured loss when one was given.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(
+            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, Predict, LossFunction, input, target);
 
     /// <summary>The set-prediction loss of one training batch on the semantic task.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
