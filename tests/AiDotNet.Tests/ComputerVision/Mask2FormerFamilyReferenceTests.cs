@@ -309,6 +309,31 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void Mask2Former_UpdateParameters_WritesTheDeformableEncoderLayers()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        { NumClasses = Classes, NumQueries = configuration.Queries, ArchitectureOverride = configuration, Seed = 7 });
+        model.Predict(Image(1));
+        var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
+        var value = network.PixelDecoder.EncoderLayers[0].SelfAttention.ValueWeight;
+        double before = value[0];
+
+        // Shift every parameter, so the encoder component's slots move wherever the vector places them.
+        var theta = model.GetParameters();
+        var shifted = theta.Clone();
+        for (int i = 0; i < shifted.Length; i++)
+            shifted[i] = theta[i] + 0.5;
+        model.UpdateParameters(shifted);
+
+        // Walking only Layers left the registered MSDeformAttn encoder at its old weights.
+        Assert.Equal(before + 0.5, value[0], 12);
+        var readBack = model.GetParameters();
+        for (int i = 0; i < readBack.Length; i++)
+            Assert.Equal(shifted[i], readBack[i], 12);
+    }
+
+    [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions
