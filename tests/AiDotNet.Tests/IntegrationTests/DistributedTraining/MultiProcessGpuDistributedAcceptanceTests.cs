@@ -216,6 +216,9 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         public double[] ThroughputSamplesPerSec { get; set; } = Array.Empty<double>();
         public double FirstLoss { get; set; }
         public double LastLoss { get; set; }
+
+        // Global loss of every step, warmup included, so a parity mismatch can be traced to its first step.
+        public double[] Losses { get; set; } = Array.Empty<double>();
     }
 
     public sealed class WorkerResult
@@ -276,6 +279,11 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 if (spec.Mode == "Benchmark4LayerMlp")
                 {
                     AiDotNetEngine.SetDeterministicMode(false);
+                    // The PyTorch DDP replay (bench_pytorch_ddp_gloo.py) runs strict FP32 GEMMs (allow_tf32=False) and
+                    // compares this ledger's losses at FP32 tolerance. TF32 GEMMs, on by default on Ampere+, round each
+                    // product to a 10-bit mantissa; through five Adam warmup steps that moved the losses 1e-5..7e-5 off
+                    // the FP32 trajectory. cuBLAS reads the switch when the backend is created, so set it before that.
+                    AiDotNet.Tensors.Engines.DirectGpu.CudaBackendOptions.AllowTf32 = false;
                     AiDotNet.Tensors.Helpers.CpuParallelSettings.MaxDegreeOfParallelism =
                         Math.Max(1, Environment.ProcessorCount / Math.Max(1, spec.WorldSize));
                 }
@@ -690,6 +698,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 var tput = new double[spec.TimedSteps];
                 double firstLoss = 0.0;
                 double lastLoss = 0.0;
+                var losses = new double[totalIters];
 
                 var asyncBackend = backend as IAsyncCommunicationBackend<float>;
                 backend.Barrier();
@@ -712,6 +721,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     double rawExposedMs = coordinator.LastStepExposedCommunicationMilliseconds;
                     double share = rawStepMs > 0.0 ? rawCommMs / rawStepMs : double.NaN;
                     double samplesPerSec = rawStepMs > 0.0 ? globalBs / (rawStepMs / 1000.0) : double.NaN;
+                    losses[stepIdx] = Convert.ToDouble(model.GetLastLoss());
 
                     if (stepIdx >= spec.WarmupSteps)
                     {
@@ -721,7 +731,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                         exposedMs[recIdx] = rawExposedMs;
                         commShare[recIdx] = share;
                         tput[recIdx] = samplesPerSec;
-                        double lossVal = Convert.ToDouble(model.GetLastLoss());
+                        double lossVal = losses[stepIdx];
                         if (recIdx == 0)
                         {
                             firstLoss = lossVal;
@@ -747,6 +757,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     ThroughputSamplesPerSec = tput,
                     FirstLoss = firstLoss,
                     LastLoss = lastLoss,
+                    Losses = losses,
                 });
             }
         }
@@ -2350,6 +2361,7 @@ public static class Program
                 ["ParamBytesFp32"] = 50_360_320,
                 ["Optimizer"] = "AdamOptimizer(lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8)",
                 ["Loss"] = "MeanSquaredErrorLoss(sample-weighted across ranks)",
+                ["Tf32"] = false,
             },
             ["protocol"] = new Dictionary<string, object>
             {
