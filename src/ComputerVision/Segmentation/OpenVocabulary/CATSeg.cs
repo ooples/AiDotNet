@@ -93,6 +93,10 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
     /// <summary>The native network.</summary>
     internal CatSegNetwork<T> Network => _network ?? throw new InvalidOperationException("CAT-Seg has no native network in ONNX mode.");
 
+    /// <summary>Loads the native network from a PyTorch state dict of the official implementation (the checkpoint's own
+    /// tensor names; see the network's <c>LoadTorchWeights</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
     /// <summary>
     /// Initializes CAT-Seg in native (trainable) mode.
     /// </summary>

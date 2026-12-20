@@ -101,6 +101,10 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
     /// <summary>The native network.</summary>
     internal MaskAdapterNetwork<T> Network => _network ?? throw new InvalidOperationException("Mask-Adapter has no native network in ONNX mode.");
 
+    /// <summary>Loads the native network from a PyTorch state dict of the official implementation (the checkpoint's own
+    /// tensor names; see the network's <c>LoadTorchWeights</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
     /// <summary>
     /// Initializes Mask-Adapter in native (trainable) mode.
     /// </summary>

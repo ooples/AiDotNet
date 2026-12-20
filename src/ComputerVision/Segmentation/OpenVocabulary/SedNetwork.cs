@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 
@@ -154,6 +156,40 @@ internal sealed class SedNetwork<T> : ILayerAliasOwner<T>
         }
         total += (h * 9 + 1) + (c.DecoderDims[0] * 9L + 1) + (c.DecoderDims[1] * 9L + 1) + (c.DecoderDims[2] * 9L + 1);
         return total;
+    }
+
+    /// <summary>
+    /// Loads the network from a SED checkpoint's state dict (xb534/SED): open_clip's ConvNeXt tower under
+    /// <c>sem_seg_head.predictor.clip_model.visual.</c> and the decoder (<c>Aggregator</c>) under
+    /// <c>sem_seg_head.predictor.transformer.</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        const string visual = "sem_seg_head.predictor.clip_model.visual.";
+        Clip.LoadTorchWeights(source, visual + "trunk.", visual + "head.");
+        const string t = "sem_seg_head.predictor.transformer.";
+        TorchParameters.Conv2d(CostEmbedding, source, t + "conv1.weight", new[] { c.Hidden, c.Prompts, 7, 7 }, t + "conv1.bias");
+        for (int i = 0; i < 3; i++)
+        {
+            int g = c.DecoderGuidanceProjDims[i];
+            TorchParameters.Conv2d(GuidanceProjections[i], source, $"{t}decoder_guidance_projection.{i}.0.weight",
+                new[] { g, c.Clip.Dims[2 - i], 3, 3 }, $"{t}decoder_guidance_projection.{i}.0.bias");
+            CostGuidanceProjections[i].Load(source, $"{t}decoder_corr_guidance_projection.{i}.0.weight", $"{t}decoder_corr_guidance_projection.{i}.0.bias");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            string p = $"{t}decoder{i + 1}.";
+            Decoders[i].Block.LoadTorchWeights(source, p + "cnext.", timmNames: false);
+            Decoders[i].Classes.LoadTorchWeights(source, p + "attention.");
+            Decoders[i].Up.Load(source, p + "up.weight", p + "up.bias");
+            Decoders[i].Conv.LoadTorchWeights(source, p + "conv.double_conv.");
+        }
+        int[] auxiliaryInputs = { c.Hidden, c.DecoderDims[0], c.DecoderDims[1] };
+        for (int i = 0; i < AuxiliaryHeads.Count; i++)
+            TorchParameters.Conv2d(AuxiliaryHeads[i], source, $"{t}head{i}.weight", new[] { 1, auxiliaryInputs[i], 3, 3 }, $"{t}head{i}.bias");
+        TorchParameters.Conv2d(Head, source, t + "head.weight", new[] { 1, c.DecoderDims[2], 3, 3 }, t + "head.bias");
     }
 
     /// <summary>

@@ -320,4 +320,263 @@ public class OpenVocabularyArchitectureTests
         var loss = model.PaperLoss(image, labels);
         Assert.True(float.IsFinite(loss[0]));
     }
+
+    // ---------------------------------------------------------------- forward parity with the official code
+
+    // tools/reference-data/open_vocab_reference.py: the official modules of MendelXu/SAN (with open_clip 2.16's CLIP ViT
+    // and timm's side ViT), KU-CVLAB/CAT-Seg, xb534/SED and hustvl/MaskAdapter (with timm's ConvNeXt under open_clip's
+    // TimmModel), at small configurations, every tensor filled from the shared formula under the checkpoint's own name,
+    // run in float64. The text towers are not run: the class embeddings are a fixed table on both sides.
+    private const double ReferenceTolerance = 1e-8;
+
+    private static readonly Lazy<SegmentationReferenceData> Reference = new(() => SegmentationReferenceData.Load("open_vocab_reference.json"));
+
+    private static int[] Ints(System.Text.Json.JsonElement config, string name) => SegmentationReferenceData.Ints(config.GetProperty(name));
+
+    private static int Int(System.Text.Json.JsonElement config, string name) => config.GetProperty(name).GetInt32();
+
+    // The generator's text_table: normalize(uniform("text.embeddings")) as [classes, prompts, dim].
+    private static Tensor<double> TextTable(int classes, int prompts, int dim)
+    {
+        uint hash = SegmentationReferenceData.NameHash("text.embeddings");
+        var values = new double[classes * prompts * dim];
+        for (int r = 0; r < classes * prompts; r++)
+        {
+            double norm = 0;
+            for (int j = 0; j < dim; j++)
+            {
+                double u = SegmentationReferenceData.Uniform(hash, r * dim + j);
+                values[r * dim + j] = u;
+                norm += u * u;
+            }
+            norm = Math.Sqrt(norm);
+            for (int j = 0; j < dim; j++) values[r * dim + j] /= norm;
+        }
+        return new Tensor<double>(values, new[] { classes, prompts, dim });
+    }
+
+    private static OpenVocabLayerFactory<double> Factory()
+        => new(AiDotNetEngine.Current, new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), new Random(1));
+
+    private static SanConfiguration SanReferenceConfiguration(System.Text.Json.JsonElement config)
+    {
+        int depth = Int(config, "side_depth");
+        return new SanConfiguration
+        {
+            Clip = new ClipVisionTransformerConfiguration
+            {
+                PatchSize = Int(config, "clip_patch"),
+                Width = Int(config, "clip_width"),
+                Layers = Int(config, "clip_layers"),
+                Heads = Int(config, "clip_heads"),
+                OutputDim = Int(config, "output_dim"),
+                PositionGrid = Int(config, "position_grid"),
+            },
+            FeatureLastLayer = Int(config, "feature_last_layer"),
+            ClipResolution = 0.5,
+            SideWidth = Int(config, "side_width"),
+            SideDepth = depth,
+            SideHeads = Int(config, "side_heads"),
+            SidePatchSize = Int(config, "side_patch"),
+            ImageHeight = Int(config, "image_size"),
+            ImageWidth = Int(config, "image_size"),
+            Queries = Int(config, "queries"),
+            FusionMap = new[] { (0, 0), (1, 1), (2, 2), (3, 3) },
+            DeepSupervision = new[] { depth - 1, depth },
+            DecoderChannels = Int(config, "decoder_channels"),
+            DecoderLayers = 3,
+        };
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task SAN_Network_MatchesTheOfficialImplementation()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var data = Reference.Value;
+        var san = data.Root.GetProperty("san");
+        var config = san.GetProperty("config");
+        var configuration = SanReferenceConfiguration(config);
+        int dim = Int(config, "output_dim"), classes = Int(config, "classes"), size = Int(config, "image_size");
+        Assert.Equal(san.GetProperty("parameter_count").GetInt64(),
+            ClipVisionTransformer<double>.ParameterCount(configuration.Clip) + SanNetwork<double>.AdapterParameterCount(configuration, dim));
+
+        var network = new SanNetwork<double>(Factory(), configuration, dim);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var text = TextTable(classes, 1, dim).Reshape(new[] { classes, dim });
+        var outputs = network.Forward(SegmentationReferenceData.Input(new[] { 2, 3, size, size }), text,
+            san.GetProperty("logit_scale").GetDouble(), all: true);
+        var masks = san.GetProperty("masks");
+        var logits = san.GetProperty("class_logits");
+        Assert.Equal(masks.GetArrayLength(), outputs.Count);
+        for (int i = 0; i < outputs.Count; i++)
+        {
+            data.AssertMatches($"SAN masks {i}", masks[i], outputs[i].Masks, ReferenceTolerance);
+            data.AssertMatches($"SAN class logits {i}", logits[i], outputs[i].ClassLogits, ReferenceTolerance);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task SAN_Predict_MatchesTheOfficialSemanticInference()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var data = Reference.Value;
+        var san = data.Root.GetProperty("san");
+        var config = san.GetProperty("config");
+        int dim = Int(config, "output_dim"), classes = Int(config, "classes"), size = Int(config, "image_size");
+        var names = Enumerable.Range(0, classes).Select(k => $"class{k}").ToArray();
+        // The official classifier caches each name's template-averaged embedding; every prompt of a name encodes to
+        // that name's row here, so SAN's own prompt ensemble averages to the same table.
+        var table = TextTable(classes, 1, dim).ToArray();
+        var encoder = new DeterministicTextEncoder<double>(dim);
+        for (int k = 0; k < classes; k++)
+        {
+            var row = table.Skip(k * dim).Take(dim).ToArray();
+            encoder.With(names[k], row);
+            foreach (var template in PromptEnsemble<double>.VildTemplates) encoder.With(template.Replace("{}", names[k]), row);
+        }
+        var options = new SANOptions
+        {
+            NumClasses = classes,
+            ClassNames = names,
+            Temperature = 1.0 / san.GetProperty("logit_scale").GetDouble(),
+            ClipWidth = Int(config, "clip_width"),
+            ClipLayers = Int(config, "clip_layers"),
+            ClipHeads = Int(config, "clip_heads"),
+            ClipPatchSize = Int(config, "clip_patch"),
+            ClipPretrainingImageSize = Int(config, "position_grid") * Int(config, "clip_patch"),
+            ClipResolutionScale = 0.5,
+            FeatureLastLayer = Int(config, "feature_last_layer"),
+            SideAdapterWidth = Int(config, "side_width"),
+            SideAdapterDepth = Int(config, "side_depth"),
+            SideAdapterHeads = Int(config, "side_heads"),
+            SideAdapterPatchSize = Int(config, "side_patch"),
+            NumQueries = Int(config, "queries"),
+            MaskDecoderChannels = Int(config, "decoder_channels"),
+        };
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep, 0, size, size, 3, classes);
+        using var model = new SAN<double>(architecture, encoder, options: options);
+        model.LoadTorchWeights(SegmentationReferenceData.Source());
+        var output = model.Predict(SegmentationReferenceData.Input(new[] { 2, 3, size, size }));
+        data.AssertMatches("SAN semantic", san.GetProperty("semantic"), output, ReferenceTolerance);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("padded")]
+    [InlineData("truncated")]
+    public async System.Threading.Tasks.Task CATSeg_Network_MatchesTheOfficialImplementation(string name)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var data = Reference.Value;
+        var catseg = data.Root.GetProperty("catseg");
+        var config = catseg.GetProperty("config");
+        int dim = Int(config, "output_dim");
+        var configuration = new CatSegConfiguration
+        {
+            Clip = new ClipVisionTransformerConfiguration
+            {
+                PatchSize = Int(config, "clip_patch"),
+                Width = Int(config, "clip_width"),
+                Layers = Int(config, "clip_layers"),
+                Heads = Int(config, "clip_heads"),
+                OutputDim = dim,
+                PositionGrid = Int(config, "position_grid"),
+            },
+            ClipResolution = Int(config, "clip_resolution"),
+            GuidanceLayers = Ints(config, "guidance_layers"),
+            Prompts = 1,
+            Hidden = Int(config, "hidden"),
+            TextGuidance = Int(config, "text_guidance"),
+            AppearanceGuidance = Int(config, "appearance_guidance"),
+            DecoderDims = Ints(config, "decoder_dims"),
+            DecoderGuidanceDims = Ints(config, "decoder_guidance_dims"),
+            DecoderGuidanceProjDims = Ints(config, "decoder_guidance_proj_dims"),
+            Layers = Int(config, "layers"),
+            Heads = Int(config, "heads"),
+            Pooling = Int(config, "pooling"),
+            Window = Int(config, "window"),
+            PadLength = Int(config, "pad_length"),
+        };
+        Assert.Equal(catseg.GetProperty("parameter_count").GetInt64(),
+            ClipVisionTransformer<double>.ParameterCount(configuration.Clip) + CatSegNetwork<double>.HeadParameterCount(configuration, dim));
+
+        var network = new CatSegNetwork<double>(Factory(), configuration, dim);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var c = catseg.GetProperty("cases").GetProperty(name);
+        int batch = c.GetProperty("batch").GetInt32(), classes = c.GetProperty("classes").GetInt32(), size = c.GetProperty("image_size").GetInt32();
+        var logits = network.Forward(SegmentationReferenceData.Input(new[] { batch, 3, size, size }), TextTable(classes, 1, dim));
+        data.AssertMatches($"CAT-Seg {name}", c.GetProperty("logits"), logits, ReferenceTolerance);
+    }
+
+    private static ClipConvNeXtConfiguration ConvNeXtReferenceConfiguration(System.Text.Json.JsonElement config, bool mlpHead)
+        => new() { Dims = Ints(config, "dims"), Depths = Ints(config, "depths"), OutputDim = Int(config, "output_dim"), MlpHead = mlpHead };
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task SED_Network_MatchesTheOfficialImplementation()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var data = Reference.Value;
+        var sed = data.Root.GetProperty("sed");
+        var config = sed.GetProperty("config");
+        var configuration = new SedConfiguration
+        {
+            Clip = ConvNeXtReferenceConfiguration(config, mlpHead: false),
+            ClipResolution = Int(config, "clip_resolution"),
+            Prompts = Int(config, "prompts"),
+            Hidden = Int(config, "hidden"),
+            DecoderDims = Ints(config, "decoder_dims"),
+            DecoderGuidanceProjDims = Ints(config, "decoder_guidance_proj_dims"),
+            Heads = Int(config, "heads"),
+            Pooling = Int(config, "pooling"),
+            KernelSizes = Ints(config, "kernel_sizes"),
+        };
+        Assert.Equal(sed.GetProperty("decoder_parameter_count").GetInt64(), SedNetwork<double>.DecoderParameterCount(configuration));
+        Assert.Equal(sed.GetProperty("parameter_count").GetInt64(),
+            ClipConvNeXt<double>.ParameterCount(configuration.Clip) + SedNetwork<double>.DecoderParameterCount(configuration));
+
+        int dim = configuration.Clip.OutputDim, size = Int(config, "image_size");
+        var network = new SedNetwork<double>(Factory(), configuration, dim);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var outputs = network.Forward(SegmentationReferenceData.Input(new[] { 2, 3, size, size }),
+            TextTable(Int(config, "classes"), configuration.Prompts, dim), withAuxiliary: true, rejectEarly: false);
+        var expected = sed.GetProperty("outputs");
+        Assert.Equal(expected.GetArrayLength(), outputs.Count);
+        // The prediction, then the auxiliary maps at strides 32, 16 and 8 (the reference's mask_aux, mask_aux0, mask_aux1).
+        for (int i = 0; i < outputs.Count; i++) data.AssertMatches($"SED output {i}", expected[i], outputs[i], ReferenceTolerance);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task MaskAdapter_Network_MatchesTheOfficialImplementation()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var data = Reference.Value;
+        var reference = data.Root.GetProperty("mask_adapter");
+        var config = reference.GetProperty("config");
+        var configuration = new MaskAdapterConfiguration
+        {
+            Clip = ConvNeXtReferenceConfiguration(config, mlpHead: true),
+            ClipResolution = Int(config, "clip_resolution"),
+            MaskInChannels = Int(config, "mask_in_channels"),
+            Channels = Int(config, "channels"),
+            OutputMaps = Int(config, "output_maps"),
+            Blocks = 3,
+        };
+        Assert.Equal(reference.GetProperty("parameter_count").GetInt64(),
+            ClipConvNeXt<double>.ParameterCount(configuration.Clip) + MaskAdapterNetwork<double>.AdapterParameterCount(configuration));
+
+        int dim = configuration.Clip.OutputDim, size = configuration.ClipResolution, n = Int(config, "masks"), m = Int(config, "mask_size");
+        var network = new MaskAdapterNetwork<double>(Factory(), configuration, dim);
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        var (features, dense) = network.Encode(SegmentationReferenceData.Input(new[] { 2, 3, size, size }));
+        data.AssertMatches("Mask-Adapter dense embeddings", reference.GetProperty("dense"), dense, ReferenceTolerance);
+
+        // The generator's soft masks: 0.5 + 0.5 cos(0.37 i + 0.1 floor(i / 32)) over the flat index.
+        var maskValues = new double[2 * n * m * m];
+        for (int i = 0; i < maskValues.Length; i++) maskValues[i] = 0.5 + 0.5 * Math.Cos(0.37 * i + 0.1 * (i / 32));
+        var masks = new Tensor<double>(maskValues, new[] { 2, n, m, m });
+        int classes = Int(config, "classes");
+        var text = TextTable(classes, 1, dim).Reshape(new[] { classes, dim });
+        var logits = network.Classify(features, dense, masks, text, reference.GetProperty("logit_scale").GetDouble());
+        data.AssertMatches("Mask-Adapter logits", reference.GetProperty("logits"), logits, ReferenceTolerance);
+    }
 }
