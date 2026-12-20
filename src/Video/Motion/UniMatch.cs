@@ -1,3 +1,4 @@
+using AiDotNet.ActivationFunctions;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -25,13 +26,14 @@ namespace AiDotNet.Video.Motion;
 /// UniMatch unifies optical flow, stereo matching, and depth estimation in a single architecture, enabling cross-task transfer learning.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the matching or correlation stage described above.
-/// It is the library's shared convolutional flow baseline: the two frames are stacked on the channel axis and a
-/// short stack of 3x3 convolutions regresses the flow directly. The flow at a pixel depends only on the
-/// stack's receptive field, one pixel of radius per 3x3 convolution (<c>NumLayers</c> + 2, ten pixels for the default
-/// eight layers). Features that moved farther than that are outside the field, so large motions are hard to match,
-/// although the output convolution does not bound the predicted flow itself. The paper's
-/// published checkpoints do not load into it.
+/// <b>Architecture:</b> the flow path of the published <c>unimatch</c> code at one scale without local
+/// regression refinement (the GMFlow configuration): a shared encoder brings both frames to 1/8 resolution, a sine
+/// position embedding is added, <c>NumLayers</c> transformer blocks (single-head self-attention, then cross-attention
+/// with a feed-forward network, over the whole image, i.e. <c>attn_splits = 1</c>) let each frame's features see the
+/// other's, the flow is read out by global matching <c>softmax(F0 F1^T / sqrt(C)) G - G</c> over the pixel grid
+/// <c>G</c>, propagated by global self-attention over frame 0's features, and convex-upsampled by 8. The encoder is
+/// a plain convolution stack rather than the reference's instance-normalized residual CNN, so the published
+/// checkpoints do not load into it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -60,13 +62,21 @@ namespace AiDotNet.Video.Motion;
     Authors = "Haofei Xu, Jing Zhang, Jianfei Cai, Hamid Rezatofighi, Fisher Yu, Dacheng Tao, Andreas Geiger")]
 public partial class UniMatch<T> : OpticalFlowBase<T>
 {
+    private const int UpsampleFactor = 8;
+    private const int UpsamplerHidden = 256;
+
     private readonly UniMatchOptions _options;
 
-    private int _numFeatures;
-    private int _numLayers;
-    private ConvolutionalLayer<T>? _featureExtract;
-    private readonly List<ConvolutionalLayer<T>> _processingBlocks;
-    private ConvolutionalLayer<T>? _outputConv;
+    private readonly int _numFeatures;
+    private readonly int _numLayers;
+    private readonly int _frameChannels;
+    private readonly List<ConvolutionalLayer<T>> _encoder = [];
+    private readonly MatchingFeatureTransformer<T> _transformer;
+    private readonly DenseLayer<T> _propagationQuery;
+    private readonly DenseLayer<T> _propagationKey;
+    private readonly ConvolutionalLayer<T> _upsamplerHidden;
+    private readonly ConvolutionalLayer<T> _upsamplerMask;
+    private bool _shapesProbed;
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -75,22 +85,19 @@ public partial class UniMatch<T> : OpticalFlowBase<T>
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.ThreeDimensional,
             taskType: Enums.NeuralNetworkTaskType.Regression,
-            // 2 frames stacked channel-wise (2×3=6): the lazy _featureExtract conv is sized from
-            // InputDepth by ResolveLazyLayerShapes, and EstimateFlow feeds it the concatenated pair,
-            // so it must be 6 not 3. Single-encoder flow models only (RAFT/GMFlow have a separate
-            // 3-channel context encoder and are excluded). PredictCore splits per-frame via Shape[1]/2.
+            // A frame pair stacked channel-wise (2 x 3 = 6); PredictCore splits it per frame via Shape[1] / 2.
             inputHeight: 256, inputWidth: 256, inputDepth: 6,
             outputSize: 2))
     {
     }
 
     /// <summary>
-    /// Creates a new UniMatch model for native training and inference.
+    /// Creates a UniMatch flow model.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of feature channels. Default: 64.</param>
-    /// <param name="numLayers">Number of processing layers. Default: 8.</param>
-    /// <param name="options">Optional configuration options.</param>
+    /// <param name="architecture">The architecture. <c>InputDepth</c> is the stacked pair's channel count (6 for RGB)
+    /// or, when odd, the per-frame channel count.</param>
+    /// <param name="options"><c>NumFeatures</c> is the matching feature width, <c>NumLayers</c> the number of
+    /// transformer blocks (self-attention + cross-attention).</param>
     public UniMatch(
         NeuralNetworkArchitecture<T> architecture,
         UniMatchOptions? options = null)
@@ -102,37 +109,50 @@ public partial class UniMatch<T> : OpticalFlowBase<T>
 
         _numFeatures = _options.NumFeatures;
         _numLayers = _options.NumLayers;
-        _processingBlocks = [];
+        int depth = architecture.InputDepth > 0 ? architecture.InputDepth : 6;
+        _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
-        InitializeNativeLayers(architecture);
-    }
+        // Feature encoder to 1/8 resolution.
+        _encoder.Add(new ConvolutionalLayer<T>(64, 7, 2, 3, (IActivationFunction<T>)new ReLUActivation<T>()));
+        _encoder.Add(new ConvolutionalLayer<T>(64, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>()));
+        _encoder.Add(new ConvolutionalLayer<T>(96, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()));
+        _encoder.Add(new ConvolutionalLayer<T>(128, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()));
+        _encoder.Add(new ConvolutionalLayer<T>(_numFeatures, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>()));
 
-    private void InitializeNativeLayers(NeuralNetworkArchitecture<T> arch)
-    {
-        int height = arch.InputHeight > 0 ? arch.InputHeight : 64;
-        int width = arch.InputWidth > 0 ? arch.InputWidth : 64;
-        int channels = arch.InputDepth > 0 ? arch.InputDepth : 3;
-
-        _featureExtract = new ConvolutionalLayer<T>(_numFeatures, 3, 1, 1);
-
-        for (int i = 0; i < _numLayers; i++)
-        {
-            _processingBlocks.Add(new ConvolutionalLayer<T>(_numFeatures, 3, 1, 1));
-        }
-
-        _outputConv = new ConvolutionalLayer<T>(2, 3, 1, 1);
+        _transformer = new MatchingFeatureTransformer<T>(_numFeatures, _numLayers);
+        _propagationQuery = FlowMatching<T>.Linear(_numFeatures, bias: true);
+        _propagationKey = FlowMatching<T>.Linear(_numFeatures, bias: true);
+        _upsamplerHidden = new ConvolutionalLayer<T>(UpsamplerHidden, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>());
+        _upsamplerMask = new ConvolutionalLayer<T>(UpsampleFactor * UpsampleFactor * 9, 1, 1, 0,
+            (IActivationFunction<T>)new IdentityActivation<T>());
 
         InitializeLayers();
     }
 
     /// <inheritdoc/>
+    protected override bool SupportsBatchedEstimateFlow => true;
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EstimateFlowFromStackedPair(input);
+
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         ClearLayers();
-        // Register native layers in base collection for parameter counting and serialization
-        if (_featureExtract is not null) Layers.Add(_featureExtract);
-        foreach (var block in _processingBlocks) Layers.Add(block);
-        if (_outputConv is not null) Layers.Add(_outputConv);
+        foreach (var layer in _encoder) Layers.Add(layer);
+        foreach (var layer in _transformer.Layers) Layers.Add(layer);
+        Layers.Add(_propagationQuery);
+        Layers.Add(_propagationKey);
+        Layers.Add(_upsamplerHidden);
+        Layers.Add(_upsamplerMask);
+    }
+
+    /// <inheritdoc/>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_shapesProbed) return;
+        _shapesProbed = true;
+        _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 32, 32]), new Tensor<T>([1, _frameChannels, 32, 32]));
     }
 
     /// <inheritdoc/>
@@ -142,51 +162,52 @@ public partial class UniMatch<T> : OpticalFlowBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>The output is a displacement field in pixels (signed), so it is returned as is.</remarks>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
     {
-        return DenormalizeFrames(modelOutput);
+        return modelOutput;
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Estimates the flow from <paramref name="frame0"/> to <paramref name="frame1"/> ([C, H, W] or [B, C, H, W],
+    /// H and W multiples of 8): shared encoder, position embedding, feature transformer, global matching, flow
+    /// propagation, then convex upsampling by 8.
+    /// </summary>
     public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
-        int channels = frame0.Shape[0];
-        int height = frame0.Shape[1];
-        int width = frame0.Shape[2];
-
-        // Concatenate frames as input pair
-        var concat = ConcatenateFeatures(frame0, frame1);
-        if (_featureExtract is null || _outputConv is null)
-            throw new InvalidOperationException("Model layers not initialized.");
-
-        var feat = _featureExtract.Forward(concat);
-        foreach (var block in _processingBlocks)
+        bool unbatched = frame0.Rank == 3;
+        if (unbatched)
         {
-            feat = block.Forward(feat);
-        }
-        var rawFlow = _outputConv.Forward(feat);
-
-        // The output convolution already emits exactly 2 channels at the input resolution
-        // (ConvolutionalLayer(2, kernel 3, stride 1, padding 1)), so rawFlow IS the flow field. The
-        // element-by-element Data.Span copy this replaced was a numeric no-op that severed the
-        // autodiff tape at the end of the forward pass, discarding the gradient path for the whole
-        // network behind it. Returning the tensor directly is bit-identical.
-        //
-        // The misconfiguration check is promoted from a Debug.WriteLine to a real exception: a
-        // wrong-shaped flow field is a bug, and a debug-only trace is invisible in release builds,
-        // where the old code silently returned a partly-zero field instead.
-        int expectedLength = 2 * height * width;
-        if (rawFlow.Length != expectedLength)
-        {
-            throw new InvalidOperationException(
-                $"UniMatch flow output length {rawFlow.Length} differs from the expected " +
-                $"{expectedLength} (2x{height}x{width}). Check layer configuration.");
+            frame0 = Engine.Reshape(frame0, [1, frame0.Shape[0], frame0.Shape[1], frame0.Shape[2]]);
+            frame1 = Engine.Reshape(frame1, [1, frame1.Shape[0], frame1.Shape[1], frame1.Shape[2]]);
         }
 
-        return rawFlow;
+        int batch = frame0.Shape[0];
+        // The reference encodes both frames in one batch through the shared CNN.
+        var features = Engine.TensorConcatenate([frame0, frame1], axis: 0);
+        foreach (var conv in _encoder) features = conv.Forward(features);
+        var feature0 = Engine.TensorNarrow(features, 0, 0, batch);
+        var feature1 = Engine.TensorNarrow(features, 0, batch, batch);
+
+        int h = feature0.Shape[2], w = feature0.Shape[3];
+        var position = Engine.TensorBroadcastTo(FlowMatching<T>.SinePositionEmbedding(_numFeatures, h, w),
+            [batch, _numFeatures, h, w]);
+        feature0 = Engine.TensorAdd(feature0, position);
+        feature1 = Engine.TensorAdd(feature1, position);
+
+        (feature0, feature1) = _transformer.Forward(feature0, feature1);
+
+        var flow = FlowMatching<T>.GlobalCorrelationSoftmax(feature0, feature1);
+        flow = FlowMatching<T>.SelfAttentionPropagation(_propagationQuery, _propagationKey, feature0, flow);
+
+        var mask = _upsamplerMask.Forward(_upsamplerHidden.Forward(Engine.TensorConcatenate([flow, feature0], axis: 1)));
+        var upsampled = FlowMatching<T>.ConvexUpsample(flow, mask, UpsampleFactor);
+
+        return unbatched
+            ? Engine.Reshape(upsampled, [upsampled.Shape[1], upsampled.Shape[2], upsampled.Shape[3]])
+            : upsampled;
     }
 
-    // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
@@ -201,10 +222,4 @@ public partial class UniMatch<T> : OpticalFlowBase<T>
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

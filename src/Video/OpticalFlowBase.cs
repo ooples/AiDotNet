@@ -456,6 +456,27 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
     }
 
     /// <summary>
+    /// Training forward for flow models whose graph is not a sequential chain of <c>Layers</c>: splits the stacked
+    /// pair ([2C, H, W] or [B, 2C, H, W]) and runs <see cref="EstimateFlow"/> on it, so training differentiates the
+    /// same graph inference runs.
+    /// </summary>
+    protected Tensor<T> EstimateFlowFromStackedPair(Tensor<T> input)
+    {
+        bool unbatched = input.Rank == 3;
+        if (unbatched)
+            input = Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]);
+        if (input.Rank != 4 || input.Shape[1] % 2 != 0)
+            throw new ArgumentException(
+                "Expected a stacked frame pair [2*channels, height, width] or [batch, 2*channels, height, width].",
+                nameof(input));
+        int channels = input.Shape[1] / 2;
+        var flow = EstimateFlow(Engine.TensorNarrow(input, 1, 0, channels), Engine.TensorNarrow(input, 1, channels, channels));
+        if (flow.Rank == 3)
+            flow = Engine.Reshape(flow, [1, flow.Shape[0], flow.Shape[1], flow.Shape[2]]);
+        return unbatched ? Engine.Reshape(flow, [flow.Shape[1], flow.Shape[2], flow.Shape[3]]) : flow;
+    }
+
+    /// <summary>
     /// Re-links the typed optical-flow role layers to the layers the base already deserialized
     /// (trained, shape-resolved) instead of re-running InitializeLayers, which would allocate fresh
     /// random-init convolutions and leave the trained weights unused in <c>Layers</c> (the #1221-class

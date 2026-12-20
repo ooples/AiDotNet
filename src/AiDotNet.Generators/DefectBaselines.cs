@@ -1498,7 +1498,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Video.Motion.SEARAFT<T>",
             "global::AiDotNet.Video.Motion.SKFlow<T>",
             "global::AiDotNet.Video.Motion.UFM<T>",
-            "global::AiDotNet.Video.Motion.UniMatch<T>",
             "global::AiDotNet.Video.Motion.VideoFlow<T>",
             "global::AiDotNet.Video.Prediction.Mcnet<T>",
             "global::AiDotNet.Video.RealESRGAN<T>",
