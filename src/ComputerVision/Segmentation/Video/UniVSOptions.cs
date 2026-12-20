@@ -34,6 +34,8 @@ public class UniVSOptions : SegmentationModelOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        NumQueries = other.NumQueries;
+        ArchitectureOverride = other.ArchitectureOverride;
         NumPromptPoints = other.NumPromptPoints;
         PromptMemoryLength = other.PromptMemoryLength;
     }
@@ -88,4 +90,13 @@ public class UniVSOptions : SegmentationModelOptions
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
     public void Validate() => ValidateSegmentationCore();
+
+    /// <summary>
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>Learnable object queries of the Mask2Former decoder (<c>NUM_OBJECT_QUERIES</c>, 200 in UniVS).</summary>
+    public int NumQueries { get; set; } = 200;
 }

@@ -435,6 +435,16 @@ internal sealed record Mask2FormerNetworkConfiguration
     /// <summary>The number of feature levels the encoder and the masked attention use (res3, res4, res5).</summary>
     public const int Levels = 3;
 
+    /// <summary>
+    /// Extra encoder levels below res5, each a stride-2 3x3 convolution + GroupNorm of the previous one (Mask DINO's
+    /// <c>TOTAL_NUM_FEATURE_LEVELS - NUM_FEATURE_LEVELS</c>: 1; Mask2Former: 0). They join the deformable encoder only;
+    /// the masked-attention decoder reads the three res3..res5 levels.
+    /// </summary>
+    public int ExtraLevels { get; init; }
+
+    /// <summary>The levels the deformable encoder refines: res3..res5 and the extra levels.</summary>
+    public int EncoderLevels => Levels + ExtraLevels;
+
     public Mask2FormerDecoderSpec DecoderSpec => new(Dim, FeedForward, DecoderLayers, Heads, Queries, LinearClassHead ? Classes + 1 : 0,
         TextSpace: false, Levels: Levels, LearnedQueryFeatures: LearnedQueryFeatures);
 
@@ -444,7 +454,7 @@ internal sealed record Mask2FormerNetworkConfiguration
     /// <summary>One deformable encoder layer: MSDeformAttn (offsets, weights, value, output), FFN and two LayerNorms.</summary>
     public long EncoderLayerParameterCount()
     {
-        long d = Dim, f = EncoderFeedForward, samples = (long)EncoderHeads * Levels * EncoderPoints;
+        long d = Dim, f = EncoderFeedForward, samples = (long)EncoderHeads * EncoderLevels * EncoderPoints;
         return (d * 2 * samples + 2 * samples) + (d * samples + samples) + 2 * (d * d + d) + 2 * d + (d * f + f) + (f * d + d) + 2 * d;
     }
 
@@ -455,7 +465,8 @@ internal sealed record Mask2FormerNetworkConfiguration
         var channels = Backbone.Channels;
         long total = 0;
         for (int i = 1; i < 4; i++) total += channels[i] * d + (InputProjectionBias ? d : 0) + 2 * d; // input_proj: 1x1 conv + GroupNorm
-        total += Levels * d;                                                    // level_embed
+        for (int i = 0; i < ExtraLevels; i++) total += (i == 0 ? channels[3] : d) * d * 9 + d + 2 * d; // extra level: 3x3/2 conv + GroupNorm
+        total += EncoderLevels * d;                                             // level_embed
         total += EncoderLayers * EncoderLayerParameterCount();
         total += d * d + d;                                                     // mask_features
         total += channels[0] * d + 2 * d;                                       // lateral conv (bias-free) + GroupNorm
@@ -483,8 +494,8 @@ internal sealed class MSDeformAttnPixelDecoder<T>
 {
     private readonly IEngine _engine;
     private readonly Mask2FormerNetworkConfiguration _c;
-    private readonly ConvolutionalLayer<T>[] _inputProjections = new ConvolutionalLayer<T>[Mask2FormerNetworkConfiguration.Levels];
-    private readonly GroupNormalizationLayer<T>[] _inputNorms = new GroupNormalizationLayer<T>[Mask2FormerNetworkConfiguration.Levels];
+    private readonly ConvolutionalLayer<T>[] _inputProjections;
+    private readonly GroupNormalizationLayer<T>[] _inputNorms;
     private readonly DenseLayer<T> _levelEmbed;
     private readonly ConvolutionalLayer<T> _lateral;
     private readonly GroupNormalizationLayer<T> _lateralNorm;
@@ -497,6 +508,8 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         _engine = engine;
         _c = c;
         int d = c.Dim;
+        _inputProjections = new ConvolutionalLayer<T>[c.EncoderLevels];
+        _inputNorms = new GroupNormalizationLayer<T>[c.EncoderLevels];
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -510,9 +523,16 @@ internal sealed class MSDeformAttnPixelDecoder<T>
                 biasMode: c.InputProjectionBias ? Enums.BiasMode.Auto : Enums.BiasMode.Never));
             _inputNorms[l] = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
         }
+        // Mask DINO's extra levels (input_proj[3..]): a biased 3x3 stride-2 convolution of res5, then of the previous extra level.
+        for (int e = 0; e < c.ExtraLevels; e++)
+        {
+            int l = Mask2FormerNetworkConfiguration.Levels + e;
+            _inputProjections[l] = Own(ConvolutionalLayer<T>.WithInputDepth(e == 0 ? inputChannels[3] : d, d, 3, 2, 1));
+            _inputNorms[l] = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
+        }
         _levelEmbed = Own(new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never));
         for (int i = 0; i < c.EncoderLayers; i++)
-            EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, Mask2FormerNetworkConfiguration.Levels, c.EncoderHeads, c.EncoderPoints));
+            EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints));
         _maskFeatures = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
         _lateral = Own(ConvolutionalLayer<T>.WithInputDepth(inputChannels[0], d, 1, biasMode: Enums.BiasMode.Never));
         _lateralNorm = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
@@ -530,8 +550,19 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     /// the order the transformer decoder cycles through) as <c>[B, D, h * w]</c>.</returns>
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features)
     {
-        const int levels = Mask2FormerNetworkConfiguration.Levels;
+        int levels = _c.EncoderLevels, extra = _c.ExtraLevels;
         int d = _c.Dim, b = features[0].Shape[0];
+        // Levels coarsest first: the extra levels (Mask DINO's srcsl[::-1]), then res5, res4, res3.
+        var maps = new Tensor<T>[levels];
+        for (int l = 0; l < Mask2FormerNetworkConfiguration.Levels; l++)
+            maps[extra + l] = _inputNorms[l].Forward(_inputProjections[l].Forward(features[3 - l]));
+        var previous = features[3];
+        for (int e = 0; e < extra; e++)
+        {
+            int l = Mask2FormerNetworkConfiguration.Levels + e;
+            previous = _inputNorms[l].Forward(_inputProjections[l].Forward(previous));
+            maps[extra - 1 - e] = previous;
+        }
         var shapes = new int[levels][];
         var starts = new int[levels];
         var sources = new Tensor<T>[levels];
@@ -540,7 +571,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         int length = 0;
         for (int l = 0; l < levels; l++)
         {
-            var projected = _inputNorms[l].Forward(_inputProjections[l].Forward(features[3 - l]));
+            var projected = maps[l];
             int h = projected.Shape[2], w = projected.Shape[3], hw = h * w;
             shapes[l] = new[] { h, w };
             starts[l] = length;

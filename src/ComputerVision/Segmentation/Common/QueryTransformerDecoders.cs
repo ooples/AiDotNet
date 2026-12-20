@@ -253,11 +253,44 @@ internal static class KMaXTransformerDecoder
     /// <summary>The cluster-logit BatchNorm's initial scale (<c>_pixel_space_mask_batch_norm</c>, 0.1).</summary>
     internal const double MaskLogitNormInitialScale = 0.1;
 
+    /// <summary>
+    /// The decoder's parameters (BN: scale and shift per channel), mirroring <see cref="CreateLayers"/>: the initial
+    /// centers, each stage on its pixel features of <paramref name="stageInputs"/> channels (k-means cross-attention with
+    /// its predictor, self-attention, FFN), the class and mask embedding projections and the final predictor on
+    /// <paramref name="finalPixelChannels"/> channels.
+    /// </summary>
+    internal static long ParameterCount(KMaXDecoderShape shape, int clusters, IReadOnlyList<int> stageInputs, int finalPixelChannels)
+    {
+        long q = shape.QueryDim, v = shape.ValueDim, qkv = 2L * shape.KeyDim + shape.ValueDim, f = shape.FeedForwardDim;
+        long total = (long)clusters * q;
+        foreach (int input in stageInputs)
+        {
+            total += input * q + 2 * q;                                  // pixel bottleneck projection
+            total += q * q + 2 * q + q * v + 2 * v;                      // query and value projections
+            total += PredictorParameterCount(shape, (int)q);
+            total += 2 * v + v * q + 2 * q;                              // retrieved value BN, k-means output projection
+            total += q * qkv + 2 * qkv + 2L * shape.Heads + 2 * v + v * q + 2 * q; // self-attention
+            total += q * f + 2 * f + f * q + 2 * q;                      // FFN
+        }
+
+        return total + 2 * (q * q + 2 * q) + PredictorParameterCount(shape, finalPixelChannels);
+    }
+
+    private static long PredictorParameterCount(KMaXDecoderShape shape, int input)
+    {
+        long c = input, h = shape.PixelHeadDim, p = shape.PixelDim, q = shape.QueryDim, k = shape.Classes;
+        return c * 25 + 2 * c + c * h + 2 * h + h * p + p + 2 * p + q * p + 2 * p + 2 + q * k + k;
+    }
+
     /// <summary>All layers of the decoder: the initial centers, the stages and the final heads.</summary>
     internal static int LayerCount(int stages) => 1 + stages * StageLayerCount + FinalLayerCount;
 
     /// <summary>Creates the decoder's layers, in the order <see cref="Run"/> reads them.</summary>
-    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages)
+    /// <param name="shape">The decoder widths.</param>
+    /// <param name="stages">Number of decoder stages.</param>
+    /// <param name="finalPixelChannels">Width of the finest pixel features the final predictor reads (kMaX-DeepLab's
+    /// stride-4 pixel-decoder output, 256); <see cref="KMaXDecoderShape.PixelDim"/> when omitted.</param>
+    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages, int? finalPixelChannels = null)
     {
         // The learnable initial cluster centers, read on the identity (an embedding table).
         yield return new DenseLayer<T>(shape.QueryDim, biasMode: BiasMode.Never);
@@ -279,7 +312,7 @@ internal static class KMaXTransformerDecoder
 
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // class embedding projection
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // mask embedding projection
-        foreach (var layer in CreatePredictorLayers<T>(shape, shape.PixelDim)) yield return layer;
+        foreach (var layer in CreatePredictorLayers<T>(shape, finalPixelChannels ?? shape.PixelDim)) yield return layer;
     }
 
     /// <param name="shape">The decoder widths.</param>

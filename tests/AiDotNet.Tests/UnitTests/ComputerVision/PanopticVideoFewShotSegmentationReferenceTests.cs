@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
@@ -824,6 +824,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = instanceDiscriminationWeight, SemanticLossWeight = semanticWeight,
         SemanticAsppDimension = 4, SemanticAtrousRates = [1, 2], SemanticDecoderDimension = 4,
         SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose stride-4 output keeps the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 2, 1],
     };
 
     /// <summary>
@@ -832,9 +834,9 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     /// PanopticDeepLabSingleDecoder + SingleHead with bias-free convolutions before BN (2C each): ASPP 1x1 4*4 + 8,
     /// atrous 3x3 rates 1 and 2 2 * (4*4*9 + 8), pooling 4*4 + 8, projection of the four branches 16*4 + 8 = 424;
     /// fusion 1 (project to 3): 4*3 + 6, depthwise 7*25 + 14, pointwise 7*4 + 8 = 243; fusion 2 (project to 2): 4*2 + 4,
-    /// 6*25 + 12, 6*4 + 8 = 206; head: depthwise 4*25 + 8, pointwise 4*4 + 8, biased classifier 4*2 + 2 = 142.
+    /// 6*25 + 12, 6*4 + 8 = 206; head: depthwise 4*25 + 8, pointwise 4*4 + 8, biased classifier over the classes plus void 4*3 + 3 = 147.
     /// </summary>
-    private const int SmallKMaXSemanticParameters = 424 + 243 + 206 + 142;
+    private const int SmallKMaXSemanticParameters = 424 + 243 + 206 + 147;
 
     [Fact]
     public void KMaXDeepLab_RegistersTheDecoderAndAddsTheAuxiliaryLosses()
@@ -1215,6 +1217,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = 1.0, SemanticLossWeight = 1.0,
         SemanticAsppDimension = 4, SemanticAtrousRates = atrousRates, SemanticAsppDropRate = 0.0,
         SemanticDecoderDimension = 4, SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose stride-4 output keeps the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 2, 1],
     };
 
     private static Tensor<double> ReferenceSemanticDecoder(
