@@ -258,7 +258,6 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
             int[] windows = WindowSizes;
             var measures = _enabledMeasures;
             double sqrtAnn = Math.Sqrt(_annualizationFactor);
-            double inv4Ln2 = 1.0 / (4.0 * Math.Log(2.0));
 
             for (int outT = 0; outT < outputTimeSteps; outT++)
             {
@@ -295,9 +294,8 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                         double minPos = double.PositiveInfinity;
                         double maxPos = double.NegativeInfinity;
                         int posCount = 0;
-                        double firstValidPrice = double.NaN;
-                        double lastValidPrice = double.NaN;
-                        bool foundFirstValid = false;
+                        double firstPositivePrice = double.NaN;
+                        double lastPositivePrice = double.NaN;
 
                         double prevPrice = double.NaN;
                         for (int i = 0; i < actualSize; i++)
@@ -306,10 +304,11 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             double cur = srcT < 0 ? double.NaN : Unsafe.Add(ref src, srcT * inputFeatures + f);
                             if (!double.IsNaN(cur))
                             {
-                                if (!foundFirstValid) { firstValidPrice = cur; foundFirstValid = true; }
-                                lastValidPrice = cur;
                                 if (cur > 0.0)
                                 {
+                                    // ComputeMomentum uses the first/last positive prices.
+                                    if (posCount == 0) firstPositivePrice = cur;
+                                    lastPositivePrice = cur;
                                     posCount++;
                                     if (cur < minPos) minPos = cur;
                                     if (cur > maxPos) maxPos = cur;
@@ -317,17 +316,26 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             }
                             if (i > 0 && !double.IsNaN(cur) && !double.IsNaN(prevPrice))
                             {
+                                // The reference filters every NaN return (including computed ones such
+                                // as (4 - Inf) / Inf or Log(Inf / Inf)), so only non-NaN results count.
                                 if (Math.Abs(prevPrice) >= 1e-10)
                                 {
-                                    lastSimple = (cur - prevPrice) / prevPrice;
-                                    hasValidSimple = true;
+                                    double sr = (cur - prevPrice) / prevPrice;
+                                    if (!double.IsNaN(sr))
+                                    {
+                                        lastSimple = sr;
+                                        hasValidSimple = true;
+                                    }
                                 }
                                 if (cur > 0.0 && prevPrice > 0.0)
                                 {
                                     double lr = Math.Log(cur / prevPrice);
-                                    lastLog = lr;
-                                    logRetBuf[logRetCount++] = lr;
-                                    logRetSum += lr;
+                                    if (!double.IsNaN(lr))
+                                    {
+                                        lastLog = lr;
+                                        logRetBuf[logRetCount++] = lr;
+                                        logRetSum += lr;
+                                    }
                                 }
                             }
                             prevPrice = cur;
@@ -362,7 +370,9 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             if (posCount >= 2 && minPos > 0.0 && maxPos > 0.0)
                             {
                                 double logRange = Math.Log(maxPos / minPos);
-                                pv = Math.Sqrt(logRange * logRange * inv4Ln2 * _annualizationFactor);
+                                // Same operation order as ComputeParkinsonApproximation (bit-identical).
+                                double variance = logRange * logRange / (4 * Math.Log(2));
+                                pv = Math.Sqrt(variance * _annualizationFactor);
                             }
                             Unsafe.Add(ref dst, rowOff + outCol++) = pv;
                         }
@@ -370,9 +380,9 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                         if ((measures & VolatilityMeasures.Momentum) != 0)
                         {
                             double mom = double.NaN;
-                            if (foundFirstValid && actualSize >= 2 && Math.Abs(firstValidPrice) >= 1e-10)
+                            if (posCount >= 2)
                             {
-                                mom = (lastValidPrice - firstValidPrice) / firstValidPrice;
+                                mom = (lastPositivePrice / firstPositivePrice) - 1;
                             }
                             Unsafe.Add(ref dst, rowOff + outCol++) = mom;
                         }
@@ -407,7 +417,6 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
             int[] windows = WindowSizes;
             var measures = _enabledMeasures;
             double sqrtAnn = Math.Sqrt(_annualizationFactor);
-            double inv4Ln2 = 1.0 / (4.0 * Math.Log(2.0));
 
             for (int outT = 0; outT < outputTimeSteps; outT++)
             {
@@ -444,9 +453,8 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                         double minPos = double.PositiveInfinity;
                         double maxPos = double.NegativeInfinity;
                         int posCount = 0;
-                        double firstValidPrice = double.NaN;
-                        double lastValidPrice = double.NaN;
-                        bool foundFirstValid = false;
+                        double firstPositivePrice = double.NaN;
+                        double lastPositivePrice = double.NaN;
 
                         double prevPrice = double.NaN;
                         for (int i = 0; i < actualSize; i++)
@@ -455,10 +463,11 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             double cur = srcT < 0 ? double.NaN : (double)Unsafe.Add(ref src, srcT * inputFeatures + f);
                             if (!double.IsNaN(cur))
                             {
-                                if (!foundFirstValid) { firstValidPrice = cur; foundFirstValid = true; }
-                                lastValidPrice = cur;
                                 if (cur > 0.0)
                                 {
+                                    // ComputeMomentum uses the first/last positive prices.
+                                    if (posCount == 0) firstPositivePrice = cur;
+                                    lastPositivePrice = cur;
                                     posCount++;
                                     if (cur < minPos) minPos = cur;
                                     if (cur > maxPos) maxPos = cur;
@@ -466,17 +475,26 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             }
                             if (i > 0 && !double.IsNaN(cur) && !double.IsNaN(prevPrice))
                             {
+                                // The reference filters every NaN return (including computed ones such
+                                // as (4 - Inf) / Inf or Log(Inf / Inf)), so only non-NaN results count.
                                 if (Math.Abs(prevPrice) >= 1e-10)
                                 {
-                                    lastSimple = (cur - prevPrice) / prevPrice;
-                                    hasValidSimple = true;
+                                    double sr = (cur - prevPrice) / prevPrice;
+                                    if (!double.IsNaN(sr))
+                                    {
+                                        lastSimple = sr;
+                                        hasValidSimple = true;
+                                    }
                                 }
                                 if (cur > 0.0 && prevPrice > 0.0)
                                 {
                                     double lr = Math.Log(cur / prevPrice);
-                                    lastLog = lr;
-                                    logRetBuf[logRetCount++] = lr;
-                                    logRetSum += lr;
+                                    if (!double.IsNaN(lr))
+                                    {
+                                        lastLog = lr;
+                                        logRetBuf[logRetCount++] = lr;
+                                        logRetSum += lr;
+                                    }
                                 }
                             }
                             prevPrice = cur;
@@ -511,7 +529,9 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                             if (posCount >= 2 && minPos > 0.0 && maxPos > 0.0)
                             {
                                 double logRange = Math.Log(maxPos / minPos);
-                                pv = Math.Sqrt(logRange * logRange * inv4Ln2 * _annualizationFactor);
+                                // Same operation order as ComputeParkinsonApproximation (bit-identical).
+                                double variance = logRange * logRange / (4 * Math.Log(2));
+                                pv = Math.Sqrt(variance * _annualizationFactor);
                             }
                             Unsafe.Add(ref dst, rowOff + outCol++) = (float)pv;
                         }
@@ -519,9 +539,9 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                         if ((measures & VolatilityMeasures.Momentum) != 0)
                         {
                             double mom = double.NaN;
-                            if (foundFirstValid && actualSize >= 2 && Math.Abs(firstValidPrice) >= 1e-10)
+                            if (posCount >= 2)
                             {
-                                mom = (lastValidPrice - firstValidPrice) / firstValidPrice;
+                                mom = (lastPositivePrice / firstPositivePrice) - 1;
                             }
                             Unsafe.Add(ref dst, rowOff + outCol++) = (float)mom;
                         }

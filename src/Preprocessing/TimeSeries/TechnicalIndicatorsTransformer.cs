@@ -167,7 +167,8 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
 
         if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
-            && GradientTape<T>.Current is null)
+            && GradientTape<T>.Current is null
+            && FastFillStaysInRow(indicators, inputFeatures, outputFeatures))
         {
             if (typeof(T) == typeof(double))
             {
@@ -234,6 +235,30 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    /// <summary>
+    /// The typed fills write with unchecked offsets, so they only run when every row's writes
+    /// provably stay within <paramref name="outputFeatures"/>: each configured window must match
+    /// exactly as many indicator results as the NaN-edge branch fills, and the windows together
+    /// must fit the row. Duplicate WindowSizes (each window then copies every matching result)
+    /// fail this check and run the reference path, whose bounds-checked indexer reports them.
+    /// </summary>
+    private bool FastFillStaysInRow(List<IndicatorResult> indicators, int inputFeatures, int outputFeatures)
+    {
+        long perWindow = (long)CountEnabledIndicators() * inputFeatures;
+        int[] windows = WindowSizes;
+        if (perWindow * windows.Length > outputFeatures) return false;
+        for (int wi = 0; wi < windows.Length; wi++)
+        {
+            long matched = 0;
+            for (int ii = 0; ii < indicators.Count; ii++)
+            {
+                if (indicators[ii].WindowSize == windows[wi]) matched++;
+            }
+            if (matched * inputFeatures != perWindow) return false;
+        }
+        return true;
     }
 
     private void FillOutputDouble(

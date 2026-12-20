@@ -149,7 +149,10 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
-            && (_enabledFeatures & (DifferencingFeatures.HodrickPrescottFilter | DifferencingFeatures.StlDecomposition)) == 0)
+            && (_enabledFeatures & (DifferencingFeatures.HodrickPrescottFilter | DifferencingFeatures.StlDecomposition)) == 0
+            // A negative seasonal period would make the unchecked typed loops address memory
+            // outside the input/output storage; the reference path raises an indexing exception.
+            && ((_enabledFeatures & DifferencingFeatures.SeasonalDifference) == 0 || _seasonalPeriod >= 0))
         {
             if (typeof(T) == typeof(double))
                 return TransformCoreFastDouble(data, timeSteps, inputFeatures, outputFeatures);

@@ -97,12 +97,13 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         if (data.Rank <= 2
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
-            && GradientTape<T>.Current is null)
+            && GradientTape<T>.Current is null
+            && TrySnapshotInRangeSteps(timeSteps, out int[] safeLags, out int[] safeLeads))
         {
             if (typeof(T) == typeof(double))
-                return TransformCoreDouble(data, timeSteps, inputFeatures, outputFeatures);
+                return TransformCoreDouble(data, timeSteps, inputFeatures, outputFeatures, safeLags, safeLeads);
             if (typeof(T) == typeof(float))
-                return TransformCoreFloat(data, timeSteps, inputFeatures, outputFeatures);
+                return TransformCoreFloat(data, timeSteps, inputFeatures, outputFeatures, safeLags, safeLeads);
         }
 
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
@@ -141,15 +142,35 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         return output;
     }
 
-    private Tensor<T> TransformCoreDouble(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures)
+    /// <summary>
+    /// Snapshots the lag/lead step arrays (the options arrays are caller-owned and mutable) and
+    /// verifies every step keeps the unchecked typed loops inside the input rows: lags must be
+    /// non-negative (so t - lag never exceeds t) and leads non-negative without int overflow for
+    /// any t &lt; timeSteps. Otherwise the reference path runs, which preserves its indexer exceptions.
+    /// </summary>
+    private bool TrySnapshotInRangeSteps(int timeSteps, out int[] lags, out int[] leads)
+    {
+        lags = (int[])_lagSteps.Clone();
+        leads = (int[])_leadSteps.Clone();
+        for (int i = 0; i < lags.Length; i++)
+        {
+            if (lags[i] < 0) return false;
+        }
+        long maxT = Math.Max(0, timeSteps - 1);
+        for (int i = 0; i < leads.Length; i++)
+        {
+            if (leads[i] < 0 || maxT + leads[i] > int.MaxValue) return false;
+        }
+        return true;
+    }
+
+    private Tensor<T> TransformCoreDouble(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures, int[] lags, int[] leads)
     {
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
         if (timeSteps == 0 || outputFeatures == 0) return output;
 
         ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
-        int[] lags = _lagSteps;
-        int[] leads = _leadSteps;
 
         for (int t = 0; t < timeSteps; t++)
         {
@@ -190,15 +211,13 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         return output;
     }
 
-    private Tensor<T> TransformCoreFloat(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures)
+    private Tensor<T> TransformCoreFloat(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures, int[] lags, int[] leads)
     {
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
         if (timeSteps == 0 || outputFeatures == 0) return output;
 
         ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
-        int[] lags = _lagSteps;
-        int[] leads = _leadSteps;
 
         for (int t = 0; t < timeSteps; t++)
         {

@@ -108,7 +108,8 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
         if (data.Rank <= 2
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
-            && GradientTape<T>.Current is null)
+            && GradientTape<T>.Current is null
+            && PercentilesInUnitRange())
         {
             if (typeof(T) == typeof(double))
                 return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
@@ -491,6 +492,23 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
 
     private static double SortedMedian(double[] sorted, int n) =>
         (n & 1) == 1 ? sorted[n >> 1] : (sorted[(n >> 1) - 1] + sorted[n >> 1]) * 0.5;
+
+    /// <summary>
+    /// The percentile array is the caller's (mutable) options array and is validated only at
+    /// construction. SortedPercentile indexes a pooled buffer longer than the window, so a value
+    /// outside [0, 1] would read stale slots instead of failing like ComputePercentile does;
+    /// such configurations run the reference path.
+    /// </summary>
+    private bool PercentilesInUnitRange()
+    {
+        double[] percentiles = _percentiles;
+        for (int i = 0; i < percentiles.Length; i++)
+        {
+            double p = percentiles[i];
+            if (!(p >= 0.0 && p <= 1.0)) return false;
+        }
+        return true;
+    }
 
     private static double SortedPercentile(double[] sorted, int n, double percentile)
     {

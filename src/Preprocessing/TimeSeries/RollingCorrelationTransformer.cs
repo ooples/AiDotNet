@@ -107,7 +107,12 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
         if (data.Rank <= 2
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
-            && GradientTape<T>.Current is null)
+            && GradientTape<T>.Current is null
+            // The typed loops write unchecked; only take them when the (possibly restored)
+            // output width is exactly what the configured windows produce. A mismatch (e.g. state
+            // imported from a transformer with different correlation windows) runs the reference
+            // path, whose bounds-checked indexer reports it.
+            && (long)_correlationWindowSizes.Length * CountCorrelationPairs(inputFeatures) == outputFeatures)
         {
             if (typeof(T) == typeof(double))
                 return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);

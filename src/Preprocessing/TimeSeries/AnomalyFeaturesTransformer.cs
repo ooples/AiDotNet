@@ -436,21 +436,21 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
 
         double cusum = 0.0;
         bool needCusum = (enabled & (AnomalyFeatures.CusumStatistic | AnomalyFeatures.CusumFlag)) != 0;
-        if (needCusum && std >= 1e-10)
+        // Mirror ComputeCusum exactly: `!(std < 1e-10)` lets a NaN std through (the reference
+        // only short-circuits on a finite tiny std), divide rather than multiply by a reciprocal
+        // (bit-identical z), and Math.Max so a NaN z propagates to a NaN statistic.
+        if (needCusum && !(std < 1e-10))
         {
             double cHigh = 0.0;
             double cLow = 0.0;
-            double invStd = 1.0 / std;
             double ck = _cusumK;
             for (int i = 0; i < n; i++)
             {
-                double z = (validBuf[i] - mean) * invStd;
-                double nh = cHigh + z - ck;
-                cHigh = nh > 0.0 ? nh : 0.0;
-                double nl = cLow - z - ck;
-                cLow = nl > 0.0 ? nl : 0.0;
+                double z = (validBuf[i] - mean) / std;
+                cHigh = Math.Max(0.0, cHigh + z - ck);
+                cLow = Math.Max(0.0, cLow - z - ck);
             }
-            cusum = cHigh > cLow ? cHigh : cLow;
+            cusum = Math.Max(cHigh, cLow);
         }
 
         if ((enabled & AnomalyFeatures.CusumStatistic) != 0)
@@ -466,7 +466,9 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
         {
             double isoScore = 0.5;
             double range = maxVal - minVal;
-            if (Math.Abs(range) >= 1e-10)
+            // `!(... < tol)` matches ComputeIsolationScore: a NaN range (e.g. +Inf - +Inf) is not
+            // treated as constant, so the NaN propagates instead of yielding 0.5.
+            if (!(Math.Abs(range) < 1e-10))
             {
                 double normalized = (currentValue - minVal) / range;
                 double distFromCenter = Math.Abs(normalized - 0.5) * 2.0;
