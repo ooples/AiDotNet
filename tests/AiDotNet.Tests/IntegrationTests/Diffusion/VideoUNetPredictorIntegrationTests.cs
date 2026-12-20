@@ -193,4 +193,44 @@ public class VideoUNetPredictorIntegrationTests
         for (int f = 0; f < 3; f++)
             Assert.Equal(expected[c, f], result[0, c, f, 0, 0], precision: 4);
     }
+
+    /// <summary>
+    /// A batch of two clips with a batch of two text contexts and one timestep is predicted clip by clip. The spatial
+    /// cross-attention runs on the [batch * frames] frame batch, so each clip's context is repeated once per frame, as
+    /// diffusers' UNet3DConditionModel does (<c>encoder_hidden_states.repeat_interleave(num_frames, dim=0)</c>).
+    /// Before the fix the conditioned call threw "Context batch dimension (2) must match query batch (4) or be 1."
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task PredictNoise_ConditionedBatchOfTwo_EqualsEachClipAlone()
+    {
+        await System.Threading.Tasks.Task.CompletedTask;
+        static Tensor<double> Wave(int[] shape, int phase, int offset = 0)
+        {
+            var t = new Tensor<double>(shape);
+            for (int i = 0; i < t.Length; i++) t.SetFlat(i, 0.5 * Math.Sin(phase + (0.7548776662466927 * (i + offset))));
+            return t;
+        }
+
+        var unet = new VideoUNetPredictor<double>(inputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1, 2 },
+            numResBlocks: 1, attentionResolutions: new[] { 1, 2 }, numTemporalLayers: 1, contextDim: 16, numHeads: 2,
+            supportsImageConditioning: false, inputHeight: 8, inputWidth: 8, numFrames: 2, clipTokenLength: 3, seed: 1);
+        int clipSize = 4 * 2 * 8 * 8, contextSize = 3 * 16;
+        var batch = unet.PredictNoise(Wave(new[] { 2, 4, 2, 8, 8 }, 1), 500, Wave(new[] { 2, 3, 16 }, 2)).ToArray();
+        Assert.Equal(2 * clipSize, batch.Length);
+
+        for (int clip = 0; clip < 2; clip++)
+        {
+            var alone = unet.PredictNoise(Wave(new[] { 1, 4, 2, 8, 8 }, 1, clip * clipSize), 500,
+                Wave(new[] { 1, 3, 16 }, 2, clip * contextSize)).ToArray();
+            double worst = 0;
+            for (int i = 0; i < clipSize; i++) worst = Math.Max(worst, Math.Abs(alone[i] - batch[(clip * clipSize) + i]));
+            Assert.True(worst < 1e-9, $"clip {clip}: batched prediction differs from the clip alone by {worst:G3}");
+        }
+
+        // The two contexts differ, so the two clips' predictions must too (each clip reads its own context).
+        var swapped = unet.PredictNoise(Wave(new[] { 1, 4, 2, 8, 8 }, 1), 500, Wave(new[] { 1, 3, 16 }, 2, contextSize)).ToArray();
+        double contextEffect = 0;
+        for (int i = 0; i < clipSize; i++) contextEffect = Math.Max(contextEffect, Math.Abs(swapped[i] - batch[i]));
+        Assert.True(contextEffect > 1e-6, $"the context did not change the prediction ({contextEffect:G3})");
+    }
 }
