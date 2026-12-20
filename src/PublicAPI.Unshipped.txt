@@ -24775,7 +24775,6 @@ AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.GroundedSegment(AiDotNet.Vi
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
-*REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.PixelLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.PixelLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions? options = null) -> void
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
@@ -29749,3 +29748,21 @@ override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ForwardForTrai
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.RegisterComponents() -> void
 override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SetTrainingMode(bool isTraining) -> void
