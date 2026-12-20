@@ -29768,3 +29768,5 @@ AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AnchorsPerSide.get 
 AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AnchorsPerSide.set -> void
 AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Refine.get -> bool
 AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Refine.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffCutEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffSegEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
