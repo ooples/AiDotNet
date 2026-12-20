@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -85,6 +91,16 @@ public class SpikeAndSlabSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (data.Rows > 1 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p);
+            return;
+        }
 
         var X = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
@@ -182,7 +198,196 @@ public class SpikeAndSlabSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             throw new ArgumentException(
                 $"Expected {_nInputFeatures} columns but got {data.Columns}.", nameof(data));
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)
+    {
+        int n = data.Rows;
+        const double Eps = 1e-10;
+        const double SqrtEps = 1e-5;
+        double logPriorOdds = Math.Log(_priorInclusionProbability / (1.0 - _priorInclusionProbability));
+        double spikeOverSlab = _spikeVariance / _slabVariance;
+
+        double[] gamma = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double yMean = 0.0;
+            double ySq = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; ySq += dy * dy; }
+                double resVar = ySq / (n - 1) + Eps;
+                double denomSlab = resVar + Eps;
+                double denomSpike = resVar * spikeOverSlab + Eps;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double scale = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref dRef, r * p + j));
+                        if (a > scale) scale = a;
+                    }
+                    if (!(scale > 0.0)) scale = 1.0;
+                    double invScale = 1.0 / scale;
+
+                    double uNormSq = 0.0;
+                    double uy = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                        uNormSq += u * u;
+                        uy += u * Unsafe.Add(ref tRef, r);
+                    }
+                    double uNorm = Math.Sqrt(uNormSq);
+                    double xjNorm = scale * uNorm;
+                    if (xjNorm < SqrtEps)
+                    {
+                        gamma[j] = _priorInclusionProbability;
+                        continue;
+                    }
+
+                    double ratio = uy / uNorm;
+                    double fitTerm = 0.5 * ratio * ratio;
+                    double varRatio = ((resVar * invScale) * invScale) / uNormSq;
+                    double logBFSlab = -0.5 * Math.Log(varRatio + _slabVariance) + fitTerm / denomSlab;
+                    double logBFSpike = -0.5 * Math.Log(varRatio + _spikeVariance) + fitTerm / denomSpike;
+                    double logBF = logBFSlab - logBFSpike;
+
+                    if (double.IsNaN(logBF) || double.IsInfinity(logBF))
+                    {
+                        gamma[j] = _priorInclusionProbability;
+                    }
+                    else
+                    {
+                        double z = (logBF < 50.0 ? logBF : 50.0) + logPriorOdds;
+                        gamma[j] = 1.0 / (1.0 + Math.Exp(-z));
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; ySq += dy * dy; }
+                double resVar = ySq / (n - 1) + Eps;
+                double denomSlab = resVar + Eps;
+                double denomSpike = resVar * spikeOverSlab + Eps;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double scale = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref dRef, r * p + j));
+                        if (a > scale) scale = a;
+                    }
+                    if (!(scale > 0.0)) scale = 1.0;
+                    double invScale = 1.0 / scale;
+
+                    double uNormSq = 0.0;
+                    double uy = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                        uNormSq += u * u;
+                        uy += u * Unsafe.Add(ref tRef, r);
+                    }
+                    double uNorm = Math.Sqrt(uNormSq);
+                    double xjNorm = scale * uNorm;
+                    if (xjNorm < SqrtEps)
+                    {
+                        gamma[j] = _priorInclusionProbability;
+                        continue;
+                    }
+
+                    double ratio = uy / uNorm;
+                    double fitTerm = 0.5 * ratio * ratio;
+                    double varRatio = ((resVar * invScale) * invScale) / uNormSq;
+                    double logBFSlab = -0.5 * Math.Log(varRatio + _slabVariance) + fitTerm / denomSlab;
+                    double logBFSpike = -0.5 * Math.Log(varRatio + _spikeVariance) + fitTerm / denomSpike;
+                    double logBF = logBFSlab - logBFSpike;
+
+                    if (double.IsNaN(logBF) || double.IsInfinity(logBF))
+                    {
+                        gamma[j] = _priorInclusionProbability;
+                    }
+                    else
+                    {
+                        double z = (logBF < 50.0 ? logBF : 50.0) + logPriorOdds;
+                        gamma[j] = 1.0 / (1.0 + Math.Exp(-z));
+                    }
+                }
+            }
+
+            var probVec = new Vector<T>(p);
+            var probSpan = probVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(probSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref pRef, j) = gamma[j];
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(probSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref pRef, j) = (float)gamma[j];
+            }
+            _inclusionProbabilities = probVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = gamma[b].CompareTo(gamma[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(gamma);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />

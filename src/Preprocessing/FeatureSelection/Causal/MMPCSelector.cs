@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -75,6 +81,16 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Half and BFloat16 run in float and the association scores are cast back once: the conditioning column's
         // sum of squares passes Half's 65504 once its values pass 256 / sqrt(n), which zeroed every slope and left
@@ -201,7 +217,284 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         if (_selectedIndices is null)
             throw new InvalidOperationException("MMPCSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int maxCand = Math.Min(_nFeaturesToSelect, p);
+        double[] xc = ArrayPool<double>.Shared.Rent(p * n);
+        double[] yc = ArrayPool<double>.Shared.Rent(n);
+        double[] residY = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        double[] minAssoc = ArrayPool<double>.Shared.Rent(p);
+        double[] partialStore = ArrayPool<double>.Shared.Rent(maxCand * p);
+        int[] candidates = ArrayPool<int>.Shared.Rent(maxCand);
+        bool[] isCandidate = ArrayPool<bool>.Shared.Rent(p);
+        bool[] removeFlag = ArrayPool<bool>.Shared.Rent(maxCand);
+        try
+        {
+            double invN = 1.0 / n;
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double yMean = 0.0;
+            double syy = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean *= invN;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yc[r] = dy; syy += dy * dy; }
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                    xMean *= invN;
+                    int colOff = j * n;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                        xc[colOff + r] = dx;
+                        sxx += dx * dx;
+                        sxy += dx * yc[r];
+                    }
+                    double denom = Math.Sqrt(sxx * syy);
+                    double sc = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                    scores[j] = sc;
+                    minAssoc[j] = sc;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean *= invN;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yc[r] = dy; syy += dy * dy; }
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                    xMean *= invN;
+                    int colOff = j * n;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                        xc[colOff + r] = dx;
+                        sxx += dx * dx;
+                        sxy += dx * yc[r];
+                    }
+                    double denom = Math.Sqrt(sxx * syy);
+                    double sc = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                    scores[j] = sc;
+                    minAssoc[j] = sc;
+                }
+            }
+
+            Array.Clear(isCandidate, 0, p);
+            int candCount = 0;
+
+            // Phase 1: Forward
+            while (candCount < maxCand)
+            {
+                int bestFeature = -1;
+                double bestVal = -1.0;
+                for (int j = 0; j < p; j++)
+                {
+                    if (!isCandidate[j] && minAssoc[j] > bestVal)
+                    {
+                        bestVal = minAssoc[j];
+                        bestFeature = j;
+                    }
+                }
+
+                if (bestFeature < 0 || bestVal < _minAssociationThreshold)
+                    break;
+
+                candidates[candCount] = bestFeature;
+                isCandidate[bestFeature] = true;
+
+                int zOff = bestFeature * n;
+                double varZ = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double zr = xc[zOff + r];
+                    varZ += zr * zr;
+                }
+
+                int pOff = candCount * p;
+                if (varZ > 1e-10)
+                {
+                    double invVarZ = 1.0 / varZ;
+                    double zy = 0.0;
+                    for (int r = 0; r < n; r++) zy += yc[r] * xc[zOff + r];
+                    double slopeY = zy * invVarZ;
+
+                    double ryMean = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ry = yc[r] - slopeY * xc[zOff + r];
+                        residY[r] = ry;
+                        ryMean += ry;
+                    }
+                    ryMean *= invN;
+                    double sry = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ry = residY[r] - ryMean;
+                        residY[r] = ry;
+                        sry += ry * ry;
+                    }
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        int colOff = j * n;
+                        double zx = 0.0;
+                        for (int r = 0; r < n; r++) zx += xc[zOff + r] * xc[colOff + r];
+                        double slopeX = zx * invVarZ;
+
+                        double srx = 0.0, sxy = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double rx = xc[colOff + r] - slopeX * xc[zOff + r];
+                            srx += rx * rx;
+                            sxy += rx * residY[r];
+                        }
+                        double denom = Math.Sqrt(srx * sry);
+                        double pa = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                        partialStore[pOff + j] = pa;
+                        if (pa < minAssoc[j]) minAssoc[j] = pa;
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < p; j++)
+                    {
+                        double pa = scores[j];
+                        partialStore[pOff + j] = pa;
+                        if (pa < minAssoc[j]) minAssoc[j] = pa;
+                    }
+                }
+
+                candCount++;
+            }
+
+            // Phase 2: Backward
+            if (candCount > 1)
+            {
+                for (int a = 0; a < candCount; a++)
+                {
+                    int featA = candidates[a];
+                    bool anyDep = false;
+                    for (int b = 0; b < candCount; b++)
+                    {
+                        if (b == a) continue;
+                        if (partialStore[b * p + featA] >= _minAssociationThreshold)
+                        {
+                            anyDep = true;
+                            break;
+                        }
+                    }
+                    removeFlag[a] = !anyDep;
+                }
+
+                int write = 0;
+                for (int a = 0; a < candCount; a++)
+                {
+                    if (removeFlag[a])
+                        isCandidate[candidates[a]] = false;
+                    else
+                        candidates[write++] = candidates[a];
+                }
+                candCount = write;
+            }
+
+            // Fill remaining by marginal score if needed
+            if (candCount < maxCand)
+            {
+                int extra = Math.Min(maxCand - candCount, p - candCount);
+                int[] openIdx = ArrayPool<int>.Shared.Rent(p);
+                try
+                {
+                    int openCount = 0;
+                    for (int j = 0; j < p; j++)
+                        if (!isCandidate[j]) openIdx[openCount++] = j;
+                    Array.Sort(openIdx, 0, openCount, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = scores[b].CompareTo(scores[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    for (int i = 0; i < extra && i < openCount; i++)
+                        candidates[candCount++] = openIdx[i];
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(openIdx);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = scores[j];
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = (float)scores[j];
+            }
+            _associationScores = scoreVec;
+
+            var selected = new int[candCount];
+            Array.Copy(candidates, selected, candCount);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xc);
+            ArrayPool<double>.Shared.Return(yc);
+            ArrayPool<double>.Shared.Return(residY);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(minAssoc);
+            ArrayPool<double>.Shared.Return(partialStore);
+            ArrayPool<int>.Shared.Return(candidates);
+            ArrayPool<bool>.Shared.Return(isCandidate);
+            ArrayPool<bool>.Shared.Return(removeFlag);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -78,6 +84,16 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
@@ -189,7 +205,213 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         if (_selectedIndices is null)
             throw new InvalidOperationException("BayesianFeatureSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool[] isPos = ArrayPool<bool>.Shared.Rent(n);
+        double[] posteriors = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            int countPos = 0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    bool pos = Unsafe.Add(ref tRef, r) > 0.5;
+                    isPos[r] = pos;
+                    if (pos) countPos++;
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    bool pos = Unsafe.Add(ref tRef, r) > 0.5f;
+                    isPos[r] = pos;
+                    if (pos) countPos++;
+                }
+            }
+
+            int countNeg = n - countPos;
+            if (countPos < 2 || countNeg < 2)
+            {
+                for (int j = 0; j < p; j++) posteriors[j] = _priorProbability;
+            }
+            else
+            {
+                const double Eps = 1e-10;
+                double invCountPos = 1.0 / countPos;
+                double invCountNeg = 1.0 / countNeg;
+                double seFactor = invCountPos + invCountNeg;
+                double invDof = 1.0 / (n - 2);
+                double logPriorOdds = Math.Log(_priorProbability / (1.0 - _priorProbability));
+
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double scale = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double a = Math.Abs(Unsafe.Add(ref dRef, r * p + j));
+                            if (a > scale) scale = a;
+                        }
+                        if (!(scale > 0.0)) scale = 1.0;
+                        double invScale = 1.0 / scale;
+                        double epsOverS = Eps * invScale;
+                        double epsOverS2 = epsOverS * invScale;
+
+                        double sumPos = 0.0, sumNeg = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            if (isPos[r]) sumPos += u; else sumNeg += u;
+                        }
+                        double meanPos = sumPos * invCountPos;
+                        double meanNeg = sumNeg * invCountNeg;
+
+                        double sqPos = 0.0, sqNeg = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            if (isPos[r]) { double d = u - meanPos; sqPos += d * d; }
+                            else { double d = u - meanNeg; sqNeg += d * d; }
+                        }
+                        double varPos = sqPos * invCountPos + epsOverS2;
+                        double varNeg = sqNeg * invCountNeg + epsOverS2;
+                        double pooledVar = (varPos * (countPos - 1) + varNeg * (countNeg - 1)) * invDof;
+                        double se = Math.Sqrt(pooledVar * seFactor) + epsOverS;
+                        double gap = Math.Abs(meanPos - meanNeg);
+                        double tStat = gap == 0.0 ? 0.0 : gap / se;
+                        double logLR = 0.5 * tStat * tStat;
+                        if (logLR > 50.0) logLR = 50.0;
+                        posteriors[j] = 1.0 / (1.0 + Math.Exp(-(logLR + logPriorOdds)));
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double scale = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double a = Math.Abs(Unsafe.Add(ref dRef, r * p + j));
+                            if (a > scale) scale = a;
+                        }
+                        if (!(scale > 0.0)) scale = 1.0;
+                        double invScale = 1.0 / scale;
+                        double epsOverS = Eps * invScale;
+                        double epsOverS2 = epsOverS * invScale;
+
+                        double sumPos = 0.0, sumNeg = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            if (isPos[r]) sumPos += u; else sumNeg += u;
+                        }
+                        double meanPos = sumPos * invCountPos;
+                        double meanNeg = sumNeg * invCountNeg;
+
+                        double sqPos = 0.0, sqNeg = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            if (isPos[r]) { double d = u - meanPos; sqPos += d * d; }
+                            else { double d = u - meanNeg; sqNeg += d * d; }
+                        }
+                        double varPos = sqPos * invCountPos + epsOverS2;
+                        double varNeg = sqNeg * invCountNeg + epsOverS2;
+                        double pooledVar = (varPos * (countPos - 1) + varNeg * (countNeg - 1)) * invDof;
+                        double se = Math.Sqrt(pooledVar * seFactor) + epsOverS;
+                        double gap = Math.Abs(meanPos - meanNeg);
+                        double tStat = gap == 0.0 ? 0.0 : gap / se;
+                        double logLR = 0.5 * tStat * tStat;
+                        if (logLR > 50.0) logLR = 50.0;
+                        posteriors[j] = 1.0 / (1.0 + Math.Exp(-(logLR + logPriorOdds)));
+                    }
+                }
+            }
+
+            var postVec = new Vector<T>(p);
+            var postSpan = postVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(postSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref pRef, j) = posteriors[j];
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(postSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref pRef, j) = (float)posteriors[j];
+            }
+            _posteriorProbabilities = postVec;
+
+            int qualifying = 0;
+            int[] qualBuf = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++)
+                    if (posteriors[j] >= _threshold) qualBuf[qualifying++] = j;
+
+                Array.Sort(qualBuf, 0, qualifying, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = posteriors[b].CompareTo(posteriors[a]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+
+                int take = Math.Min(_nFeaturesToSelect, qualifying);
+                var selected = new int[take];
+                Array.Copy(qualBuf, selected, take);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(qualBuf);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isPos);
+            ArrayPool<double>.Shared.Return(posteriors);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />
