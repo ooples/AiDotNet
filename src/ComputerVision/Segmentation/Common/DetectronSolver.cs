@@ -12,7 +12,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// backbone parameters train at <paramref name="BackboneMultiplier"/> times the rate, optionally with no weight decay on
 /// normalization and embedding parameters (<c>WEIGHT_DECAY_NORM</c> / <c>WEIGHT_DECAY_EMBED</c> = 0) and the deformable
 /// attention's sampling offsets at their own multiplier (Deformable DETR's <c>LINEAR_PROJ_MULTIPLIER</c>), with
-/// full-model gradient-norm clipping at <paramref name="ClipValue"/>.
+/// full-model gradient-norm clipping at <paramref name="ClipValue"/>. Swin's relative-position bias tables never take
+/// weight decay (build_optimizer's <c>relative_position_bias_table</c> / <c>absolute_pos_embed</c> keys).
 /// </summary>
 /// <param name="LearningRate">The base rate (<c>BASE_LR</c>).</param>
 /// <param name="WeightDecay">The decoupled weight decay (<c>WEIGHT_DECAY</c>).</param>
@@ -54,8 +55,9 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         var embeddingTensors = Set(Training.TapeTrainingStep<T>.CollectParameters(embeddings.ToList()));
         var normTensors = Set(Array.Empty<Tensor<T>>());
         var offsetTensors = Set(Array.Empty<Tensor<T>>());
+        var positionTables = Set(Array.Empty<Tensor<T>>());
         var visited = new HashSet<object>(TensorReferenceComparer<object>.Instance);
-        foreach (var module in modules) Walk(module, normTensors, offsetTensors, visited);
+        foreach (var module in modules) Walk(module, normTensors, offsetTensors, positionTables, visited);
 
         var ops = MathHelper.GetNumericOperations<T>();
         var rates = new List<T>();
@@ -63,7 +65,10 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         foreach (var p in parameters)
         {
             double rate = backboneTensors.Contains(p) ? BackboneMultiplier : offsetTensors.Contains(p) ? SamplingOffsetMultiplier : 1.0;
-            bool noDecay = (NoNormDecay && normTensors.Contains(p)) || (NoEmbeddingDecay && embeddingTensors.Contains(p));
+            // build_optimizer always takes decay off Swin's relative_position_bias_table (and absolute_pos_embed, which
+            // the backbones here do not build), whatever WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED say.
+            bool noDecay = (NoNormDecay && normTensors.Contains(p)) || (NoEmbeddingDecay && embeddingTensors.Contains(p))
+                || positionTables.Contains(p);
             rates.AddRange(Enumerable.Repeat(ops.FromDouble(rate), p.Length));
             decays.AddRange(Enumerable.Repeat(noDecay ? ops.Zero : ops.One, p.Length));
         }
@@ -78,7 +83,8 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
     private static HashSet<Tensor<T>> Set<T>(IEnumerable<Tensor<T>> tensors)
         => new(tensors, TensorReferenceComparer<Tensor<T>>.Instance);
 
-    private static void Walk<T>(object? module, HashSet<Tensor<T>> norms, HashSet<Tensor<T>> offsets, HashSet<object> visited)
+    private static void Walk<T>(object? module, HashSet<Tensor<T>> norms, HashSet<Tensor<T>> offsets, HashSet<Tensor<T>> positionTables,
+        HashSet<object> visited)
     {
         if (module is null || !visited.Add(module)) return;
         switch (module)
@@ -90,6 +96,9 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
                 norms.Add(norm.Gamma);
                 norms.Add(norm.Beta);
                 break;
+            case SwinTransformerBlockLayer<T> swin:
+                positionTables.Add(swin.ReferenceModules.RelativePositionBiasTable);
+                break;
             case Detection.ObjectDetection.DETR.MultiScaleDeformableAttention<T> attention:
                 offsets.Add(attention.OffsetWeight);
                 offsets.Add(attention.OffsetBias);
@@ -97,8 +106,8 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         }
 
         if (module is LayerBase<T> layer)
-            foreach (var child in layer.GetSubLayers()) Walk(child, norms, offsets, visited);
+            foreach (var child in layer.GetSubLayers()) Walk(child, norms, offsets, positionTables, visited);
         if (module is CvParameterModule<T> cv)
-            foreach (var child in cv.ChildSources()) Walk(child, norms, offsets, visited);
+            foreach (var child in cv.ChildSources()) Walk(child, norms, offsets, positionTables, visited);
     }
 }

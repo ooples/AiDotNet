@@ -258,6 +258,42 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void DetectronSolver_SwinRelativePositionTables_TakeNoWeightDecay()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        { NumClasses = Classes, NumQueries = configuration.Queries, ArchitectureOverride = configuration, Seed = 7 });
+        model.Predict(Image(1));
+        var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
+        var solver = new DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var optimizer = network.CreateSolver(solver, model.CollectTrainableParameters(), model.Layers, model.LayersIncludingComponents());
+        var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        var parameters = options.MaskParameters ?? throw new InvalidOperationException("The solver set no parameter masks.");
+        var decay = options.WeightDecayMask ?? throw new InvalidOperationException("The solver set no decay mask.");
+
+        double DecayOf(Tensor<double> tensor)
+        {
+            int offset = 0;
+            foreach (var p in parameters)
+            {
+                if (ReferenceEquals(p, tensor)) return decay[offset];
+                offset += p.Length;
+            }
+            throw new InvalidOperationException("The tensor is not among the solver's parameters.");
+        }
+
+        var blocks = model.Layers.OfType<AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<double>>().ToList();
+        Assert.NotEmpty(blocks);
+        foreach (var block in blocks)
+        {
+            var modules = block.ReferenceModules;
+            Assert.Equal(0.0, DecayOf(modules.RelativePositionBiasTable));
+            Assert.Equal(1.0, DecayOf(modules.Qkv.GetTrainableParameters().First()));
+            Assert.Equal(1.0, DecayOf(modules.Projection.GetTrainableParameters().First()));
+        }
+    }
+
+    [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions
