@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -83,6 +89,15 @@ public class FisherReliefHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int p = data.Columns;
         if (p == 0)
             throw new InvalidOperationException("Sequence contains no elements");
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
@@ -234,7 +249,351 @@ public class FisherReliefHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         if (_selectedIndices is null)
             throw new InvalidOperationException("FisherReliefHybrid has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        int kNbrs = _nNeighbors;
+
+        double[] xBuf = ArrayPool<double>.Shared.Rent(Math.Max(1, n * p));
+        double[] scaled = ArrayPool<double>.Shared.Rent(Math.Max(1, n * p));
+        double[] fisher = ArrayPool<double>.Shared.Rent(p);
+        double[] relief = ArrayPool<double>.Shared.Rent(p);
+        double[] hybrid = ArrayPool<double>.Shared.Rent(p);
+        double[] mean0 = ArrayPool<double>.Shared.Rent(p);
+        double[] mean1 = ArrayPool<double>.Shared.Rent(p);
+        double[] var0 = ArrayPool<double>.Shared.Rent(p);
+        double[] var1 = ArrayPool<double>.Shared.Rent(p);
+        bool[] isClass0 = ArrayPool<bool>.Shared.Rent(Math.Max(1, n));
+        int[] classOf = ArrayPool<int>.Shared.Rent(Math.Max(1, n));
+        double[] distBuf = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        double[] topDists = ArrayPool<double>.Shared.Rent(kNbrs);
+        int[] topIdx = ArrayPool<int>.Shared.Rent(kNbrs);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            if (n > 0)
+            {
+                if (isDouble)
+                {
+                    ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+                    src.CopyTo(xBuf.AsSpan(0, n * p));
+                }
+                else
+                {
+                    ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+                    for (int i = 0; i < n * p; i++) xBuf[i] = src[i];
+                }
+            }
+
+            // 1. Fisher scores
+            Array.Clear(fisher, 0, p);
+            Array.Clear(mean0, 0, p);
+            Array.Clear(mean1, 0, p);
+            Array.Clear(var0, 0, p);
+            Array.Clear(var1, 0, p);
+
+            var classMap = new Dictionary<double, int>();
+            int classCount = 0;
+            int n0 = 0;
+            ReadOnlySpan<double> ySpanD = isDouble ? Unsafe.As<Vector<double>>(target).AsSpan() : default;
+            ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
+
+            for (int i = 0; i < n; i++)
+            {
+                double yv = isDouble ? ySpanD[i] : ySpanF[i];
+                bool c0 = yv < 0.5;
+                isClass0[i] = c0;
+                if (c0) n0++;
+
+                if (!classMap.TryGetValue(yv, out int cid))
+                {
+                    cid = classCount++;
+                    classMap[yv] = cid;
+                }
+                classOf[i] = cid;
+            }
+            int n1 = n - n0;
+
+            if (n0 >= 2 && n1 >= 2)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double[] targetM = isClass0[i] ? mean0 : mean1;
+                    for (int j = 0; j < p; j++)
+                        targetM[j] += xBuf[row + j];
+                }
+                double invN0 = 1.0 / n0;
+                double invN1 = 1.0 / n1;
+                for (int j = 0; j < p; j++)
+                {
+                    mean0[j] *= invN0;
+                    mean1[j] *= invN1;
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    bool c0 = isClass0[i];
+                    double[] targetM = c0 ? mean0 : mean1;
+                    double[] targetV = c0 ? var0 : var1;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = xBuf[row + j] - targetM[j];
+                        targetV[j] += d * d;
+                    }
+                }
+                for (int j = 0; j < p; j++)
+                {
+                    double denom = var0[j] * invN0 + var1[j] * invN1;
+                    if (denom > 1e-10)
+                    {
+                        double dm = mean0[j] - mean1[j];
+                        fisher[j] = (dm * dm) / denom;
+                    }
+                }
+            }
+
+            // 2. ReliefF scores
+            Array.Clear(relief, 0, p);
+            int sampleSize = Math.Min(50, n);
+            if (sampleSize > 0 && classCount > 0)
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    double mn = xBuf[j];
+                    double mx = mn;
+                    for (int i = 1; i < n; i++)
+                    {
+                        double v = xBuf[i * p + j];
+                        if (v < mn) mn = v;
+                        if (v > mx) mx = v;
+                    }
+                    double range = mx - mn;
+                    double invRange = range > 0.0 ? 1.0 / range : 1.0;
+                    for (int i = 0; i < n; i++)
+                        scaled[i * p + j] = xBuf[i * p + j] * invRange;
+                }
+
+                int[] classCounts = ArrayPool<int>.Shared.Rent(classCount);
+                double[] priors = ArrayPool<double>.Shared.Rent(classCount);
+                try
+                {
+                    Array.Clear(classCounts, 0, classCount);
+                    for (int i = 0; i < n; i++) classCounts[classOf[i]]++;
+                    double invN = 1.0 / n;
+                    for (int c = 0; c < classCount; c++) priors[c] = classCounts[c] * invN;
+
+                    double invPerUpdate = 1.0 / ((double)sampleSize * kNbrs);
+                    for (int s = 0; s < sampleSize; s++)
+                    {
+                        int idx = s * n / sampleSize;
+                        int idxRow = idx * p;
+                        for (int m = 0; m < n; m++)
+                        {
+                            if (m == idx)
+                            {
+                                distBuf[m] = double.PositiveInfinity;
+                                continue;
+                            }
+                            int mRow = m * p;
+                            double dSum = 0.0;
+                            for (int j = 0; j < p; j++)
+                                dSum += Math.Abs(scaled[mRow + j] - scaled[idxRow + j]);
+                            distBuf[m] = dSum;
+                        }
+
+                        int own = classOf[idx];
+                        double rest = 1.0 - priors[own];
+                        double invRest = rest > 0.0 ? 1.0 / rest : 1.0;
+
+                        for (int c = 0; c < classCount; c++)
+                        {
+                            int found = 0;
+                            for (int m = 0; m < n; m++)
+                            {
+                                if (m == idx || classOf[m] != c) continue;
+                                double d = distBuf[m];
+                                if (found < kNbrs)
+                                {
+                                    int pos = found++;
+                                    while (pos > 0 && (d < topDists[pos - 1] || (d == topDists[pos - 1] && m < topIdx[pos - 1])))
+                                    {
+                                        topDists[pos] = topDists[pos - 1];
+                                        topIdx[pos] = topIdx[pos - 1];
+                                        pos--;
+                                    }
+                                    topDists[pos] = d;
+                                    topIdx[pos] = m;
+                                }
+                                else if (d < topDists[kNbrs - 1] || (d == topDists[kNbrs - 1] && m < topIdx[kNbrs - 1]))
+                                {
+                                    int pos = kNbrs - 1;
+                                    while (pos > 0 && (d < topDists[pos - 1] || (d == topDists[pos - 1] && m < topIdx[pos - 1])))
+                                    {
+                                        topDists[pos] = topDists[pos - 1];
+                                        topIdx[pos] = topIdx[pos - 1];
+                                        pos--;
+                                    }
+                                    topDists[pos] = d;
+                                    topIdx[pos] = m;
+                                }
+                            }
+
+                            if (found == 0) continue;
+                            double factor = c == own ? -invPerUpdate : (priors[c] * invRest) * invPerUpdate;
+                            for (int t = 0; t < found; t++)
+                            {
+                                int nbRow = topIdx[t] * p;
+                                for (int j = 0; j < p; j++)
+                                    relief[j] += Math.Abs(scaled[nbRow + j] - scaled[idxRow + j]) * factor;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(classCounts);
+                    ArrayPool<double>.Shared.Return(priors);
+                }
+            }
+
+            // 3. Normalize and combine
+            double fMin = fisher[0], fMax = fisher[0];
+            double rMin = relief[0], rMax = relief[0];
+            for (int j = 1; j < p; j++)
+            {
+                if (fisher[j] < fMin) fMin = fisher[j];
+                if (fisher[j] > fMax) fMax = fisher[j];
+                if (relief[j] < rMin) rMin = relief[j];
+                if (relief[j] > rMax) rMax = relief[j];
+            }
+            double fRange = fMax - fMin;
+            double rRange = rMax - rMin;
+            double wF = _fisherWeight;
+            double wR = 1.0 - wF;
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                double nf = fRange < 1e-10 ? 0.5 : (fisher[j] - fMin) / fRange;
+                double nr = rRange < 1e-10 ? 0.5 : (relief[j] - rMin) / rRange;
+                hybrid[j] = nf * wF + nr * wR;
+            }
+
+            var fVec = new Vector<T>(p);
+            var rVec = new Vector<T>(p);
+            var hVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> fDst = Unsafe.As<Vector<double>>(fVec).AsWritableSpan();
+                Span<double> rDst = Unsafe.As<Vector<double>>(rVec).AsWritableSpan();
+                Span<double> hDst = Unsafe.As<Vector<double>>(hVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    fDst[j] = fisher[j];
+                    rDst[j] = relief[j];
+                    hDst[j] = hybrid[j];
+                }
+            }
+            else
+            {
+                Span<float> fDst = Unsafe.As<Vector<float>>(fVec).AsWritableSpan();
+                Span<float> rDst = Unsafe.As<Vector<float>>(rVec).AsWritableSpan();
+                Span<float> hDst = Unsafe.As<Vector<float>>(hVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    fDst[j] = (float)fisher[j];
+                    rDst[j] = (float)relief[j];
+                    hDst[j] = (float)hybrid[j];
+                }
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = hybrid[i2].CompareTo(hybrid[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _fisherScores = fVec;
+            _reliefScores = rVec;
+            _hybridScores = hVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xBuf);
+            ArrayPool<double>.Shared.Return(scaled);
+            ArrayPool<double>.Shared.Return(fisher);
+            ArrayPool<double>.Shared.Return(relief);
+            ArrayPool<double>.Shared.Return(hybrid);
+            ArrayPool<double>.Shared.Return(mean0);
+            ArrayPool<double>.Shared.Return(mean1);
+            ArrayPool<double>.Shared.Return(var0);
+            ArrayPool<double>.Shared.Return(var1);
+            ArrayPool<bool>.Shared.Return(isClass0);
+            ArrayPool<int>.Shared.Return(classOf);
+            ArrayPool<double>.Shared.Return(distBuf);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<int>.Shared.Return(topIdx);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

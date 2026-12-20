@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -72,6 +78,16 @@ public class GraphBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         var x = FilterStatisticTensorOps.AsTensor(data);
 
         // Compute feature-target correlations
@@ -231,7 +247,402 @@ public class GraphBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         if (_selectedIndices is null)
             throw new InvalidOperationException("GraphBasedFS has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (p == 0 || n == 0)
+        {
+            _centralityScores = new Vector<T>(p);
+            int numSel = Math.Min(_nFeaturesToSelect, p);
+            var sel = new int[numSel];
+            for (int k = 0; k < numSel; k++) sel[k] = k;
+            _selectedIndices = sel;
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] xNorm = ArrayPool<double>.Shared.Rent(p * n); // column-major [p, n] unit-L2 centered columns
+        bool[] colValid = ArrayPool<bool>.Shared.Rent(p);
+        double[] yCentered = ArrayPool<double>.Shared.Rent(n);
+        double[] targetCorr = ArrayPool<double>.Shared.Rent(p);
+        double[] adj = ArrayPool<double>.Shared.Rent(p * p);
+        double[] centrality = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            double ySum = 0.0;
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                for (int i = 0; i < n; i++) { yCentered[i] = ySpan[i]; ySum += ySpan[i]; }
+            }
+            else
+            {
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n; i++) { yCentered[i] = ySpan[i]; ySum += ySpan[i]; }
+            }
+            double yMean = ySum / n;
+            double ySq = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double d = yCentered[i] - yMean;
+                yCentered[i] = d;
+                ySq += d * d;
+            }
+            double yNorm = Math.Sqrt(ySq);
+            bool yValid = yNorm > 0.0;
+            if (yValid)
+            {
+                double invY = 1.0 / yNorm;
+                for (int i = 0; i < n; i++) yCentered[i] *= invY;
+            }
+
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            double invN = 1.0 / n;
+            for (int j = 0; j < p; j++)
+            {
+                int colOff = j * n;
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
+                    xNorm[colOff + i] = v;
+                    sum += v;
+                }
+                double mean = sum * invN;
+                double sq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = xNorm[colOff + i] - mean;
+                    xNorm[colOff + i] = d;
+                    sq += d * d;
+                }
+                double norm = Math.Sqrt(sq);
+                if (norm > 0.0)
+                {
+                    colValid[j] = true;
+                    double invNorm = 1.0 / norm;
+                    double dotY = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double u = xNorm[colOff + i] * invNorm;
+                        xNorm[colOff + i] = u;
+                        if (yValid) dotY += u * yCentered[i];
+                    }
+                    targetCorr[j] = yValid ? Math.Abs(dotY) : 0.0;
+                }
+                else
+                {
+                    colValid[j] = false;
+                    targetCorr[j] = 0.0;
+                }
+            }
+
+            // Build adjacency matrix [p, p]
+            Array.Clear(adj, 0, p * p);
+            double thresh = _edgeThreshold;
+            for (int j1 = 0; j1 < p; j1++)
+            {
+                if (!colValid[j1]) continue;
+                int off1 = j1 * n;
+                for (int j2 = j1 + 1; j2 < p; j2++)
+                {
+                    if (!colValid[j2]) continue;
+                    int off2 = j2 * n;
+                    double dot = 0.0;
+                    for (int i = 0; i < n; i++)
+                        dot += xNorm[off1 + i] * xNorm[off2 + i];
+                    double r = Math.Abs(dot);
+                    if (r >= thresh)
+                    {
+                        adj[j1 * p + j2] = r;
+                        adj[j2 * p + j1] = r;
+                    }
+                }
+            }
+
+            // Compute centrality
+            switch (_centralityMeasure)
+            {
+                case GraphCentralityMeasure.Degree:
+                    for (int i = 0; i < p; i++)
+                    {
+                        int deg = 0;
+                        int row = i * p;
+                        for (int j = 0; j < p; j++)
+                            if (adj[row + j] > 0.0) deg++;
+                        centrality[i] = deg;
+                    }
+                    break;
+
+                case GraphCentralityMeasure.Eigenvector:
+                {
+                    double[] next = ArrayPool<double>.Shared.Rent(p);
+                    try
+                    {
+                        for (int i = 0; i < p; i++) centrality[i] = 1.0;
+                        for (int iter = 0; iter < 100; iter++)
+                        {
+                            double sq = 0.0;
+                            for (int i = 0; i < p; i++)
+                            {
+                                int row = i * p;
+                                double sum = centrality[i]; // + I
+                                for (int j = 0; j < p; j++)
+                                    sum += adj[row + j] * centrality[j];
+                                next[i] = sum;
+                                sq += sum * sum;
+                            }
+                            double invNorm = 1.0 / (Math.Sqrt(sq) + 1e-10);
+                            for (int i = 0; i < p; i++) centrality[i] = next[i] * invNorm;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(next);
+                    }
+                    break;
+                }
+
+                case GraphCentralityMeasure.Betweenness:
+                {
+                    int[] dist = ArrayPool<int>.Shared.Rent(p * p);
+                    double[] paths = ArrayPool<double>.Shared.Rent(p * p);
+                    int[] queue = ArrayPool<int>.Shared.Rent(p);
+                    try
+                    {
+                        Array.Clear(centrality, 0, p);
+                        for (int s = 0; s < p; s++)
+                        {
+                            int sOff = s * p;
+                            for (int t = 0; t < p; t++)
+                            {
+                                dist[sOff + t] = -1;
+                                paths[sOff + t] = 0.0;
+                            }
+                            dist[sOff + s] = 0;
+                            paths[sOff + s] = 1.0;
+                            int head = 0, tail = 0;
+                            queue[tail++] = s;
+                            while (head < tail)
+                            {
+                                int u = queue[head++];
+                                int du = dist[sOff + u];
+                                double pu = paths[sOff + u];
+                                int uRow = u * p;
+                                for (int w = 0; w < p; w++)
+                                {
+                                    if (!(adj[uRow + w] > 0.0)) continue;
+                                    int dw = dist[sOff + w];
+                                    if (dw < 0)
+                                    {
+                                        dist[sOff + w] = du + 1;
+                                        paths[sOff + w] = pu;
+                                        queue[tail++] = w;
+                                    }
+                                    else if (dw == du + 1)
+                                    {
+                                        paths[sOff + w] += pu;
+                                    }
+                                }
+                            }
+                        }
+
+                        for (int v = 0; v < p; v++)
+                        {
+                            double sum = 0.0;
+                            for (int s = 0; s < p; s++)
+                            {
+                                if (s == v) continue;
+                                int dsv = dist[s * p + v];
+                                if (dsv < 0) continue;
+                                double psv = paths[s * p + v];
+                                for (int t = s + 1; t < p; t++)
+                                {
+                                    if (t == v) continue;
+                                    int dst = dist[s * p + t];
+                                    if (dst < 0) continue;
+                                    int dvt = dist[v * p + t];
+                                    if (dvt >= 0 && dsv + dvt == dst)
+                                    {
+                                        double pst = paths[s * p + t];
+                                        if (pst > 0.5)
+                                            sum += (psv * paths[v * p + t]) / pst;
+                                    }
+                                }
+                            }
+                            centrality[v] = sum;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<int>.Shared.Return(dist);
+                        ArrayPool<double>.Shared.Return(paths);
+                        ArrayPool<int>.Shared.Return(queue);
+                    }
+                    break;
+                }
+
+                default: // PageRank
+                {
+                    double[] trans = ArrayPool<double>.Shared.Rent(p * p);
+                    bool[] dangling = ArrayPool<bool>.Shared.Rent(p);
+                    double[] next = ArrayPool<double>.Shared.Rent(p);
+                    try
+                    {
+                        for (int i = 0; i < p; i++)
+                        {
+                            int row = i * p;
+                            double deg = 0.0;
+                            for (int j = 0; j < p; j++) deg += adj[row + j];
+                            if (deg > 1e-10)
+                            {
+                                dangling[i] = false;
+                                double invDeg = 1.0 / deg;
+                                for (int j = 0; j < p; j++) trans[j * p + i] = adj[row + j] * invDeg;
+                            }
+                            else
+                            {
+                                dangling[i] = true;
+                                for (int j = 0; j < p; j++) trans[j * p + i] = 0.0;
+                            }
+                        }
+
+                        const double Damping = 0.85;
+                        double teleport = (1.0 - Damping) / p;
+                        double spread = Damping / p;
+                        double init = 1.0 / p;
+                        for (int i = 0; i < p; i++) centrality[i] = init;
+
+                        for (int iter = 0; iter < 100; iter++)
+                        {
+                            double dangSum = 0.0;
+                            for (int i = 0; i < p; i++)
+                                if (dangling[i]) dangSum += centrality[i];
+                            double baseVal = teleport + dangSum * spread;
+
+                            for (int i = 0; i < p; i++)
+                            {
+                                int row = i * p;
+                                double flow = 0.0;
+                                for (int j = 0; j < p; j++)
+                                    flow += trans[row + j] * centrality[j];
+                                next[i] = Damping * flow + baseVal;
+                            }
+                            Array.Copy(next, 0, centrality, 0, p);
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(trans);
+                        ArrayPool<bool>.Shared.Return(dangling);
+                        ArrayPool<double>.Shared.Return(next);
+                    }
+                    break;
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                scores[j] = centrality[j] * targetCorr[j];
+            }
+
+            if (isDouble)
+            {
+                Span<double> dst = Unsafe.As<Vector<double>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = scores[j];
+            }
+            else
+            {
+                Span<float> dst = Unsafe.As<Vector<float>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = (float)scores[j];
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = scores[i2].CompareTo(scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _centralityScores = scoreVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xNorm);
+            ArrayPool<bool>.Shared.Return(colValid);
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(targetCorr);
+            ArrayPool<double>.Shared.Return(adj);
+            ArrayPool<double>.Shared.Return(centrality);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
