@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -19,8 +19,8 @@ public class XDecoderOptions : PanopticSegmentationOptions
     public XDecoderOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 100;
-        DropRate = 0.1;
+        NumQueries = 101;   // 100 object queries + the grounding/caption query
+        DropRate = 0.3;     // backbone drop-path rate of the official configs
         ModelSize = XDecoderModelSize.Tiny;
     }
 
@@ -40,7 +40,11 @@ public class XDecoderOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
+
+    /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
+    internal XDecoderConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>
     /// Number of stuff (non-countable background) classes for panoptic segmentation.
