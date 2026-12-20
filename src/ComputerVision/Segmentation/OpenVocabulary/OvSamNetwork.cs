@@ -153,17 +153,38 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
     public IReadOnlyList<Tensor<T>> LastFeatures { get; private set; } = Array.Empty<Tensor<T>>();
 
     /// <summary>The CLIP ResNet's four stage outputs of a preprocessed batch.</summary>
+    /// <remarks>The tower is frozen, as the reference's CLIP backbone is: its BatchNorms always use their running
+    /// statistics (also while the model trains) and it runs outside the gradient tape, so no training step reaches its
+    /// weights. Nothing trainable lies upstream of it.</remarks>
     public List<Tensor<T>> ClipFeatures(Tensor<T> x)
     {
-        foreach (var conv in Stem) x = Engine.ReLU(conv.Forward(x));
-        x = Engine.AvgPool2D(x, new[] { 2, 2 }, new[] { 2, 2 });
-        var outputs = new List<Tensor<T>>(4);
-        foreach (var stage in Stages)
+        foreach (var unit in ClipConvUnits()) unit.Norm.SetTrainingMode(false);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            foreach (var block in stage) x = RunBottleneck(block, x);
-            outputs.Add(x);
+            foreach (var conv in Stem) x = Engine.ReLU(conv.Forward(x));
+            x = Engine.AvgPool2D(x, new[] { 2, 2 }, new[] { 2, 2 });
+            var outputs = new List<Tensor<T>>(4);
+            foreach (var stage in Stages)
+            {
+                foreach (var block in stage) x = RunBottleneck(block, x);
+                outputs.Add(x);
+            }
+            return outputs;
         }
-        return outputs;
+    }
+
+    /// <summary>The frozen CLIP tower's convolution and BatchNorm units: the stem and every bottleneck's.</summary>
+    private IEnumerable<ConvBatchNorm> ClipConvUnits()
+    {
+        foreach (var unit in Stem) yield return unit;
+        foreach (var stage in Stages)
+            foreach (var block in stage)
+            {
+                yield return block.Conv1;
+                yield return block.Conv2;
+                yield return block.Conv3;
+                if (block.Downsample is { } downsample) yield return downsample;
+            }
     }
 
     private Tensor<T> RunBottleneck(Bottleneck block, Tensor<T> x)
@@ -182,9 +203,11 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
     }
 
     /// <summary>The CLIP attention pool (<c>AttentionPool2d</c>) of RoI features <c>[N, C, r, r]</c>: the joint embeddings
-    /// <c>[N, EmbedDim]</c>.</summary>
+    /// <c>[N, EmbedDim]</c>. Part of the frozen CLIP tower, it runs outside the gradient tape (its input, a RoI of the
+    /// frozen features at a box computed from mask values, carries no gradient either).</summary>
     public Tensor<T> AttentionPool(Tensor<T> roi)
     {
+        using var frozen = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int n = roi.Shape[0], ch = roi.Shape[1], r = roi.Shape[2], tokens = r * roi.Shape[3];
         if (tokens + 1 != PoolPositions.Weights.Length / ch)
             throw new ArgumentException($"The attention pool's position table is for a {Configuration.OvSam.RoiSize}-cell grid.", nameof(roi));

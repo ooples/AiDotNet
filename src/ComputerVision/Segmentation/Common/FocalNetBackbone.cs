@@ -37,6 +37,11 @@ internal sealed record FocalNetConfiguration
     /// <summary>The layer-scale initial value (<c>layerscale_value</c>, 1e-4).</summary>
     public double LayerScale { get; init; } = 1e-4;
 
+    /// <summary>The dropout rate (<c>drop_rate</c>, 0): applied, in training only, after the patch embedding
+    /// (<c>pos_drop</c>), after each modulation's projection (<c>proj_drop</c>) and after the MLP's activation and output
+    /// (<c>Mlp.drop</c>). Zero adds no dropout layer.</summary>
+    public double DropRate { get; init; }
+
     /// <summary>The channels of stage <paramref name="stage"/>.</summary>
     public int StageChannels(int stage) => StageWidths?[stage] ?? EmbedDim << stage;
 
@@ -88,12 +93,14 @@ internal sealed record FocalNetConfiguration
 /// query; a linear projection follows. Blocks are post-norm with layer scale:
 /// <c>x = LN1(x + γ1·M(x))</c> then <c>x = LN2(x + γ2·MLP(x))</c> with <c>focal_dw.py</c>'s depthwise residual convolutions
 /// before each (SEEM), or <c>x = x + γ1·LN1(M(x))</c> then <c>x = x + γ2·LN2(MLP(x))</c> (<c>focal.py</c>,
-/// BiomedParse). Stochastic depth (<c>drop_path_rate</c> 0.3) is a training regularizer not applied here.</para>
+/// BiomedParse). Dropout (<c>drop_rate</c>) follows <see cref="FocalNetConfiguration.DropRate"/>; stochastic depth
+/// (<c>drop_path_rate</c> 0.3) is a training regularizer not applied here.</para>
 /// </remarks>
 internal sealed class FocalNetBackbone<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
+    private readonly DropoutLayer<T>? _dropout;
 
     /// <summary>A focal modulation block.</summary>
     internal sealed record Block(ConvolutionalLayer<T>? Dw1, LayerNormalizationLayer<T> Norm1, DenseLayer<T> F, List<ConvolutionalLayer<T>> FocalLayers,
@@ -112,6 +119,8 @@ internal sealed class FocalNetBackbone<T>
         if (c.StageWidths is { } widths && (widths.Length != 4 || widths.Any(w => w < 1)))
             throw new ArgumentException("FocalNet has four positive stage widths.", nameof(configuration));
         if (c.EmbedDim < 1 || c.FocalLevel < 1) throw new ArgumentException("FocalNet needs a positive width and at least one focal level.", nameof(configuration));
+        if (double.IsNaN(c.DropRate) || c.DropRate < 0 || c.DropRate >= 1)
+            throw new ArgumentException("FocalNet's dropout rate is a fraction in [0, 1).", nameof(configuration));
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> => (TLayer)add(layer);
         ConvolutionalLayer<T> Conv(int inputs, int outputs, int kernel, int stride, int padding, bool bias, int groups = 1)
             => Add(ConvolutionalLayer<T>.WithInputDepth(inputs, outputs, kernel, stride, padding: padding, groups: groups,
@@ -132,6 +141,8 @@ internal sealed class FocalNetBackbone<T>
         }
 
         int e = c.StageChannels(0);
+        // One registered dropout layer serves every site; it is the identity outside training mode.
+        _dropout = c.DropRate > 0 ? Add(new DropoutLayer<T>(c.DropRate)) : null;
         // focal.py pads the 7×7 stem by 2, focal_dw.py by 3; on sides that are multiples of 32 both give H/4.
         Stem = new PatchEmbedding(Conv(c.InputChannels, e, 7, 4, c.DepthwiseResidual ? 3 : 2, bias: true), Norm(e));
         for (int s = 0; s < 4; s++)
@@ -233,7 +244,7 @@ internal sealed class FocalNetBackbone<T>
     /// <summary>The four stage outputs <c>[B, 2^i·E, H/2^(i+2), W/2^(i+2)]</c> (res2 to res5) of images <c>[B, C, H, W]</c>.</summary>
     internal List<Tensor<T>> Forward(Tensor<T> images)
     {
-        var x = ChannelNorm(Stem.Norm, Stem.Conv.Forward(images));
+        var x = Drop(ChannelNorm(Stem.Norm, Stem.Conv.Forward(images)));
         var outputs = new List<Tensor<T>>(4);
         for (int s = 0; s < 4; s++)
         {
@@ -280,11 +291,14 @@ internal sealed class FocalNetBackbone<T>
         all = _engine.TensorAdd(all, _engine.TensorMultiply(_engine.TensorBroadcastTo(global, shape),
             _engine.TensorBroadcastTo(Channels(2 * d + levels, 1), shape)));
         all = _engine.TensorMultiplyScalar(all, NumOps.FromDouble(1.0 / (levels + 1)));                  // scaling_modulator
-        return Channelwise(block.Proj, _engine.TensorMultiply(q, block.H.Forward(all)));
+        return Drop(Channelwise(block.Proj, _engine.TensorMultiply(q, block.H.Forward(all))));
     }
 
     private Tensor<T> Mlp(Block block, Tensor<T> x)
-        => Channelwise(block.Fc2, ActivationHelper.ExactGelu(Channelwise(block.Fc1, x), _engine));
+        => Drop(Channelwise(block.Fc2, Drop(ActivationHelper.ExactGelu(Channelwise(block.Fc1, x), _engine))));
+
+    /// <summary>The configured dropout (identity when the rate is zero or the layer is not training).</summary>
+    private Tensor<T> Drop(Tensor<T> x) => _dropout is null ? x : _dropout.Forward(x);
 
     private Tensor<T> Scaled(BiasFreeLinearLayer<T> gamma, Tensor<T> x)
     {

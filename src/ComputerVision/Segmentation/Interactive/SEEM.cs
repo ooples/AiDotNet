@@ -202,7 +202,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         return Common.SeemConfiguration.ForOptions(preset, _height, _width, _channels, _numClasses,
             _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
             _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension,
-            _textEncoder?.TextEmbeddingDimension);
+            _textEncoder?.TextEmbeddingDimension, _options.DropRate, _options.ClassNames);
     }
 
     /// <inheritdoc />
@@ -283,6 +283,11 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     [Scratch]
     private Common.SeemNetwork<T>.Features? _imageFeatures;
 
+    /// <summary>The size of the image given to <see cref="SetImage"/>, before it was resized to the network's input:
+    /// prompts are read in its pixels and masks are returned at its size.</summary>
+    [Scratch]
+    private int _promptHeight, _promptWidth;
+
     /// <inheritdoc/>
     /// <remarks>A text prompt is embedded by the supplied text encoder; without one it names a class
     /// (<see cref="SEEMOptions.ClassNames"/>, or "class i").</remarks>
@@ -299,7 +304,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
 
     /// <summary>
     /// Runs the backbone and pixel decoder once, caching the multi-scale features the visual prompts decode from, and
-    /// returns the image's semantic scores <c>[K, H, W]</c>.
+    /// returns the image's semantic scores <c>[K, H, W]</c> at the supplied image's size.
     /// </summary>
     protected override Tensor<T> EncodeImage(Tensor<T> image)
     {
@@ -309,11 +314,17 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         var c = Network.Configuration;
         var resized = x.Shape[2] == c.ImageHeight && x.Shape[3] == c.ImageWidth
             ? x : Engine.Interpolate(x, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+        int sourceHeight = x.Shape[2], sourceWidth = x.Shape[3];
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            _imageFeatures = Network.Encode(resized);
-            var predictions = Network.Decode(_imageFeatures);
-            return RemoveBatchDimension(Network.SemanticLogScores(predictions[predictions.Count - 1], _height, _width));
+            var features = Network.Encode(resized);
+            var predictions = Network.Decode(features);
+            var scores = RemoveBatchDimension(Network.SemanticLogScores(predictions[predictions.Count - 1], sourceHeight, sourceWidth));
+            // Cached only once the image has encoded, so a failed SetImage leaves the previous image's state intact.
+            _imageFeatures = features;
+            _promptHeight = sourceHeight;
+            _promptWidth = sourceWidth;
+            return scores;
         }
     }
 
@@ -347,33 +358,40 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         if (positive.Count == 0) throw new ArgumentException("The prompt marks no positive region.");
         Tensor<T> logits;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            logits = Network.Upsampled(Network.DecodeSpatial(features, positive, negative), _height, _width);
-        return Common.SegmentationPostProcessing.PromptMasksFromScores(Engine.Reshape(logits, new[] { _height, _width }), _height, _width);
+            logits = Network.Upsampled(Network.DecodeSpatial(features, positive, negative), _promptHeight, _promptWidth);
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(
+            Engine.Reshape(logits, new[] { _promptHeight, _promptWidth }), _promptHeight, _promptWidth);
     }
 
-    /// <summary>A pixel normalized as the reference normalizes a prompt mask's pixels: <c>(y / H, x / W)</c>.</summary>
+    /// <summary>A pixel of the supplied image normalized as the reference normalizes a prompt mask's pixels:
+    /// <c>(y / H, x / W)</c>.</summary>
     private (double Y, double X) Normalized(double x, double y)
-        => (Math.Min(Math.Max(y / _height, 0), 1), Math.Min(Math.Max(x / _width, 0), 1));
+        => (Math.Min(Math.Max(y / _promptHeight, 0), 1), Math.Min(Math.Max(x / _promptWidth, 0), 1));
 
-    /// <summary>The image pixels a predicate selects, as normalized points (the reference's prompt-mask pixels divided by
-    /// the image size).</summary>
+    /// <summary>The supplied image's pixels a predicate selects, as normalized points (the reference's prompt-mask pixels
+    /// divided by the image size).</summary>
     private List<(double Y, double X)> Pixels(Func<int, int, bool> selected)
     {
         var points = new List<(double, double)>();
-        for (int y = 0; y < _height; y++)
-            for (int x = 0; x < _width; x++)
-                if (selected(y, x)) points.Add(((double)y / _height, (double)x / _width));
+        for (int y = 0; y < _promptHeight; y++)
+            for (int x = 0; x < _promptWidth; x++)
+                if (selected(y, x)) points.Add(((double)y / _promptHeight, (double)x / _promptWidth));
         return points;
     }
 
     /// <inheritdoc/>
-    /// <remarks>Points are <c>[N, 2]</c> pixel <c>(x, y)</c> pairs; a label ≥ 0.5 marks a positive click, others negative.</remarks>
+    /// <remarks>Points are <c>[N, 2]</c> pixel <c>(x, y)</c> pairs of the supplied image; a label ≥ 0.5 marks a positive
+    /// click, others negative.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
         if (points is null) throw new ArgumentNullException(nameof(points));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        int n = points.Length / 2;
-        if (n == 0 || labels.Length != n) throw new ArgumentException("Expected points [N, 2] and labels [N].", nameof(points));
+        if (points.Rank != 2 || points.Shape[1] != 2 || points.Shape[0] == 0)
+            throw new ArgumentException("Expected points [N, 2] with N ≥ 1.", nameof(points));
+        int n = points.Shape[0];
+        if (labels.Rank != 1 || labels.Shape[0] != n)
+            throw new ArgumentException($"Expected labels [{n}], one per point.", nameof(labels));
+        PromptFeatures();
         var positive = new List<(double Y, double X)>();
         var negative = new List<(double Y, double X)>();
         var xy = points.Contiguous().Cast<double>().ToArray();
@@ -397,17 +415,19 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>The mask <c>[H, W]</c> (any size) is resized to the image (nearest); every pixel it marks positive
-    /// (value &gt; 0) is a positive point, as the reference reads a mask prompt.</remarks>
+    /// <remarks>The mask <c>[H, W]</c> (any size) is resized to the supplied image (nearest); every pixel it marks
+    /// positive (value &gt; 0) is a positive point, as the reference reads a mask prompt.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
         if (mask is null) throw new ArgumentNullException(nameof(mask));
+        if (mask.Rank != 2 || mask.Shape[0] == 0 || mask.Shape[1] == 0)
+            throw new ArgumentException("Expected a non-empty mask [H, W].", nameof(mask));
         PromptFeatures();
-        int mh = mask.Shape[^2], mw = mask.Shape[^1];
-        var resized = mh == _height && mw == _width ? mask
-            : Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { _height, _width }, InterpolateMode.Nearest, false);
+        int mh = mask.Shape[0], mw = mask.Shape[1], ph = _promptHeight, pw = _promptWidth;
+        var resized = mh == ph && mw == pw ? mask
+            : Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { ph, pw }, InterpolateMode.Nearest, false);
         var values = resized.Contiguous().Cast<double>().ToArray();
-        return DecodePrompt(Pixels((y, x) => values[y * _width + x] > 0), new List<(double Y, double X)>());
+        return DecodePrompt(Pixels((y, x) => values[y * pw + x] > 0), new List<(double Y, double X)>());
     }
 
     /// <summary>
@@ -438,9 +458,9 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
                 projected = Network.ClassEmbedding(k);
             }
             var grounding = Network.DecodeGrounding(features, projected);
-            mask = Network.BestQueryMask(grounding, Network.GroundingSimilarity(grounding, projected), _height, _width);
+            mask = Network.BestQueryMask(grounding, Network.GroundingSimilarity(grounding, projected), _promptHeight, _promptWidth);
         }
-        return Common.SegmentationPostProcessing.PromptMasksFromScores(mask, _height, _width);
+        return Common.SegmentationPostProcessing.PromptMasksFromScores(mask, _promptHeight, _promptWidth);
     }
 
     /// <inheritdoc/>

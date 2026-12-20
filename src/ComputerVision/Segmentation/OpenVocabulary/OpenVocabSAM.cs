@@ -268,6 +268,11 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
+    /// <remarks>The native forward returns <c>log(p(class) · sigmoid(mask) + 1e-8)</c>; an ONNX export's raw logits are
+    /// scored as logits.</remarks>
+    internal override bool OutputsLogProbabilities => _useNativeMode;
+
+    /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
@@ -340,8 +345,9 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
             throw new ArgumentOutOfRangeException(nameof(options), "Neck and decoder dimensions must be positive.");
         if (options.NeckEmbeddingDimension % 16 != 0)
             throw new ArgumentException("The SAM2CLIP neck has 16 heads, so its width must divide by 16.", nameof(options));
-        if (options.DecoderDimension % 8 != 0)
-            throw new ArgumentException("SAM's decoder has 8 heads and upscales to an eighth of its width, so its width must divide by 8.", nameof(options));
+        if (options.DecoderDimension % 16 != 0)
+            throw new ArgumentException("SAM's decoder has 8 heads, and its cross-attention projects to half its width before "
+                + "splitting across them, so its width must divide by 16.", nameof(options));
         if (options.LearningRate <= 0 || double.IsNaN(options.LearningRate) || double.IsInfinity(options.LearningRate))
             throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be finite and positive.");
         if (options.WeightDecay < 0 || double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay))

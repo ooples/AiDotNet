@@ -250,7 +250,7 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         => SeemConfiguration.ForOptions(FocalNetConfiguration.Large(), _height, _width, _channels, _numClasses,
             _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
             _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension,
-            _textEncoder?.TextEmbeddingDimension) with { GroundingUsesObjectQueries = true };   // seem_demo's ATTENTION_ARCH
+            _textEncoder?.TextEmbeddingDimension, _options.DropRate, _options.ClassNames) with { GroundingUsesObjectQueries = true };   // seem_demo's ATTENTION_ARCH
 
     private SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("BiomedParse loaded from ONNX has no native network.");
 
