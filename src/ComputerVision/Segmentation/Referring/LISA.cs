@@ -307,6 +307,13 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     }
 
     /// <inheritdoc />
+    private protected override bool NetworkDropoutActive
+    {
+        get => _network?.Training ?? false;
+        set { if (_network is not null) _network.Training = value; }
+    }
+
+    /// <inheritdoc />
     /// <remarks>Adds SAM's prompt-encoder Fourier matrix, which is not a layer parameter.</remarks>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
@@ -401,12 +408,8 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (expression is null) throw new ArgumentNullException(nameof(expression));
         if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
-        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
-        Tensor<T> logits;
-        using (InferenceMode.Enter())
-        {
-            logits = MaskLogits(batched, new[] { QuestionIds(expression) });
-        }
+        var batched = SingleImageBatch(image);
+        var logits = InferNative(() => MaskLogits(batched, new[] { QuestionIds(expression) }));
         return BuildResult(Engine, NumOps, RemoveBatchDimension(logits), _maskThreshold, expression);
     }
 

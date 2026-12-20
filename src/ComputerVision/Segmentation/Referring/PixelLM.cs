@@ -344,6 +344,13 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     }
 
     /// <inheritdoc />
+    private protected override bool NetworkDropoutActive
+    {
+        get => _network?.Training ?? false;
+        set { if (_network is not null) _network.Training = value; }
+    }
+
+    /// <inheritdoc />
     /// <remarks>Adds the prompt encoder's and the decoder's Fourier matrices, which are not layer parameters.</remarks>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
@@ -442,12 +449,8 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (expression is null) throw new ArgumentNullException(nameof(expression));
         if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
-        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
-        Tensor<T> logits;
-        using (InferenceMode.Enter())
-        {
-            logits = MaskLogits(batched, new[] { expression });
-        }
+        var batched = SingleImageBatch(image);
+        var logits = InferNative(() => MaskLogits(batched, new[] { expression }));
         return BuildResult(Engine, NumOps, RemoveBatchDimension(logits), _maskThreshold, expression);
     }
 

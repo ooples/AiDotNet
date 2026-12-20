@@ -226,6 +226,46 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
     }
 
     /// <summary>
+    /// Whether the dropout of the model's own network is active (LISA's and PixelLM's LoRA dropout, which a
+    /// restored <see cref="NeuralNetworkBase{T}.SetTrainingMode"/> leaves on). Models without such a network
+    /// report false and ignore writes.
+    /// </summary>
+    private protected virtual bool NetworkDropoutActive
+    {
+        get => false;
+        set { }
+    }
+
+    /// <summary>
+    /// Runs a native expression forward in inference: activation caching off and the network's dropout off,
+    /// the dropout mode restored afterwards even when the forward throws.
+    /// </summary>
+    private protected TResult InferNative<TResult>(Func<TResult> forward)
+    {
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        bool dropout = NetworkDropoutActive;
+        NetworkDropoutActive = false;
+        try
+        {
+            using (AiDotNet.NeuralNetworks.Layers.InferenceMode.Enter())
+            {
+                return forward();
+            }
+        }
+        finally
+        {
+            NetworkDropoutActive = dropout;
+        }
+    }
+
+    /// <summary>
+    /// The image <c>[1, C, H, W]</c> a single-image expression call reads: batch zero of a batch, as
+    /// <see cref="SegmentationTensorOps.EnsureUnbatched{T}"/> selects it on the Predict path.
+    /// </summary>
+    private protected Tensor<T> SingleImageBatch(Tensor<T> image)
+        => AddBatchDimension(SegmentationTensorOps.EnsureUnbatched(image));
+
+    /// <summary>
     /// Turns expression logits <c>[1, H, W]</c> into the mask, confidence, box and response.
     /// </summary>
     internal static ReferringSegmentationResult<T> BuildResult(
