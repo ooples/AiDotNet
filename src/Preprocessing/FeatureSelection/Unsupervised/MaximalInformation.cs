@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -63,6 +69,13 @@ public class MaximalInformation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
+
         // Discretize every column into nBins equal-width bins over [min, max] (numpy.histogram: the bin is
         // floor((x - min) / (max - min) * nBins), the maximum falling in the last bin); a constant column
         // falls entirely in bin 0 and so has zero entropy
@@ -95,11 +108,148 @@ public class MaximalInformation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        int nBins = _nBins;
+        int lastBin = nBins - 1;
+        double invN = 1.0 / n;
+
+        var binCounts = ArrayPool<int>.Shared.Rent(nBins);
+        var entropies = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            for (int j = 0; j < p; j++)
+            {
+                double min = double.PositiveInfinity;
+                double max = double.NegativeInfinity;
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        if (v < min) min = v;
+                        if (v > max) max = v;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        if (v < min) min = v;
+                        if (v > max) max = v;
+                    }
+                }
+
+                double range = max - min;
+                if (range < eps)
+                {
+                    entropies[j] = 0.0;
+                    continue;
+                }
+
+                Array.Clear(binCounts, 0, nBins);
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        int bin = (int)Math.Floor((Unsafe.Add(ref dSpan, i * p + j) - min) / range * nBins);
+                        if (bin < 0) bin = 0;
+                        else if (bin > lastBin) bin = lastBin;
+                        binCounts[bin]++;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        int bin = (int)Math.Floor((Unsafe.Add(ref dSpan, i * p + j) - min) / range * nBins);
+                        if (bin < 0) bin = 0;
+                        else if (bin > lastBin) bin = lastBin;
+                        binCounts[bin]++;
+                    }
+                }
+
+                double entropy = 0.0;
+                for (int b = 0; b < nBins; b++)
+                {
+                    int cnt = binCounts[b];
+                    if (cnt > 0)
+                    {
+                        double prob = cnt * invN;
+                        entropy -= prob * Math.Log(prob);
+                    }
+                }
+                entropies[j] = entropy;
+            }
+
+            var entVec = new Vector<T>(p);
+            var evSpan = entVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double evD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(evSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref evD, j) = entropies[j];
+            }
+            else
+            {
+                ref float evF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(evSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref evF, j) = (float)entropies[j];
+            }
+            _entropies = entVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = entropies[b].CompareTo(entropies[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(binCounts);
+            ArrayPool<double>.Shared.Return(entropies);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <inheritdoc />
     protected override Matrix<T> TransformCore(Matrix<T> data)
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("MaximalInformation has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

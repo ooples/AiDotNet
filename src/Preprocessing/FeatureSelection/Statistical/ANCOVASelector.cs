@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -72,6 +78,13 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         if (_covariateIndex < 0 || _covariateIndex >= p)
             throw new ArgumentException("Covariate index is out of range.");
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         // One-way ANCOVA of each feature on the classes with the covariate (common within-class slope):
         // F = ((RSS_cov - RSS_full) / (k - 1)) / (RSS_full / (n - k - 1)), where RSS_full = Wyy - Wxy^2 / Wxx
         // uses the within-class sums of squares and RSS_cov = Tyy - Txy^2 / Txx the total ones.
@@ -115,6 +128,272 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        var targetSpan = target.AsSpan();
+        var dataSpan = data.AsSpan();
+
+        var classIndex = ArrayPool<int>.Shared.Rent(n);
+        var scores = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(scores, 0, p);
+
+            var uniqueList = new List<double>();
+            var classMap = new Dictionary<double, int>();
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref ySpan, i);
+                    if (!classMap.ContainsKey(v))
+                    {
+                        classMap[v] = uniqueList.Count;
+                        uniqueList.Add(v);
+                    }
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref ySpan, i);
+                    if (!classMap.ContainsKey(v))
+                    {
+                        classMap[v] = uniqueList.Count;
+                        uniqueList.Add(v);
+                    }
+                }
+            }
+
+            int k = uniqueList.Count;
+            int dfBetween = k - 1;
+            int dfWithin = n - k - 1;
+
+            if (dfWithin > 0 && dfBetween > 0)
+            {
+                uniqueList.Sort();
+                classMap.Clear();
+                for (int c = 0; c < k; c++)
+                    classMap[uniqueList[c]] = c;
+
+                var classCounts = ArrayPool<int>.Shared.Rent(k);
+                var classMeans = ArrayPool<double>.Shared.Rent(k * p);
+                var totalMeans = ArrayPool<double>.Shared.Rent(p);
+                var wSyy = ArrayPool<double>.Shared.Rent(p);
+                var wSxy = ArrayPool<double>.Shared.Rent(p);
+                var tSyy = ArrayPool<double>.Shared.Rent(p);
+                var tSxy = ArrayPool<double>.Shared.Rent(p);
+                try
+                {
+                    Array.Clear(classCounts, 0, k);
+                    Array.Clear(classMeans, 0, k * p);
+                    Array.Clear(totalMeans, 0, p);
+                    Array.Clear(wSyy, 0, p);
+                    Array.Clear(wSxy, 0, p);
+                    Array.Clear(tSyy, 0, p);
+                    Array.Clear(tSxy, 0, p);
+
+                    if (isDouble)
+                    {
+                        ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int c = classMap[Unsafe.Add(ref ySpan, i)];
+                            classIndex[i] = c;
+                            classCounts[c]++;
+                        }
+                        ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int cOff = classIndex[i] * p;
+                            int dOff = i * p;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, dOff + j);
+                                classMeans[cOff + j] += v;
+                                totalMeans[j] += v;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int c = classMap[Unsafe.Add(ref ySpan, i)];
+                            classIndex[i] = c;
+                            classCounts[c]++;
+                        }
+                        ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int cOff = classIndex[i] * p;
+                            int dOff = i * p;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, dOff + j);
+                                classMeans[cOff + j] += v;
+                                totalMeans[j] += v;
+                            }
+                        }
+                    }
+
+                    double invN = 1.0 / n;
+                    for (int j = 0; j < p; j++)
+                        totalMeans[j] *= invN;
+                    for (int c = 0; c < k; c++)
+                    {
+                        if (classCounts[c] > 0)
+                        {
+                            double invC = 1.0 / classCounts[c];
+                            int cOff = c * p;
+                            for (int j = 0; j < p; j++)
+                                classMeans[cOff + j] *= invC;
+                        }
+                    }
+
+                    int covIdx = _covariateIndex;
+                    double covTotalMean = totalMeans[covIdx];
+                    double wSxx = 0.0;
+                    double tSxx = 0.0;
+
+                    if (isDouble)
+                    {
+                        ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int cOff = classIndex[i] * p;
+                            int dOff = i * p;
+                            double covVal = Unsafe.Add(ref dSpan, dOff + covIdx);
+                            double wCov = covVal - classMeans[cOff + covIdx];
+                            double tCov = covVal - covTotalMean;
+                            wSxx += wCov * wCov;
+                            tSxx += tCov * tCov;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, dOff + j);
+                                double wv = v - classMeans[cOff + j];
+                                double tv = v - totalMeans[j];
+                                wSyy[j] += wv * wv;
+                                wSxy[j] += wv * wCov;
+                                tSyy[j] += tv * tv;
+                                tSxy[j] += tv * tCov;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int i = 0; i < n; i++)
+                        {
+                            int cOff = classIndex[i] * p;
+                            int dOff = i * p;
+                            double covVal = Unsafe.Add(ref dSpan, dOff + covIdx);
+                            double wCov = covVal - classMeans[cOff + covIdx];
+                            double tCov = covVal - covTotalMean;
+                            wSxx += wCov * wCov;
+                            tSxx += tCov * tCov;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, dOff + j);
+                                double wv = v - classMeans[cOff + j];
+                                double tv = v - totalMeans[j];
+                                wSyy[j] += wv * wv;
+                                wSxy[j] += wv * wCov;
+                                tSyy[j] += tv * tv;
+                                tSxy[j] += tv * tCov;
+                            }
+                        }
+                    }
+
+                    bool wCovOk = wSxx > eps;
+                    bool tCovOk = tSxx > eps;
+                    double invWSxx = wCovOk ? 1.0 / wSxx : 0.0;
+                    double invTSxx = tCovOk ? 1.0 / tSxx : 0.0;
+                    double invDfBetween = 1.0 / dfBetween;
+                    double invDfWithin = 1.0 / dfWithin;
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (j == covIdx)
+                        {
+                            scores[j] = 0.0;
+                            continue;
+                        }
+                        double rssFull = wCovOk ? wSyy[j] - (wSxy[j] * wSxy[j]) * invWSxx : wSyy[j];
+                        if (rssFull < 0.0) rssFull = 0.0;
+                        double rssCov = tCovOk ? tSyy[j] - (tSxy[j] * tSxy[j]) * invTSxx : tSyy[j];
+                        if (rssCov < 0.0) rssCov = 0.0;
+
+                        double diff = rssCov - rssFull;
+                        double msBetween = (diff > 0.0 ? diff : 0.0) * invDfBetween;
+                        double msWithin = rssFull * invDfWithin;
+                        if (msWithin > eps)
+                            scores[j] = msBetween / msWithin;
+                        else if (msBetween > eps)
+                            scores[j] = double.PositiveInfinity;
+                        else
+                            scores[j] = 0.0;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(classCounts);
+                    ArrayPool<double>.Shared.Return(classMeans);
+                    ArrayPool<double>.Shared.Return(totalMeans);
+                    ArrayPool<double>.Shared.Return(wSyy);
+                    ArrayPool<double>.Shared.Return(wSxy);
+                    ArrayPool<double>.Shared.Return(tSyy);
+                    ArrayPool<double>.Shared.Return(tSxy);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = scores[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)scores[j];
+            }
+            _adjustedFStatistics = scoreVec;
+
+            int nonCovCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (j != _covariateIndex)
+                    idxBuf[nonCovCount++] = j;
+            }
+            Array.Sort(idxBuf, 0, nonCovCount, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            int numToSelect = Math.Min(_nFeaturesToSelect, nonCovCount);
+            var selected = new int[numToSelect];
+            Array.Copy(idxBuf, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(classIndex);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <summary>
     /// Residual sum of squares of every column of a centred [n, p] tensor after a no-intercept regression on its
     /// covariate column: <c>Syy - Sxy^2 / Sxx</c>, or <c>Syy</c> when <c>Sxx</c> is not above 1e-10.
@@ -147,6 +426,25 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ANCOVASelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
