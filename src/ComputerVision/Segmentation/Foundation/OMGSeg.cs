@@ -383,7 +383,7 @@ internal sealed class OMGSegNetwork<T>
 
     private static Tensor<T> Rows(ILayer<T> layer, Tensor<T> x) => Common.KMaXTransformerDecoder.Rows(layer, x);
 
-    private static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
+    internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
         var rows = new double[classes][];
         for (int k = 0; k < classes; k++)
