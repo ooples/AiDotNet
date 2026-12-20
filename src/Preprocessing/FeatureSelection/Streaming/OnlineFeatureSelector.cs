@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -71,6 +77,13 @@ public class OnlineFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int n = data.Rows;
         int p = data.Columns;
         _nInputFeatures = p;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Running means and sums of squared deviations of the features and (last column) the target,
         // feature-target co-moments and the running scores
@@ -153,6 +166,262 @@ public class OnlineFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int width = p + 1;
+        if (_runningScores is null)
+        {
+            _runningScores = new Tensor<T>(new[] { 1, p });
+            _runningMeans = new Tensor<T>(new[] { 1, width });
+            _runningVars = new Tensor<T>(new[] { 1, width });
+            _covariances = new Tensor<T>(new[] { 1, p });
+        }
+
+        var runningMeans = _runningMeans ?? throw new InvalidOperationException("Running means have not been initialized.");
+        var runningVars = _runningVars ?? throw new InvalidOperationException("Running variances have not been initialized.");
+        var runningScores = _runningScores ?? throw new InvalidOperationException("Running scores have not been initialized.");
+        var covariances = _covariances ?? throw new InvalidOperationException("Running covariances have not been initialized.");
+
+        var scoreBuf = ArrayPool<double>.Shared.Rent(p);
+        var shiftBuf = ArrayPool<double>.Shared.Rent(width);
+        var initVarBuf = ArrayPool<double>.Shared.Rent(width);
+        var initCovBuf = ArrayPool<double>.Shared.Rent(p);
+        var sumXBuf = ArrayPool<double>.Shared.Rent(p);
+        var sqXBuf = ArrayPool<double>.Shared.Rent(p);
+        var crossBuf = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var scoresSpan = runningScores.Data.Span;
+            var meansSpan = runningMeans.Data.Span;
+            var varsSpan = runningVars.Data.Span;
+            var covSpan = covariances.Data.Span;
+
+            bool isDouble = typeof(T) == typeof(double);
+            if (isDouble)
+            {
+                ref double scT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresSpan));
+                ref double mnT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meansSpan));
+                ref double vrT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varsSpan));
+                ref double cvT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(covSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    scoreBuf[j] = Unsafe.Add(ref scT, j);
+                    shiftBuf[j] = Unsafe.Add(ref mnT, j);
+                    initVarBuf[j] = Unsafe.Add(ref vrT, j);
+                    initCovBuf[j] = Unsafe.Add(ref cvT, j);
+                }
+                shiftBuf[p] = Unsafe.Add(ref mnT, p);
+                initVarBuf[p] = Unsafe.Add(ref vrT, p);
+            }
+            else
+            {
+                ref float scT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresSpan));
+                ref float mnT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meansSpan));
+                ref float vrT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varsSpan));
+                ref float cvT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(covSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    scoreBuf[j] = Unsafe.Add(ref scT, j);
+                    shiftBuf[j] = Unsafe.Add(ref mnT, j);
+                    initVarBuf[j] = Unsafe.Add(ref vrT, j);
+                    initCovBuf[j] = Unsafe.Add(ref cvT, j);
+                }
+                shiftBuf[p] = Unsafe.Add(ref mnT, p);
+                initVarBuf[p] = Unsafe.Add(ref vrT, p);
+            }
+
+            if (n > 0)
+            {
+                Array.Clear(sumXBuf, 0, p);
+                Array.Clear(sqXBuf, 0, p);
+                Array.Clear(crossBuf, 0, p);
+
+                var dataSpan = data.AsSpan();
+                var targetSpan = target.AsSpan();
+                double rate = _learningRate;
+                double keep = 1.0 - rate;
+                double eps = isDouble ? 1e-10 : 1e-6;
+
+                if (_sampleCount == 0)
+                {
+                    if (isDouble)
+                    {
+                        ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                        for (int j = 0; j < p; j++)
+                            shiftBuf[j] = Unsafe.Add(ref dSpan, j);
+                        shiftBuf[p] = ySpan;
+                    }
+                    else
+                    {
+                        ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                        for (int j = 0; j < p; j++)
+                            shiftBuf[j] = Unsafe.Add(ref dSpan, j);
+                        shiftBuf[p] = ySpan;
+                    }
+                }
+
+                double sumY = 0.0;
+                double sqY = 0.0;
+                double shiftY = shiftBuf[p];
+                double initVarY = initVarBuf[p];
+                double varY = initVarY;
+
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double count = _sampleCount + i + 1;
+                        double invCount = 1.0 / count;
+                        double dy = Unsafe.Add(ref ySpan, i) - shiftY;
+                        sumY += dy;
+                        sqY += dy * dy;
+                        varY = initVarY + (sqY - (sumY * sumY) * invCount);
+                        bool yOk = varY > eps;
+                        int rowOffset = i * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double dx = Unsafe.Add(ref dSpan, rowOffset + j) - shiftBuf[j];
+                            double sx = sumXBuf[j] + dx;
+                            double sqx = sqXBuf[j] + dx * dx;
+                            double cr = crossBuf[j] + dx * dy;
+                            sumXBuf[j] = sx;
+                            sqXBuf[j] = sqx;
+                            crossBuf[j] = cr;
+                            double varX = initVarBuf[j] + (sqx - (sx * sx) * invCount);
+                            double corr = 0.0;
+                            if (yOk && varX > eps)
+                            {
+                                double comom = initCovBuf[j] + (cr - (sx * sumY) * invCount);
+                                corr = comom / Math.Sqrt(varX * varY);
+                            }
+                            scoreBuf[j] = keep * scoreBuf[j] + rate * corr;
+                        }
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double count = _sampleCount + i + 1;
+                        double invCount = 1.0 / count;
+                        double dy = Unsafe.Add(ref ySpan, i) - shiftY;
+                        sumY += dy;
+                        sqY += dy * dy;
+                        varY = initVarY + (sqY - (sumY * sumY) * invCount);
+                        bool yOk = varY > eps;
+                        int rowOffset = i * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double dx = Unsafe.Add(ref dSpan, rowOffset + j) - shiftBuf[j];
+                            double sx = sumXBuf[j] + dx;
+                            double sqx = sqXBuf[j] + dx * dx;
+                            double cr = crossBuf[j] + dx * dy;
+                            sumXBuf[j] = sx;
+                            sqXBuf[j] = sqx;
+                            crossBuf[j] = cr;
+                            double varX = initVarBuf[j] + (sqx - (sx * sx) * invCount);
+                            double corr = 0.0;
+                            if (yOk && varX > eps)
+                            {
+                                double comom = initCovBuf[j] + (cr - (sx * sumY) * invCount);
+                                corr = comom / Math.Sqrt(varX * varY);
+                            }
+                            scoreBuf[j] = keep * scoreBuf[j] + rate * corr;
+                        }
+                    }
+                }
+
+                _sampleCount += n;
+                double invTotal = 1.0 / _sampleCount;
+                if (isDouble)
+                {
+                    ref double scT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresSpan));
+                    ref double mnT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meansSpan));
+                    ref double vrT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varsSpan));
+                    ref double cvT = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(covSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double sx = sumXBuf[j];
+                        Unsafe.Add(ref scT, j) = scoreBuf[j];
+                        Unsafe.Add(ref mnT, j) = shiftBuf[j] + sx * invTotal;
+                        Unsafe.Add(ref vrT, j) = initVarBuf[j] + (sqXBuf[j] - (sx * sx) * invTotal);
+                        Unsafe.Add(ref cvT, j) = initCovBuf[j] + (crossBuf[j] - (sx * sumY) * invTotal);
+                    }
+                    Unsafe.Add(ref mnT, p) = shiftY + sumY * invTotal;
+                    Unsafe.Add(ref vrT, p) = varY;
+                }
+                else
+                {
+                    ref float scT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresSpan));
+                    ref float mnT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(meansSpan));
+                    ref float vrT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varsSpan));
+                    ref float cvT = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(covSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double sx = sumXBuf[j];
+                        Unsafe.Add(ref scT, j) = (float)scoreBuf[j];
+                        Unsafe.Add(ref mnT, j) = (float)(shiftBuf[j] + sx * invTotal);
+                        Unsafe.Add(ref vrT, j) = (float)(initVarBuf[j] + (sqXBuf[j] - (sx * sx) * invTotal));
+                        Unsafe.Add(ref cvT, j) = (float)(initCovBuf[j] + (crossBuf[j] - (sx * sumY) * invTotal));
+                    }
+                    Unsafe.Add(ref mnT, p) = (float)(shiftY + sumY * invTotal);
+                    Unsafe.Add(ref vrT, p) = (float)varY;
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref svD, j) = scoreBuf[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref svF, j) = (float)scoreBuf[j];
+            }
+            _runningScoreValues = scoreVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++)
+                idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                double aa = Math.Abs(scoreBuf[a]);
+                double bb = Math.Abs(scoreBuf[b]);
+                int cmp = bb.CompareTo(aa);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scoreBuf);
+            ArrayPool<double>.Shared.Return(shiftBuf);
+            ArrayPool<double>.Shared.Return(initVarBuf);
+            ArrayPool<double>.Shared.Return(initCovBuf);
+            ArrayPool<double>.Shared.Return(sumXBuf);
+            ArrayPool<double>.Shared.Return(sqXBuf);
+            ArrayPool<double>.Shared.Return(crossBuf);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <summary>
     /// A garbage-collected copy of <paramref name="value"/> for state kept across fits: an engine result (or a
     /// slice view of one) may live in a tensor arena buffer that is handed out again after this fit returns.
@@ -179,6 +448,25 @@ public class OnlineFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("OnlineFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
