@@ -72,4 +72,15 @@ public class GradientMetaLearnerRelabelTests
             new OpenMAMLOptions<double, Tensor<double>, Tensor<double>>(Net()) { InnerLearningRate = 0.5, AdaptationSteps = 10, Seed = 7 });
         Assert.Equal(Expected, Argmax(learner.Adapt(Task(Relabel, oneHot))));
     }
+
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BayProNet_follows_relabeled_support_labels(bool oneHot)
+    {
+        var learner = new BayProNetAlgorithm<double, Tensor<double>, Tensor<double>>(
+            new BayProNetOptions<double, Tensor<double>, Tensor<double>>(Net()) { InnerLearningRate = 0.5, AdaptationSteps = 10, Seed = 7 });
+        Assert.Equal(Expected, Argmax(learner.Adapt(Task(Relabel, oneHot))));
+    }
 }
