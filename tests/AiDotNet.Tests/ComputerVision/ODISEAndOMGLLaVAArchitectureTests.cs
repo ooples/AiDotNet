@@ -90,7 +90,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
     {
         using var model = new ODISESegmentation<double>(Architecture(32, 3), options: TinyODISE());
         var c = ODISESegmentation<double>.Configuration(TinyODISE(), 3);
-        Assert.Equal(ODISENetwork<double>.ParameterCount(c), (long)model.ParameterCount);
+        Assert.Equal(ODISENetwork<double>.ParameterCount(c), (long)model.GetParameterCount());
     }
 
     [Fact]
@@ -144,7 +144,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
     public void OMGLLaVA_TinyConfiguration_ParameterCountFollowsTheFormula()
     {
         using var model = new OMGLLaVA<double>(Architecture(32, 2), new DeterministicTextEncoder<double>(), options: TinyOMGLLaVA());
-        Assert.Equal(OMGLLaVANetwork<double>.ParameterCount(OMGLLaVA<double>.Configuration(TinyOMGLLaVA())), (long)model.ParameterCount);
+        Assert.Equal(OMGLLaVANetwork<double>.ParameterCount(OMGLLaVA<double>.Configuration(TinyOMGLLaVA())), (long)model.GetParameterCount());
     }
 
     [Fact]
