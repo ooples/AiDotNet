@@ -131,7 +131,7 @@ public class SemanticDecodeHeadReferenceTests
     {
         await System.Threading.Tasks.Task.Yield();
         int[] dims = { 16, 32, 64, 128 }, depths = { 1, 1, 1, 1 };
-        var model = new InternImage<double>(Architecture(32, 2), new InternImageOptions { NumClasses = 2, DropRate = 0.0 }, dims, depths, 16);
+        var model = InternImage<double>.WithWidths(Architecture(32, 2), new InternImageOptions { NumClasses = 2, DropRate = 0.0 }, dims, depths, 16);
         int encoderEnd = InternImage<double>.StageEnds(depths)[3];
         // UperNet's layers: 4 PPM ConvModules, the PPM bottleneck, 3 laterals, 3 FPN convs, the FPN bottleneck (each
         // conv + BatchNorm) and the classifier.
@@ -148,7 +148,7 @@ public class SemanticDecodeHeadReferenceTests
         var (_, decoder) = ViTAdapter<double>.HeadConfig(ViTAdapterModelSize.Small);
         Assert.Equal(512, decoder);
         int[] depths = { 1, 1, 1, 1 };
-        var model = new ViTAdapter<double>(Architecture(32, 2), new ViTAdapterOptions { NumClasses = 2, DropRate = 0.0 }, 32, depths, 16);
+        var model = ViTAdapter<double>.WithWidths(Architecture(32, 2), new ViTAdapterOptions { NumClasses = 2, DropRate = 0.0 }, 32, depths, 16);
         int encoderEnd = ViTAdapter<double>.StageEnds(depths)[3];
         Assert.Equal(UPerNetParameterCount.Head(ViTAdapter<double>.StageChannels(32), 16, 2, 4), Count(model.Layers.Skip(encoderEnd)));
         Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
