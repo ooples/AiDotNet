@@ -460,6 +460,14 @@ internal sealed record Mask2FormerNetworkConfiguration
     /// <summary>The levels the deformable encoder refines: res3..res5 and the extra levels.</summary>
     public int EncoderLevels => Levels + ExtraLevels;
 
+    /// <summary>
+    /// The standard deviation of a seeded normal draw added to the deformable encoder's <c>sampling_offsets</c> weights
+    /// after their reference initialization; 0 (the default) keeps the reference initialization exactly. Generated
+    /// gradient-check fixtures set it: the reference zero weight puts every bilinear sample exactly on a pixel centre,
+    /// where bilinear sampling is not differentiable, so a finite difference there averages two one-sided slopes.
+    /// </summary>
+    internal double SamplingOffsetInitStd { get; init; }
+
     public Mask2FormerDecoderSpec DecoderSpec => new(Dim, FeedForward, DecoderLayers, Heads, Queries, LinearClassHead ? Classes + 1 : 0,
         TextSpace: false, Levels: Levels, LearnedQueryFeatures: LearnedQueryFeatures);
 
@@ -548,6 +556,8 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         _levelEmbed = Own(new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never));
         for (int i = 0; i < c.EncoderLayers; i++)
             EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints));
+        if (c.SamplingOffsetInitStd > 0.0)
+            PerturbSamplingOffsets(c.SamplingOffsetInitStd, AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom());
         _maskFeatures = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
         _lateral = Own(ConvolutionalLayer<T>.WithInputDepth(inputChannels[0], d, 1, biasMode: Enums.BiasMode.Never));
         _lateralNorm = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
@@ -563,6 +573,23 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     /// </summary>
     /// <returns>The mask features <c>[B, D, H/4, W/4]</c> and the encoder outputs at 1/32, 1/16 and 1/8 (in that order,
     /// the order the transformer decoder cycles through) as <c>[B, D, h * w]</c>.</returns>
+    /// <summary>Adds <c>N(0, std^2)</c> draws from <paramref name="random"/> to every encoder layer's sampling-offset weights.</summary>
+    [AiDotNet.Attributes.ScalarKernel("One-time initialization from host random draws.")]
+    private void PerturbSamplingOffsets(double std, Random random)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        foreach (var layer in EncoderLayers)
+        {
+            var weight = layer.SelfAttention.OffsetWeight;
+            for (int i = 0; i < weight.Length; i++)
+            {
+                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
+                double normal = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+                weight[i] = ops.Add(weight[i], ops.FromDouble(std * normal));
+            }
+        }
+    }
+
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features)
     {
         int levels = _c.EncoderLevels, extra = _c.ExtraLevels;

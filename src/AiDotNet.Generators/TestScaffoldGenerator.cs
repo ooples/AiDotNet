@@ -4854,10 +4854,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             + size + ", " + size + ", 0.0)";
 
     /// <summary>The shared Mask2Former network at test widths (width 16, 2 encoder and 3 decoder layers, 5 queries).</summary>
+    /// <remarks>
+    /// <c>SamplingOffsetInitStd = 0.01</c> moves the deformable encoder's bilinear samples off the pixel grid. Deformable
+    /// DETR's reference initialization (zero <c>sampling_offsets</c> weight, integer grid bias, 8 heads) puts every sample
+    /// exactly on a pixel centre, where bilinear sampling has a kink: on the tiny Swin fixture, line scans of encoder
+    /// offset/attention slots gave one-sided slopes that stay apart for every step from 1e-7 to 1e-3, e.g. left
+    /// -1.4235E-3 / right -4.4704E-3 (analytic -4.9170E-3), left 4.0890E-3 / right -3.1949E-4 (analytic -4.8422E-4),
+    /// left -1.2396E-3 / right 6.0730E-4 (analytic -1.0785E-3), while every non-deformable slot agreed to r = 1.000.
+    /// The aggregate-direction gradient check then averaged the two sides and failed whenever its localization fit the
+    /// budget. A seeded N(0, 0.01^2) offset weight is a fixture choice only: the models' default (paper) initialization
+    /// is unchanged.
+    /// </remarks>
     private static string TinyMask2FormerNetwork(int classes, int size, string? backbone = null)
         => "new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { Backbone = " + (backbone ?? TinySwin(size))
             + ", Dim = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32, DecoderLayers = 3, Queries = 5, Classes = "
-            + classes + " }";
+            + classes + ", SamplingOffsetInitStd = 0.01 }";
 
     private static int GetVisionSpatialSize(string rawClassName)
     {

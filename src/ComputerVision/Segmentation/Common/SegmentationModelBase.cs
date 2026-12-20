@@ -598,26 +598,13 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     #region Parameter Updates
 
     /// <inheritdoc />
-    public override void UpdateParameters(Vector<T> parameters)
-    {
-        int offset = 0;
-        foreach (var layer in Layers)
-        {
-            var layerParams = layer.GetParameters();
-            int layerParamCount = layerParams.Length;
-
-            if (offset + layerParamCount > parameters.Length)
-            {
-                throw new ArgumentException(
-                    $"Parameter vector is too short: need {offset + layerParamCount} elements, but got {parameters.Length}.",
-                    nameof(parameters));
-            }
-
-            var newParams = new Vector<T>(parameters.AsSpan().Slice(offset, layerParamCount).ToArray());
-            layer.UpdateParameters(newParams);
-            offset += layerParamCount;
-        }
-    }
+    /// <remarks>
+    /// The whole parameter vector goes through <see cref="NeuralNetworkBase{T}.SetParameters"/>, which also writes the
+    /// registered parameter components (the MSDeformAttn encoder layers of the Mask2Former and Mask DINO families) and
+    /// model-owned tensors. Walking only <see cref="NeuralNetworkBase{T}.Layers"/> dropped those writes silently: the
+    /// encoder kept its old weights while GetParameters reported the new vector.
+    /// </remarks>
+    public override void UpdateParameters(Vector<T> parameters) => SetParameters(parameters);
     #endregion
 
     #region Serialization Helpers
