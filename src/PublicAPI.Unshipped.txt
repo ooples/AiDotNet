@@ -29632,3 +29632,8 @@ virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBui
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
