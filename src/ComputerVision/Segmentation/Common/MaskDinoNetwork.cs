@@ -54,20 +54,25 @@ internal sealed class MaskDinoPrediction<T>
 /// box refines the previous layer's undetached box from the normalized output, while the next layer's reference is the
 /// detached refinement of the raw output. Without it the predicted box is that detached-input refinement (Deformable
 /// DETR).</param>
+/// <param name="MaskBoxInitialization">Mask DINO's mask-enhanced box initialization (<c>INITIALIZE_BOX_TYPE</c>
+/// <c>'mask2box'</c>): the selected queries' reference boxes are the bounding boxes of their detached encoder masks
+/// instead of the encoder's box proposals.</param>
 internal sealed record MaskDinoNetworkConfiguration(
     Mask2FormerNetworkConfiguration Pixel, int DecoderLayers, int DecoderFeedForward, int DecoderHeads, int DecoderPoints,
     int SelectedQueries, int LearnableQueries, int Classes, bool PerLayerBoxHeads, int DenoisingQueries = 0,
-    bool LookForwardTwice = false)
+    bool LookForwardTwice = false, bool MaskBoxInitialization = false)
 {
     /// <summary>Mask DINO's R50 / Swin-L configuration (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml): 300 selected
     /// queries, 9 decoder layers, a 6-layer 2048-FFN deformable encoder over four levels.</summary>
     /// <remarks>Mask denoising (<c>DN: "seg"</c>, <c>DN_NUM</c> 100, <c>DN_NOISE_SCALE</c> 0.4) and look-forward-twice
-    /// box prediction are on by default, as in maskdino/config.py.</remarks>
+    /// box prediction are on by default, as in maskdino/config.py, and the selected queries' boxes start from their
+    /// encoder masks (INITIALIZE_BOX_TYPE 'mask2box', the dowsample1_2048 configs).</remarks>
     internal static MaskDinoNetworkConfiguration MaskDino(MultiScaleBackboneConfiguration backbone, int classes, int selectedQueries,
         int learnableQueries = 0, int decoderLayers = 9, bool perLayerBoxHeads = false, int denoisingQueries = 100,
-        bool lookForwardTwice = true)
+        bool lookForwardTwice = true, bool maskBoxInitialization = true)
         => new(new Mask2FormerNetworkConfiguration { Backbone = backbone, EncoderFeedForward = 2048, ExtraLevels = 1, Classes = classes },
-            decoderLayers, 2048, 8, 4, selectedQueries, learnableQueries, classes, perLayerBoxHeads, denoisingQueries, lookForwardTwice);
+            decoderLayers, 2048, 8, 4, selectedQueries, learnableQueries, classes, perLayerBoxHeads, denoisingQueries, lookForwardTwice,
+            maskBoxInitialization);
 
     internal int Dim => Pixel.Dim;
 
@@ -344,8 +349,13 @@ internal sealed class MaskDinoNetwork<T>
             }
 
             contents.Add(engine.TensorConcatenate(selectedContent, 0));
-            boxes.Add(engine.TensorConcatenate(selectedBoxes, 0));
-            if (encoderOutput) interm = EncoderPrediction(outputMemory, coordUnselected, indices, k, pixel, maskH, maskW);
+            if (encoderOutput || c.MaskBoxInitialization)
+                interm = EncoderPrediction(outputMemory, coordUnselected, indices, k, pixel, maskH, maskW);
+            boxes.Add(c.MaskBoxInitialization && interm is not null
+                ? new Tensor<double>(MaskBoxes(engine.StopGradient(interm.MaskLogits).Cast<double>().ToArray(), b * k, maskH, maskW),
+                    new[] { b, k, 4 }).Cast<T>()
+                : engine.TensorConcatenate(selectedBoxes, 0));
+            if (!encoderOutput) interm = null;
         }
 
         if (c.LearnableQueries > 0)
@@ -443,6 +453,36 @@ internal sealed class MaskDinoNetwork<T>
 
         return Heads(Rows(_heads[6], engine.TensorConcatenate(content, 0)), engine.TensorSigmoid(engine.TensorConcatenate(coords, 0)),
             pixel, height, width);
+    }
+
+    /// <summary>
+    /// <c>INITIALIZE_BOX_TYPE 'mask2box'</c>: the unsigmoided normalized (cx, cy, w, h) of each mask's foreground
+    /// (logit &gt; 0) as Mask DINO's <c>box_ops.masks_to_boxes</c> (x1, y1 = the first, x2, y2 = the last foreground
+    /// index; an empty mask gives its 1e8 fill), <c>[rows * 4]</c>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host box initialization from the detached encoder masks.")]
+    internal static double[] MaskBoxes(double[] maskLogits, int rows, int height, int width)
+    {
+        var result = new double[rows * 4];
+        int plane = height * width;
+        for (int r = 0; r < rows; r++)
+        {
+            double x1 = 1e8, y1 = 1e8, x2 = 0, y2 = 0;
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    if (!(maskLogits[r * plane + y * width + x] > 0)) continue;
+                    x1 = Math.Min(x1, x);
+                    y1 = Math.Min(y1, y);
+                    x2 = Math.Max(x2, x);
+                    y2 = Math.Max(y2, y);
+                }
+
+            double[] box = { (x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (x2 - x1) / width, (y2 - y1) / height };
+            for (int j = 0; j < 4; j++) result[r * 4 + j] = DetrEmbeddings.InverseSigmoid(box[j]);
+        }
+
+        return result;
     }
 
     private Tensor<T> Box(int start, Tensor<T> x) => Rows(_heads[start + 2], Rows(_heads[start + 1], Rows(_heads[start], x)));

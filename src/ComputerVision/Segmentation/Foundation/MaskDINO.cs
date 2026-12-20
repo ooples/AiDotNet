@@ -44,7 +44,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// config): a ResNet-50 (or Swin-L) backbone; the MaskDINOEncoder, a 6-layer multi-scale deformable encoder (2048-wide
 /// FFNs) over res3-res5 and one extra stride-64 level, with a one-level FPN to the stride-4 mask features; and the
 /// MaskDINODecoder, which selects 300 queries from the encoder's top proposals and refines them and their boxes through
-/// 9 deformable decoder layers, predicting sigmoid class scores, dot-product masks and (look-forward-twice) boxes after
+/// 9 deformable decoder layers (their reference boxes initialized from the selected encoder masks, mask2box), predicting
+/// sigmoid class scores, dot-product masks and (look-forward-twice) boxes after
 /// each. Training without a custom loss runs the paper's criterion: Hungarian matching and focal class, mask BCE and
 /// Dice, box L1 and GIoU losses on the encoder proposals, the initial queries and every layer, plus the mask denoising
 /// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
