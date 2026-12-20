@@ -48,7 +48,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// each. Training without a custom loss runs the paper's criterion: Hungarian matching and focal class, mask BCE and
 /// Dice, box L1 and GIoU losses on the encoder proposals, the initial queries and every layer, plus the mask denoising
 /// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
-/// terms use every pixel rather than 12544 sampled points.
+/// terms read 12544 points (uniform for the matcher, importance-sampled for the loss), drawn from the seeded generator.
 /// </para>
 /// </remarks>
 /// <example>

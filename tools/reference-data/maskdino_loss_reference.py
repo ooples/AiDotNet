@@ -10,13 +10,17 @@ re-implemented here line for line from the reference sources:
     the attention mask) with torch.rand / torch.randint replaced by recorded draws the C# test replays,
   * maskdino/data/dataset_mappers  gt_boxes = BitMasks.get_bounding_boxes() (x2 = last foreground index + 1),
     normalized cxcywh as MaskDINO.prepare_targets.
-Weights: maskdino/config.py (CLASS 4, MASK 5, DICE 5, BOX 5, GIOU 2; the same matching costs).
-Deviation shared with the C# loss and stated in its documentation: the mask terms use every pixel of the mask logits
-instead of 12544 sampled points (point sampling is random and not part of the fixture).
+  * detectron2/projects/point_rend/point_features.py  point_sample (grid_sample, align_corners=False) and
+    get_uncertain_point_coords_with_randomness (uncertainty -|logit|) for the matcher's shared uniform points and
+    loss_masks' importance-sampled points.
+Weights: maskdino/config.py (CLASS 4, MASK 5, DICE 5, BOX 5, GIOU 2; the same matching costs). The fixture uses 6 points
+(oversample 3, importance 0.75) instead of 12544 so its recorded draws stay small; every torch.rand draw is recorded in
+the order the C# loss consumes them (per prediction: the matcher's per image, then loss_masks' candidates and uniform
+points; the reference evaluates the predictions in another order, which changes only which draw goes where).
 
-Fixture: a [2, 6, 6] semantic target with ignored (255) pixels, three predictions (the encoder output, the initial
-queries and one decoder layer; the last two with a denoising part), the denoising plan and its draws, the total loss
-and its gradient with respect to every prediction tensor, in float64.
+Fixture: a [2, 12, 12] semantic target with ignored (255) pixels, 6 x 6 mask logits, three predictions (the encoder
+output, the initial queries and one decoder layer; the last two with a denoising part), the denoising plan and its draws,
+the point draws, the total loss and its gradient with respect to every prediction tensor, in float64.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/ComputerVision/ReferenceData/maskdino_loss_reference.json.
 """
 import argparse
@@ -28,7 +32,9 @@ import _fixture  # noqa: E402  (beside this script)
 
 FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/maskdino_loss_reference.json"
 
-B, K, H, W, N = 2, 3, 6, 6, 5
+B, K, H, W, N = 2, 3, 12, 12, 5
+MH, MW = 6, 6
+POINTS, OVERSAMPLE, IMPORTANCE = 6, 3.0, 0.75
 DN_NUM, NOISE_SCALE = 7, 0.4
 WEIGHTS = {"loss_ce": 4.0, "loss_mask": 5.0, "loss_dice": 5.0, "loss_bbox": 5.0, "loss_giou": 2.0}
 COSTS = {"class": 4.0, "mask": 5.0, "dice": 5.0, "box": 5.0, "giou": 2.0}
@@ -63,6 +69,44 @@ def inverse_sigmoid(x, eps=1e-5):
     return torch.log(x.clamp(min=eps) / (1 - x).clamp(min=eps))
 
 
+class Draws:
+    """torch.rand draws in float64, recorded in order."""
+
+    def __init__(self, generator):
+        self.generator = generator
+        self.values = []
+
+    def rand(self, *shape):
+        import torch
+        x = torch.rand(*shape, generator=self.generator, dtype=torch.float64)
+        self.values.extend(x.flatten().tolist())
+        return x
+
+
+def point_sample(inp, coords):
+    """detectron2 point_sample: inp [R, 1, H, W], coords [R, P, 2] -> [R, P]."""
+    import torch.nn.functional as F
+    return F.grid_sample(inp, 2.0 * coords.unsqueeze(2) - 1.0, align_corners=False).squeeze(3).squeeze(1)
+
+
+def uncertain_coords(logits, draws):
+    """get_uncertain_point_coords_with_randomness with calculate_uncertainty = -|logit|."""
+    import torch
+    num_boxes = logits.shape[0]
+    num_sampled = int(POINTS * OVERSAMPLE)
+    point_coords = draws.rand(num_boxes, num_sampled, 2)
+    point_logits = point_sample(logits, point_coords)
+    uncertainties = -torch.abs(point_logits)
+    num_uncertain = int(IMPORTANCE * POINTS)
+    num_random = POINTS - num_uncertain
+    idx = torch.topk(uncertainties, k=num_uncertain, dim=1)[1]
+    idx += num_sampled * torch.arange(num_boxes)[:, None]
+    point_coords = point_coords.view(-1, 2)[idx.view(-1), :].view(num_boxes, num_uncertain, 2)
+    if num_random > 0:
+        point_coords = torch.cat([point_coords, draws.rand(num_boxes, num_random, 2)], dim=1)
+    return point_coords
+
+
 def targets_from(labels):
     """Semantic targets: each present class (ascending) is one segment; boxes = BitMasks.get_bounding_boxes()."""
     import torch
@@ -80,7 +124,7 @@ def targets_from(labels):
     return targets
 
 
-def match(out, targets):
+def match(out, targets, draws):
     import torch
     from scipy.optimize import linear_sum_assignment
     indices = []
@@ -95,8 +139,10 @@ def match(out, targets):
             neg = (1 - alpha) * (out_prob ** gamma) * (-(1 - out_prob + 1e-8).log())
             pos = alpha * ((1 - out_prob) ** gamma) * (-(out_prob + 1e-8).log())
             cost_class = pos[:, tgt_ids] - neg[:, tgt_ids]
-            x, y = out["pred_masks"][b], targets[b]["masks"]
-            hw = x.shape[1]
+            point_coords = draws.rand(1, POINTS, 2)
+            x = point_sample(out["pred_masks"][b].view(-1, 1, MH, MW), point_coords.repeat(N, 1, 1))
+            y = point_sample(targets[b]["masks"].view(-1, 1, H, W), point_coords.repeat(len(tgt_ids), 1, 1))
+            hw = POINTS
             # batch_sigmoid_ce_loss / batch_dice_loss over every pixel.
             pos_ce = torch.nn.functional.binary_cross_entropy_with_logits(x, torch.ones_like(x), reduction="none")
             neg_ce = torch.nn.functional.binary_cross_entropy_with_logits(x, torch.zeros_like(x), reduction="none")
@@ -115,7 +161,7 @@ def src_idx(indices):
     return (torch.cat([torch.full_like(s, i) for i, (s, _) in enumerate(indices)]), torch.cat([s for s, _ in indices]))
 
 
-def losses(out, targets, indices, num):
+def losses(out, targets, indices, num, draws):
     import torch
     import torch.nn.functional as F
     logits = out["pred_logits"]
@@ -131,8 +177,12 @@ def losses(out, targets, indices, num):
     focal = (0.25 * onehot + 0.75 * (1 - onehot)) * ce * ((1 - p_t) ** 2)
     result = {"loss_ce": focal.mean(1).sum() / num * logits.shape[1]}
 
-    src_masks = out["pred_masks"][idx]
-    tgt_masks = torch.cat([t["masks"][j] for t, (_, j) in zip(targets, indices)])
+    src_masks = out["pred_masks"][idx].view(-1, 1, MH, MW)
+    tgt_masks = torch.cat([t["masks"][j] for t, (_, j) in zip(targets, indices)]).view(-1, 1, H, W)
+    with torch.no_grad():
+        coords = uncertain_coords(src_masks, draws)
+        tgt_masks = point_sample(tgt_masks, coords)
+    src_masks = point_sample(src_masks, coords)
     result["loss_mask"] = F.binary_cross_entropy_with_logits(src_masks, tgt_masks, reduction="none").mean(1).sum() / num
     s = src_masks.sigmoid()
     result["loss_dice"] = (1 - (2 * (s * tgt_masks).sum(-1) + 1) / (s.sum(-1) + tgt_masks.sum(-1) + 1)).sum() / num
@@ -196,12 +246,12 @@ def compute():
     import torch
     g = torch.Generator().manual_seed(3168)
     labels = torch.zeros(B, H, W, dtype=torch.int64)
-    labels[0, :, :3] = 0
-    labels[0, :, 3:] = 2
-    labels[0, 4:, 1:5] = 1
-    labels[1, :2, :] = 1
-    labels[1, 2:, :4] = 2
-    labels[1, 2:, 4:] = 1
+    labels[0, :, :6] = 0
+    labels[0, :, 6:] = 2
+    labels[0, 8:, 2:9] = 1
+    labels[1, :4, :] = 1
+    labels[1, 4:, :8] = 2
+    labels[1, 4:, 8:] = 1
     labels[torch.rand(B, H, W, generator=g) < 0.1] = 255
     targets = targets_from(labels)
 
@@ -222,9 +272,9 @@ def compute():
 
     stages = []
     for has_dn in (False, True, True):  # interm_outputs, the initial prediction, one decoder layer
-        stage = {"pred_logits": leaf(B, N, K), "pred_masks": leaf(B, N, H * W, scale=2.0), "pred_boxes": box_leaf(N)}
+        stage = {"pred_logits": leaf(B, N, K), "pred_masks": leaf(B, N, MH * MW, scale=2.0), "pred_boxes": box_leaf(N)}
         if has_dn:
-            stage["dn"] = {"pred_logits": leaf(B, pad, K), "pred_masks": leaf(B, pad, H * W, scale=2.0), "pred_boxes": box_leaf(pad)}
+            stage["dn"] = {"pred_logits": leaf(B, pad, K), "pred_masks": leaf(B, pad, MH * MW, scale=2.0), "pred_boxes": box_leaf(pad)}
         stages.append(stage)
 
     num_masks = max(float(total_known), 1.0)
@@ -234,15 +284,16 @@ def compute():
         output_idx = (torch.tensor(range(scalar)) * single_pad).long().unsqueeze(1) + tt
         exc_idx.append((output_idx.flatten(), tt.flatten()))
 
+    draws = Draws(torch.Generator().manual_seed(64))
     total = torch.zeros((), dtype=torch.float64)
     matches = []
     for stage in stages:
-        indices = match(stage, targets)
+        indices = match(stage, targets, draws)
         matches.append([[i.tolist(), j.tolist()] for i, j in indices])
-        for k, v in losses(stage, targets, indices, num_masks).items():
+        for k, v in losses(stage, targets, indices, num_masks, draws).items():
             total = total + WEIGHTS[k] * v
         if "dn" in stage:
-            for k, v in losses(stage["dn"], targets, exc_idx, num_masks * scalar).items():
+            for k, v in losses(stage["dn"], targets, exc_idx, num_masks * scalar, draws).items():
                 total = total + WEIGHTS[k] * v
     total.backward()
 
@@ -252,7 +303,8 @@ def compute():
         tensors.append([{key: {"value": p[key].detach().flatten().tolist(), "grad": p[key].grad.flatten().tolist()}
                          for key in ("pred_logits", "pred_masks", "pred_boxes")} for p in parts])
     return {
-        "batch": B, "classes": K, "height": H, "width": W, "queries": N, "dn_num": DN_NUM, "noise_scale": NOISE_SCALE,
+        "batch": B, "classes": K, "height": H, "width": W, "mask_height": MH, "mask_width": MW, "queries": N,
+        "points": POINTS, "oversample_ratio": OVERSAMPLE, "importance_sample_ratio": IMPORTANCE, "point_draws": draws.values, "dn_num": DN_NUM, "noise_scale": NOISE_SCALE,
         "labels": labels.double().flatten().tolist(),
         "gt_labels": [t["labels"].tolist() for t in targets],
         "gt_boxes": [t["boxes"].flatten().tolist() for t in targets],

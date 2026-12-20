@@ -143,7 +143,7 @@ internal sealed class MaskDinoNetwork<T>
             throw new ArgumentException("The decoder needs at least one query.");
         int backboneStart = layers.Count;
         if (configuration.DenoisingQueries < 0) throw new ArgumentException("The denoising query budget cannot be negative.");
-        DenoisingRandom = random;
+        TrainingRandom = random;
         Backbone = MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
         BackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
@@ -157,8 +157,9 @@ internal sealed class MaskDinoNetwork<T>
 
     public MaskDinoNetworkConfiguration Configuration { get; }
 
-    /// <summary>The model's seeded generator (it first initializes the heads), which draws the denoising noise.</summary>
-    internal Random DenoisingRandom { get; }
+    /// <summary>The model's seeded generator (it first initializes the heads), which draws the denoising noise and the
+    /// loss's sampled mask points.</summary>
+    internal Random TrainingRandom { get; }
 
     /// <summary>The decoder's head layers in construction order (enc_output, enc_output_norm, class_embed, mask MLP,
     /// decoder_norm, ref_point_head, box heads, query tables, label_enc).</summary>

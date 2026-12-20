@@ -275,7 +275,7 @@ public class MaskQueryTransformerArchitectureTests
         }
     }
 
-    // ---- Mask DINO criterion and denoising (tools/reference-data/maskdino_loss_reference.py) ----
+    // ---- Mask DINO criterion, point sampling and denoising (tools/reference-data/maskdino_loss_reference.py) ----
 
     private static JsonElement LossFixture()
     {
@@ -340,7 +340,14 @@ public class MaskQueryTransformerArchitectureTests
         var k = LossFixture();
         int batch = k.GetProperty("batch").GetInt32(), classes = k.GetProperty("classes").GetInt32();
         int height = k.GetProperty("height").GetInt32(), width = k.GetProperty("width").GetInt32();
+        int maskHeight = k.GetProperty("mask_height").GetInt32(), maskWidth = k.GetProperty("mask_width").GetInt32();
         var plan = FixtureDenoising(k);
+        var draws = new Queue<double>(Values(k.GetProperty("point_draws")));
+        var weights = MaskDinoLossWeights.MaskDino with
+        {
+            Points = new MaskPointSamplingSettings(k.GetProperty("points").GetInt32(), k.GetProperty("oversample_ratio").GetDouble(),
+                k.GetProperty("importance_sample_ratio").GetDouble()),
+        };
         var target = new Tensor<double>(new[] { batch, height, width }, new Vector<double>(Values(k.GetProperty("labels"))));
 
         var leaves = new List<(Tensor<double> Tensor, double[] Grad)>();
@@ -355,8 +362,8 @@ public class MaskQueryTransformerArchitectureTests
         MaskDinoPrediction<double> Prediction(JsonElement part, MaskDinoPrediction<double>? denoising)
         {
             int queries = part.GetProperty("pred_boxes").GetProperty("value").GetArrayLength() / (batch * 4);
-            return new MaskDinoPrediction<double>(Leaf(part, "pred_logits", queries, classes), Leaf(part, "pred_masks", queries, height * width),
-                Leaf(part, "pred_boxes", queries, 4), height, width, denoising);
+            return new MaskDinoPrediction<double>(Leaf(part, "pred_logits", queries, classes),
+                Leaf(part, "pred_masks", queries, maskHeight * maskWidth), Leaf(part, "pred_boxes", queries, 4), maskHeight, maskWidth, denoising);
         }
 
         var predictions = new List<MaskDinoPrediction<double>>();
@@ -371,9 +378,11 @@ public class MaskQueryTransformerArchitectureTests
         Dictionary<Tensor<double>, Tensor<double>> grads;
         using (var tape = new GradientTape<double>())
         {
-            loss = MaskDinoSetLoss.Loss(predictions, target, classes, 255, MaskDinoLossWeights.MaskDino, plan);
+            loss = MaskDinoSetLoss.Loss(predictions, target, classes, 255, weights, plan, draws.Dequeue);
             grads = tape.ComputeGradients(loss, sources: leaves.Select(l => l.Tensor).ToArray());
         }
+
+        Assert.Empty(draws);
 
         double expected = k.GetProperty("loss").GetDouble();
         Assert.True(Math.Abs(expected - loss[0]) < 1e-9 * Math.Max(1, Math.Abs(expected)), $"{expected} vs {loss[0]}");
