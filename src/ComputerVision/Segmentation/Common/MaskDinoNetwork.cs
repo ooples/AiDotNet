@@ -55,6 +55,17 @@ internal sealed record MaskDinoNetworkConfiguration(
 
     internal int Dim => Pixel.Dim;
 
+    /// <summary>
+    /// The text space a text-space class head scores in (<see cref="TextSpaceClassifierHead{T}"/>: a bias-free
+    /// <c>class_embed</c> into it and <c>exp(logit_scale)</c> cosine logits against class embeddings), or 0 for Mask DINO's
+    /// linear class head over <see cref="Classes"/>.
+    /// </summary>
+    internal int TextDim { get; init; }
+
+    /// <summary>The class head's parameter count: the linear head, or the text-space projection and logit scale.</summary>
+    internal long ClassHeadParameterCount()
+        => TextDim > 0 ? TextEmbeddingClassifier.TextSpaceHeadParameterCount(Dim, TextDim) : (long)Dim * Classes + Classes;
+
     internal int Levels => Pixel.EncoderLevels;
 
     internal int Queries => SelectedQueries + LearnableQueries;
@@ -74,7 +85,7 @@ internal sealed record MaskDinoNetworkConfiguration(
     internal long DecoderParameterCount()
     {
         long d = Dim;
-        long total = (d * d + d) + 2 * d + (d * Classes + Classes) + 3 * (d * d + d) + 2 * d + (2 * d * d + d) + (d * d + d);
+        long total = (d * d + d) + 2 * d + ClassHeadParameterCount() + 3 * (d * d + d) + 2 * d + (2 * d * d + d) + (d * d + d);
         total += BoxHeads * (2 * (d * d + d) + 4 * d + 4);
         total += LearnableQueries * (d + 4L);
         return total + DecoderLayers * DecoderLayerParameterCount();
@@ -114,7 +125,14 @@ internal sealed class MaskDinoNetwork<T>
     private readonly IEngine _engine;
     private readonly List<ILayer<T>> _heads;
 
-    public MaskDinoNetwork(IEngine engine, List<LayerBase<T>> layers, MaskDinoNetworkConfiguration configuration, Random random)
+    /// <param name="engine">The engine.</param>
+    /// <param name="layers">Receives the network's layers.</param>
+    /// <param name="configuration">The configuration.</param>
+    /// <param name="random">The initialization source.</param>
+    /// <param name="classEmbeddings">The unit class embeddings <c>[TextDim, Classes]</c> a text-space class head scores
+    /// against; required when <see cref="MaskDinoNetworkConfiguration.TextDim"/> is positive, unused otherwise.</param>
+    public MaskDinoNetwork(IEngine engine, List<LayerBase<T>> layers, MaskDinoNetworkConfiguration configuration, Random random,
+        Tensor<T>? classEmbeddings = null)
     {
         _engine = engine;
         Configuration = configuration;
@@ -128,8 +146,18 @@ internal sealed class MaskDinoNetwork<T>
         Backbone = MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
         BackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
-        _heads = CreateHeadLayers(configuration).ToList();
+        if (configuration.TextDim > 0)
+        {
+            var table = classEmbeddings ?? throw new ArgumentNullException(nameof(classEmbeddings),
+                "A text-space class head needs the class embeddings.");
+            if (table.Rank != 2 || table.Shape[0] != configuration.TextDim || table.Shape[1] != configuration.Classes)
+                throw new ArgumentException(
+                    $"The class embeddings must be [{configuration.TextDim}, {configuration.Classes}].", nameof(classEmbeddings));
+            TextClassifier = new TextSpaceClassifierHead<T>(engine, d, table);
+        }
+        _heads = CreateHeadLayers(configuration, TextClassifier?.Projection).ToList();
         layers.AddRange(_heads.Cast<LayerBase<T>>());
+        if (TextClassifier is not null) layers.Add(TextClassifier.LogitScale);
         InitializeHeads(random);
         for (int i = 0; i < configuration.DecoderLayers; i++)
             DecoderLayers.Add(new DeformableDecoderLayer<T>(d, configuration.DecoderFeedForward, configuration.Levels,
@@ -137,6 +165,9 @@ internal sealed class MaskDinoNetwork<T>
     }
 
     public MaskDinoNetworkConfiguration Configuration { get; }
+
+    /// <summary>The text-space class head (its projection is the decoder's <c>class_embed</c>), or null for the linear head.</summary>
+    public TextSpaceClassifierHead<T>? TextClassifier { get; }
 
     public IMultiScaleBackbone<T> Backbone { get; }
 
@@ -180,7 +211,8 @@ internal sealed class MaskDinoNetwork<T>
         }
 
         Uniform(0, d, d);
-        Uniform(2, d, c.Classes);
+        if (TextClassifier is null) Uniform(2, d, c.Classes);
+        else TextClassifier.Initialize(random);
         Uniform(3, d, d); Uniform(4, d, d); Uniform(5, d, d);
         Uniform(7, 2 * d, d); Uniform(8, d, d);
         for (int i = 0; i < c.BoxHeads; i++)
@@ -206,13 +238,13 @@ internal sealed class MaskDinoNetwork<T>
         }
     }
 
-    private static IEnumerable<ILayer<T>> CreateHeadLayers(MaskDinoNetworkConfiguration c)
+    private static IEnumerable<ILayer<T>> CreateHeadLayers(MaskDinoNetworkConfiguration c, DenseLayer<T>? classProjection)
     {
         IActivationFunction<T> relu = new ReLUActivation<T>();
         int d = c.Dim;
         yield return new DenseLayer<T>(d);                                                    // enc_output
         yield return new LayerNormalizationLayer<T>(d);                                       // enc_output_norm
-        yield return new DenseLayer<T>(c.Classes);                                            // class_embed
+        yield return classProjection ?? new DenseLayer<T>(c.Classes);                         // class_embed
         yield return new DenseLayer<T>(d, relu);                                              // mask_embed MLP
         yield return new DenseLayer<T>(d, relu);
         yield return new DenseLayer<T>(d);
@@ -281,7 +313,7 @@ internal sealed class MaskDinoNetwork<T>
             var (proposals, valid) = Proposals(shapes, b);
             int k = Math.Min(c.SelectedQueries, tokens);
             var outputMemory = Rows(_heads[1], Rows(_heads[0], engine.TensorMultiply(memory, engine.TensorBroadcastTo(valid, new[] { b, tokens, d }))));
-            var classUnselected = Rows(_heads[2], outputMemory);                              // [B, S, K]
+            var classUnselected = ClassLogits(outputMemory);                              // [B, S, K]
             int encoderBox = c.PerLayerBoxHeads ? c.BoxHeads - 1 : 0;
             var coordUnselected = engine.TensorAdd(Box(boxStart + 3 * encoderBox, outputMemory), proposals);
             var scores = engine.StopGradient(engine.ReduceMax(classUnselected, new[] { 2 }, false)); // [B, S]
@@ -337,7 +369,7 @@ internal sealed class MaskDinoNetwork<T>
 
     private MaskDinoPrediction<T> Heads(Tensor<T> normalized, Tensor<T> boxes, Tensor<T> pixel, int height, int width)
     {
-        var classLogits = Rows(_heads[2], normalized);
+        var classLogits = ClassLogits(normalized);
         var maskEmbed = Rows(_heads[5], Rows(_heads[4], Rows(_heads[3], normalized)));
         return new MaskDinoPrediction<T>(classLogits, _engine.TensorMatMul(maskEmbed, pixel), boxes, height, width);
     }
@@ -369,6 +401,9 @@ internal sealed class MaskDinoNetwork<T>
     private Tensor<T> Box(int start, Tensor<T> x) => Rows(_heads[start + 2], Rows(_heads[start + 1], Rows(_heads[start], x)));
 
     private static Tensor<T> Rows(ILayer<T> layer, Tensor<T> x) => KMaXTransformerDecoder.Rows(layer, x);
+
+    /// <summary>The class head on query features <c>[B, N, D]</c>: the linear head, or the text-space head's cosine logits.</summary>
+    private Tensor<T> ClassLogits(Tensor<T> queries) => TextClassifier?.Logits(queries) ?? Rows(_heads[2], queries);
 
     /// <summary>
     /// MaskFormer's semantic inference at the input size, as log scores <c>[B, K, H, W]</c>: the masks are bilinearly

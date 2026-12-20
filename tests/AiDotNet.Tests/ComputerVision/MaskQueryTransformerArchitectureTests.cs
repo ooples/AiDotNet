@@ -42,8 +42,10 @@ public class MaskQueryTransformerArchitectureTests
     private const long UninextR50Visual = 48_248_748;
 
     // MQ-Former with its default Swin-B (window 12) and Mask DINO's segmentation encoder and decoder plus 100
-    // learnable queries, 133 classes (no CLIP text tower).
-    private const long MqFormerSwinB = 112_651_793;
+    // learnable queries; its text-space class head (class_embed 256 x 512 into CLIP-B's text space, bias-free, and
+    // logit_scale) replaces Mask DINO's 133-way linear head: 112,651,793 - (256 * 133 + 133) + (256 * 512 + 1). MQ-Former
+    // releases no code, so the count is Mask DINO's reference count with that head (the frozen CLIP text tower excluded).
+    private const long MqFormerSwinB = 112_748_685;
 
     // UniVS R50: Mask2Former R50 with 200 queries (HuggingFace Mask2FormerForUniversalSegmentation), 80 classes.
     private const long UniVsR50 = 44_074_577;
@@ -181,12 +183,94 @@ public class MaskQueryTransformerArchitectureTests
     [Fact]
     public void MixedQueryTransformer_TinySwinConfiguration_CountShapeAndTraining()
     {
-        var configuration = TinyMaskDino(TinySwin(), 4, 2, false);
-        var model = new MixedQueryTransformer<double>(Arch(), options: new MixedQueryTransformerOptions
+        var options = new MixedQueryTransformerOptions
         {
-            NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7,
-        });
+            NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinySwin(), 4, 2, false) with { TextDim = 12 }, Seed = 7,
+        };
+        var model = new MixedQueryTransformer<double>(Arch(), options: options);
+        var configuration = MixedQueryTransformer<double>.CreateConfiguration(options, Size, Size);
+        Assert.Equal(12, configuration.TextDim);
         AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
+    }
+
+    private static MixedQueryTransformer<double> TinyMqFormer(AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>? encoder, string[]? names)
+    {
+        var options = new MixedQueryTransformerOptions
+        {
+            NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false), Seed = 7, ClassNames = names,
+        };
+        return encoder is null
+            ? new MixedQueryTransformer<double>(Arch(), options: options)
+            : new MixedQueryTransformer<double>(Arch(), encoder, null, null, options);
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_ClassifiesQueriesAgainstTheLabelTextEmbeddings()
+    {
+        var encoder = new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10);
+        var names = new[] { "person", "a person wearing a red shirt", "sky" };
+        using var model = TinyMqFormer(encoder, names);
+        var network = model.Network ?? throw new InvalidOperationException("native network expected");
+        var head = network.TextClassifier ?? throw new InvalidOperationException("text-space head expected");
+
+        // The labels are encoded as given (no template, no background column); the text space is the encoder's width.
+        Assert.Equal(10, network.Configuration.TextDim);
+        Assert.Equal(new[] { 10, Classes }, head.ClassEmbeddings.Shape.ToArray());
+        var table = head.ClassEmbeddings.ToArray();
+        for (int col = 0; col < Classes; col++)
+        {
+            var raw = encoder.EncodeText(names[col]).ToArray();
+            double norm = Math.Sqrt(raw.Sum(x => x * x));
+            for (int j = 0; j < 10; j++) Assert.Equal(raw[j] / norm, table[j * Classes + col], 12);
+        }
+
+        // exp(logit_scale) * cos(q @ class_embed, t_c), computed independently.
+        const int n = 4, d = 16;
+        var random = new Random(9);
+        var q = new Tensor<double>(new[] { 2, n, d });
+        for (int i = 0; i < q.Length; i++) q[i] = random.NextDouble() * 2 - 1;
+        head.LogitScale.SetParameters(new Vector<double>(new[] { -0.3 }));
+        var expected = Mask2FormerFamilyReferenceTests.ReferenceTextSpaceLogits(q.ToArray(), 2 * n, d,
+            head.Projection.GetWeights().ToArray(), 10, table, Classes, -0.3);
+        var actual = head.Logits(q).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
+
+        // The linear class head is gone: class_embed [16, 10] and logit_scale replace it.
+        var configuration = MixedQueryTransformer<double>.CreateConfiguration(new MixedQueryTransformerOptions
+        { NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false) }, Size, Size, 3, 10);
+        Assert.Equal(16L * 10 + 1, configuration.ClassHeadParameterCount());
+        Assert.Equal(configuration.ParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_RenamingTheLabels_ChangesThePrediction()
+    {
+        using var a = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10), new[] { "person", "car", "sky" });
+        using var b = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10), new[] { "person", "bus", "sky" });
+        Assert.Equal(a.GetParameters().ToArray(), b.GetParameters().ToArray());
+        Assert.NotEqual(a.Predict(Image(2)).ToArray(), b.Predict(Image(2)).ToArray());
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_LabelEmbeddings_SurviveSerializationAndClone()
+    {
+        using var model = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(512), new[] { "person", "car", "sky" });
+        var image = Image(4);
+        var embeddings = (model.Network?.TextClassifier ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray();
+        var prediction = model.Predict(image).ToArray();
+
+        // Without an encoder the model holds the fixed table (CLIP-B's 512 wide) until the saved embeddings replace it.
+        using var restored = TinyMqFormer(null, null);
+        var restoredHead = restored.Network?.TextClassifier ?? throw new InvalidOperationException();
+        Assert.NotEqual(embeddings, restoredHead.ClassEmbeddings.ToArray());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(embeddings, restoredHead.ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<MixedQueryTransformer<double>>(model.Clone());
+        Assert.Equal(embeddings, (clone.Network?.TextClassifier ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
     }
 
     [Fact]

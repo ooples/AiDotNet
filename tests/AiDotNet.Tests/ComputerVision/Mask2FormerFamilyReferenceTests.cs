@@ -470,6 +470,113 @@ public class Mask2FormerFamilyReferenceTests
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
     }
 
+    private static XDecoderConfiguration TinyXDecoderConfiguration() => new()
+    {
+        Backbone = TinySwin(), Hidden = 16, EncoderLayers = 1, EncoderFeedForward = 24, FeedForward = 32,
+        DecoderLayers = 2, Queries = 6, TextDim = 12, Classes = Classes,
+    };
+
+    private static XDecoder<double> TinyXDecoder(AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>? encoder, string[]? names, int seed = 17)
+    {
+        var configuration = TinyXDecoderConfiguration();
+        var options = new XDecoderOptions
+        { NumClasses = Classes, NumQueries = configuration.Queries, ArchitectureOverride = configuration, Seed = seed, ClassNames = names };
+        return encoder is null
+            ? new XDecoder<double>(Architecture(), options: options)
+            : new XDecoder<double>(Architecture(), encoder, null, null, options);
+    }
+
+    /// <summary>
+    /// microsoft/X-Decoder <c>compute_similarity</c> written out independently: <c>exp(logit_scale)</c> times the
+    /// cosine of <c>q @ class_embed</c> with each class embedding column.
+    /// </summary>
+    internal static double[] ReferenceTextSpaceLogits(double[] queries, int n, int d, double[] weights /* [d, e] */, int e,
+        double[] table /* [e, c] */, int c, double logitScale)
+    {
+        var logits = new double[n * c];
+        for (int i = 0; i < n; i++)
+        {
+            var v = new double[e];
+            for (int j = 0; j < e; j++)
+                for (int k = 0; k < d; k++) v[j] += queries[i * d + k] * weights[k * e + j];
+            double norm = Math.Sqrt(v.Sum(x => x * x));
+            for (int col = 0; col < c; col++)
+            {
+                double dot = 0;
+                for (int j = 0; j < e; j++) dot += v[j] / norm * table[j * c + col];
+                logits[i * c + col] = Math.Exp(logitScale) * dot;
+            }
+        }
+        return logits;
+    }
+
+    [Fact]
+    public void XDecoder_WithATextEncoder_ClassifiesAgainstThePromptedClassNamesAndBackground()
+    {
+        var encoder = new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(12);
+        var names = new[] { "sky-other-merged", "road", "car" };
+        using var model = TinyXDecoder(encoder, names);
+        var network = model.Network ?? throw new InvalidOperationException("native network expected");
+
+        // The class table is the encoder's normalized embeddings of "a photo of a {name}." (suffixes stripped) and of
+        // "A background in coco.", as columns.
+        var texts = new[] { "a photo of a sky.", "a photo of a road.", "a photo of a car.", "A background in coco." };
+        var table = network.ClassEmbeddings.ToArray();
+        Assert.Equal(new[] { 12, Classes + 1 }, network.ClassEmbeddings.Shape.ToArray());
+        for (int col = 0; col < texts.Length; col++)
+        {
+            var raw = encoder.EncodeText(texts[col]).ToArray();
+            double norm = Math.Sqrt(raw.Sum(x => x * x));
+            for (int j = 0; j < 12; j++) Assert.Equal(raw[j] / norm, table[j * (Classes + 1) + col], 12);
+        }
+
+        // The head's logits equal the reference formula on arbitrary query features.
+        const int n = 5, d = 16;
+        var random = new Random(3);
+        var q = new Tensor<double>(new[] { 1, n, d });
+        for (int i = 0; i < q.Length; i++) q[i] = random.NextDouble() * 2 - 1;
+        var head = network.Classifier;
+        head.LogitScale.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(new[] { 0.7 }));
+        var expected = ReferenceTextSpaceLogits(q.ToArray(), n, d, head.Projection.GetWeights().ToArray(), 12, table, Classes + 1, 0.7);
+        var actual = head.Logits(q).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
+
+        // class_embed [16, 12] and logit_scale: the frozen text encoder adds no parameters.
+        Assert.Equal(16L * 12 + 1, TinyXDecoderConfiguration().ClassifierParameterCount());
+        Assert.Equal(TinyXDecoderConfiguration().ParameterCount(), model.GetParameterCount());
+    }
+
+    [Fact]
+    public void XDecoder_RenamingTheClasses_ChangesThePrediction()
+    {
+        var image = Image(5);
+        using var a = TinyXDecoder(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(12), new[] { "sky", "road", "car" });
+        using var b = TinyXDecoder(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(12), new[] { "sky", "road", "tree" });
+        Assert.Equal(a.GetParameters().ToArray(), b.GetParameters().ToArray());
+        Assert.NotEqual(a.Predict(image).ToArray(), b.Predict(image).ToArray());
+    }
+
+    [Fact]
+    public void XDecoder_ClassEmbeddings_SurviveSerializationAndClone()
+    {
+        using var model = TinyXDecoder(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(12), new[] { "sky", "road", "car" });
+        var image = Image(6);
+        var embeddings = (model.Network ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray();
+        var prediction = model.Predict(image).ToArray();
+
+        // A model built without an encoder holds the fixed table until the saved class embeddings replace it.
+        using var restored = TinyXDecoder(null, null);
+        Assert.NotEqual(embeddings, (restored.Network ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(embeddings, (restored.Network ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<XDecoder<double>>(model.Clone());
+        Assert.Equal(embeddings, (clone.Network ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
+    }
+
     [Fact]
     public void DEVA_PaperConfiguration_ParameterCount()
     {
