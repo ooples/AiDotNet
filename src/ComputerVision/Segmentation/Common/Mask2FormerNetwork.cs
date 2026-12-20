@@ -580,7 +580,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         var ops = MathHelper.GetNumericOperations<T>();
         foreach (var layer in EncoderLayers)
         {
-            var weight = layer.SelfAttention.OffsetWeight;
+            var weight = layer.ChildSources().OfType<MultiScaleDeformableAttention<T>>().Single().OffsetWeight;
             for (int i = 0; i < weight.Length; i++)
             {
                 double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();

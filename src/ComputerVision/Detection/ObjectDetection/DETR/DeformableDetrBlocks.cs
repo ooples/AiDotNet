@@ -192,9 +192,6 @@ internal sealed class DeformableEncoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm2;
 
-    /// <summary>The layer's multi-scale deformable self-attention (<c>self_attn</c>).</summary>
-    internal MultiScaleDeformableAttention<T> SelfAttention => _selfAttention;
-
     public DeformableEncoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints)
     {
         _selfAttention = new MultiScaleDeformableAttention<T>(dModel, numLevels, numHeads, numPoints);

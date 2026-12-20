@@ -316,7 +316,7 @@ public class Mask2FormerFamilyReferenceTests
         { NumClasses = Classes, NumQueries = configuration.Queries, ArchitectureOverride = configuration, Seed = 7 });
         model.Predict(Image(1));
         var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
-        var value = network.PixelDecoder.EncoderLayers[0].SelfAttention.ValueWeight;
+        var value = network.PixelDecoder.EncoderLayers[0].ChildSources().OfType<AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.MultiScaleDeformableAttention<double>>().Single().ValueWeight;
         double before = value[0];
 
         // Shift every parameter, so the encoder component's slots move wherever the vector places them.
