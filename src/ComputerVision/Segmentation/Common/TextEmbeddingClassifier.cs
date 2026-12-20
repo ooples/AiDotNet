@@ -54,6 +54,17 @@ internal static class TextEmbeddingClassifier
     /// <exception cref="ArgumentException">An embedding's length is not the encoder's declared dimension.</exception>
     internal static Tensor<T> EncodeNormalized<T>(ITextEncoder<T> encoder, IReadOnlyList<string> texts)
     {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        return NormalizeRows(Encode(encoder, texts));
+    }
+
+    /// <summary>
+    /// Encodes each text with <paramref name="encoder"/> and returns the raw embeddings as rows of a <c>[K, D]</c> tensor
+    /// (outside any ambient arena, as model state).
+    /// </summary>
+    /// <exception cref="ArgumentException">An embedding's length is not the encoder's declared dimension.</exception>
+    internal static Tensor<T> Encode<T>(ITextEncoder<T> encoder, IReadOnlyList<string> texts)
+    {
         if (encoder is null) throw new ArgumentNullException(nameof(encoder));
         if (texts is null) throw new ArgumentNullException(nameof(texts));
         if (texts.Count == 0) throw new ArgumentException("At least one text is required.", nameof(texts));
@@ -79,8 +90,7 @@ internal static class TextEmbeddingClassifier
             rows[k] = embedding.Reshape(new[] { 1, dim });
         }
 
-        var engine = AiDotNetEngine.Current;
-        return NormalizeRows(engine.TensorConcatenate(rows, 0));
+        return AiDotNetEngine.Current.TensorConcatenate(rows, 0);
     }
 
     /// <summary>
