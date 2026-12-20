@@ -4841,6 +4841,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// this helper for both the architecture's <c>inputHeight</c>/<c>inputWidth</c> args
     /// and the test class's <c>InputShape</c> override so they always agree.
     /// </summary>
+    /// <summary>A tiny Swin for the Mask2Former-family fixtures (#3064).</summary>
+    private static string TinySwin(int size)
+        => "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, "
+            + size + ", " + size + ", 0.0)";
+
+    /// <summary>The shared Mask2Former network at test widths (width 16, 2 encoder and 3 decoder layers, 5 queries).</summary>
+    private static string TinyMask2FormerNetwork(int classes, int size, string? backbone = null)
+        => "new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { Backbone = " + (backbone ?? TinySwin(size))
+            + ", Dim = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32, DecoderLayers = 3, Queries = 5, Classes = "
+            + classes + " }";
+
     private static int GetVisionSpatialSize(string rawClassName)
     {
         // Strip the generic arity suffix before matching, exactly as
@@ -6789,7 +6800,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>(), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions { " +
                     "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16, UseGroupNormalization = true })";
+                    "DecoderDimension = 16, UseGroupNormalization = true, " +
+                    // Since #3064 the propagation model is DEVA's (ResNet-50 key encoder, 62M); the internal override
+                    // keeps both networks at test widths (R18 key encoder, value 16).
+                    "ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Video.DEVAConfiguration { Image = " +
+                    TinyMask2FormerNetwork(1, 32) + ", Propagation = new AiDotNet.ComputerVision.Segmentation.Video.DEVAPropagationConfiguration { " +
+                    "KeyEncoder = AiDotNet.Enums.ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8, " +
+                    "GroupNormalization = true } } })";
             }
             else if (model.ClassName == "DepthAnythingV2" && model.TypeParameterCount == 1)
             {
@@ -8324,12 +8341,62 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // fixture feeds. Only the declarations were sized for 32, so aligning them changes what
                 // the layers claim, not what they compute. The 4-class / 8-query reduction that keeps
                 // this off the OOM path is untouched.
+                //
+                // Since the port onto the shared Mask2Former network (#3064) the fixture builds the same
+                // backbone -> MSDeformAttn pixel decoder -> masked-attention decoder at test widths through the
+                // internal ArchitectureOverride (a tiny Swin, width 16, 5 queries) on a 32 px image: the
+                // paper-size default built a 47M-parameter Swin-T network and took the run past 16 GB.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.Mask2FormerOptions { " +
-                    "NumClasses = 4, NumQueries = 8 })";
+                    "NumClasses = 4, NumQueries = 5, ArchitectureOverride = " + TinyMask2FormerNetwork(4, 32) + " })";
+            }
+            else if (model.ClassName == "OMGSeg" && model.TypeParameterCount == 1)
+            {
+                // OMG-Seg's default is the paper's ConvNeXt-L CLIP network (221M). Exercise the same ConvNeXt ->
+                // MSDeformAttn pixel decoder -> masked-attention decoder -> CLIP-space classifier at test widths
+                // through the internal overrides (#3064).
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.OMGSegOptions { " +
+                    "NumClasses = 4, NumQueries = 5, TextDimOverride = 12, ArchitectureOverride = " +
+                    TinyMask2FormerNetwork(4, 32, "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 1, 1 })") +
+                    " })";
+            }
+            else if (model.ClassName == "XDecoder" && model.TypeParameterCount == 1)
+            {
+                // X-Decoder's default is the 512-wide Swin-T network (98M). Exercise the same backbone ->
+                // transformer-encoder pixel decoder -> masked-attention decoder -> text-space classifier at test
+                // widths through the internal ArchitectureOverride (#3064).
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
+                    "NumClasses = 4, NumQueries = 6, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderConfiguration { " +
+                    "Backbone = " + TinySwin(32) + ", Hidden = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32, " +
+                    "DecoderLayers = 3, Queries = 6, TextDim = 12, Classes = 4 } })";
+            }
+            else if (model.ClassName == "U2Seg" && model.TypeParameterCount == 1)
+            {
+                // U2Seg's default is the paper's R50 Panoptic FPN with an 800-class Cascade Mask R-CNN branch.
+                // Exercise the same FPN -> semantic head on the smallest library ResNet (R18) at test widths, without
+                // the instance branch, through the internal ArchitectureOverride (#3064).
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
+                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
+                    "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
             }
             else if (model.ClassName == "KMaXDeepLab" && model.TypeParameterCount == 1)
             {
