@@ -262,16 +262,17 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <summary>
-    /// The exclusive end index of each stage in the encoder layer list: the stem (two convolutions, each followed by
-    /// GELU) and stage 1's blocks, then per later stage a stride-2 downsampling convolution and its blocks.
+    /// The exclusive end index of each stage in the encoder layer list. Every LayerNorm is three layers (to
+    /// channels-last, LayerNorm, back); the stem is conv, LN, GELU, conv, LN (nine layers), each later stage opens
+    /// with a stride-2 conv and its LN (four layers), and every stage closes its blocks with an LN.
     /// </summary>
     internal static int[] StageEnds(int[] depths)
     {
         var ends = new int[4];
-        int end = 4;
+        int end = 9;
         for (int stage = 0; stage < 4; stage++)
         {
-            end += (stage == 0 ? 0 : 1) + depths[stage];
+            end += (stage == 0 ? 0 : 4) + depths[stage] + 3;
             ends[stage] = end;
         }
         return ends;

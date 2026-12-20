@@ -28,6 +28,10 @@ PARAMETERS = 12_590_080
 LOSS_RTOL, LOSS_ATOL = 1.3e-6, 1e-5
 
 
+def loss_close(want, got):
+    return math.isfinite(want) and abs(want - got) <= LOSS_ATOL + LOSS_RTOL * abs(want)
+
+
 def load_model(fixtures, seed, device):
     values = np.fromfile(fixtures / f"weights-{seed}.f32", dtype="<f4")
     if values.size != PARAMETERS:
@@ -109,6 +113,7 @@ def benchmark_seed(config, rank, case, seed, device):
     intervals = []
     ddp.register_comm_hook(intervals, average_bucket)
     timings = []
+    losses = []
     for index, (features, target) in enumerate(batches):
         intervals.clear()
         sync_device(device)
@@ -121,6 +126,7 @@ def benchmark_seed(config, rank, case, seed, device):
         optimizer.step()
         sync_device(device)
         stop = time.perf_counter_ns()
+        losses.append(local_loss.item())
         if index >= config["warmup"]:
             if not intervals:
                 raise RuntimeError("No Gloo gradient bucket completed")
@@ -129,7 +135,7 @@ def benchmark_seed(config, rank, case, seed, device):
             # Last bucket launch marks all local gradients ready. Distinguish this
             # tail from cumulative collective duration, which can overlap backward.
             tail = (max(b for _, b in intervals) - max(a for a, _ in intervals)) / 1e6
-            loss = local_loss.item()
+            loss = losses[-1]
             if not math.isfinite(loss):
                 raise ValueError(f"Non-finite loss at seed {seed}, rank {rank}, step {index}")
             timings.append({"start_ns": start, "stop_ns": stop, "step_ms": step,
@@ -140,7 +146,7 @@ def benchmark_seed(config, rank, case, seed, device):
     digest = hashlib.sha256()
     for parameter in model.parameters():
         digest.update(parameter.detach().cpu().contiguous().numpy())
-    return {"seed": seed, "rank": rank, "local_batch": batch, "steps": timings,
+    return {"seed": seed, "rank": rank, "local_batch": batch, "steps": timings, "losses": losses,
             "final_parameter_sha256": digest.hexdigest()}
 
 
@@ -175,6 +181,7 @@ def summarize(values):
 def compare_case(case, a, b):
     batch = case["batch_per_rank"]
     steps, throughput, reference_steps, reference_throughput, loss_checks = [], [], [], [], []
+    divergence = []
     for s, (r0, r1) in enumerate(zip(a, b, strict=True)):
         if r0["final_parameter_sha256"] != r1["final_parameter_sha256"]:
             raise ValueError(f"DDP ranks diverged for {case['label']}, seed {r0['seed']}")
@@ -199,7 +206,18 @@ def compare_case(case, a, b):
                 want = reference[endpoint]
                 loss_checks.append({"rank": rank, "seed": record["seed"], "endpoint": endpoint,
                                     "aidotnet": want, "pytorch": got, "absolute_error": abs(want - got),
-                                    "passed": math.isfinite(want) and abs(want - got) <= LOSS_ATOL + LOSS_RTOL * abs(want)})
+                                    "passed": loss_close(want, got)})
+        # Diagnostic only: the first step, warmup included, whose global losses differ beyond the tolerance.
+        mine = [(x * batch[0] + y * batch[1]) / sum(batch) for x, y in zip(r0["losses"], r1["losses"], strict=True)]
+        theirs = case["raw_rank0"][s].get("Losses") or []
+        entry = {"seed": r0["seed"], "steps_compared": min(len(mine), len(theirs)),
+                 "max_absolute_error": max((abs(a - b) for a, b in zip(theirs, mine)), default=None),
+                 "first_divergent_step": None}
+        for index, (want, got) in enumerate(zip(theirs, mine)):
+            if not loss_close(want, got):
+                entry.update(first_divergent_step=index, aidotnet=want, pytorch=got, absolute_error=abs(want - got))
+                break
+        divergence.append(entry)
     comm = [t["comm_ms"] for r in a for t in r["steps"]]
     tail = [t["tail_ms"] for r in a for t in r["steps"]]
     share = [t["comm_share"] for r in a for t in r["steps"]]
@@ -209,7 +227,7 @@ def compare_case(case, a, b):
             "aidotnet_throughput_samples_per_sec": summarize(reference_throughput),
             "throughput_samples_per_sec": summarize(throughput), "rank0_comm_ms": summarize(comm),
             "rank0_post_last_bucket_ms": summarize(tail), "rank0_comm_share": summarize(share),
-            "paired_loss": loss_checks}
+            "paired_loss": loss_checks, "loss_divergence": divergence}
 
 
 def main():
@@ -258,7 +276,10 @@ def main():
                           for i, case in enumerate(cases)]
         for run in report["runs"]:
             if not all(check["passed"] for check in run["paired_loss"]):
-                raise ValueError(f"Loss endpoints differ for {run['label']}. Inspect paired_loss in {args.out}")
+                first = [(d["seed"], d["first_divergent_step"], d.get("absolute_error"))
+                         for d in run["loss_divergence"] if d["first_divergent_step"] is not None]
+                raise ValueError(f"Loss endpoints differ for {run['label']}; first divergent step per seed "
+                                 f"(seed, step, error): {first}. Inspect paired_loss in {args.out}")
         for run in report["runs"]:
             run["throughput_ratio_pytorch_over_aidotnet"] = (
                 run["throughput_samples_per_sec"]["median"] / run["aidotnet_throughput_samples_per_sec"]["median"])
