@@ -15867,6 +15867,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     protected virtual bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target) => false;
 
+    /// <summary>
+    /// The library-internal counterpart of <see cref="TryApplyLearningRule"/>, consulted first: a model's own objective
+    /// over a target layout only the library defines (a panoptic target carrying instance planes), kept out of the
+    /// public surface. Returns true when it took the step.
+    /// </summary>
+    private protected virtual bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target) => false;
+
     /// <summary>The standard gradient step on (input, target), for a learning rule that includes it.</summary>
     protected void TrainStandardStep(Tensor<T> input, Tensor<T> target)
         => RunTrainStep(input, target, optimizerOverride: null);
@@ -15941,7 +15948,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _applyingLearningRule = true;
         try
         {
-            return TryApplyLearningRule(input, target);
+            return TryApplyInternalLearningRule(input, target) || TryApplyLearningRule(input, target);
         }
         finally
         {

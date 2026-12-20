@@ -44,8 +44,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// BatchNorm (256 wide), Panoptic FPN's semantic head (128-wide 3x3 convolution, GroupNorm and ReLU towers to stride 4,
 /// summed, 1x1 predictor; 28 classes = 27 stuff clusters + things) and the Cascade Mask R-CNN instance branch
 /// (<c>CascadeROIHeads</c>, class-agnostic boxes, 800 cluster classes), the library's <c>CascadeMaskRCNNHead</c>. It is
-/// NOT a Mask2Former. The prediction is the semantic head's logits at the input size; Train fits the semantic head. The
-/// library's RPN scores anchors with a two-way softmax where detectron2 uses one sigmoid logit per anchor.
+/// NOT a Mask2Former. The prediction is the semantic head's logits at the input size. <c>SegmentPanoptic</c> runs the FPN
+/// once and combines the cascade head's detections and masks (things) with the semantic map (stuff; semantic class 0 is
+/// the "things" class of detectron2's separated panoptic annotations), as detectron2's
+/// <c>combine_semantic_and_instance_outputs</c> does (overlap 0.5, stuff area 4096, instance score 0.5). Train adds the
+/// cascade's RPN, three stage and mask losses to the semantic loss (weighted 0.5, Base-Panoptic-FPN) when the target
+/// carries instances: <c>[NumClasses + 2, H, W]</c>, the semantic one-hot planes followed by a per-pixel instance id
+/// plane (0 = none) and a per-pixel instance class plane (in <c>[0, 800)</c>). A <c>[NumClasses, H, W]</c> target, or a
+/// configuration without the instance branch, trains the semantic head alone. The library's RPN scores anchors with a
+/// two-way softmax where detectron2 uses one sigmoid logit per anchor.
 /// </para>
 /// </remarks>
 /// <example>
@@ -75,6 +82,15 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     private readonly U2SegOptions _options;
     private U2SegNetwork<T>? _network;
     private bool _lazyShapesResolved;
+    [AiDotNet.Attributes.Scratch]
+    private Random? _trainingRandom;
+
+    // detectron2 MODEL.PANOPTIC_FPN.COMBINE (u2seg_R50_800.yaml and Base-Panoptic-FPN.yaml keep the defaults) and
+    // Base-Panoptic-FPN.yaml's SEM_SEG_HEAD.LOSS_WEIGHT (PANOPTIC_FPN.INSTANCE_LOSS_WEIGHT stays 1).
+    private const double CombineOverlapThreshold = 0.5;
+    private const double CombineStuffAreaLimit = 4096;
+    private const double CombineInstanceScoreThreshold = 0.5;
+    private const double SemanticLossWeight = 0.5;
 
     internal bool UseNativeMode => _useNativeMode;
 
@@ -238,9 +254,94 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         };
     }
 
+    /// <summary>
+    /// Trains Panoptic FPN's joint objective when the target carries instances (see the class remarks): 0.5 times the
+    /// semantic loss plus, per image, the cascade head's RPN, stage and mask losses (averaged over the batch).
+    /// </summary>
+    private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (_network?.InstanceHead is null || !_useNativeMode || input is null || target is null) return false;
+        if ((target.Rank != 3 && target.Rank != 4) || target.Shape[target.Rank - 3] != _numClasses + 2) return false;
+        var batched = input.Rank == 4 ? input : AddBatchDimension(input);
+        var batchedTarget = target.Rank == 4 ? target : AddBatchDimension(target);
+        TrainWithCustomObjective(batched, batchedTarget, PanopticLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>The joint semantic and cascade loss of one batch, recomputed from the input.</summary>
+    internal Tensor<T> PanopticLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        var head = network.InstanceHead ?? throw new InvalidOperationException("The configuration has no instance branch.");
+        int b = input.Shape[0], h = input.Shape[2], w = input.Shape[3], k = _numClasses;
+        if (target.Rank != 4 || target.Shape[0] != b || target.Shape[1] != k + 2 || target.Shape[2] != h || target.Shape[3] != w)
+            throw new ArgumentException($"The panoptic target must be [{b}, {k + 2}, {h}, {w}].", nameof(target));
+        var random = _trainingRandom ??= _options.Seed is int seed
+            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+
+        var fpn = network.Fpn(input);
+        var semantic = LossFunction.ComputeTapeLoss(network.SemanticLogits(fpn, h, w), Engine.TensorNarrow(target, 1, 0, k));
+        var loss = Engine.TensorMultiplyScalar(Engine.Reshape(semantic, new[] { 1 }), NumOps.FromDouble(SemanticLossWeight));
+        for (int i = 0; i < b; i++)
+        {
+            var levels = fpn.Select(level => Engine.TensorNarrow(level, 0, i, 1)).ToList();
+            var image = Engine.TensorNarrow(target, 0, i, 1);
+            var (gold, goldClasses, goldMasks) = Panoptic.CascadeMaskRCNNHead<T>.TargetsFromInstanceIds(
+                Engine.Reshape(Engine.TensorNarrow(image, 1, k, 1), new[] { h, w }),
+                Engine.Reshape(Engine.TensorNarrow(image, 1, k + 1, 1), new[] { h, w }),
+                network.Configuration.InstanceClasses);
+            var instance = head.Loss(levels, h, w, gold, goldClasses, goldMasks, random);
+            loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(Engine.Reshape(instance, new[] { 1 }), NumOps.FromDouble(1.0 / b)));
+        }
+
+        return loss;
+    }
+
     /// <inheritdoc />
+    /// <remarks>
+    /// With the instance branch, Panoptic FPN's inference: one FPN pass feeds the semantic head (logits resized to the
+    /// image, arg-max) and the Cascade Mask R-CNN head (cascade-averaged scores, NMS 0.5, at most 100 detections, masks
+    /// pasted at 0.5); detections are pasted by descending score while it reaches 0.5 and at most half of the mask is
+    /// already claimed, then every stuff class (semantic classes 1 and up) whose unclaimed area reaches 4096 pixels
+    /// becomes one segment. Thing segments carry the instance cluster id, stuff segments the semantic class. Without
+    /// the branch (or in ONNX mode) the semantic map's thing classes are split into connected components.
+    /// </remarks>
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
-        => SegmentPanopticFromSemanticPrediction(image);
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        var network = _network;
+        if (network?.InstanceHead is not { } head || !_useNativeMode) return SegmentPanopticFromSemanticPrediction(image);
+        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
+        if (batched.Rank != 4 || batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes one image.", nameof(image));
+        int h = batched.Shape[2], w = batched.Shape[3];
+        Tensor<T> logits;
+        (Tensor<int> Masks, int[] Classes, Tensor<T> Scores) detections;
+        using (InferenceMode.Enter())
+        {
+            var fpn = network.Fpn(batched);
+            logits = network.SemanticLogits(fpn, h, w);
+            detections = head.Detect(fpn, h, w);
+        }
+
+        return CombinePanoptic(logits, detections.Masks, detections.Classes, detections.Scores);
+    }
+
+    /// <summary>
+    /// detectron2's <c>combine_semantic_and_instance_outputs</c> over semantic logits <c>[1, K, H, W]</c> and instance
+    /// masks <c>[M, H*W]</c>, classes and scores; semantic class 0 is the "things" class and never becomes a stuff segment.
+    /// </summary>
+    internal PanopticSegmentationResult<T> CombinePanoptic(Tensor<T> semanticLogits, Tensor<int> instanceMasks, int[] instanceClasses, Tensor<T> instanceScores)
+    {
+        int k = semanticLogits.Shape[1], h = semanticLogits.Shape[2], w = semanticLogits.Shape[3];
+        var probabilities = Engine.Reshape(Engine.TensorSoftmax(semanticLogits, 1), new[] { k, h * w });
+        var semantic = Engine.TensorArgMax(probabilities, 0);
+        var isThing = new bool[k];
+        isThing[0] = true;
+        return Common.MaskClassificationOps.MergePanopticFpn(semantic, probabilities, instanceMasks, instanceClasses,
+            instanceScores, isThing, h, w,
+            new Common.PanopticFpnSettings(CombineInstanceScoreThreshold, CombineOverlapThreshold, CombineStuffAreaLimit), 1.0);
+    }
 }
 
 /// <summary>The widths of U2Seg's Panoptic Cascade Mask R-CNN (detectron2 Base-Panoptic-FPN defaults).</summary>
@@ -307,6 +408,9 @@ internal sealed class U2SegNetwork<T>
     private readonly List<List<(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm)>> _semantic = new();
     private readonly ConvolutionalLayer<T> _predictor;
 
+    // The FPN width the library's cascade head is built for (detectron2's FPN.OUT_CHANNELS).
+    private const int CascadeWidth = 256;
+
     public U2SegNetwork(IEngine engine, List<LayerBase<T>> layers, U2SegConfiguration configuration, Random random)
     {
         _engine = engine;
@@ -336,7 +440,7 @@ internal sealed class U2SegNetwork<T>
         _predictor = Own(ConvolutionalLayer<T>.WithInputDepth(c, configuration.SemanticClasses, 1));
         if (configuration.InstanceClasses > 0)
         {
-            if (f != Panoptic.CascadeMaskRCNNHead<T>.Channels)
+            if (f != CascadeWidth)
                 throw new ArgumentException("The cascade head reads 256-channel FPN levels.", nameof(configuration));
             InstanceHead = new Panoptic.CascadeMaskRCNNHead<T>(configuration.InstanceClasses);
         }
@@ -359,9 +463,11 @@ internal sealed class U2SegNetwork<T>
     }
 
     /// <summary>The semantic head's logits <c>[B, K, H, W]</c> at the image size.</summary>
-    public Tensor<T> SemanticLogits(Tensor<T> image)
+    public Tensor<T> SemanticLogits(Tensor<T> image) => SemanticLogits(Fpn(image), image.Shape[2], image.Shape[3]);
+
+    /// <summary>The semantic head's logits <c>[B, K, height, width]</c> from the FPN levels P2-P5.</summary>
+    public Tensor<T> SemanticLogits(IReadOnlyList<Tensor<T>> fpn, int height, int width)
     {
-        var fpn = Fpn(image);
         Tensor<T>? sum = null;
         for (int i = 0; i < 4; i++)
         {
@@ -375,6 +481,6 @@ internal sealed class U2SegNetwork<T>
                 x = SpatialResampling.Resize(_engine, x, sum.Shape[2], sum.Shape[3]);
             sum = sum is null ? x : _engine.TensorAdd(sum, x);
         }
-        return SpatialResampling.Resize(_engine, _predictor.Forward(sum!), image.Shape[2], image.Shape[3]);
+        return SpatialResampling.Resize(_engine, _predictor.Forward(sum ?? throw new InvalidOperationException("No FPN level.")), height, width);
     }
 }
