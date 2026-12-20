@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -145,6 +151,18 @@ public class LIMESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (_predictFunc is null
+            && n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
+
         var engine = Engine;
 
         var random = _randomState.HasValue
@@ -285,7 +303,301 @@ public class LIMESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             throw new InvalidOperationException("LIMESelector has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int nExplain = Math.Min(_nSamplesToExplain, n);
+        int dim = p + 1;
+        int count = _nPerturbations;
+        double invKernelSq = -1.0 / (_kernelWidth * _kernelWidth);
+        double invP = 1.0 / p;
+
+        double[] means = ArrayPool<double>.Shared.Rent(p);
+        double[] stds = ArrayPool<double>.Shared.Rent(p);
+        double[] importanceAccum = ArrayPool<double>.Shared.Rent(p);
+        double[] gram = ArrayPool<double>.Shared.Rent(dim * dim);
+        double[] rhs = ArrayPool<double>.Shared.Rent(dim);
+        double[] sol = ArrayPool<double>.Shared.Rent(dim);
+        int[] keptCols = ArrayPool<int>.Shared.Rent(p);
+        double[] instRow = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(means, 0, p);
+            Array.Clear(stds, 0, p);
+            Array.Clear(importanceAccum, 0, p);
+
+            var dataSpan = data.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int j = 0; j < p; j++)
+                        means[j] += Unsafe.Add(ref dRef, rowOff + j);
+                }
+                for (int j = 0; j < p; j++)
+                    means[j] /= n;
+
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + j) - means[j];
+                        stds[j] += diff * diff;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int j = 0; j < p; j++)
+                        means[j] += Unsafe.Add(ref dRef, rowOff + j);
+                }
+                for (int j = 0; j < p; j++)
+                    means[j] /= n;
+
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref dRef, rowOff + j) - means[j];
+                        stds[j] += diff * diff;
+                    }
+                }
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double s = Math.Sqrt(stds[j] / n);
+                stds[j] = s > 0.0 ? s : 1.0;
+            }
+
+            var explainIndices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(nExplain).ToArray();
+
+            for (int eIdx = 0; eIdx < explainIndices.Length; eIdx++)
+            {
+                int explainRow = explainIndices[eIdx];
+                if (typeof(T) == typeof(double))
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    int rowOff = explainRow * p;
+                    for (int j = 0; j < p; j++)
+                        instRow[j] = Unsafe.Add(ref dRef, rowOff + j);
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    int rowOff = explainRow * p;
+                    for (int j = 0; j < p; j++)
+                        instRow[j] = Unsafe.Add(ref dRef, rowOff + j);
+                }
+
+                Array.Clear(gram, 0, dim * dim);
+                Array.Clear(rhs, 0, dim);
+
+                for (int r = 0; r < count; r++)
+                {
+                    int keptCount = 0;
+                    int replacedCount = 0;
+                    double predSum = 0.0;
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (random.NextDouble() > 0.5)
+                        {
+                            keptCols[keptCount++] = j + 1;
+                            predSum += instRow[j];
+                        }
+                        else
+                        {
+                            replacedCount++;
+                            double u = random.NextDouble();
+                            predSum += means[j] + stds[j] * (2.0 * u - 1.0);
+                        }
+                    }
+
+                    double dist = replacedCount * invP;
+                    double w = Math.Exp(dist * dist * invKernelSq);
+                    double wy = w * (predSum * invP);
+
+                    gram[0] += w;
+                    rhs[0] += wy;
+
+                    for (int a = 0; a < keptCount; a++)
+                    {
+                        int colA = keptCols[a];
+                        rhs[colA] += wy;
+                        gram[colA] += w;
+                        int rowA = colA * dim;
+                        gram[rowA] += w;
+                        for (int b = a; b < keptCount; b++)
+                            gram[rowA + keptCols[b]] += w;
+                    }
+                }
+
+                // Mirror upper triangle and add 1e-6 ridge to diagonal
+                for (int i = 0; i < dim; i++)
+                {
+                    gram[i * dim + i] += 1e-6;
+                    for (int j = i + 1; j < dim; j++)
+                        gram[j * dim + i] = gram[i * dim + j];
+                }
+
+                SolveLinearSystem(gram, rhs, sol, dim);
+                for (int j = 0; j < p; j++)
+                    importanceAccum[j] += Math.Abs(sol[j + 1]);
+            }
+
+            double invExplain = 1.0 / nExplain;
+            var impVec = new Vector<T>(p);
+            var impSpan = impVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double iRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double val = importanceAccum[j] * invExplain;
+                    importanceAccum[j] = val;
+                    Unsafe.Add(ref iRef, j) = val;
+                }
+            }
+            else
+            {
+                ref float iRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double val = importanceAccum[j] * invExplain;
+                    importanceAccum[j] = val;
+                    Unsafe.Add(ref iRef, j) = (float)val;
+                }
+            }
+            _importances = impVec;
+
+            int nToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++)
+                order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = importanceAccum[b].CompareTo(importanceAccum[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+
+            var selected = new int[nToSelect];
+            Array.Copy(order, selected, nToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(stds);
+            ArrayPool<double>.Shared.Return(importanceAccum);
+            ArrayPool<double>.Shared.Return(gram);
+            ArrayPool<double>.Shared.Return(rhs);
+            ArrayPool<double>.Shared.Return(sol);
+            ArrayPool<int>.Shared.Return(keptCols);
+            ArrayPool<double>.Shared.Return(instRow);
+        }
+    }
+
+    private static void SolveLinearSystem(double[] a, double[] b, double[] x, int n)
+    {
+        for (int col = 0; col < n; col++)
+        {
+            int pivot = col;
+            double maxVal = Math.Abs(a[col * n + col]);
+            for (int row = col + 1; row < n; row++)
+            {
+                double val = Math.Abs(a[row * n + col]);
+                if (val > maxVal)
+                {
+                    maxVal = val;
+                    pivot = row;
+                }
+            }
+
+            if (pivot != col)
+            {
+                for (int j = col; j < n; j++)
+                {
+                    double tmp = a[col * n + j];
+                    a[col * n + j] = a[pivot * n + j];
+                    a[pivot * n + j] = tmp;
+                }
+                double tb = b[col];
+                b[col] = b[pivot];
+                b[pivot] = tb;
+            }
+
+            double diag = a[col * n + col];
+            if (Math.Abs(diag) < 1e-15)
+                continue;
+
+            for (int row = col + 1; row < n; row++)
+            {
+                double mult = a[row * n + col] / diag;
+                if (mult == 0.0) continue;
+                for (int j = col + 1; j < n; j++)
+                    a[row * n + j] -= mult * a[col * n + j];
+                b[row] -= mult * b[col];
+            }
+        }
+
+        for (int row = n - 1; row >= 0; row--)
+        {
+            double s = b[row];
+            for (int j = row + 1; j < n; j++)
+                s -= a[row * n + j] * x[j];
+            double diag = a[row * n + row];
+            x[row] = Math.Abs(diag) >= 1e-15 ? s / diag : 0.0;
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+        ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p;
+            int dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+
+        return result;
     }
 
     /// <summary>

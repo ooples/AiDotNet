@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -70,6 +76,15 @@ public class FCI_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var X = new double[n, p];
         var y = new double[n];
@@ -315,15 +330,20 @@ public class FCI_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         return h;
     }
 
+    private static readonly double[] LanczosCoef =
+    {
+        76.18009172947146, -86.50532032941677,
+        24.01409824083091, -1.231739572450155,
+        0.001208650973866179, -5.395239384953e-6
+    };
+
     private double LogGamma(double x)
     {
-        double[] coef = { 76.18009172947146, -86.50532032941677,
-            24.01409824083091, -1.231739572450155, 0.001208650973866179, -5.395239384953e-6 };
         double y = x;
         double tmp = x + 5.5;
         tmp -= (x + 0.5) * Math.Log(tmp);
         double ser = 1.000000000190015;
-        for (int j = 0; j < 6; j++) ser += coef[j] / ++y;
+        for (int j = 0; j < 6; j++) ser += LanczosCoef[j] / ++y;
         return -tmp + Math.Log(2.5066282746310005 * ser / x);
     }
 
@@ -340,7 +360,266 @@ public class FCI_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         if (_selectedIndices is null)
             throw new InvalidOperationException("FCI_Selector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (p == 0 || n == 0)
+        {
+            _causalScores = new double[p];
+            int numSel = Math.Min(_nFeaturesToSelect, p);
+            var sel = new int[numSel];
+            for (int k = 0; k < numSel; k++) sel[k] = k;
+            _selectedIndices = sel;
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] cols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] colMeans = ArrayPool<double>.Shared.Rent(p);
+        double[] colSxx = ArrayPool<double>.Shared.Rent(p);
+        double[] yBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] corrWithY = ArrayPool<double>.Shared.Rent(p);
+        bool[] edgeToTarget = ArrayPool<bool>.Shared.Rent(p);
+        int[] nbrBuf = ArrayPool<int>.Shared.Rent(p);
+        int[] combPos = ArrayPool<int>.Shared.Rent(Math.Max(1, _maxConditioningSetSize));
+        double[] residX = ArrayPool<double>.Shared.Rent(n);
+        double[] residY = ArrayPool<double>.Shared.Rent(n);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            double invN = 1.0 / n;
+            double ySum = 0.0;
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                for (int i = 0; i < n; i++) { yBuf[i] = ySpan[i]; ySum += ySpan[i]; }
+            }
+            else
+            {
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n; i++) { yBuf[i] = ySpan[i]; ySum += ySpan[i]; }
+            }
+            double yMean = ySum * invN;
+            double ySyy = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double yd = yBuf[i] - yMean;
+                ySyy += yd * yd;
+            }
+
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            for (int j = 0; j < p; j++)
+            {
+                int off = j * n;
+                double sum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
+                    cols[off + i] = v;
+                    sum += v;
+                }
+                double mean = sum * invN;
+                colMeans[j] = mean;
+                double sxx = 0.0;
+                double sxy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double xd = cols[off + i] - mean;
+                    sxx += xd * xd;
+                    sxy += xd * (yBuf[i] - yMean);
+                }
+                colSxx[j] = sxx;
+                corrWithY[j] = (sxx > 1e-10 && ySyy > 1e-10) ? sxy / Math.Sqrt(sxx * ySyy) : 0.0;
+                edgeToTarget[j] = true;
+            }
+
+            // Phase 1: Edge removal (note: feature-feature edges are never removed in FCI_Selector, so neighbors of i excluding p are all j != i)
+            for (int condSize = 0; condSize <= _maxConditioningSetSize; condSize++)
+            {
+                int df = n - condSize - 2;
+                for (int i = 0; i < p; i++)
+                {
+                    if (!edgeToTarget[i]) continue;
+
+                    if (condSize == 0)
+                    {
+                        double corr = corrWithY[i];
+                        double t = corr * Math.Sqrt((n - 2) / (1.0 - corr * corr + 1e-10));
+                        double pVal = 2.0 * (1.0 - StudentT_CDF(Math.Abs(t), n - 2));
+                        if (pVal > _alpha) edgeToTarget[i] = false;
+                        continue;
+                    }
+
+                    int nbrCount = 0;
+                    for (int k = 0; k < p; k++)
+                        if (k != i) nbrBuf[nbrCount++] = k;
+                    if (nbrCount < condSize) continue;
+
+                    for (int c = 0; c < condSize; c++) combPos[c] = c;
+                    while (true)
+                    {
+                        Array.Copy(cols, i * n, residX, 0, n);
+                        Array.Copy(yBuf, 0, residY, 0, n);
+
+                        for (int c = 0; c < condSize; c++)
+                        {
+                            int col = nbrBuf[combPos[c]];
+                            int cOff = col * n;
+                            double xMean = colMeans[col];
+                            double sxx = colSxx[col];
+                            double rXMean = 0.0, rYMean = 0.0;
+                            for (int k = 0; k < n; k++) { rXMean += residX[k]; rYMean += residY[k]; }
+                            rXMean *= invN;
+                            rYMean *= invN;
+
+                            double betaX = 0.0, betaY = 0.0;
+                            if (sxx > 1e-10)
+                            {
+                                double sxcx = 0.0, sxcy = 0.0;
+                                for (int k = 0; k < n; k++)
+                                {
+                                    double xd = cols[cOff + k] - xMean;
+                                    sxcx += xd * (residX[k] - rXMean);
+                                    sxcy += xd * (residY[k] - rYMean);
+                                }
+                                double invSxx = 1.0 / sxx;
+                                betaX = sxcx * invSxx;
+                                betaY = sxcy * invSxx;
+                            }
+
+                            for (int k = 0; k < n; k++)
+                            {
+                                double xck = cols[cOff + k];
+                                residX[k] -= betaX * xck;
+                                residY[k] -= betaY * xck;
+                            }
+                        }
+
+                        double mX = 0.0, mY = 0.0;
+                        for (int k = 0; k < n; k++) { mX += residX[k]; mY += residY[k]; }
+                        mX *= invN;
+                        mY *= invN;
+                        double sxy = 0.0, sxxR = 0.0, syyR = 0.0;
+                        for (int k = 0; k < n; k++)
+                        {
+                            double xd = residX[k] - mX;
+                            double yd = residY[k] - mY;
+                            sxy += xd * yd;
+                            sxxR += xd * xd;
+                            syyR += yd * yd;
+                        }
+                        double pCorr = (sxxR > 1e-10 && syyR > 1e-10) ? sxy / Math.Sqrt(sxxR * syyR) : 0.0;
+                        double tStat = pCorr * Math.Sqrt(df / (1.0 - pCorr * pCorr + 1e-10));
+                        double pVal = 2.0 * (1.0 - StudentT_CDF(Math.Abs(tStat), df));
+                        if (pVal > _alpha)
+                        {
+                            edgeToTarget[i] = false;
+                            break;
+                        }
+
+                        int pos = condSize - 1;
+                        while (pos >= 0 && combPos[pos] == nbrCount - condSize + pos)
+                            pos--;
+                        if (pos < 0) break;
+                        combPos[pos]++;
+                        for (int c = pos + 1; c < condSize; c++)
+                            combPos[c] = combPos[c - 1] + 1;
+                    }
+                }
+            }
+
+            var scores = new double[p];
+            for (int i = 0; i < p; i++)
+            {
+                order[i] = i;
+                scores[i] = edgeToTarget[i] ? Math.Abs(corrWithY[i]) : 0.0;
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = scores[i2].CompareTo(scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _causalScores = scores;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(cols);
+            ArrayPool<double>.Shared.Return(colMeans);
+            ArrayPool<double>.Shared.Return(colSxx);
+            ArrayPool<double>.Shared.Return(yBuf);
+            ArrayPool<double>.Shared.Return(corrWithY);
+            ArrayPool<bool>.Shared.Return(edgeToTarget);
+            ArrayPool<int>.Shared.Return(nbrBuf);
+            ArrayPool<int>.Shared.Return(combPos);
+            ArrayPool<double>.Shared.Return(residX);
+            ArrayPool<double>.Shared.Return(residY);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

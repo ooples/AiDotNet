@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -80,6 +86,16 @@ public class DragonflyAlgorithm<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (data.Rows > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -291,7 +307,394 @@ public class DragonflyAlgorithm<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         if (_selectedIndices is null)
             throw new InvalidOperationException("DragonflyAlgorithm has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)
+    {
+        int n = data.Rows;
+        int pop = _populationSize;
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        double[] positions = ArrayPool<double>.Shared.Rent(pop * p);
+        double[] steps = ArrayPool<double>.Shared.Rent(pop * p);
+        double[] fitness = ArrayPool<double>.Shared.Rent(pop);
+        double[] food = ArrayPool<double>.Shared.Rent(p);
+        double[] enemy = ArrayPool<double>.Shared.Rent(p);
+        double[] posSum = ArrayPool<double>.Shared.Rent(p);
+        double[] stepSum = ArrayPool<double>.Shared.Rent(p);
+        double[] levyR1 = ArrayPool<double>.Shared.Rent(p);
+        double[] levyR2 = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            ComputeAbsTargetCorrelationsCpuFast(data, target, n, p, scores);
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = scores[j];
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = (float)scores[j];
+            }
+            _featureScores = scoreVec;
+
+            int popP = pop * p;
+            for (int i = 0; i < popP; i++)
+                positions[i] = random.NextDouble();
+            for (int i = 0; i < popP; i++)
+                steps[i] = random.NextDouble();
+
+            bool hasFood = false;
+            bool hasEnemy = false;
+            double foodFitness = double.NegativeInfinity;
+            double enemyFitness = double.PositiveInfinity;
+            double levyScale = 0.01 * LevySigma;
+            double invBeta = 1.0 / 1.5;
+
+            for (int iter = 1; iter <= _nIterations; iter++)
+            {
+                double d0 = random.NextDouble();
+                double d1 = random.NextDouble();
+                double d2 = random.NextDouble();
+                double d3 = random.NextDouble();
+
+                double progress = (double)iter / _nIterations;
+                double cVal = Math.Max(0.1 - 0.2 * progress, 0.0);
+                double radius = 0.25 + 2.0 * progress;
+                double inertia = 0.9 - 0.5 * progress;
+                double sW = 2.0 * cVal * d0;
+                double aW = 2.0 * cVal * d1;
+                double cW = 2.0 * cVal * d2;
+                double fW = 2.0 * d3;
+                double eW = cVal;
+
+                int best = 0;
+                int worst = 0;
+                for (int m = 0; m < pop; m++)
+                {
+                    double fit = EvaluateThresholdFitness(positions, m * p, p, scores, _nFeaturesToSelect, 0.1);
+                    fitness[m] = fit;
+                    if (fit > fitness[best]) best = m;
+                    if (fit < fitness[worst]) worst = m;
+                }
+
+                if (!hasFood || fitness[best] > foodFitness)
+                {
+                    hasFood = true;
+                    foodFitness = fitness[best];
+                    Array.Copy(positions, best * p, food, 0, p);
+                }
+
+                if (!hasEnemy || enemyFitness > fitness[worst])
+                {
+                    hasEnemy = true;
+                    enemyFitness = fitness[worst];
+                    Array.Copy(positions, worst * p, enemy, 0, p);
+                }
+
+                for (int i = 0; i < pop; i++)
+                {
+                    int rowI = i * p;
+                    Array.Clear(posSum, 0, p);
+                    Array.Clear(stepSum, 0, p);
+                    int neighbourCount = 0;
+
+                    for (int m = 0; m < pop; m++)
+                    {
+                        int rowM = m * p;
+                        bool isNeighbour = true;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double dist = Math.Abs(positions[rowM + j] - positions[rowI + j]);
+                            if (dist > radius || dist == 0.0)
+                            {
+                                isNeighbour = false;
+                                break;
+                            }
+                        }
+
+                        if (isNeighbour)
+                        {
+                            neighbourCount++;
+                            for (int j = 0; j < p; j++)
+                            {
+                                posSum[j] += positions[rowM + j];
+                                stepSum[j] += steps[rowM + j];
+                            }
+                        }
+                    }
+
+                    bool foodNear = true;
+                    bool enemyNear = true;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xj = positions[rowI + j];
+                        if (Math.Abs(xj - food[j]) > radius) foodNear = false;
+                        if (Math.Abs(xj - enemy[j]) > radius) enemyNear = false;
+                    }
+
+                    if (!foodNear && neighbourCount <= 1)
+                    {
+                        for (int j = 0; j < p; j++)
+                            levyR1[j] = random.NextDouble();
+                        for (int j = 0; j < p; j++)
+                            levyR2[j] = random.NextDouble();
+
+                        for (int j = 0; j < p; j++)
+                        {
+                            double xj = positions[rowI + j];
+                            double levy = levyScale * levyR1[j] / Math.Pow(Math.Abs(levyR2[j]), invBeta);
+                            double np = xj + levy * xj;
+                            positions[rowI + j] = np < 0.0 ? 0.0 : (np > 1.0 ? 1.0 : np);
+                            steps[rowI + j] = 0.0;
+                        }
+                    }
+                    else if (!foodNear)
+                    {
+                        double invCount = 1.0 / neighbourCount;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double rA = random.NextDouble();
+                            double rC = random.NextDouble();
+                            double rS = random.NextDouble();
+
+                            double xj = positions[rowI + j];
+                            double sj = steps[rowI + j];
+                            double sep = -(posSum[j] - neighbourCount * xj);
+                            double ali = stepSum[j] * invCount;
+                            double coh = posSum[j] * invCount - xj;
+
+                            double ns = rA * ali + rC * coh + rS * sep + inertia * sj;
+                            if (ns < -MaxStep) ns = -MaxStep;
+                            else if (ns > MaxStep) ns = MaxStep;
+
+                            double np = xj + ns;
+                            steps[rowI + j] = ns;
+                            positions[rowI + j] = np < 0.0 ? 0.0 : (np > 1.0 ? 1.0 : np);
+                        }
+                    }
+                    else
+                    {
+                        double invCount = neighbourCount > 1 ? 1.0 / neighbourCount : 1.0;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double xj = positions[rowI + j];
+                            double sj = steps[rowI + j];
+                            double sep = -(posSum[j] - neighbourCount * xj);
+                            double ali = neighbourCount > 1 ? stepSum[j] * invCount : sj;
+                            double coh = neighbourCount > 1 ? posSum[j] * invCount - xj : 0.0;
+                            double att = food[j] - xj;
+                            double dis = enemyNear ? enemy[j] + xj : 0.0;
+
+                            double ns = sW * sep + aW * ali + cW * coh + fW * att + eW * dis + inertia * sj;
+                            if (ns < -MaxStep) ns = -MaxStep;
+                            else if (ns > MaxStep) ns = MaxStep;
+
+                            double np = xj + ns;
+                            steps[rowI + j] = ns;
+                            positions[rowI + j] = np < 0.0 ? 0.0 : (np > 1.0 ? 1.0 : np);
+                        }
+                    }
+                }
+            }
+
+            int finalBest = 0;
+            for (int m = 0; m < pop; m++)
+            {
+                double fit = EvaluateThresholdFitness(positions, m * p, p, scores, _nFeaturesToSelect, 0.1);
+                fitness[m] = fit;
+                if (fit > fitness[finalBest]) finalBest = m;
+            }
+
+            double[] finalFood = hasFood && !(fitness[finalBest] > foodFitness) ? food : posSum;
+            if (!ReferenceEquals(finalFood, food))
+                Array.Copy(positions, finalBest * p, finalFood, 0, p);
+
+            double[] weighted = stepSum;
+            for (int j = 0; j < p; j++)
+                weighted[j] = finalFood[j] * scores[j];
+
+            int nToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++)
+                order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = weighted[b].CompareTo(weighted[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+
+            var selected = new int[nToSelect];
+            Array.Copy(order, selected, nToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(positions);
+            ArrayPool<double>.Shared.Return(steps);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<double>.Shared.Return(food);
+            ArrayPool<double>.Shared.Return(enemy);
+            ArrayPool<double>.Shared.Return(posSum);
+            ArrayPool<double>.Shared.Return(stepSum);
+            ArrayPool<double>.Shared.Return(levyR1);
+            ArrayPool<double>.Shared.Return(levyR2);
+        }
+    }
+
+    private static double EvaluateThresholdFitness(
+        double[] positions, int rowOff, int p, double[] scores, int targetCount, double penalty)
+    {
+        int count = 0;
+        double sum = 0.0;
+        for (int j = 0; j < p; j++)
+        {
+            if (positions[rowOff + j] > 0.5)
+            {
+                count++;
+                sum += scores[j];
+            }
+        }
+
+        if (count == 0)
+            return 0.0;
+
+        return sum / count - Math.Abs(count - targetCount) * penalty;
+    }
+
+    private static void ComputeAbsTargetCorrelationsCpuFast(
+        Matrix<T> data, Vector<T> target, int n, int p, double[] scores)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        double yMean = 0.0;
+        double yVar = 0.0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+            }
+
+            if (yVar <= 0.0)
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+
+                double xVar = 0.0;
+                double cov = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    xVar += dx * dx;
+                    cov += dx * dy;
+                }
+
+                double denom = Math.Sqrt(xVar * yVar);
+                scores[j] = denom > 0.0 ? Math.Abs(cov / denom) : 0.0;
+            }
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+            }
+
+            if (yVar <= 0.0)
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+
+                double xVar = 0.0;
+                double cov = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    xVar += dx * dx;
+                    cov += dx * dy;
+                }
+
+                double denom = Math.Sqrt(xVar * yVar);
+                scores[j] = denom > 0.0 ? Math.Abs(cov / denom) : 0.0;
+            }
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+        ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p;
+            int dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
