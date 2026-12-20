@@ -1,5 +1,6 @@
 #nullable enable
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
+*REMOVED*readonly AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
 AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false) -> void
@@ -29641,3 +29642,4 @@ override AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.SupportsSoftT
 override AiDotNet.Regression.GradientBoostingRegression<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.NGBoostRegression<T>.SupportsSoftTree.get -> bool
 override AiDotNet.Regression.RandomForestRegression<T>.SupportsSoftTree.get -> bool
+AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!

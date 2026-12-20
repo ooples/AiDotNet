@@ -161,7 +161,18 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <summary>
     /// The loss function used to evaluate task performance.
     /// </summary>
-    protected readonly ILossFunction<T> LossFunction;
+    /// <remarks>
+    /// A loss the learner chose from its meta-model (<see cref="ClassificationLossFor"/>) is chosen again when
+    /// <see cref="SetMetaModel"/> replaces the meta-model; a loss the caller supplied is kept.
+    /// </remarks>
+    protected ILossFunction<T> LossFunction;
+
+    // Whether LossFunction was chosen from the meta-model's output contract rather than supplied by the caller.
+    private readonly bool _lossChosenFromMetaModel;
+
+    // The losses ClassificationLossFor returned, so the base constructor can tell them from a caller's loss.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ILossFunction<T>, object> s_modelChosenLosses = new();
+    private static readonly object ModelChosenMarker = new();
 
     /// <summary>
     /// Configuration options for meta-learning.
@@ -245,21 +256,64 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     #region Constructors
 
     /// <summary>
-    /// The default loss of a classification meta-learner that takes gradient steps on the meta-model's outputs: the
-    /// meta-model's categorical cross-entropy when its outputs are probabilities, otherwise softmax cross-entropy on
-    /// its raw scores (PyTorch's <c>F.cross_entropy</c>, which MAML's reference code uses).
+    /// The default loss of a classification meta-learner that takes gradient steps on the meta-model's outputs, chosen
+    /// from what those outputs are: categorical cross-entropy for class probabilities, binary cross-entropy for one
+    /// probability, binary cross-entropy with logits for one raw score, and otherwise softmax cross-entropy on raw
+    /// scores (PyTorch's <c>F.cross_entropy</c>, which MAML's reference code uses).
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The output format is read, in order, from the network's output layer (a softmax or sigmoid activation, and its
+    /// width), then from a probability or binary loss the model declares as its default, then from the output type (a
+    /// <see cref="Vector{T}"/> holds one score per example). A training loss alone does not decide it: a softmax network
+    /// trained with mean squared error still outputs probabilities.
+    /// </para>
+    /// <para>
     /// Categorical cross-entropy reads its inputs as probabilities and clamps them at a small epsilon. On a network
     /// that outputs raw scores, every score at or below zero then gets no gradient, so the inner loop cannot move a
     /// query to the class its support labels give it (issue #2979: relabeling the support set left the predictions
-    /// unchanged). Class-index and one-hot labels are both accepted.
+    /// unchanged). Softmax over a single score is always 1, so a one-score classifier gets a binary loss instead.
+    /// </para>
     /// </remarks>
     /// <param name="metaModel">The meta-model, or null.</param>
     private protected static ILossFunction<T> ClassificationLossFor(IFullModel<T, TInput, TOutput>? metaModel)
-        => metaModel?.DefaultLossFunction is CategoricalCrossEntropyLoss<T> probabilities
-            ? probabilities
+    {
+        var loss = ClassificationLossForOutputs(metaModel);
+        s_modelChosenLosses.Remove(loss);
+        s_modelChosenLosses.Add(loss, ModelChosenMarker);
+        return loss;
+    }
+
+    private static ILossFunction<T> ClassificationLossForOutputs(IFullModel<T, TInput, TOutput>? metaModel)
+    {
+        int outputWidth = 0;
+        if (metaModel is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network && network.Layers.Count > 0)
+        {
+            var head = network.Layers[network.Layers.Count - 1];
+            if (ClassificationHeadContract.AppliesSoftmax(head))
+                return new CategoricalCrossEntropyLoss<T>();
+            if (head is AiDotNet.NeuralNetworks.Layers.LayerBase<T> withActivation
+                && ((object?)withActivation.VectorActivation ?? withActivation.ScalarActivation)
+                    is AiDotNet.ActivationFunctions.SigmoidActivation<T>)
+                return new BinaryCrossEntropyLoss<T>();
+            var shape = head.GetOutputShape();
+            outputWidth = shape.Length > 0 ? shape[shape.Length - 1] : 0;
+        }
+
+        switch (metaModel?.DefaultLossFunction)
+        {
+            case CategoricalCrossEntropyLoss<T> probabilities:
+                return probabilities;
+            case BinaryCrossEntropyLoss<T> probability:
+                return probability;
+            case BinaryCrossEntropyWithLogitsLoss<T> score:
+                return score;
+        }
+
+        return outputWidth == 1 || typeof(TOutput) == typeof(Vector<T>)
+            ? new BinaryCrossEntropyWithLogitsLoss<T>()
             : new CrossEntropyWithLogitsLoss<T>();
+    }
 
     /// <summary>
     /// Initializes a new instance of the MetaLearnerBase class.
@@ -290,6 +344,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         _builtForMetaParameterCount = InterfaceGuard.Parameterizable(metaModel).ParameterCount;
         Guard.NotNull(lossFunction);
         LossFunction = lossFunction;
+        _lossChosenFromMetaModel = s_modelChosenLosses.TryGetValue(lossFunction, out _);
         Guard.NotNull(options);
         _options = options;
 
@@ -564,6 +619,12 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         Guard.NotNull(model);
         MetaModel = model;
 
+        // A loss chosen from the old meta-model's outputs may not fit the new one's (probabilities versus raw scores).
+        if (_lossChosenFromMetaModel)
+        {
+            LossFunction = ClassificationLossFor(model);
+        }
+
         // The cached parameter view and the registered components still point at the old model; drop both so
         // GetParameters, SetParameters and Serialize read the replacement.
         _cachedParamModel = null;
@@ -806,20 +867,16 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
         var gradients = new Vector<T>(parameters.Length);
 
-        // Compute baseline loss
-        var predictions = model.Predict(input);
-        var predVector = ConvertToVector(predictions);
+        // Compute baseline loss, on the batch's rows (TryScoreOutputs) rather than one flattened vector
         var expectedVector = ConvertToVector(expectedOutput);
 
-        if (predVector == null || expectedVector == null)
+        if (!TryScoreOutputs(lossFunction, model.Predict(input), expectedOutput, expectedVector, out T baseLoss))
         {
             throw new InvalidOperationException(
                 $"Cannot compute gradients: unable to convert predictions or expected output to Vector<T>. " +
                 $"Prediction type: {typeof(TOutput).Name}. Ensure the model implements IGradientComputable<T, TInput, TOutput> " +
                 $"for proper gradient computation.");
         }
-
-        T baseLoss = lossFunction.CalculateLoss(predVector, expectedVector);
 
         // SPSA gradient approximation: estimates ALL N gradients with just 2 forward passes
         // per sample (vs N forward passes for per-parameter finite differences).
@@ -839,15 +896,13 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
                 var eDelta = Engine.Multiply(delta, epsilon);
                 InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
-                var predPlus = ConvertToVector(model.Predict(input));
-                T lossPlus = predPlus is not null
-                    ? lossFunction.CalculateLoss(predPlus, expectedVector)
+                T lossPlus = TryScoreOutputs(lossFunction, model.Predict(input), expectedOutput, expectedVector, out var plus)
+                    ? plus
                     : baseLoss;
 
                 InterfaceGuard.Parameterizable(model).SetParameters(Engine.Subtract(parameters, eDelta));
-                var predMinus = ConvertToVector(model.Predict(input));
-                T lossMinus = predMinus is not null
-                    ? lossFunction.CalculateLoss(predMinus, expectedVector)
+                T lossMinus = TryScoreOutputs(lossFunction, model.Predict(input), expectedOutput, expectedVector, out var minus)
+                    ? minus
                     : baseLoss;
 
                 T lossDiff = NumOps.Subtract(lossPlus, lossMinus);
@@ -1796,19 +1851,50 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <param name="expectedOutput">The expected output.</param>
     /// <returns>The computed loss value.</returns>
     protected virtual T ComputeLossFromOutput(TOutput predictions, TOutput expectedOutput)
-    {
-        // Try to convert TOutput to Vector<T> for loss computation
-        Vector<T>? predictedVector = ConvertToVector(predictions);
-        Vector<T>? expectedVector = ConvertToVector(expectedOutput);
+        // If conversion fails, return zero (subclasses should override for specific types)
+        => TryScoreOutputs(LossFunction, predictions, expectedOutput, ConvertToVector(expectedOutput), out var loss)
+            ? loss
+            : NumOps.Zero;
 
-        if (predictedVector != null && expectedVector != null)
+    /// <summary>
+    /// Scores a prediction against its targets; false when either cannot be read as numbers.
+    /// </summary>
+    /// <remarks>
+    /// Softmax cross-entropy on a batch of score rows is the mean of each row's loss, with one-hot or class-index
+    /// targets, so it is scored on the batch's shape. Flattening the rows into one vector would take a single softmax
+    /// over every score in the batch, and a class-index target would not match the flattened length.
+    /// </remarks>
+    private bool TryScoreOutputs(
+        ILossFunction<T> lossFunction, TOutput predictions, TOutput expectedOutput, Vector<T>? expectedVector, out T loss)
+    {
+        if (lossFunction is CrossEntropyWithLogitsLoss<T>
+            && AsBatchTensor(predictions) is { } predictedRows
+            && AsBatchTensor(expectedOutput, allowVector: true) is { } targetRows)
         {
-            return LossFunction.CalculateLoss(predictedVector, expectedVector);
+            loss = lossFunction.ComputeTapeLoss(predictedRows, targetRows).ToVector()[0];
+            return true;
         }
 
-        // If conversion fails, return zero (subclasses should override for specific types)
-        return NumOps.Zero;
+        Vector<T>? predictedVector = ConvertToVector(predictions);
+        if (predictedVector == null || expectedVector == null)
+        {
+            loss = NumOps.Zero;
+            return false;
+        }
+
+        loss = lossFunction.CalculateLoss(predictedVector, expectedVector);
+        return true;
     }
+
+    // A prediction with a batch axis (a matrix or a tensor of rank two or more), as a tensor; class-index targets may
+    // also be a vector.
+    private static Tensor<T>? AsBatchTensor(TOutput output, bool allowVector = false) => output switch
+    {
+        Tensor<T> tensor when tensor.Shape.Length >= 2 || (allowVector && tensor.Shape.Length == 1) => tensor,
+        Matrix<T> matrix => Tensor<T>.FromMatrix(matrix),
+        Vector<T> vector when allowVector => Tensor<T>.FromVector(vector),
+        _ => null,
+    };
 
     /// <summary>
     /// Converts TOutput to Vector&lt;T&gt; if possible.
