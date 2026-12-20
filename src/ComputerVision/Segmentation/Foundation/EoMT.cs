@@ -66,7 +66,12 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
 
     private readonly EoMTOptions _options;
     private readonly int _numQueries;
-    private readonly bool _usesSetPredictionLoss;
+
+    /// <summary>
+    /// The caller's loss argument, kept as given: null selects the set-prediction loss. The base holds the resolved
+    /// per-pixel loss, which is never null, so a clone replays the constructor with this field instead.
+    /// </summary>
+    private readonly ILossFunction<T>? _lossFunction;
     private EoMTNetwork<T>? _network;
 
     /// <summary>The training steps taken, which drive the attention-mask annealing.</summary>
@@ -76,6 +81,9 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
     private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>Whether training minimizes the set-prediction loss (no loss function was given).</summary>
+    internal bool UsesSetPredictionLoss => _lossFunction is null;
     internal EoMTModelSize ModelSize => _options.ModelSize;
 
     /// <summary>The network (ViT, queries and mask module).</summary>
@@ -118,7 +126,7 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
         _options = options;
         Options = _options;
         _numQueries = options.NumQueries;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         ApplyDefaultGeometry(architecture);
         InitializeLayers();
     }
@@ -263,7 +271,7 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss) return false;
+        if (!UsesSetPredictionLoss) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss);
         _trainingStep++;
