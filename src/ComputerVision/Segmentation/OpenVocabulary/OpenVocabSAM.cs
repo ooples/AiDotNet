@@ -228,7 +228,7 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     }
 
     /// <summary>The class-name logits <c>[B, K]</c> of embeddings <c>[B, E]</c>: cosine similarity to the text encoder's
-    /// embeddings over the temperature (exp(4.6052) = 100 at the default 0.01).</summary>
+    /// embeddings over the temperature (the default is the reference's exp(-4.6052), a scale of about 100.003).</summary>
     private Tensor<T> Logits(Tensor<T> embeddings)
     {
         int b = embeddings.Shape[0], e = embeddings.Shape[1];
@@ -272,6 +272,16 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     {
         base.RegisterState(state);
         SamNetwork<T>.DeclareFourierMatrix(state, () => _network?.Sam);
+        // SAM2CLIP's pos_embed is a buffer, not a layer parameter: saved with the model like the Fourier matrix.
+        state.DeclareDoubleVector("OvSam.NeckPositions",
+            () => _network?.Encoder.NeckPositions(),
+            value =>
+            {
+                if (value is null) return;
+                var network = _network ?? throw new InvalidOperationException(
+                    "The saved model has a native Open-Vocabulary SAM network but this instance has none; build it with the native constructor.");
+                network.Encoder.SetNeckPositions(value);
+            });
     }
     #endregion
 
