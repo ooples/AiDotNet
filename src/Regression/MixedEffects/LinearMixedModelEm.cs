@@ -208,11 +208,14 @@ internal static class LinearMixedModelEm<T>
 
     /// <summary>
     /// The marginal (restricted, when <paramref name="reml"/>) log-likelihood of the groups at the variance components
-    /// (<paramref name="sigma2"/>, <paramref name="d"/>), with the fixed effects at their generalized-least-squares value:
-    /// log N(y | X beta, V) with V_g = Z_g D Z_g' + sigma2 I, plus the REML term for the integrated fixed effects.
+    /// (<paramref name="sigma2"/>, <paramref name="d"/>): log N(y | X beta, V) with V_g = Z_g D Z_g' + sigma2 I, plus the
+    /// REML term for the integrated fixed effects. The fixed effects are <paramref name="beta"/> when given (a fitted
+    /// model evaluated on other data keeps its own coefficients), otherwise their generalized-least-squares value on
+    /// these groups.
     /// </summary>
-    public static T LogLikelihood(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d)
-        => Evaluate(groups, p, q, reml, sigma2, d).LogLikelihood;
+    public static T LogLikelihood(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d,
+        Vector<T>? beta = null)
+        => Evaluate(groups, p, q, reml, sigma2, d, beta).LogLikelihood;
 
     /// <summary>
     /// The E-step quantities and the (restricted) log-likelihood at one (sigma2, D).
@@ -228,7 +231,8 @@ internal static class LinearMixedModelEm<T>
     }
 
     [AiDotNet.Attributes.ScalarKernel("Loops over groups; each group contributes one q x q solve and a few small matrix products on its own cross-products, with no element-wise array loop to vectorize.")]
-    private static Step Evaluate(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d)
+    private static Step Evaluate(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d,
+        Vector<T>? fixedBeta = null)
     {
         T inverseSigma2 = NumOps.Divide(NumOps.One, sigma2);
         var identityQ = Matrix<T>.CreateIdentity(q);
@@ -256,7 +260,7 @@ internal static class LinearMixedModelEm<T>
         // the one least squares gives (the predictions are unique even when the coefficients are not).
         var xvxSvd = new SvdDecomposition<T>(xvx);
         var a = xvxSvd.Invert();
-        var beta = a.Multiply(xvy);
+        var beta = fixedBeta is not null && fixedBeta.Length == p ? fixedBeta : a.Multiply(xvy);
         T sigma4 = NumOps.Multiply(sigma2, sigma2);
 
         var blups = new Vector<T>[groups.Count];

@@ -47,7 +47,7 @@ public class INFLOReferenceTests
         }
 
         // The threshold comes from the same scores (ScoreAnomalies on the training rows reproduces Fit)
-        Assert.True(Math.Abs(detector.Threshold - 1.3541738541020483) <= 1e-12, $"threshold {detector.Threshold:R}");
+        Assert.True(Math.Abs(detector.Threshold - 1.3244828480510644) <= 1e-12, $"threshold {detector.Threshold:R}");
 
         var query = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 } }));
         Assert.True(Math.Abs(query[0] - 2.1359912422605505) <= 1e-12 * 2.14, $"query {query[0]:R}");

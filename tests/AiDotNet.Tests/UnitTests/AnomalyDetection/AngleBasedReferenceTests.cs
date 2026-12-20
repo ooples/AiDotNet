@@ -24,8 +24,9 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// # method='fast', n_neighbors=10: decision_scores_[i] = -wocs(X[i], X, NearestNeighbors(10).fit(X).kneighbors()[i]);
 /// #   decision_function(q) = -wocs(q, X, KDTree(X).query(q, k=10)[1])
 /// </code>
-/// The threshold is AiDotNet's contamination rule on the training scores: the 21st-largest of the 210 values
-/// (ceil(0.1 * 210) = 21). The old code took the variance of the plain cosine weighted by 1 / (|PA|^2 |PB|^2) and
+/// The threshold is AiDotNet's contamination rule on the training scores, pyod's
+/// <c>threshold_ = np.percentile(decision_scores_, 90)</c>: 0.1 of the way from the 22nd- to the 21st-largest of the 210
+/// values (position 0.9 * 209 = 188.1), so the 21 rows above it are PyOD's <c>labels_</c>. The old code took the variance of the plain cosine weighted by 1 / (|PA|^2 |PB|^2) and
 /// returned 1 / ABOF; its scores had Spearman 0.007 (ABOD) and 0.08 (FastABOD) with the paper's factor.
 /// </remarks>
 public class AngleBasedReferenceTests
@@ -52,10 +53,10 @@ public class AngleBasedReferenceTests
         };
         var scores = detector.ScoreAnomalies(x);
         AssertRelative(expected, Rows, scores, 1e-9, "ABOD score");
-        AssertRelative(new[] { -0.003930125291542212 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "ABOD threshold");
+        AssertRelative(new[] { -0.004027463739887429 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "ABOD threshold");
 
-        // PyOD's top 21 by decision_scores_ less row 30, whose score is the threshold (Predict flags score > Threshold)
-        int[] flagged = { 39, 51, 77, 81, 82, 83, 88, 89, 90, 93, 94, 113, 114, 120, 128, 141, 151, 188, 203, 207 };
+        // PyOD's top 21 by decision_scores_ (Predict flags score > Threshold)
+        int[] flagged = { 30, 39, 51, 77, 81, 82, 83, 88, 89, 90, 93, 94, 113, 114, 120, 128, 141, 151, 188, 203, 207 };
         Assert.Equal(flagged, Flagged(detector.Predict(x)));
 
         var query = detector.ScoreAnomalies(new Matrix<double>(new[,] { { Query[0], Query[1], Query[2], Query[3], Query[4], Query[5], Query[6] } }));
@@ -71,7 +72,7 @@ public class AngleBasedReferenceTests
         detector.Fit(x);
 
         // Threshold from decision_scores_ (each row's 10 nearest other rows); the 21 rows above it are PyOD's top 21
-        AssertRelative(new[] { -0.19780473225923956 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "FastABOD threshold");
+        AssertRelative(new[] { -0.20574392286083928 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "FastABOD threshold");
 
         // decision_function on the training rows: KDTree.query(k=10) returns the row itself, which forms no angle
         double[] expected =
