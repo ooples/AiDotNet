@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.ComputerVision.Segmentation.Video;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -63,10 +64,10 @@ public class Mask2FormerFamilyReferenceTests
     {
         var x = Image(3);
         var before = predict(x).ToArray();
-        Assert.All(before, v => Assert.True(double.IsFinite(v)));
+        Assert.All(before, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         train(x, Target());
         var after = predict(x).ToArray();
-        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.All(after, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
     }
 
@@ -253,5 +254,116 @@ public class Mask2FormerFamilyReferenceTests
         var output = model.Predict(Image(6));
         Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    [Fact]
+    public void XDecoder_PaperConfiguration_ParameterCount()
+    {
+        // microsoft/X-Decoder segvlp_focalt_lang.yaml counted module by module: TransformerEncoderPixelDecoder at 512
+        // (6 encoder layers, FFN 2048) 31,456,256; the decoder (101 queries, 9 layers, hidden 512) 38,730,240;
+        // class_embed + logit_scale 262,145; the 12-layer language encoder (not built) 63,428,096. With Swin-T in place
+        // of FocalNet-T the built network is 97,969,339 and the whole model 161.4M.
+        var c = XDecoder<double>.PaperConfiguration(XDecoderModelSize.Tiny, 133, 101, 512, 512);
+        Assert.Equal(27_520_698, c.Backbone.ParameterCount());
+        Assert.Equal(31_456_256, c.PixelDecoderParameterCount());
+        Assert.Equal(38_730_240, c.DecoderSpec.ParameterCount());
+        Assert.Equal(262_145, c.ClassifierParameterCount());
+        Assert.Equal(97_969_339, c.ParameterCount());
+        Assert.Equal(63_428_096, c.LanguageEncoderParameterCount());
+    }
+
+    [Fact]
+    public void XDecoder_TinyConfiguration_CountShapeAndTrainingStep()
+    {
+        var configuration = new XDecoderConfiguration
+        {
+            Backbone = TinySwin(),
+            Hidden = 16,
+            EncoderLayers = 2,
+            EncoderFeedForward = 24,
+            FeedForward = 32,
+            DecoderLayers = 3,
+            Queries = 6,
+            TextDim = 12,
+            Classes = Classes,
+        };
+        var model = new XDecoder<double>(Architecture(), options: new XDecoderOptions
+        {
+            NumClasses = Classes,
+            ArchitectureOverride = configuration,
+            Seed = 17,
+        });
+        Assert.Equal(configuration.ParameterCount(), model.GetParameterCount());
+
+        var output = model.Predict(Image(7));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    [Fact]
+    public void DEVA_PaperConfiguration_ParameterCount()
+    {
+        // DEVA's propagation model (XMem's network): ResNet-50 to layer3 8,543,296, ResNet-18 to layer3 on 5 channels
+        // 2,789,056, key projection, CBAM fusion blocks, sensory updates and the mask decoder: 62,185,226 in all
+        // (XMem is reported at 62.2M). The image-level model is Mask2Former R50 (44.0M for 133 classes).
+        var c = DEVA<double>.PaperConfiguration(DEVAModelSize.Base, 133);
+        Assert.Equal(62_185_226, c.Propagation.ParameterCount());
+        Assert.InRange(c.Image.ParameterCount() / 1e6, 43.5, 44.5);
+    }
+
+    [Fact]
+    public void DEVA_TinyConfiguration_CountShapeTrainingAndTracking()
+    {
+        var configuration = new DEVAConfiguration
+        {
+            Image = Tiny(TinyResNet()),
+            Propagation = new DEVAPropagationConfiguration
+            {
+                KeyEncoder = ResNetVariant.ResNet18,
+                KeyDim = 8,
+                ValueDim = 16,
+                HiddenDim = 8,
+                DecoderDim = 16,
+                UpDim = 8,
+            },
+        };
+        var model = new DEVA<double>(Architecture(), options: new DEVAOptions
+        {
+            NumClasses = Classes,
+            ArchitectureOverride = configuration,
+            Seed = 19,
+        });
+        Assert.Equal(configuration.ParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
+
+        var output = model.Predict(Image(8));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+
+        // One propagation training step: frame 0's two object masks propagated to frame 1.
+        var frames = new Tensor<double>(new[] { 2, 3, Size, Size });
+        var first = Image(9).ToArray();
+        var second = Image(10).ToArray();
+        for (int i = 0; i < first.Length; i++) { frames[i] = first[i]; frames[first.Length + i] = second[i]; }
+        var masks = new Tensor<double>(new[] { 2, 2, Size, Size });
+        for (int f = 0; f < 2; f++)
+            for (int r = 0; r < Size; r++)
+                for (int c = 0; c < Size; c++)
+                    masks[f, c < Size / 2 + f ? 0 : 1, r, c] = r < Size / 2 ? 1 : 0;
+        var before = model.GetParameters().ToArray();
+        model.TrainPropagation(frames, masks);
+        var after = model.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v))));
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The propagation step left the parameters unchanged.");
+
+        // Tracking: the propagation model carries the two objects to the next frame.
+        var objectMasks = new Tensor<double>(new[] { 2, Size, Size });
+        for (int r = 0; r < Size / 2; r++)
+            for (int c = 0; c < Size; c++)
+                objectMasks[c < Size / 2 ? 0 : 1, r, c] = 1;
+        model.InitializeTracking(Image(9), objectMasks, new[] { 1, 2 });
+        var result = model.PropagateToFrame(Image(10));
+        Assert.Equal(new[] { 1, 2 }, result.ObjectIds);
+        Assert.Equal(new[] { 2, Size, Size }, result.Masks.Shape.ToArray());
+        Assert.All(result.Masks.ToArray(), v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v)) && v >= 0 && v <= 1));
     }
 }

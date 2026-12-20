@@ -42,7 +42,12 @@ public class SemanticDecodeHeadReferenceTests
         return SegmentationTargets.OneHot(Engine, new[] { 1, classes, size, size }, new Tensor<double>(labels, new[] { 1, size, size }));
     }
 
-    private static long Count(IEnumerable<ILayer<double>> layers) => layers.Sum(l => (long)l.ParameterCount);
+    // Parameters as PyTorch counts them. A BatchNormalizationLayer's parameter vector also carries its running mean and
+    // variance (PyTorch buffers, not parameters), so it holds 4 values per channel where PyTorch counts 2.
+    private static long Count(IEnumerable<ILayer<double>> layers)
+        => layers.Sum(l => l is BatchNormalizationLayer<double> ? (long)l.ParameterCount / 2 : l.ParameterCount);
+
+    private static long RawCount(IEnumerable<ILayer<double>> layers) => layers.Sum(l => (long)l.ParameterCount);
 
     private static void AssertTrainingStepMovesPredictions(NeuralNetworkBase<double> model, int classes, int size)
     {
@@ -83,7 +88,7 @@ public class SemanticDecodeHeadReferenceTests
         int encoderEnd = SegFormer<double>.StageEnds(new[] { 2, 2, 2, 2 })[3];
         Assert.Equal(encoderEnd + 4 + 2 + 1, model.Layers.Count);
         Assert.Equal(SegFormerHead<double>.ParameterCount(dims, decoder, 3), Count(model.Layers.Skip(encoderEnd)));
-        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
+        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
         AssertTrainingStepMovesPredictions(model, 3, 32);
     }
 
@@ -126,13 +131,13 @@ public class SemanticDecodeHeadReferenceTests
     {
         await System.Threading.Tasks.Task.Yield();
         int[] dims = { 16, 32, 64, 128 }, depths = { 1, 1, 1, 1 };
-        var model = new InternImage<double>(Architecture(32, 2), new InternImageOptions { NumClasses = 2, DropRate = 0.0 }, dims, depths, 16);
+        var model = InternImage<double>.WithWidths(Architecture(32, 2), new InternImageOptions { NumClasses = 2, DropRate = 0.0 }, dims, depths, 16);
         int encoderEnd = InternImage<double>.StageEnds(depths)[3];
         // UperNet's layers: 4 PPM ConvModules, the PPM bottleneck, 3 laterals, 3 FPN convs, the FPN bottleneck (each
         // conv + BatchNorm) and the classifier.
         Assert.Equal(encoderEnd + 2 * (4 + 1 + 3 + 3 + 1) + 1, model.Layers.Count);
         Assert.Equal(UPerNetParameterCount.Head(dims, 16, 2, 4), Count(model.Layers.Skip(encoderEnd)));
-        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
+        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
         AssertTrainingStepMovesPredictions(model, 2, 32);
     }
 
@@ -143,10 +148,10 @@ public class SemanticDecodeHeadReferenceTests
         var (_, decoder) = ViTAdapter<double>.HeadConfig(ViTAdapterModelSize.Small);
         Assert.Equal(512, decoder);
         int[] depths = { 1, 1, 1, 1 };
-        var model = new ViTAdapter<double>(Architecture(32, 2), new ViTAdapterOptions { NumClasses = 2, DropRate = 0.0 }, 32, depths, 16);
+        var model = ViTAdapter<double>.WithWidths(Architecture(32, 2), new ViTAdapterOptions { NumClasses = 2, DropRate = 0.0 }, 32, depths, 16);
         int encoderEnd = ViTAdapter<double>.StageEnds(depths)[3];
         Assert.Equal(UPerNetParameterCount.Head(ViTAdapter<double>.StageChannels(32), 16, 2, 4), Count(model.Layers.Skip(encoderEnd)));
-        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
+        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
         AssertTrainingStepMovesPredictions(model, 2, 32);
     }
 
@@ -175,7 +180,7 @@ public class SemanticDecodeHeadReferenceTests
         var model = new DiffCut<double>(Architecture(64, 3), options: new DiffCutOptions { NumClasses = 3, DropRate = 0.0 });
         var encoder = LayerHelper<double>.CreateDiffCutEncoderLayers(3, 64, 64, new[] { 64, 128, 256, 512 }, new[] { 2, 2, 4, 2 }).ToList();
         Assert.Equal(encoder.Count, model.Layers.Count);
-        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
+        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
         AssertTrainingStepMovesPredictions(model, 3, 64);
     }
 
@@ -199,7 +204,7 @@ public class SemanticDecodeHeadReferenceTests
         await System.Threading.Tasks.Task.Yield();
         var model = new DiffSeg<double>(Architecture(64, 3), options: new DiffSegOptions { NumClasses = 3, DropRate = 0.0 });
         Assert.Equal(DiffSeg<double>.StageEnds(new[] { 2, 2, 2, 2 })[3], model.Layers.Count);
-        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
+        Assert.Equal(model.GetParameterCount(), RawCount(model.Layers));
         AssertTrainingStepMovesPredictions(model, 3, 64);
     }
 
