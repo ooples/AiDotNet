@@ -100,6 +100,9 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// UseSoftTree is set.</summary>
     protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _ensemble.Select(member => member.Tree);
+
     /// <summary>
     /// Gets the maximum depth of each decision tree in the ensemble.
     /// </summary>

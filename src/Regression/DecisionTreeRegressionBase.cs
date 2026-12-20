@@ -1284,7 +1284,14 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
         }
 
-        double z = (NumOps.ToDouble(node.SplitValue) - NumOps.ToDouble(features[node.FeatureIndex])) / temperature;
+        double x = NumOps.ToDouble(features[node.FeatureIndex]);
+        if (double.IsNaN(x))
+        {
+            // A missing value goes right, as the hard split sends it (a NaN comparison is false).
+            return SoftPredict(node.Right, features);
+        }
+
+        double z = (NumOps.ToDouble(node.SplitValue) - x) / temperature;
         double left = z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
         double blended = left * NumOps.ToDouble(SoftPredict(node.Left, features))
             + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features));

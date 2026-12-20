@@ -1151,8 +1151,21 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         {
             ThrowIfSoftTreeUnsupported(value);
             Options.UseSoftTree = value;
+
+            // Fitted members copied the setting when they were built; they predict with their own copy.
+            foreach (var tree in FittedMemberTrees)
+            {
+                tree.UseSoftTree = value;
+            }
         }
     }
+
+    /// <summary>
+    /// The fitted member trees, which predict from their own copies of <see cref="UseSoftTree"/> and
+    /// <see cref="SoftTreeTemperature"/>; changing either here passes it on to them. Empty for a model without member
+    /// trees.
+    /// </summary>
+    private protected virtual IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => Array.Empty<DecisionTreeRegression<T>>();
 
     /// <summary>
     /// Whether this model predicts with soft trees when <see cref="UseSoftTree"/> is set. Models whose trees cannot
@@ -1191,7 +1204,14 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     public T SoftTreeTemperature
     {
         get => NumOps.FromDouble(Options.SoftTreeTemperature);
-        set => Options.SoftTreeTemperature = Convert.ToDouble(value);
+        set
+        {
+            Options.SoftTreeTemperature = Convert.ToDouble(value);
+            foreach (var tree in FittedMemberTrees)
+            {
+                tree.SoftTreeTemperature = value;
+            }
+        }
     }
 
     #endregion

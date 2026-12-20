@@ -109,6 +109,9 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// UseSoftTree is set.</summary>
     protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees.SelectMany(parameterTrees => parameterTrees);
+
     /// <summary>
     /// Gets the distribution type used by this model.
     /// </summary>

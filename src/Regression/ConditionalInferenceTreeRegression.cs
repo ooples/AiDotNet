@@ -522,7 +522,14 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
             throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
         }
 
-        double z = (NumOps.ToDouble(node.Threshold) - NumOps.ToDouble(input[node.FeatureIndex])) / temperature;
+        double x = NumOps.ToDouble(input[node.FeatureIndex]);
+        if (double.IsNaN(x))
+        {
+            // A missing value goes right, as the hard split sends it (a NaN comparison is false).
+            return SoftPredict(node.Right, input);
+        }
+
+        double z = (NumOps.ToDouble(node.Threshold) - x) / temperature;
         double left = z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
         return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input))
             + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input)));

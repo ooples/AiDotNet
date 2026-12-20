@@ -108,6 +108,9 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// UseSoftTree is set.</summary>
     protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GradientBoostingRegression{T}"/> class.
     /// </summary>

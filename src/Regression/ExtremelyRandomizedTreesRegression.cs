@@ -114,6 +114,9 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// UseSoftTree is set.</summary>
     protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
+
     /// <summary>
     /// Gets the maximum depth of the decision trees in the ensemble.
     /// </summary>

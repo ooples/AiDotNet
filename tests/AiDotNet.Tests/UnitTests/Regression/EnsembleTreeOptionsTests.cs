@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Onnx;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -313,5 +314,101 @@ public class EnsembleTreeOptionsTests
         Assert.Throws<NotSupportedException>(() => new M5ModelTree<double>().UseSoftTree = true);
         forest.UseSoftTree = true;
         Assert.True(forest.UseSoftTree);
+    }
+
+    public static TheoryData<string> AllSoftTreeEnsembles() => new() { "RandomForest", "GradientBoosting", "ExtremelyRandomizedTrees", "NGBoost", "AdaBoostR2" };
+
+    private static AsyncDecisionTreeRegressionBase<double> AnyEnsemble(string name, bool soft) => name == "AdaBoostR2"
+        ? new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { NumberOfEstimators = 5, MaxDepth = 3, Seed = 7, UseSoftTree = soft, SoftTreeTemperature = 0.5 })
+        : Ensemble(name, soft);
+
+    /// <summary>
+    /// The fitted member trees predict from their own copies of UseSoftTree and SoftTreeTemperature. Turning soft mode
+    /// off on a fitted soft ensemble must give the hard ensemble's predictions, and changing the temperature must change
+    /// the soft predictions.
+    /// </summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(AllSoftTreeEnsembles))]
+    public void Ensemble_soft_settings_changed_after_fitting_reach_the_member_trees(string name)
+    {
+        var (x, y) = Data();
+        var hard = AnyEnsemble(name, soft: false);
+        hard.Train(x, y);
+        var model = AnyEnsemble(name, soft: true);
+        model.Train(x, y);
+        var atHalf = model.Predict(x).ToArray();
+
+        model.SoftTreeTemperature = 5.0;
+        var atFive = model.Predict(x).ToArray();
+        Assert.True(Enumerable.Range(0, atHalf.Length).Any(i => Math.Abs(atHalf[i] - atFive[i]) > 1e-6),
+            $"{name}: a new SoftTreeTemperature did not change the fitted members' predictions");
+
+        model.UseSoftTree = false;
+        var off = model.Predict(x).ToArray();
+        Assert.True(Enumerable.Range(0, off.Length).Any(i => Math.Abs(off[i] - atFive[i]) > 1e-6),
+            $"{name}: turning UseSoftTree off did not change the fitted members' predictions");
+        if (name is "RandomForest" or "ExtremelyRandomizedTrees")
+        {
+            // Bagged members are grown without reading their own predictions, so off is exactly the hard ensemble.
+            Assert.Equal(hard.Predict(x).ToArray(), off);
+        }
+
+        model.SoftTreeTemperature = 0.5;
+        model.UseSoftTree = true;
+        Assert.Equal(atHalf, model.Predict(x).ToArray());
+    }
+
+    /// <summary>
+    /// A missing split feature goes right, as in the hard tree, instead of turning the gate and the prediction into NaN.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void SoftTree_routes_a_missing_feature_right_like_the_hard_tree()
+    {
+        var x = new Matrix<double>(10, 1);
+        var y = new Vector<double>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            x[i, 0] = i;
+            y[i] = i < 5 ? 0 : 10;
+        }
+
+        var query = new Matrix<double>(new double[,] { { double.NaN } });
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = 2.0, Seed = 1 });
+        tree.Train(x, y);
+        var hardTree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, Seed = 1 });
+        hardTree.Train(x, y);
+        Assert.Equal(hardTree.Predict(query)[0], tree.Predict(query)[0]);
+
+        var ctree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, UseSoftTree = true, SoftTreeTemperature = 2.0, Seed = 1 });
+        ctree.Train(x, y);
+        var hardCtree = new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 1, Seed = 1 });
+        hardCtree.Train(x, y);
+        Assert.Equal(hardCtree.Predict(query)[0], ctree.Predict(query)[0]);
+    }
+
+    /// <summary>
+    /// The ONNX tree ensemble takes hard splits, so a soft tree, or an ensemble with soft member trees, refuses the
+    /// export instead of writing a file that predicts something else; the same models export once soft mode is off.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Soft_trees_refuse_ONNX_export()
+    {
+        var (x, y) = Data();
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 2, UseSoftTree = true, Seed = 1 });
+        tree.Train(x, y);
+        Assert.Throws<OnnxExportUnsupportedException>(() => tree.ConvertToOnnx(new OnnxGraphBuilder(new OnnxExportOptions { OpsetVersion = 17 }), new OnnxLayerInputs("input")));
+
+        foreach (var name in new[] { "RandomForest", "GradientBoosting", "ExtremelyRandomizedTrees" })
+        {
+            var model = Ensemble(name, soft: true);
+            model.Train(x, y);
+            var exportable = (IOnnxExportableModel)model;
+            Assert.Throws<OnnxExportUnsupportedException>(() => exportable.ConvertToOnnx(new OnnxGraphBuilder(new OnnxExportOptions { OpsetVersion = 17 }), new OnnxLayerInputs("input")));
+            model.UseSoftTree = false;
+            exportable.ConvertToOnnx(new OnnxGraphBuilder(new OnnxExportOptions { OpsetVersion = 17 }), new OnnxLayerInputs("input"));
+        }
     }
 }
