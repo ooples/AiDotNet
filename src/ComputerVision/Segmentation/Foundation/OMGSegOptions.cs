@@ -51,17 +51,17 @@ public class OMGSegOptions : PanopticSegmentationOptions
     /// </remarks>
     public OMGSegModelSize ModelSize { get; set; }
 
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
     /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
     internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>A text-space width that replaces the CLIP one (reduced widths for tests).</summary>
     internal int? TextDimOverride { get; set; }
 
+    /// <summary>
+    /// Throws if a value this model requires has been left unset or is not positive.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// Thrown when a required dimension is zero or negative.
+    /// </exception>
     public void Validate() => ValidateCore();
 }

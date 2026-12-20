@@ -92,7 +92,8 @@ public class SemanticDecodeHeadReferenceTests
     // Wang et al. 2023: UperNet totals (Table 4, ADE20K) and backbone totals (Table 1, ImageNet), in M. The backbone
     // figure includes InternImage's classifier (a 1x1 conv to 1.5x the last width with BN, and a 1000-way linear), which
     // the segmentation model drops, so the decode + auxiliary heads are seg - (cls - classifier). Both published figures
-    // are rounded to 1M, so the head is known to within 1M.
+    // are rounded to whole millions, so the head is known only to within 1M; that tolerance is the paper's rounding,
+    // and the exact count is proven against the built head by the tiny-configuration tests below.
     [Theory]
     [InlineData(InternImageModelSize.Tiny, 59, 30)]
     [InlineData(InternImageModelSize.Small, 80, 50)]
@@ -118,14 +119,19 @@ public class SemanticDecodeHeadReferenceTests
     public void UPerHead_ForThePlainViTPyramid_CountsLikeMmseg(int dim, long expected)
         => Assert.Equal(expected, UPerNetParameterCount.Head(new[] { dim, dim, dim, dim }, 512, 150, 4));
 
-    [Fact(Timeout = 600000)]
+    // Tiny configurations through the internal width overloads: the paper's topology (every stage, the full UperNet
+    // head) at widths that fit a unit test; the presets above are counted analytically and never built.
+    [Fact(Timeout = 300000)]
     public async System.Threading.Tasks.Task InternImage_HeadCountIsTheFormula_AndATrainingStepMovesPredictions()
     {
         await System.Threading.Tasks.Task.Yield();
-        var model = new InternImage<double>(Architecture(32, 2), options: new InternImageOptions { NumClasses = 2, ModelSize = InternImageModelSize.Tiny, DropRate = 0.0 });
-        var (dims, decoder) = InternImage<double>.HeadConfig(InternImageModelSize.Tiny);
-        int encoderEnd = InternImage<double>.StageEnds(new[] { 4, 4, 18, 4 })[3];
-        Assert.Equal(UPerNetParameterCount.Head(dims, decoder, 2, 4), Count(model.Layers.Skip(encoderEnd)));
+        int[] dims = { 16, 32, 64, 128 }, depths = { 1, 1, 1, 1 };
+        var model = new InternImage<double>(Architecture(32, 2), new InternImageOptions { NumClasses = 2, DropRate = 0.0 }, dims, depths, 16);
+        int encoderEnd = InternImage<double>.StageEnds(depths)[3];
+        // UperNet's layers: 4 PPM ConvModules, the PPM bottleneck, 3 laterals, 3 FPN convs, the FPN bottleneck (each
+        // conv + BatchNorm) and the classifier.
+        Assert.Equal(encoderEnd + 2 * (4 + 1 + 3 + 3 + 1) + 1, model.Layers.Count);
+        Assert.Equal(UPerNetParameterCount.Head(dims, 16, 2, 4), Count(model.Layers.Skip(encoderEnd)));
         Assert.Equal(model.GetParameterCount(), Count(model.Layers));
         AssertTrainingStepMovesPredictions(model, 2, 32);
     }
@@ -134,11 +140,13 @@ public class SemanticDecodeHeadReferenceTests
     public async System.Threading.Tasks.Task ViTAdapter_HeadCountIsTheFormula_AndATrainingStepMovesPredictions()
     {
         await System.Threading.Tasks.Task.Yield();
-        var model = new ViTAdapter<double>(Architecture(32, 2), options: new ViTAdapterOptions { NumClasses = 2, ModelSize = ViTAdapterModelSize.Small, DropRate = 0.0 });
-        var (dim, decoder) = ViTAdapter<double>.HeadConfig(ViTAdapterModelSize.Small);
+        var (_, decoder) = ViTAdapter<double>.HeadConfig(ViTAdapterModelSize.Small);
         Assert.Equal(512, decoder);
-        int encoderEnd = ViTAdapter<double>.StageEnds(new[] { 2, 2, 2, 2 })[3];
-        Assert.Equal(UPerNetParameterCount.Head(ViTAdapter<double>.StageChannels(dim), decoder, 2, 4), Count(model.Layers.Skip(encoderEnd)));
+        int[] depths = { 1, 1, 1, 1 };
+        var model = new ViTAdapter<double>(Architecture(32, 2), new ViTAdapterOptions { NumClasses = 2, DropRate = 0.0 }, 32, depths, 16);
+        int encoderEnd = ViTAdapter<double>.StageEnds(depths)[3];
+        Assert.Equal(UPerNetParameterCount.Head(ViTAdapter<double>.StageChannels(32), 16, 2, 4), Count(model.Layers.Skip(encoderEnd)));
+        Assert.Equal(model.GetParameterCount(), Count(model.Layers));
         AssertTrainingStepMovesPredictions(model, 2, 32);
     }
 

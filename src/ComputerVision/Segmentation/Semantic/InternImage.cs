@@ -141,6 +141,21 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <summary>
+    /// A native model at explicit stage widths, depths and decode-head width, for tests that need the paper's
+    /// topology at a size that fits a unit test. Production code uses the <see cref="InternImageModelSize"/> presets.
+    /// </summary>
+    internal InternImage(NeuralNetworkArchitecture<T> architecture, InternImageOptions options, int[] channelDims, int[] depths, int decoderDim)
+        : base(architecture, null, null, Validated(options).NumClasses)
+    {
+        _options = options;
+        Options = _options;
+        _modelSize = _options.ModelSize;
+        _dropRate = _options.DropRate;
+        (_channelDims, _depths, _decoderDim) = (channelDims.ToArray(), depths.ToArray(), decoderDim);
+        InitializeLayers();
+    }
+
+    /// <summary>
     /// Creates InternImage's paper-specified AdamW default when the caller supplies no optimizer.
     /// </summary>
     /// <remarks>

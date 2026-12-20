@@ -145,6 +145,21 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <summary>
+    /// A native model at an explicit embedding width, stage depths and decode-head width, for tests that need the
+    /// paper's topology at a size that fits a unit test. Production code uses the <see cref="ViTAdapterModelSize"/> presets.
+    /// </summary>
+    internal ViTAdapter(NeuralNetworkArchitecture<T> architecture, ViTAdapterOptions options, int embedDim, int[] depths, int decoderDim)
+        : base(architecture, null, null, Validated(options).NumClasses)
+    {
+        _options = options;
+        Options = _options;
+        _modelSize = _options.ModelSize;
+        _dropRate = _options.DropRate;
+        (_embedDim, _depths, _numHeads, _decoderDim) = (embedDim, depths.ToArray(), new[] { 1, 1, 1, 1 }, decoderDim);
+        InitializeLayers();
+    }
+
+    /// <summary>
     /// Initializes a new instance of ViT-Adapter in ONNX (inference-only) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture configuration.</param>
