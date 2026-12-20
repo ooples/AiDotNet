@@ -140,6 +140,26 @@ public class ODISEAndOMGLLaVAArchitectureTests
     }
 
     [Fact]
+    public void ODISE_Clone_KeepsTheSetPredictionTrainingObjective()
+    {
+        using var model = new ODISESegmentation<double>(Architecture(32, 3), options: TinyODISE());
+        using var clone = Assert.IsType<ODISESegmentation<double>>(model.Clone());
+        var flag = typeof(ODISESegmentation<double>).GetField("_usesSetPredictionLoss",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.True((bool)flag.GetValue(model)!);
+        Assert.Equal((bool)flag.GetValue(model)!, (bool)flag.GetValue(clone)!);
+
+        // The same objective from the same weights takes the same step.
+        var image = Pattern(1, 3, 32, 32);
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = (i / 32) < 16 ? 0 : 2;
+        Assert.Equal(model.SetPredictionLoss(image, target).ToArray(), clone.SetPredictionLoss(image, target).ToArray());
+        model.Train(image, target);
+        clone.Train(image, target);
+        Assert.Equal(model.Predict(image).ToArray(), clone.Predict(image).ToArray());
+    }
+
+    [Fact]
     public void OMGLLaVA_PaperConfiguration_MatchesTheReference()
     {
         var c = OMGLLaVA<double>.Configuration(new OMGLLaVAOptions());

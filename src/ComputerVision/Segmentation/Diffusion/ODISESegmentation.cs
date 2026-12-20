@@ -82,6 +82,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     // Only ODISE's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
+    // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
+    // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
+    private readonly ILossFunction<T>? _lossFunction;
     private readonly bool _usesSetPredictionLoss;
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
@@ -124,6 +127,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         options.Validate();
         _options = options; Options = _options;
+        _lossFunction = lossFunction;
         _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
@@ -150,6 +154,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         options.Validate();
         _options = options; Options = _options;
+        _lossFunction = lossFunction;
         _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
