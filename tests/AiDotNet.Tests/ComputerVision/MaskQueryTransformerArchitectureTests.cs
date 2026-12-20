@@ -63,11 +63,8 @@ public class MaskQueryTransformerArchitectureTests
         new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
             inputSize: 0, inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: Classes, layers: layers);
 
-    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 1, 1, 1, 1 }) with
-    {
-        StemWidth = 8,
-        Widths = new[] { 4, 8, 8, 16 },
-    };
+    // The smallest ResNet the library's torchvision backbone builds: ResNet-18 (basic blocks).
+    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false);
 
     private static MultiScaleBackboneConfiguration TinySwin()
         => MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.0);
@@ -170,7 +167,7 @@ public class MaskQueryTransformerArchitectureTests
     {
         var configuration = TinyMaskDino(TinyResNet(), 6, 0, false);
         var model = new MaskDINO<double>(Arch(), options: new MaskDINOOptions { NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7 });
-        AssertCountShapeAndTraining(model, configuration.ParameterCount());
+        AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
     [Fact]
@@ -178,7 +175,7 @@ public class MaskQueryTransformerArchitectureTests
     {
         var configuration = TinyMaskDino(TinyResNet(), 6, 0, true);
         var model = new UNINEXT<double>(Arch(), options: new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7 });
-        AssertCountShapeAndTraining(model, configuration.ParameterCount());
+        AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
     [Fact]
@@ -189,7 +186,7 @@ public class MaskQueryTransformerArchitectureTests
         {
             NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7,
         });
-        AssertCountShapeAndTraining(model, configuration.ParameterCount());
+        AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
     [Fact]
@@ -201,7 +198,7 @@ public class MaskQueryTransformerArchitectureTests
             Queries = 5, Classes = Classes,
         };
         var model = new UniVS<double>(Arch(), options: new UniVSOptions { NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7 });
-        AssertCountShapeAndTraining(model, configuration.ParameterCount());
+        AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
     [Fact]

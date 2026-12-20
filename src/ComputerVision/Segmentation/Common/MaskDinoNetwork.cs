@@ -80,6 +80,9 @@ internal sealed record MaskDinoNetworkConfiguration(
 
     /// <summary>The whole network: backbone, pixel decoder and decoder.</summary>
     internal long ParameterCount() => Pixel.Backbone.ParameterCount() + Pixel.PixelDecoderParameterCount() + DecoderParameterCount();
+
+    /// <summary>The backbone's BatchNorm running statistics, which <c>GetParameterCount()</c> also counts.</summary>
+    internal long BatchNormStatistics() => Pixel.BatchNormStatistics();
 }
 
 /// <summary>
