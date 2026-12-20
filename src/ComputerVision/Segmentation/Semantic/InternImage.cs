@@ -90,9 +90,19 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     private readonly int[] _depths;
     private readonly double _dropRate;
 
+    // The UPerNet decode head (Xiao et al. 2018) the paper segments with, fed the four stage outputs. Null when the
+    // caller supplies its own layers or in ONNX mode.
     private UPerNetHead<T>? _head;
-    private int[] _stageEnds = Array.Empty<int>();
+
+    // The index of the last encoder layer of each of the four stages (its closing LayerNorm).
+    private int[] _stageEnds = [];
+
+    // Draws the decode head's channel-dropout masks while training.
     private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
+
+    // mmsegmentation's UPerHead settings in every InternImage segmentation config.
+    private static readonly int[] UPerNetPoolScales = [1, 2, 3, 6];
+    private const double UPerNetDropout = 0.1;
 
     #endregion
 
@@ -262,16 +272,18 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <summary>
-    /// The exclusive end index of each stage in the encoder layer list: the stem (two convolutions, each followed by
-    /// GELU) and stage 1's blocks, then per later stage a stride-2 downsampling convolution and its blocks.
+    /// The exclusive end index of each stage in the encoder layer list. Every channel LayerNorm is three layers (to
+    /// channels-last, LayerNorm, back). The stem is a convolution, LayerNorm, GELU, convolution and LayerNorm (9 layers);
+    /// a later stage opens with a stride-2 convolution and its LayerNorm (4 layers); every stage then runs its blocks and
+    /// closes with a LayerNorm (3 layers).
     /// </summary>
     internal static int[] StageEnds(int[] depths)
     {
         var ends = new int[4];
-        int end = 4;
+        int end = 0;
         for (int stage = 0; stage < 4; stage++)
         {
-            end += (stage == 0 ? 0 : 1) + depths[stage];
+            end += (stage == 0 ? 9 : 4) + depths[stage] + 3;
             ends[stage] = end;
         }
         return ends;
@@ -371,16 +383,36 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
             Layers.AddRange(encoderLayers);
             StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
             _stageEnds = StageEnds(_depths);
+            var found = FindStageEnds(encoderLayers);
+            for (int s = 0; s < 4; s++)
+                if (found[s] + 1 != _stageEnds[s])
+                    throw new InvalidOperationException("The InternImage encoder layout does not match its stage table.");
 
-            // UperNet decode head of the reference mmseg configs: PPM (pool scales 1, 2, 3, 6) on the last stage,
-            // FPN laterals on the others, 3x3 fusion, dropout (DropRate, the reference 0.1) and a 1x1 classifier, all at 512 channels.
             var headLayers = new List<LayerBase<T>>();
-            _head = new UPerNetHead<T>(Engine, headLayers, _channelDims, _decoderDim, _numClasses, new[] { 1, 2, 3, 6 }, _dropRate);
+            _head = new UPerNetHead<T>(Engine, headLayers, _channelDims, _decoderDim, _numClasses,
+                UPerNetPoolScales, _dropRate);
             int seed = _options.Seed ?? 42;
             _head.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
             _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
             Layers.AddRange(headLayers);
         }
+    }
+
+    // A stage is a run of InternImage blocks closed by its LayerNorm, which LayerHelper emits as three layers
+    // (to channels-last, LayerNorm, back to channels-first); the stage output is the last of those three.
+    private static int[] FindStageEnds(IReadOnlyList<ILayer<T>> encoderLayers)
+    {
+        var ends = new List<int>();
+        for (int i = 0; i < encoderLayers.Count; i++)
+        {
+            bool blockRunEnds = encoderLayers[i] is InternImageBlockLayer<T>
+                && (i + 1 == encoderLayers.Count || encoderLayers[i + 1] is not InternImageBlockLayer<T>);
+            if (blockRunEnds) ends.Add(i + 3);
+        }
+
+        if (ends.Count != 4 || ends[^1] != encoderLayers.Count - 1)
+            throw new InvalidOperationException("The InternImage encoder must close each of its four stages with a LayerNorm.");
+        return ends.ToArray();
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

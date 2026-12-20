@@ -1,5 +1,11 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Preprocessing.FeatureSelection.Helpers;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -80,6 +86,17 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p, m, random);
+            IsFitted = true;
+            return;
+        }
+
         // Features scaled to [0, 1] by their range; a constant feature never differs between instances
         var scaled = FeatureScoringTensorOps.RangeScaled(FilterStatisticTensorOps.AsTensor(data));
         var classOneHot = StatisticalTestHelper.ClassOneHot(target, out _);
@@ -97,6 +114,194 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p, int m, Random random)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var sampleIndices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(m).ToArray();
+
+        double[] classVal = ArrayPool<double>.Shared.Rent(n);
+        double[] scaled = ArrayPool<double>.Shared.Rent(n * p);
+        double[] weights = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    classVal[i] = Unsafe.Add(ref yRef, i);
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                    classVal[i] = Unsafe.Add(ref yRef, i);
+            }
+
+            ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
+            for (int f = 0; f < p; f++)
+            {
+                double minVal = double.PositiveInfinity;
+                double maxVal = double.NegativeInfinity;
+                if (isDouble)
+                {
+                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + f);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                }
+                else
+                {
+                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + f);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                }
+
+                double scale = 1.0;
+                double range = maxVal - minVal;
+                if (double.IsInfinity(range))
+                {
+                    scale = 0.5;
+                    minVal *= 0.5;
+                    maxVal *= 0.5;
+                    range = maxVal - minVal;
+                }
+                if (range > 1e-10)
+                {
+                    if (isDouble)
+                    {
+                        ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                        for (int i = 0; i < n; i++)
+                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) * scale - minVal) / range;
+                    }
+                    else
+                    {
+                        ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                        for (int i = 0; i < n; i++)
+                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) * scale - minVal) / range;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                        scaled[i * p + f] = 0.0;
+                }
+            }
+
+            Array.Clear(weights, 0, p);
+
+            if (m > 0)
+            {
+                for (int sIdx = 0; sIdx < m; sIdx++)
+                {
+                    int s = sampleIndices[sIdx];
+                    double sClass = classVal[s];
+                    int sOff = s * p;
+
+                    int bestHit = -1;
+                    double bestHitDist = double.PositiveInfinity;
+                    int bestMiss = -1;
+                    double bestMissDist = double.PositiveInfinity;
+
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (j == s)
+                            continue;
+
+                        int jOff = j * p;
+                        double distSq = 0.0;
+                        for (int f = 0; f < p; f++)
+                        {
+                            double d = scaled[sOff + f] - scaled[jOff + f];
+                            distSq += d * d;
+                        }
+
+                        if (classVal[j] == sClass)
+                        {
+                            if (distSq < bestHitDist)
+                            {
+                                bestHitDist = distSq;
+                                bestHit = j;
+                            }
+                        }
+                        else
+                        {
+                            if (distSq < bestMissDist)
+                            {
+                                bestMissDist = distSq;
+                                bestMiss = j;
+                            }
+                        }
+                    }
+
+                    if (bestHit >= 0 && bestMiss >= 0)
+                    {
+                        int hitOff = bestHit * p;
+                        int missOff = bestMiss * p;
+                        for (int f = 0; f < p; f++)
+                        {
+                            double sv = scaled[sOff + f];
+                            weights[f] += Math.Abs(sv - scaled[missOff + f]) - Math.Abs(sv - scaled[hitOff + f]);
+                        }
+                    }
+                }
+
+                double invM = 1.0 / m;
+                for (int f = 0; f < p; f++)
+                    weights[f] *= invM;
+            }
+
+            var weightVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                ref double wDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(weightVec.AsWritableSpan()));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref wDst, f) = weights[f];
+            }
+            else
+            {
+                ref float wDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(weightVec.AsWritableSpan()));
+                for (int f = 0; f < p; f++)
+                    Unsafe.Add(ref wDst, f) = (float)weights[f];
+            }
+            _featureWeights = weightVec;
+
+            int topK = Math.Min(_nFeaturesToSelect, p);
+            for (int f = 0; f < p; f++)
+                order[f] = f;
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                double va = isDouble ? weights[a] : (float)weights[a];
+                double vb = isDouble ? weights[b] : (float)weights[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var selected = new int[topK];
+            Array.Copy(order, 0, selected, 0, topK);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<double>.Shared.Return(weights);
+            ArrayPool<double>.Shared.Return(scaled);
+            ArrayPool<double>.Shared.Return(classVal);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -109,6 +314,50 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("Relief has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int cols = data.Columns;
+            int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
+            var result = new Matrix<T>(rows, outCols);
+            if (rows > 0 && outCols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

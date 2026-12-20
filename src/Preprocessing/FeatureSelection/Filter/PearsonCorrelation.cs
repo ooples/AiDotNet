@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -66,7 +72,20 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             throw new ArgumentException("Target length must match rows in data.");
 
         _nInputFeatures = data.Columns;
+        int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            IsFitted = true;
+            return;
+        }
+
         var x = FilterStatisticTensorOps.AsTensor(data);
         var y = FilterStatisticTensorOps.AsTensor(target);
         // r on columns scaled to unit largest deviation: the raw centred sums of squares overflow Half once a
@@ -76,6 +95,206 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         _selectedIndices = FilterStatisticTensorOps.CandidatesOrTopK(
             Engine.TensorAbs(correlations), NumOps.FromDouble(_minCorrelation), Math.Min(_nFeaturesToSelect, p));
         IsFitted = true;
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double invN = 1.0 / n;
+
+        double[] yCentered = ArrayPool<double>.Shared.Rent(n);
+        double[] corrArr = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            double yMin = double.PositiveInfinity;
+            double yMax = double.NegativeInfinity;
+            double ySum = 0.0;
+            if (isDouble)
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    ySum += v;
+                }
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                    yCentered[i] = Unsafe.Add(ref yRef, i) - yMean;
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    ySum += v;
+                }
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                    yCentered[i] = Unsafe.Add(ref yRef, i) - yMean;
+            }
+
+            double yMaxAbs = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double ay = Math.Abs(yCentered[i]);
+                if (ay > yMaxAbs) yMaxAbs = ay;
+            }
+
+            if (yMax == yMin || !(yMaxAbs > 0.0))
+            {
+                Array.Clear(corrArr, 0, p);
+            }
+            else
+            {
+                double syy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = yCentered[i] / yMaxAbs;
+                    yCentered[i] = dy;
+                    syy += dy * dy;
+                }
+
+                double sqrtSyy = Math.Sqrt(syy);
+                ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
+                for (int j = 0; j < p; j++)
+                {
+                    double xMin = double.PositiveInfinity;
+                    double xMax = double.NegativeInfinity;
+                    double xSum = 0.0;
+                    if (isDouble)
+                    {
+                        ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref xRef, i * p + j);
+                            if (v < xMin) xMin = v;
+                            if (v > xMax) xMax = v;
+                            xSum += v;
+                        }
+                        if (xMax == xMin)
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
+                        double xMean = xSum * invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (!(xMaxAbs > 0.0))
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = (Unsafe.Add(ref xRef, i * p + j) - xMean) / xMaxAbs;
+                            sxx += dx * dx;
+                            sxy += dx * yCentered[i];
+                        }
+                        double denom = Math.Sqrt(sxx) * sqrtSyy;
+                        corrArr[j] = denom > 0.0 ? (sxy / denom) : 0.0;
+                    }
+                    else
+                    {
+                        ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref xRef, i * p + j);
+                            if (v < xMin) xMin = v;
+                            if (v > xMax) xMax = v;
+                            xSum += v;
+                        }
+                        if (xMax == xMin)
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
+                        double xMean = xSum * invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (!(xMaxAbs > 0.0))
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = (Unsafe.Add(ref xRef, i * p + j) - xMean) / xMaxAbs;
+                            sxx += dx * dx;
+                            sxy += dx * yCentered[i];
+                        }
+                        double denom = Math.Sqrt(sxx) * sqrtSyy;
+                        corrArr[j] = denom > 0.0 ? (sxy / denom) : 0.0;
+                    }
+                }
+            }
+
+            var corrVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(corrVec.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = corrArr[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrVec.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)corrArr[j];
+            }
+            _correlations = corrVec;
+
+            int topK = Math.Min(_nFeaturesToSelect, p);
+            double minCorr = isDouble ? _minCorrelation : (float)_minCorrelation;
+            int candCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                double absVal = Math.Abs(isDouble ? corrArr[j] : (float)corrArr[j]);
+                if (!double.IsNaN(absVal) && absVal >= minCorr)
+                    order[candCount++] = j;
+            }
+
+            int sortLen;
+            if (candCount >= topK)
+            {
+                sortLen = candCount;
+            }
+            else
+            {
+                for (int j = 0; j < p; j++)
+                    order[j] = j;
+                sortLen = p;
+            }
+
+            Array.Sort(order, 0, sortLen, Comparer<int>.Create((a, b) =>
+            {
+                double va = Math.Abs(isDouble ? corrArr[a] : (float)corrArr[a]);
+                double vb = Math.Abs(isDouble ? corrArr[b] : (float)corrArr[b]);
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var selected = new int[topK];
+            Array.Copy(order, 0, selected, 0, topK);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<double>.Shared.Return(corrArr);
+            ArrayPool<double>.Shared.Return(yCentered);
+        }
     }
 
     /// <inheritdoc />
@@ -90,6 +309,51 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("PearsonCorrelation has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int cols = data.Columns;
+            int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
+            var result = new Matrix<T>(rows, outCols);
+            if (rows > 0 && outCols > 0)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int srcRow = r * cols;
+                        int dstRow = r * outCols;
+                        for (int c = 0; c < outCols; c++)
+                            Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + _selectedIndices[c]);
+                    }
+                }
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }
