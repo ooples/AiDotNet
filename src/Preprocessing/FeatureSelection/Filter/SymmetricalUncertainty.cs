@@ -148,7 +148,7 @@ public class SymmetricalUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
         for (int i = 0; i < n; i++)
         {
-            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            double yv = (int)Math.Round(isDouble ? ySpanD[i] : ySpanF[i]);
             if (!classMap.TryGetValue(yv, out int cid))
             {
                 cid = classCount++;
@@ -258,7 +258,7 @@ public class SymmetricalUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>
             }
 
             int[] selected;
-            if (candCount > 0)
+            if (candCount >= limit)
             {
                 Array.Sort(order, 0, candCount, Comparer<int>.Create((i1, i2) =>
                 {
@@ -303,6 +303,12 @@ public class SymmetricalUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

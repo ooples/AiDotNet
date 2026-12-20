@@ -238,18 +238,24 @@ public class TraceRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                     }
                 }
 
+                if (!isDouble)
+                {
+                    ssB = (float)ssB;
+                    ssW = (float)ssW;
+                }
                 sb[j] = ssB;
                 sw[j] = ssW;
-                if (ssW > 1e-10)
-                    scores[j] = ssB / ssW;
-                else if (ssB > 1e-10)
+                double scatterTol = isDouble ? 1e-10 : (float)1e-10;
+                if (ssW > scatterTol)
+                    scores[j] = isDouble ? (ssB / ssW) : (float)((float)ssB / (float)ssW);
+                else if (ssB > scatterTol)
                     scores[j] = double.PositiveInfinity;
                 else
                     scores[j] = 0.0;
             }
 
             TopKSorted(scores, p, k, order, curSel);
-            double lambda = ComputeSubsetRatio(sb, sw, curSel, k);
+            double lambda = ComputeSubsetRatio(sb, sw, curSel, k, isDouble);
 
             for (int iter = 0; iter < MaxIterations && k > 0; iter++)
             {
@@ -272,7 +278,7 @@ public class TraceRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                 if (same)
                     break;
 
-                double nextLambda = ComputeSubsetRatio(sb, sw, nextSel, k);
+                double nextLambda = ComputeSubsetRatio(sb, sw, nextSel, k, isDouble);
                 if (!(nextLambda > lambda))
                     break;
 
@@ -323,41 +329,51 @@ public class TraceRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
     {
         for (int j = 0; j < p; j++)
             order[j] = j;
-        for (int a = 1; a < p; a++)
+        Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
         {
-            int key = order[a];
-            double keyVal = values[key];
-            int b = a - 1;
-            while (b >= 0)
-            {
-                int cur = order[b];
-                double curVal = values[cur];
-                bool move = double.IsNaN(curVal)
-                    ? !double.IsNaN(keyVal)
-                    : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                if (!move) break;
-                order[b + 1] = cur;
-                b--;
-            }
-            order[b + 1] = key;
-        }
+            double va = values[a];
+            double vb = values[b];
+            bool aNan = double.IsNaN(va);
+            bool bNan = double.IsNaN(vb);
+            if (aNan != bNan) return aNan ? 1 : -1;
+            int cmp = vb.CompareTo(va);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }));
         Array.Copy(order, 0, dst, 0, k);
         Array.Sort(dst, 0, k);
     }
 
-    private static double ComputeSubsetRatio(double[] sb, double[] sw, int[] subset, int k)
+    private static double ComputeSubsetRatio(double[] sb, double[] sw, int[] subset, int k, bool isDouble)
     {
-        double num = 0.0;
-        double den = 0.0;
-        for (int i = 0; i < k; i++)
+        if (isDouble)
         {
-            int idx = subset[i];
-            num += sb[idx];
-            den += sw[idx];
+            double num = 0.0;
+            double den = 0.0;
+            for (int i = 0; i < k; i++)
+            {
+                int idx = subset[i];
+                num += sb[idx];
+                den += sw[idx];
+            }
+            if (den > 1e-10)
+                return num / den;
+            return num > 1e-10 ? double.PositiveInfinity : 0.0;
         }
-        if (den > 1e-10)
-            return num / den;
-        return num > 1e-10 ? double.PositiveInfinity : 0.0;
+        else
+        {
+            float num = 0f;
+            float den = 0f;
+            for (int i = 0; i < k; i++)
+            {
+                int idx = subset[i];
+                num += (float)sb[idx];
+                den += (float)sw[idx];
+            }
+            float tol = (float)1e-10;
+            if (den > tol)
+                return (float)(num / den);
+            return num > tol ? double.PositiveInfinity : 0.0;
+        }
     }
 
     // The single-feature scores Sb / Sw (in TN), the selected subset and its trace ratio (Nie et al. 2008); the
@@ -432,6 +448,11 @@ public class TraceRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

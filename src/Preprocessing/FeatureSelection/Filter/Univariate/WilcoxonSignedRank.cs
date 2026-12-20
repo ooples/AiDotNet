@@ -161,7 +161,6 @@ public class WilcoxonSignedRank<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
 
             const double ZeroTol = 1e-10;
-            const double TieTol = 1e-10;
             double invSqrt2 = 1.0 / Math.Sqrt(2.0);
 
             for (int j = 0; j < p; j++)
@@ -201,7 +200,7 @@ public class WilcoxonSignedRank<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 {
                     int end = pos + 1;
                     double baseVal = absDiff[pos];
-                    while (end < m && Math.Abs(absDiff[end] - baseVal) < TieTol)
+                    while (end < m && absDiff[end] == baseVal)
                         end++;
                     int count = end - pos;
                     double avgRank = 0.5 * (pos + 1 + end);
@@ -344,6 +343,12 @@ public class WilcoxonSignedRank<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

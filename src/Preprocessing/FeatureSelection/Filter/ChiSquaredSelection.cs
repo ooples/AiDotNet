@@ -199,7 +199,8 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 }
 
                 double range = maxVal - minVal;
-                bool hasRange = range > 1e-10;
+                double rangeTol = isDouble ? 1e-10 : 1e-10f;
+                bool hasRange = range > rangeTol;
                 Array.Clear(binCounts, 0, bins);
                 Array.Clear(observed, 0, bkSize);
 
@@ -293,24 +294,15 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? chiArr[key] : (float)chiArr[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = isDouble ? chiArr[cur] : (float)chiArr[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? chiArr[a] : (float)chiArr[a];
+                double vb = isDouble ? chiArr[b] : (float)chiArr[b];
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -371,14 +363,20 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             double ap = a;
             double term = 1.0 / a;
             double sum = term;
-            for (int iter = 1; iter <= 1000; iter++)
+            bool converged = false;
+            for (int iter = 1; iter <= 100000; iter++)
             {
                 ap += 1.0;
                 term *= x / ap;
                 sum += term;
                 if (Math.Abs(term) <= Math.Abs(sum) * 1e-15)
+                {
+                    converged = true;
                     break;
+                }
             }
+            if (!converged)
+                return double.NaN;
             double pVal = sum * Math.Exp(-x + a * Math.Log(x) - lgA);
             double qVal = 1.0 - pVal;
             return qVal < 0.0 ? 0.0 : (qVal > 1.0 ? 1.0 : qVal);
@@ -390,7 +388,8 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             double c = 1.0 / fpMin;
             double d = 1.0 / b;
             double h = d;
-            for (int i = 1; i <= 1000; i++)
+            bool converged = false;
+            for (int i = 1; i <= 100000; i++)
             {
                 double an = -i * (i - a);
                 b += 2.0;
@@ -402,8 +401,13 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 double delta = d * c;
                 h *= delta;
                 if (Math.Abs(delta - 1.0) < 1e-15)
+                {
+                    converged = true;
                     break;
+                }
             }
+            if (!converged)
+                return double.NaN;
             double qVal = Math.Exp(-x + a * Math.Log(x) - lgA) * h;
             return qVal < 0.0 ? 0.0 : (qVal > 1.0 ? 1.0 : qVal);
         }
@@ -430,6 +434,12 @@ public class ChiSquaredSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

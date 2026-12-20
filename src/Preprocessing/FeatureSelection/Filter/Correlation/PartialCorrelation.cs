@@ -137,7 +137,9 @@ public class PartialCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         bool isDouble = typeof(T) == typeof(double);
         double invN = 1.0 / n;
         int size = p + 1;
-        double ssEps = n * 1e-20;
+        double ssEps = (_controlForAllOthers && p > 1)
+            ? n * 1e-20
+            : (isDouble ? 1e-10 : 1e-10f);
 
         double[] centered = ArrayPool<double>.Shared.Rent(size * n);
         double[] normInv = ArrayPool<double>.Shared.Rent(size);
@@ -429,24 +431,15 @@ public class PartialCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = Math.Abs(isDouble ? partials[key] : (float)partials[key]);
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = Math.Abs(isDouble ? partials[cur] : (float)partials[cur]);
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = Math.Abs(isDouble ? partials[a] : (float)partials[a]);
+                double vb = Math.Abs(isDouble ? partials[b] : (float)partials[b]);
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -511,6 +504,12 @@ public class PartialCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

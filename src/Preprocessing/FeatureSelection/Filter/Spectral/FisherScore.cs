@@ -208,18 +208,35 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
                 }
 
                 double invSpread = 1.0 / spread;
+                bool useReciprocal = !double.IsInfinity(invSpread);
                 Array.Clear(classSums, 0, k);
                 if (isDouble)
                 {
                     ref double xRef = ref Unsafe.As<T, double>(ref xBase);
-                    for (int i = 0; i < n; i++)
-                        classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                    if (useReciprocal)
+                    {
+                        for (int i = 0; i < n; i++)
+                            classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                            classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) / spread;
+                    }
                 }
                 else
                 {
                     ref float xRef = ref Unsafe.As<T, float>(ref xBase);
-                    for (int i = 0; i < n; i++)
-                        classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                    if (useReciprocal)
+                    {
+                        for (int i = 0; i < n; i++)
+                            classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                            classSums[classIdx[i]] += (Unsafe.Add(ref xRef, i * p + j) - mean) / spread;
+                    }
                 }
 
                 double ssBetween = 0.0;
@@ -235,21 +252,45 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
                 if (isDouble)
                 {
                     ref double xRef = ref Unsafe.As<T, double>(ref xBase);
-                    for (int i = 0; i < n; i++)
+                    if (useReciprocal)
                     {
-                        double u = (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
-                        double d = u - classMeans[classIdx[i]];
-                        ssWithin += d * d;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                            double d = u - classMeans[classIdx[i]];
+                            ssWithin += d * d;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = (Unsafe.Add(ref xRef, i * p + j) - mean) / spread;
+                            double d = u - classMeans[classIdx[i]];
+                            ssWithin += d * d;
+                        }
                     }
                 }
                 else
                 {
                     ref float xRef = ref Unsafe.As<T, float>(ref xBase);
-                    for (int i = 0; i < n; i++)
+                    if (useReciprocal)
                     {
-                        double u = (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
-                        double d = u - classMeans[classIdx[i]];
-                        ssWithin += d * d;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = (Unsafe.Add(ref xRef, i * p + j) - mean) * invSpread;
+                            double d = u - classMeans[classIdx[i]];
+                            ssWithin += d * d;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = (Unsafe.Add(ref xRef, i * p + j) - mean) / spread;
+                            double d = u - classMeans[classIdx[i]];
+                            ssWithin += d * d;
+                        }
                     }
                 }
 
@@ -279,24 +320,16 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? scores[key] : (float)scores[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? scores[a] : (float)scores[a];
+                double vb = isDouble ? scores[b] : (float)scores[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -337,6 +370,11 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

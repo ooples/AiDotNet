@@ -308,7 +308,8 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
     private static double RegularizedIncompleteBetaScalar(double a, double b, double x, double oneMinusX)
     {
         if (x <= 0.0) return 0.0;
-        if (x >= 1.0) return 1.0;
+        if (x >= 1.0)
+            return oneMinusX > 0.0 && oneMinusX < 1.0 ? 1.0 - RegularizedIncompleteBetaScalar(b, a, oneMinusX, 1.0) : 1.0;
         double bt = Math.Exp(LogGammaScalar(a + b) - LogGammaScalar(a) - LogGammaScalar(b) + a * Math.Log(x) + b * Math.Log(oneMinusX));
         if (x < (a + 1.0) / (a + b + 2.0))
             return bt * BetaContinuedFraction(a, b, x) / a;
@@ -393,6 +394,11 @@ public class FRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

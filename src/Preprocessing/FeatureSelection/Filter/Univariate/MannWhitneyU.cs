@@ -374,6 +374,12 @@ public class MannWhitneyU<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

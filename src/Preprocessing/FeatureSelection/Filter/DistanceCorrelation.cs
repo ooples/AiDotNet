@@ -149,7 +149,10 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
     private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
     {
-        int nn = n * n;
+        long cells = (long)n * n;
+        if (cells > int.MaxValue)
+            throw new ArgumentException("The distance matrix is too large to index.", nameof(data));
+        int nn = (int)cells;
         double invN = 1.0 / n;
         double invNN = 1.0 / ((double)n * n);
 
@@ -212,6 +215,7 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
             double yVariance = yVarSum * invNN;
             double sqrtYVar = Math.Sqrt(yVariance);
+            double minCorr = isDouble ? _minCorrelation : (float)_minCorrelation;
             Array.Clear(scores, 0, p);
             int candCount = 0;
 
@@ -277,11 +281,12 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                         double ratio = dcov2 / denom;
                         score = ratio > 0.0 ? Math.Sqrt(ratio) : 0.0;
                     }
-                    scores[f] = score;
-                    if (score >= _minCorrelation) candCount++;
+                    double scoreKey = isDouble ? score : (float)score;
+                    scores[f] = scoreKey;
+                    if (scoreKey >= minCorr) candCount++;
                 }
             }
-            else if (0.0 >= _minCorrelation)
+            else if (0.0 >= minCorr)
             {
                 candCount = p;
             }
@@ -308,7 +313,7 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 {
                     int idx = 0;
                     for (int f = 0; f < p; f++)
-                        if (scores[f] >= _minCorrelation) order[idx++] = f;
+                        if (scores[f] >= minCorr) order[idx++] = f;
                     Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
                     {
                         int cmp = scores[b].CompareTo(scores[a]);
@@ -366,6 +371,12 @@ public class DistanceCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

@@ -175,7 +175,6 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
 
             double n0Shift = (double)n0 * (n0 + 1) * 0.5;
             double invMid = 1.0 / midpoint;
-            const double TieTol = 1e-10;
 
             ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
             ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
@@ -201,7 +200,7 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
                 {
                     int end = pos + 1;
                     double baseVal = colVals[pos];
-                    while (end < n && Math.Abs(colVals[end] - baseVal) < TieTol)
+                    while (end < n && colVals[end] == baseVal)
                         end++;
                     double avgRank = 0.5 * (pos + 1 + end);
                     int c0Count = 0;
@@ -260,6 +259,12 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

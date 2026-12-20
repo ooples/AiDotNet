@@ -317,6 +317,12 @@ public class FisherExactTest<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

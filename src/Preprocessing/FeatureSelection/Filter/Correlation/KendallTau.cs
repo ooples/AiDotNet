@@ -239,7 +239,9 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
 
             Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
             {
-                int cmp = scores[i2].CompareTo(scores[i1]);
+                int cmp = isDouble
+                    ? scores[i2].CompareTo(scores[i1])
+                    : ((float)scores[i2]).CompareTo((float)scores[i1]);
                 return cmp != 0 ? cmp : i1.CompareTo(i2);
             }));
 
@@ -267,6 +269,12 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

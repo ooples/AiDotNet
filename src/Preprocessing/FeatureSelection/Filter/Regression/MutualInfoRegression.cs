@@ -173,7 +173,7 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
                 for (int i = 0; i < n; i++) ys[i] = ySpan[i];
             }
-            ScaleToUnitStdInPlace(ys, n, invN, sqrtN);
+            ScaleToUnitStdInPlace(ys, n, sqrtN);
 
             ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
             ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
@@ -189,7 +189,7 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         ? Unsafe.Add(ref xRefD, i * p + j)
                         : Unsafe.Add(ref xRefF, i * p + j);
                 }
-                ScaleToUnitStdInPlace(xs, n, invN, sqrtN);
+                ScaleToUnitStdInPlace(xs, n, sqrtN);
 
                 double meanPsi = 0.0;
                 for (int i = 0; i < n; i++)
@@ -197,9 +197,9 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     double xi = xs[i];
                     double yi = ys[i];
 
+                    // topK is a bounded max-heap of the k smallest distances seen so far; its root is the k-th smallest.
                     for (int t = 0; t < kNeighbors; t++)
                         topK[t] = double.PositiveInfinity;
-                    double kthMax = double.PositiveInfinity;
 
                     for (int m = 0; m < n; m++)
                     {
@@ -207,20 +207,13 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         double dx = Math.Abs(xi - xs[m]);
                         double dy = Math.Abs(yi - ys[m]);
                         double dist = dx > dy ? dx : dy;
-                        if (dist < kthMax)
+                        if (dist < topK[0])
                         {
-                            int pos = kNeighbors - 1;
-                            while (pos > 0 && dist < topK[pos - 1])
-                            {
-                                topK[pos] = topK[pos - 1];
-                                pos--;
-                            }
-                            topK[pos] = dist;
-                            kthMax = topK[kNeighbors - 1];
+                            ReplaceMaxHeapRoot(topK, kNeighbors, dist);
                         }
                     }
 
-                    double radius = kthMax;
+                    double radius = topK[0];
                     int nx = 0;
                     int ny = 0;
                     for (int m = 0; m < n; m++)
@@ -276,11 +269,28 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         }
     }
 
-    private static void ScaleToUnitStdInPlace(double[] values, int n, double invN, double sqrtN)
+    private static void ReplaceMaxHeapRoot(double[] heap, int count, double value)
+    {
+        int i = 0;
+        while (true)
+        {
+            int left = 2 * i + 1;
+            if (left >= count) break;
+            int right = left + 1;
+            int largest = right < count && heap[right] > heap[left] ? right : left;
+            if (!(heap[largest] > value)) break;
+            heap[i] = heap[largest];
+            i = largest;
+        }
+
+        heap[i] = value;
+    }
+
+    private static void ScaleToUnitStdInPlace(double[] values, int n, double sqrtN)
     {
         double sum = 0.0;
         for (int i = 0; i < n; i++) sum += values[i];
-        double mean = sum * invN;
+        double mean = sum / n;
 
         double largest = 0.0;
         for (int i = 0; i < n; i++)
@@ -315,6 +325,12 @@ public class MutualInfoRegression<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;
+
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {p}).");
+        }
 
         if (typeof(T) == typeof(double))
         {

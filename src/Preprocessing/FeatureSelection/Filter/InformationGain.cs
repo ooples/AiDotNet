@@ -82,9 +82,11 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            FitFastCpu(data, target, n, p);
-            IsFitted = true;
-            return;
+            if (FitFastCpu(data, target, n, p))
+            {
+                IsFitted = true;
+                return;
+            }
         }
 
         // Compute target entropy
@@ -216,7 +218,7 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         return new Matrix<T>(result);
     }
 
-    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    private bool FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
     {
         int nBins = _nBins;
         int[] rawLabels = ArrayPool<int>.Shared.Rent(n);
@@ -280,7 +282,11 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 }
             }
 
-            int jointLen = nBins * nClasses;
+            const int MaxDenseJointCells = 1 << 22;
+            long jointLenLong = (long)nBins * nClasses;
+            if (jointLenLong > MaxDenseJointCells)
+                return false;
+            int jointLen = (int)jointLenLong;
             binCounts = ArrayPool<int>.Shared.Rent(nBins);
             jointCounts = ArrayPool<int>.Shared.Rent(jointLen);
             var gains = new double[p];
@@ -364,6 +370,7 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
 
             _informationGains = gains;
             _selectedIndices = SelectTopKIndicesSorted(gains, p, Math.Min(_nFeaturesToSelect, p));
+            return true;
         }
         finally
         {
@@ -403,6 +410,12 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

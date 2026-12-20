@@ -87,9 +87,11 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             GradientTape<T>.Current is null &&
             (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            FitFastCpu(data, target, n, p);
-            IsFitted = true;
-            return;
+            if (FitFastCpu(data, target, n, p))
+            {
+                IsFitted = true;
+                return;
+            }
         }
 
         var info = DiscreteInformation<T>.ForTarget(
@@ -142,8 +144,9 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }
 
-    private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    private bool FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
     {
+        const int MaxDenseTableCells = 4 * 1024 * 1024;
         double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         int nBins = _nBins;
         int[] rawLabels = ArrayPool<int>.Shared.Rent(n);
@@ -214,7 +217,10 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 }
             }
 
-            int jointTargetLen = nBins * nClasses;
+            long jointTargetLenLong = (long)nBins * nClasses;
+            if (jointTargetLenLong > MaxDenseTableCells)
+                return false;
+            int jointTargetLen = (int)jointTargetLenLong;
             binCounts = ArrayPool<int>.Shared.Rent(nBins);
             jointTarget = ArrayPool<int>.Shared.Rent(jointTargetLen);
 
@@ -239,15 +245,22 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
+                    double scale = 1.0;
                     double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        minVal *= 0.5;
+                        maxVal *= 0.5;
+                        range = maxVal - minVal;
+                    }
                     if (range > tol)
                     {
                         for (int i = 0; i < n; i++)
                         {
                             double v = Unsafe.Add(ref dRef, i * p + f);
-                            int b = (int)Math.Floor((v - minVal) / range * binScale);
-                            if (b < 0) b = 0;
-                            else if (b > maxBin) b = maxBin;
+                            double pos = Math.Truncate((v * scale - minVal) / range * binScale);
+                            int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                             binnedCols[colOff + i] = b;
                             binCounts[b]++;
                             jointTarget[b * nClasses + classIndex[i]]++;
@@ -263,23 +276,33 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 else
                 {
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
+                    float minVal = Unsafe.Add(ref dRef, f);
+                    float maxVal = minVal;
                     for (int i = 1; i < n; i++)
                     {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        float v = Unsafe.Add(ref dRef, i * p + f);
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
-                    double range = maxVal - minVal;
-                    if (range > tol)
+                    float scale = 1.0f;
+                    float range = maxVal - minVal;
+                    if (float.IsInfinity(range))
+                    {
+                        scale = 0.5f;
+                        minVal *= 0.5f;
+                        maxVal *= 0.5f;
+                        range = maxVal - minVal;
+                    }
+                    float tolF = (float)tol;
+                    float binScaleF = maxBin;
+                    if (range > tolF)
                     {
                         for (int i = 0; i < n; i++)
                         {
-                            double v = Unsafe.Add(ref dRef, i * p + f);
-                            int b = (int)Math.Floor((v - minVal) / range * binScale);
-                            if (b < 0) b = 0;
-                            else if (b > maxBin) b = maxBin;
+                            float v = Unsafe.Add(ref dRef, i * p + f);
+                            float scaledPos = (v * scale - minVal) / range * binScaleF;
+                            double pos = Math.Truncate(scaledPos);
+                            int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                             binnedCols[colOff + i] = b;
                             binCounts[b]++;
                             jointTarget[b * nClasses + classIndex[i]]++;
@@ -317,10 +340,8 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             }
 
             int numToSelect = Math.Min(_nFeaturesToSelect, p);
-            int pairLen = nBins * nBins;
-            int tripleLen = pairLen * nClasses;
-            pairCounts = ArrayPool<int>.Shared.Rent(pairLen);
-            tripleCounts = ArrayPool<int>.Shared.Rent(tripleLen);
+            int pairLen = 0;
+            int tripleLen = 0;
             Array.Clear(meanRel, 0, p);
             Array.Clear(finalScores, 0, p);
             Array.Clear(isSelected, 0, p);
@@ -340,6 +361,18 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             isSelected[firstBest] = 1;
             finalScores[firstBest] = firstScore;
 
+            if (numToSelect > 1)
+            {
+                long pairLenLong = (long)nBins * nBins;
+                long tripleLenLong = pairLenLong * nClasses;
+                if (tripleLenLong > MaxDenseTableCells)
+                    return false;
+                pairLen = (int)pairLenLong;
+                tripleLen = (int)tripleLenLong;
+                pairCounts = ArrayPool<int>.Shared.Rent(pairLen);
+                tripleCounts = ArrayPool<int>.Shared.Rent(tripleLen);
+            }
+            if (pairCounts is not null && tripleCounts is not null)
             for (int step = 1; step < numToSelect; step++)
             {
                 int last = selected[step - 1];
@@ -423,6 +456,7 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             _relevanceScores = relVec;
             _disrScores = disrVec;
             _selectedIndices = selected;
+            return true;
         }
         finally
         {
@@ -447,6 +481,11 @@ public class DISR<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

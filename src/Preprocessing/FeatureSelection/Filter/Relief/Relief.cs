@@ -119,7 +119,7 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         bool isDouble = typeof(T) == typeof(double);
         var sampleIndices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(m).ToArray();
 
-        int[] classId = ArrayPool<int>.Shared.Rent(n);
+        double[] classVal = ArrayPool<double>.Shared.Rent(n);
         double[] scaled = ArrayPool<double>.Shared.Rent(n * p);
         double[] weights = ArrayPool<double>.Shared.Rent(p);
         int[] order = ArrayPool<int>.Shared.Rent(p);
@@ -130,13 +130,13 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             {
                 ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
                 for (int i = 0; i < n; i++)
-                    classId[i] = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    classVal[i] = Unsafe.Add(ref yRef, i);
             }
             else
             {
                 ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
                 for (int i = 0; i < n; i++)
-                    classId[i] = (int)Math.Round(Unsafe.Add(ref yRef, i));
+                    classVal[i] = Unsafe.Add(ref yRef, i);
             }
 
             ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
@@ -165,20 +165,28 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                     }
                 }
 
+                double scale = 1.0;
                 double range = maxVal - minVal;
+                if (double.IsInfinity(range))
+                {
+                    scale = 0.5;
+                    minVal *= 0.5;
+                    maxVal *= 0.5;
+                    range = maxVal - minVal;
+                }
                 if (range > 1e-10)
                 {
                     if (isDouble)
                     {
                         ref double xRef = ref Unsafe.As<T, double>(ref xBase);
                         for (int i = 0; i < n; i++)
-                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) - minVal) / range;
+                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) * scale - minVal) / range;
                     }
                     else
                     {
                         ref float xRef = ref Unsafe.As<T, float>(ref xBase);
                         for (int i = 0; i < n; i++)
-                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) - minVal) / range;
+                            scaled[i * p + f] = (Unsafe.Add(ref xRef, i * p + f) * scale - minVal) / range;
                     }
                 }
                 else
@@ -195,7 +203,7 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                 for (int sIdx = 0; sIdx < m; sIdx++)
                 {
                     int s = sampleIndices[sIdx];
-                    int sClass = classId[s];
+                    double sClass = classVal[s];
                     int sOff = s * p;
 
                     int bestHit = -1;
@@ -216,7 +224,7 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                             distSq += d * d;
                         }
 
-                        if (classId[j] == sClass)
+                        if (classVal[j] == sClass)
                         {
                             if (distSq < bestHitDist)
                             {
@@ -269,24 +277,16 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int f = 0; f < p; f++)
                 order[f] = f;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = weights[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = weights[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? weights[a] : (float)weights[a];
+                double vb = isDouble ? weights[b] : (float)weights[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -298,7 +298,7 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             ArrayPool<int>.Shared.Return(order);
             ArrayPool<double>.Shared.Return(weights);
             ArrayPool<double>.Shared.Return(scaled);
-            ArrayPool<int>.Shared.Return(classId);
+            ArrayPool<double>.Shared.Return(classVal);
         }
     }
 
@@ -323,6 +323,11 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

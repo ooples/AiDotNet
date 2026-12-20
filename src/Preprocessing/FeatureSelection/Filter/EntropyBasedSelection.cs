@@ -178,7 +178,6 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int nBins = _nBins;
         int maxBin = nBins - 1;
         double binScale = maxBin;
-        double invN = 1.0 / n;
         double minEntropy = _minEntropyRatio * Math.Log(nBins);
         var scores = new double[p];
         int[] binCounts = ArrayPool<int>.Shared.Rent(nBins);
@@ -255,7 +254,7 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     int bc = binCounts[b];
                     if (bc > 0)
                     {
-                        double prob = bc * invN;
+                        double prob = (double)bc / n;
                         entropy -= prob * Math.Log(prob);
                     }
                 }
@@ -289,6 +288,12 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

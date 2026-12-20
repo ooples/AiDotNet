@@ -180,45 +180,35 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
 
             for (int j = 0; j < p; j++)
             {
-                double minVal = double.PositiveInfinity;
-                double maxVal = double.NegativeInfinity;
-                if (isDouble)
-                {
-                    ref double xRef = ref Unsafe.As<T, double>(ref xBase);
-                    for (int i = 0; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref xRef, i * p + j);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                }
-                else
-                {
-                    ref float xRef = ref Unsafe.As<T, float>(ref xBase);
-                    for (int i = 0; i < n; i++)
-                    {
-                        double v = Unsafe.Add(ref xRef, i * p + j);
-                        if (v < minVal) minVal = v;
-                        if (v > maxVal) maxVal = v;
-                    }
-                }
-
-                double width = (maxVal - minVal) / bins;
-                if (width < 1e-10)
-                    width = 1.0;
-
                 Array.Clear(binCounts, 0, bins);
                 Array.Clear(jointCounts, 0, jkSize);
 
                 if (isDouble)
                 {
                     ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                    double minVal = double.PositiveInfinity;
+                    double maxVal = double.NegativeInfinity;
                     for (int i = 0; i < n; i++)
                     {
-                        double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / width;
-                        int b = (int)Math.Truncate(pos);
-                        if (b < 0) b = 0;
-                        else if (b >= bins) b = bins - 1;
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                    double scale = 1.0;
+                    double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        minVal *= 0.5;
+                        maxVal *= 0.5;
+                        range = maxVal - minVal;
+                    }
+                    double width = range / bins;
+                    if (width < 1e-10) width = 1.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double pos = Math.Truncate((Unsafe.Add(ref xRef, i * p + j) * scale - minVal) / width);
+                        int b = !(pos >= 0.0) ? 0 : (pos >= bins - 1 ? bins - 1 : (int)pos);
                         binCounts[b]++;
                         jointCounts[b * k + yClass[i]]++;
                     }
@@ -226,12 +216,29 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                 else
                 {
                     ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                    float minVal = float.PositiveInfinity;
+                    float maxVal = float.NegativeInfinity;
                     for (int i = 0; i < n; i++)
                     {
-                        double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / width;
-                        int b = (int)Math.Truncate(pos);
-                        if (b < 0) b = 0;
-                        else if (b >= bins) b = bins - 1;
+                        float v = Unsafe.Add(ref xRef, i * p + j);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                    float scale = 1.0f;
+                    float range = maxVal - minVal;
+                    if (float.IsInfinity(range))
+                    {
+                        scale = 0.5f;
+                        minVal *= 0.5f;
+                        maxVal *= 0.5f;
+                        range = maxVal - minVal;
+                    }
+                    float width = range / bins;
+                    if (width < 1e-10f) width = 1.0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double pos = Math.Truncate((Unsafe.Add(ref xRef, i * p + j) * scale - minVal) / width);
+                        int b = !(pos >= 0.0) ? 0 : (pos >= bins - 1 ? bins - 1 : (int)pos);
                         binCounts[b]++;
                         jointCounts[b * k + yClass[i]]++;
                     }
@@ -300,24 +307,16 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? ratios[key] : (float)ratios[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = isDouble ? ratios[cur] : (float)ratios[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? ratios[a] : (float)ratios[a];
+                double vb = isDouble ? ratios[b] : (float)ratios[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -360,6 +359,11 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

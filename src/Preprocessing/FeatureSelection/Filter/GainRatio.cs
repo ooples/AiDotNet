@@ -254,21 +254,31 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                 else
                 {
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
+                    float minVal = Unsafe.Add(ref dRef, f);
+                    float maxVal = minVal;
                     for (int i = 1; i < n; i++)
                     {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        float v = Unsafe.Add(ref dRef, i * p + f);
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
-                    double range = maxVal - minVal;
-                    if (range > tol)
+                    float fScale = 1f;
+                    float range = maxVal - minVal;
+                    if (float.IsInfinity(range))
                     {
+                        fScale = 0.5f;
+                        minVal *= fScale;
+                        maxVal *= fScale;
+                        range = maxVal - minVal;
+                    }
+                    if (range > (float)tol)
+                    {
+                        float nBinsF = nBins;
                         for (int i = 0; i < n; i++)
                         {
-                            double v = Unsafe.Add(ref dRef, i * p + f);
-                            int b = (int)Math.Truncate((v - minVal) / range * nBins);
+                            float v = Unsafe.Add(ref dRef, i * p + f);
+                            float pos = ((v * fScale - minVal) / range) * nBinsF;
+                            int b = (int)Math.Truncate(pos);
                             if (b < 0) b = 0;
                             else if (b > maxBin) b = maxBin;
                             binCounts[b]++;
@@ -376,6 +386,12 @@ public class GainRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

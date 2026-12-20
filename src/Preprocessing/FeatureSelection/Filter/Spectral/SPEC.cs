@@ -273,6 +273,8 @@ public class SPEC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountFeat
                     if (linked[rowOff + j])
                     {
                         double w = Math.Exp(distSq[rowOff + j] * negCoeff);
+                        if (!isDouble)
+                            w = (float)w;
                         distSq[rowOff + j] = w;
                         rowSum += w;
                     }
@@ -384,11 +386,23 @@ public class SPEC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountFeat
 
                     double invLargest = 1.0 / largest;
                     double normSq = 0.0;
-                    for (int i = 0; i < n; i++)
+                    if (!double.IsInfinity(invLargest))
                     {
-                        double s = colBuf[i] * invLargest;
-                        colBuf[i] = s;
-                        normSq += s * s;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double s = colBuf[i] * invLargest;
+                            colBuf[i] = s;
+                            normSq += s * s;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            double s = colBuf[i] / largest;
+                            colBuf[i] = s;
+                            normSq += s * s;
+                        }
                     }
 
                     double norm = Math.Sqrt(normSq);
@@ -438,24 +452,16 @@ public class SPEC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountFeat
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int f = 0; f < p; f++)
                 order[f] = f;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? scores[key] : (float)scores[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? scores[a] : (float)scores[a];
+                double vb = isDouble ? scores[b] : (float)scores[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -491,6 +497,11 @@ public class SPEC<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountFeat
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

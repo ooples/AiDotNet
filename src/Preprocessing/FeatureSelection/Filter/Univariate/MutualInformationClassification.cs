@@ -145,7 +145,7 @@ public class MutualInformationClassification<T> : TransformerBase<T, Matrix<T>, 
         ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
         for (int i = 0; i < n; i++)
         {
-            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            double yv = (int)Math.Round(isDouble ? ySpanD[i] : ySpanF[i]);
             if (!classMap.TryGetValue(yv, out int cid))
             {
                 cid = classCount++;
@@ -211,11 +211,11 @@ public class MutualInformationClassification<T> : TransformerBase<T, Matrix<T>, 
                     Array.Clear(xCounts, 0, bins);
                     Array.Clear(joint, 0, bins * classCount);
                     double xRange = xMax - xMin;
-                    double xScale = xRange > 1e-10 ? bins / xRange : 0.0;
+                    bool hasRange = xRange > 1e-10;
                     for (int i = 0; i < n; i++)
                     {
                         double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
-                        int xb = xScale == 0.0 ? 0 : (int)Math.Truncate((v - xMin) * xScale);
+                        int xb = !hasRange ? 0 : (int)Math.Truncate(((v - xMin) / xRange) * bins);
                         if (xb < 0) xb = 0;
                         else if (xb >= bins) xb = bins - 1;
                         xCounts[xb]++;
@@ -286,6 +286,12 @@ public class MutualInformationClassification<T> : TransformerBase<T, Matrix<T>, 
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

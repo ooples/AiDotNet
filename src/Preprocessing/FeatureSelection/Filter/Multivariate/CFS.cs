@@ -165,30 +165,64 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
             var ySpan = target.AsSpan();
             bool isDouble = typeof(T) == typeof(double);
 
+            double minY = double.PositiveInfinity;
+            double maxY = double.NegativeInfinity;
             if (isDouble)
             {
                 ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-                for (int i = 0; i < n; i++) meanY += Unsafe.Add(ref yRef, i);
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    if (v < minY) minY = v;
+                    if (v > maxY) maxY = v;
+                    meanY += v;
+                }
                 meanY *= invN;
                 for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref yRef, i) - meanY;
             }
             else
             {
                 ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-                for (int i = 0; i < n; i++) meanY += Unsafe.Add(ref yRef, i);
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref yRef, i);
+                    if (v < minY) minY = v;
+                    if (v > maxY) maxY = v;
+                    meanY += v;
+                }
                 meanY *= invN;
                 for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref yRef, i) - meanY;
             }
 
-            double syy = 0.0;
-            for (int i = 0; i < n; i++) syy += yCentered[i] * yCentered[i];
-            double yInvNorm = syy > 1e-20 ? 1.0 / Math.Sqrt(syy) : 0.0;
+            double yInvNorm = 0.0;
+            if (minY != maxY)
+            {
+                double yScale = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double a = Math.Abs(yCentered[i]);
+                    if (a > yScale) yScale = a;
+                }
+                if (yScale > 0.0)
+                {
+                    double syy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double u = yCentered[i] / yScale;
+                        yCentered[i] = u;
+                        syy += u * u;
+                    }
+                    if (syy > 0.0) yInvNorm = 1.0 / Math.Sqrt(syy);
+                }
+            }
 
             var dataSpan = data.AsSpan();
             for (int f = 0; f < p; f++)
             {
                 int colOff = f * n;
                 double meanX = 0.0;
+                double minX = double.PositiveInfinity;
+                double maxX = double.NegativeInfinity;
                 if (isDouble)
                 {
                     ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
@@ -196,6 +230,8 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                     {
                         double v = Unsafe.Add(ref dRef, i * p + f);
                         xCols[colOff + i] = v;
+                        if (v < minX) minX = v;
+                        if (v > maxX) maxX = v;
                         meanX += v;
                     }
                 }
@@ -206,27 +242,54 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                     {
                         double v = Unsafe.Add(ref dRef, i * p + f);
                         xCols[colOff + i] = v;
+                        if (v < minX) minX = v;
+                        if (v > maxX) maxX = v;
                         meanX += v;
                     }
                 }
 
+                if (minX == maxX)
+                {
+                    xInvNorm[f] = 0.0;
+                    rTarget[f] = 0.0;
+                    rFeat[f * p + f] = 0.0;
+                    continue;
+                }
+
                 meanX *= invN;
-                double sxx = 0.0;
-                double sxy = 0.0;
+                double xScale = 0.0;
                 for (int i = 0; i < n; i++)
                 {
                     double dx = xCols[colOff + i] - meanX;
                     xCols[colOff + i] = dx;
-                    sxx += dx * dx;
-                    sxy += dx * yCentered[i];
+                    double a = Math.Abs(dx);
+                    if (a > xScale) xScale = a;
                 }
 
-                if (sxx > 1e-20)
+                if (xScale > 0.0)
                 {
-                    double invNx = 1.0 / Math.Sqrt(sxx);
-                    xInvNorm[f] = invNx;
-                    rTarget[f] = yInvNorm > 0.0 ? Math.Abs(sxy * invNx * yInvNorm) : 0.0;
-                    rFeat[f * p + f] = 1.0;
+                    double sxx = 0.0;
+                    double sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double u = xCols[colOff + i] / xScale;
+                        xCols[colOff + i] = u;
+                        sxx += u * u;
+                        sxy += u * yCentered[i];
+                    }
+                    if (sxx > 0.0)
+                    {
+                        double invNx = 1.0 / Math.Sqrt(sxx);
+                        xInvNorm[f] = invNx;
+                        rTarget[f] = yInvNorm > 0.0 ? Math.Abs(sxy * invNx * yInvNorm) : 0.0;
+                        rFeat[f * p + f] = 1.0;
+                    }
+                    else
+                    {
+                        xInvNorm[f] = 0.0;
+                        rTarget[f] = 0.0;
+                        rFeat[f * p + f] = 0.0;
+                    }
                 }
                 else
                 {
@@ -282,8 +345,6 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                 ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(corrSpan));
                 for (int f = 0; f < p; f++) Unsafe.Add(ref cRef, f) = (float)rTarget[f];
             }
-            _featureClassCorrelations = corrVec;
-
             int numToSelect = Math.Min(_nFeaturesToSelect, p);
             Array.Clear(withSelected, 0, p);
             Array.Clear(isSelected, 0, p);
@@ -296,15 +357,18 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                 double count = step + 1.0;
                 int bestIdx = -1;
                 double bestMerit = double.NegativeInfinity;
+                bool bestValid = false;
                 for (int f = 0; f < p; f++)
                 {
                     if (isSelected[f] != 0) continue;
                     double denom = Math.Sqrt(count + 2.0 * (selectedPairs + withSelected[f]));
                     double merit = denom > 1e-10 ? (selectedClass + rTarget[f]) / denom : 0.0;
-                    if (merit > bestMerit)
+                    bool valid = !double.IsNaN(merit);
+                    if (bestIdx < 0 || (!bestValid && valid) || (valid && merit > bestMerit))
                     {
                         bestMerit = merit;
                         bestIdx = f;
+                        bestValid = valid;
                     }
                 }
 
@@ -318,6 +382,7 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
             }
 
             Array.Sort(selected);
+            _featureClassCorrelations = corrVec;
             _selectedIndices = selected;
         }
         finally
@@ -337,6 +402,11 @@ public class CFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

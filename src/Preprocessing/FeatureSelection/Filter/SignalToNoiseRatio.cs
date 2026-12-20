@@ -258,15 +258,16 @@ public class SignalToNoiseRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 }
             }
 
+            double eps = isDouble ? 1e-10 : 1e-10f;
             int candCount = 0;
             for (int f = 0; f < p; f++)
             {
                 double stdSum = Math.Sqrt(ss0[f] * invN0) + Math.Sqrt(ss1[f] * invN1);
                 double absDiff = Math.Abs(mean0[f] - mean1[f]);
                 double snr;
-                if (stdSum > 1e-10)
+                if (stdSum > eps)
                     snr = absDiff / stdSum;
-                else if (absDiff > 1e-10)
+                else if (absDiff > eps)
                     snr = double.PositiveInfinity;
                 else
                     snr = 0.0;
@@ -355,6 +356,12 @@ public class SignalToNoiseRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

@@ -140,7 +140,15 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 }
             }
 
+            double yScale = 1.0;
             double yRange = yMax - yMin;
+            if (double.IsInfinity(yRange))
+            {
+                yScale = 0.5;
+                yMin *= yScale;
+                yMax *= yScale;
+                yRange = yMax - yMin;
+            }
             bool yHasRange = yRange > 1e-10;
             Array.Clear(yCounts, 0, bins);
             if (isDouble)
@@ -151,7 +159,7 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     int b = 0;
                     if (yHasRange)
                     {
-                        double pos = (Unsafe.Add(ref yRef, i) - yMin) / yRange * binScale;
+                        double pos = (Unsafe.Add(ref yRef, i) * yScale - yMin) / yRange * binScale;
                         b = (int)Math.Truncate(pos);
                         if (b < 0) b = 0;
                         else if (b >= bins) b = binScale;
@@ -168,7 +176,7 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     int b = 0;
                     if (yHasRange)
                     {
-                        double pos = (Unsafe.Add(ref yRef, i) - yMin) / yRange * binScale;
+                        double pos = (Unsafe.Add(ref yRef, i) * yScale - yMin) / yRange * binScale;
                         b = (int)Math.Truncate(pos);
                         if (b < 0) b = 0;
                         else if (b >= bins) b = binScale;
@@ -216,7 +224,15 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     }
                 }
 
+                double xScale = 1.0;
                 double range = maxVal - minVal;
+                if (double.IsInfinity(range))
+                {
+                    xScale = 0.5;
+                    minVal *= xScale;
+                    maxVal *= xScale;
+                    range = maxVal - minVal;
+                }
                 bool hasRange = range > 1e-10;
                 Array.Clear(xCounts, 0, bins);
                 Array.Clear(jointCounts, 0, bbSize);
@@ -229,7 +245,7 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         int b = 0;
                         if (hasRange)
                         {
-                            double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / range * binScale;
+                            double pos = (Unsafe.Add(ref xRef, i * p + j) * xScale - minVal) / range * binScale;
                             b = (int)Math.Truncate(pos);
                             if (b < 0) b = 0;
                             else if (b >= bins) b = binScale;
@@ -246,7 +262,7 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         int b = 0;
                         if (hasRange)
                         {
-                            double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / range * binScale;
+                            double pos = (Unsafe.Add(ref xRef, i * p + j) * xScale - minVal) / range * binScale;
                             b = (int)Math.Truncate(pos);
                             if (b < 0) b = 0;
                             else if (b >= bins) b = binScale;
@@ -300,24 +316,15 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? scores[key] : (float)scores[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = isDouble ? scores[a] : (float)scores[a];
+                double vb = isDouble ? scores[b] : (float)scores[b];
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -356,6 +363,12 @@ public class SymmetricUncertainty<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

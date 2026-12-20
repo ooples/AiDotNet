@@ -221,6 +221,7 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
 
             double pairs = (double)n * (n - 1) * 0.5;
             double sqrtUntiedY = Math.Sqrt(pairs - yTies);
+            double minCorr = isDouble ? _minCorrelation : (float)_minCorrelation;
             var dataSpan = data.AsSpan();
             int candCount = 0;
 
@@ -287,9 +288,9 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                 double denom = Math.Sqrt(pairs - xTies) * sqrtUntiedY;
                 double tau = denom > 1e-10 ? signSum / denom : 0.0;
                 corrs[f] = tau;
-                double absTau = Math.Abs(tau);
+                double absTau = isDouble ? Math.Abs(tau) : Math.Abs((float)tau);
                 absCorrs[f] = absTau;
-                if (absTau >= _minCorrelation) candCount++;
+                if (absTau >= minCorr) candCount++;
             }
 
             var cVec = new Vector<T>(p);
@@ -314,7 +315,7 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                 {
                     int idx = 0;
                     for (int f = 0; f < p; f++)
-                        if (absCorrs[f] >= _minCorrelation) order[idx++] = f;
+                        if (absCorrs[f] >= minCorr) order[idx++] = f;
                     Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
                     {
                         int cmp = absCorrs[b].CompareTo(absCorrs[a]);
@@ -372,6 +373,12 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

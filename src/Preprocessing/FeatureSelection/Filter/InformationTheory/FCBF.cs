@@ -251,14 +251,21 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
-                    double width = (maxVal - minVal) / nBins;
+                    double scale = 1.0;
+                    double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        minVal *= 0.5;
+                        maxVal *= 0.5;
+                        range = maxVal - minVal;
+                    }
+                    double width = range / nBins;
                     if (width < 1e-10) width = 1.0;
-                    double invWidth = 1.0 / width;
                     for (int i = 0; i < n; i++)
                     {
-                        int b = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + f) - minVal) * invWidth);
-                        if (b < 0) b = 0;
-                        else if (b > maxBin) b = maxBin;
+                        double pos = Math.Truncate((Unsafe.Add(ref dRef, i * p + f) * scale - minVal) / width);
+                        int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                         binnedCols[colOff + i] = b;
                         binCounts[b]++;
                         jointTarget[b * nClasses + classIndex[i]]++;
@@ -267,22 +274,29 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 else
                 {
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                    double minVal = Unsafe.Add(ref dRef, f);
-                    double maxVal = minVal;
+                    float minVal = Unsafe.Add(ref dRef, f);
+                    float maxVal = minVal;
                     for (int i = 1; i < n; i++)
                     {
-                        double v = Unsafe.Add(ref dRef, i * p + f);
+                        float v = Unsafe.Add(ref dRef, i * p + f);
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
-                    double width = (maxVal - minVal) / nBins;
-                    if (width < 1e-10) width = 1.0;
-                    double invWidth = 1.0 / width;
+                    float scale = 1.0f;
+                    float range = maxVal - minVal;
+                    if (float.IsInfinity(range))
+                    {
+                        scale = 0.5f;
+                        minVal *= 0.5f;
+                        maxVal *= 0.5f;
+                        range = maxVal - minVal;
+                    }
+                    float width = range / nBins;
+                    if (width < 1e-10f) width = 1.0f;
                     for (int i = 0; i < n; i++)
                     {
-                        int b = (int)Math.Floor((Unsafe.Add(ref dRef, i * p + f) - minVal) * invWidth);
-                        if (b < 0) b = 0;
-                        else if (b > maxBin) b = maxBin;
+                        double pos = Math.Truncate((Unsafe.Add(ref dRef, i * p + f) * scale - minVal) / width);
+                        int b = !(pos >= 0.0) ? 0 : (pos >= maxBin ? maxBin : (int)pos);
                         binnedCols[colOff + i] = b;
                         binCounts[b]++;
                         jointTarget[b * nClasses + classIndex[i]]++;
@@ -311,7 +325,7 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 double denom = hx + hY;
                 double su = denom > 1e-10 ? 2.0 * (denom - hxy) / denom : 0.0;
                 suTarget[f] = su;
-                if (su >= _threshold)
+                if (!(su < _threshold))
                     candidates[candCount++] = f;
             }
 
@@ -431,6 +445,11 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

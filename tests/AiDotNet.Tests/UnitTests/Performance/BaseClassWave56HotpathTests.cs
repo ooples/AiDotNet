@@ -351,17 +351,35 @@ public class BaseClassWave56HotpathTests
         var (xMulti, yMulti) = MakeClassData(1024, 64, 4, 5611);
         var (xBin, yBin) = MakeClassData(512, 64, 2, 5612);
 
-        RunBench("MultivariateMIFS.FitTransform", () => new MifsDouble(nFeaturesToSelect: 10, nBins: 10, beta: 1.0).FitTransform(xInfo, yInfo));
-        RunBench("InformationTheoryGainRatio.FitTransform", () => new GainRatioDouble(nFeaturesToSelect: 10, nBins: 10).FitTransform(xMulti, yMulti));
-        RunBench("UnivariateInformationGain.FitTransform", () => new UnivIgDouble(nFeaturesToSelect: 10, nBins: 10, useGainRatio: true).FitTransform(xMulti, yMulti));
-        RunBench("UnivariateChiSquareTest.FitTransform", () => new UnivChiDouble(nFeaturesToSelect: 10, pValueThreshold: 0.05, nBins: 10).FitTransform(xMulti, yMulti));
-        RunBench("StatisticalANOVASelector.FitTransform", () => new StatAnovaDouble(nFeaturesToSelect: 10).FitTransform(xMulti, yMulti));
-        RunBench("StatisticalMannWhitneyU.FitTransform", () => new StatMwuDouble(nFeaturesToSelect: 10, alpha: 0.05).FitTransform(xBin, yBin));
+        var r1 = RunBench("MultivariateMIFS.FitTransform", () => new MifsDouble(nFeaturesToSelect: 10, nBins: 10, beta: 1.0).FitTransform(xInfo, yInfo));
+        Assert.Equal(xInfo.Rows, r1.Rows);
+        Assert.Equal(10, r1.Columns);
+
+        var r2 = RunBench("InformationTheoryGainRatio.FitTransform", () => new GainRatioDouble(nFeaturesToSelect: 10, nBins: 10).FitTransform(xMulti, yMulti));
+        Assert.Equal(xMulti.Rows, r2.Rows);
+        Assert.Equal(10, r2.Columns);
+
+        var r3 = RunBench("UnivariateInformationGain.FitTransform", () => new UnivIgDouble(nFeaturesToSelect: 10, nBins: 10, useGainRatio: true).FitTransform(xMulti, yMulti));
+        Assert.Equal(xMulti.Rows, r3.Rows);
+        Assert.Equal(10, r3.Columns);
+
+        var r4 = RunBench("UnivariateChiSquareTest.FitTransform", () => new UnivChiDouble(nFeaturesToSelect: 10, pValueThreshold: 0.05, nBins: 10).FitTransform(xMulti, yMulti));
+        Assert.Equal(xMulti.Rows, r4.Rows);
+        Assert.True(r4.Columns > 0);
+
+        var r5 = RunBench("StatisticalANOVASelector.FitTransform", () => new StatAnovaDouble(nFeaturesToSelect: 10).FitTransform(xMulti, yMulti));
+        Assert.Equal(xMulti.Rows, r5.Rows);
+        Assert.Equal(10, r5.Columns);
+
+        var r6 = RunBench("StatisticalMannWhitneyU.FitTransform", () => new StatMwuDouble(nFeaturesToSelect: 10, alpha: 0.05).FitTransform(xBin, yBin));
+        Assert.Equal(xBin.Rows, r6.Rows);
+        Assert.True(r6.Columns > 0);
     }
 
-    private void RunBench(string name, Action action)
+    private TResult RunBench<TResult>(string name, Func<TResult> action)
     {
-        for (int w = 0; w < 2; w++) action();
+        TResult result = action();
+        result = action();
 
         const int runs = 7;
         var times = new double[runs];
@@ -372,7 +390,7 @@ public class BaseClassWave56HotpathTests
         {
             long b0 = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            result = action();
             long t1 = Stopwatch.GetTimestamp();
             long b1 = AllocationMeter.GetAllocatedBytes();
             times[r] = (t1 - t0) * 1000.0 / freq;
@@ -387,5 +405,6 @@ public class BaseClassWave56HotpathTests
             CultureInfo.InvariantCulture,
             "WAVE56_BENCH|{0}|{1:F4}|{2}",
             name, medMs, medBytes));
+        return result;
     }
 }

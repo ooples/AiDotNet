@@ -171,7 +171,6 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
 
             int bins = _nBins;
-            double invBins = 1.0 / bins;
             for (int j = 0; j < p; j++)
             {
                 order[j] = j;
@@ -189,10 +188,16 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                 double range = xMax - xMin;
                 if (range < 1e-10) range = 1.0;
 
+                float xMinF = (float)xMin;
+                float rangeF = (float)xMax - xMinF;
+                if (rangeF < 1e-10f) rangeF = 1.0f;
+
                 double bestGain = 0.0;
                 for (int b = 1; b < bins; b++)
                 {
-                    double threshold = xMin + range * b * invBins;
+                    double threshold = isDouble
+                        ? xMin + (range * b) / bins
+                        : (double)(xMinF + (rangeF * b) / bins);
                     Array.Clear(leftCounts, 0, classCount);
                     int nLeft = 0;
                     for (int i = 0; i < n; i++)
@@ -273,6 +278,12 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

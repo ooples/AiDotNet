@@ -283,23 +283,24 @@ public class BaseClassWave48HotpathTests
         AssertMatrixClose(outRefF, outFastF, 1e-5f);
     }
 
-    private (double MedianMs, long AllocBytes) Bench(Action action)
+    private (double MedianMs, long AllocBytes, TResult Result) Bench<TResult>(Func<TResult> action)
     {
-        for (int i = 0; i < 2; i++) action();
+        TResult result = action();
+        result = action();
         var times = new double[7];
         long alloc = 0;
         for (int i = 0; i < 7; i++)
         {
             long b0 = AllocationMeter.GetAllocatedBytes();
             long t0 = Stopwatch.GetTimestamp();
-            action();
+            result = action();
             long t1 = Stopwatch.GetTimestamp();
             long b1 = AllocationMeter.GetAllocatedBytes();
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             if (i == 3) alloc = b1 - b0;
         }
         Array.Sort(times);
-        return (times[3], alloc);
+        return (times[3], alloc, result);
     }
 
     [Fact]
@@ -309,20 +310,38 @@ public class BaseClassWave48HotpathTests
 
         var r1 = Bench(() => new GiniImpuritySelection<double>(nFeaturesToSelect: 10, nThresholds: 20).FitTransform(xBig, clsYBig));
         _output.WriteLine($"WAVE48_BENCH|GiniImpuritySelection.FitTransform|{r1.MedianMs:F4}|{r1.AllocBytes}");
+        Matrix<double> ref1;
+        using (new GradientTape<double>()) ref1 = new GiniImpuritySelection<double>(nFeaturesToSelect: 10, nThresholds: 20).FitTransform(xBig, clsYBig);
+        AssertMatrixClose(ref1, r1.Result, 1e-12);
 
         var r2 = Bench(() => new FilterGiniIndexDouble(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig));
         _output.WriteLine($"WAVE48_BENCH|GiniIndex.FitTransform|{r2.MedianMs:F4}|{r2.AllocBytes}");
+        Matrix<double> ref2;
+        using (new GradientTape<double>()) ref2 = new FilterGiniIndexDouble(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig);
+        AssertMatrixClose(ref2, r2.Result, 1e-12);
 
         var r3 = Bench(() => new DispersionRatio<double>(nFeaturesToSelect: 10, minRatio: 0.0).FitTransform(xBig, clsYBig));
         _output.WriteLine($"WAVE48_BENCH|DispersionRatio.FitTransform|{r3.MedianMs:F4}|{r3.AllocBytes}");
+        Matrix<double> ref3;
+        using (new GradientTape<double>()) ref3 = new DispersionRatio<double>(nFeaturesToSelect: 10, minRatio: 0.0).FitTransform(xBig, clsYBig);
+        AssertMatrixClose(ref3, r3.Result, 1e-12);
 
         var r4 = Bench(() => new GainRatioSelection<double>(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig));
         _output.WriteLine($"WAVE48_BENCH|GainRatioSelection.FitTransform|{r4.MedianMs:F4}|{r4.AllocBytes}");
+        Matrix<double> ref4;
+        using (new GradientTape<double>()) ref4 = new GainRatioSelection<double>(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig);
+        AssertMatrixClose(ref4, r4.Result, 1e-12);
 
         var r5 = Bench(() => new AdjustedMutualInformation<double>(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig));
         _output.WriteLine($"WAVE48_BENCH|AdjustedMutualInformation.FitTransform|{r5.MedianMs:F4}|{r5.AllocBytes}");
+        Matrix<double> ref5;
+        using (new GradientTape<double>()) ref5 = new AdjustedMutualInformation<double>(nFeaturesToSelect: 10, nBins: 10).FitTransform(xBig, clsYBig);
+        AssertMatrixClose(ref5, r5.Result, 1e-12);
 
         var r6 = Bench(() => new UnivariateVarianceThresholdDouble(threshold: 0.05).FitTransform(xBig));
         _output.WriteLine($"WAVE48_BENCH|VarianceThreshold.FitTransform|{r6.MedianMs:F4}|{r6.AllocBytes}");
+        Matrix<double> ref6;
+        using (new GradientTape<double>()) ref6 = new UnivariateVarianceThresholdDouble(threshold: 0.05).FitTransform(xBig);
+        AssertMatrixClose(ref6, r6.Result, 1e-12);
     }
 }

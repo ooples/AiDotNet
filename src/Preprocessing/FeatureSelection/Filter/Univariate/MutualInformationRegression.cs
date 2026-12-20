@@ -158,11 +158,11 @@ public class MutualInformationRegression<T> : TransformerBase<T, Matrix<T>, Matr
                 if (v > yMax) yMax = v;
             }
             double yRange = yMax - yMin;
-            double yScale = yRange > 1e-10 ? bins / yRange : 0.0;
+            bool hasYRange = yRange > 1e-10;
             for (int i = 0; i < n; i++)
             {
                 double v = isDouble ? ySpanD[i] : ySpanF[i];
-                int b = yScale == 0.0 ? 0 : (int)Math.Truncate((v - yMin) * yScale);
+                int b = !hasYRange ? 0 : (int)Math.Truncate(((v - yMin) / yRange) * bins);
                 if (b < 0) b = 0;
                 else if (b >= bins) b = bins - 1;
                 yBins[i] = b;
@@ -191,11 +191,11 @@ public class MutualInformationRegression<T> : TransformerBase<T, Matrix<T>, Matr
                 Array.Clear(xCounts, 0, bins);
                 Array.Clear(joint, 0, jointLen);
                 double xRange = xMax - xMin;
-                double xScale = xRange > 1e-10 ? bins / xRange : 0.0;
+                bool hasXRange = xRange > 1e-10;
                 for (int i = 0; i < n; i++)
                 {
                     double v = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
-                    int xb = xScale == 0.0 ? 0 : (int)Math.Truncate((v - xMin) * xScale);
+                    int xb = !hasXRange ? 0 : (int)Math.Truncate(((v - xMin) / xRange) * bins);
                     if (xb < 0) xb = 0;
                     else if (xb >= bins) xb = bins - 1;
                     xCounts[xb]++;
@@ -265,6 +265,12 @@ public class MutualInformationRegression<T> : TransformerBase<T, Matrix<T>, Matr
         int n = data.Rows;
         int p = data.Columns;
         int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {p} columns.");
+        }
         var result = new Matrix<T>(n, k);
         if (n == 0 || k == 0)
             return result;

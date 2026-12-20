@@ -92,7 +92,11 @@ public class BaseClassWave59HotpathTests
         for (int i = 0; i < expected.Length; i++)
         {
             if (double.IsNaN(expected[i]) && double.IsNaN(actual[i])) continue;
-            if (double.IsPositiveInfinity(expected[i]) && double.IsPositiveInfinity(actual[i])) continue;
+            if (double.IsInfinity(expected[i]) || double.IsInfinity(actual[i]))
+            {
+                Assert.Equal(expected[i], actual[i]);
+                continue;
+            }
             double scale = Math.Max(1.0, Math.Abs(expected[i]));
             Assert.True(Math.Abs(expected[i] - actual[i]) <= tol * scale,
                 $"Mismatch at {i}: expected={expected[i]}, actual={actual[i]}");

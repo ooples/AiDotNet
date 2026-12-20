@@ -245,7 +245,7 @@ public class CorrelationBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 {
                     xInvNorm[f] = 0.0;
                     rTarget[f] = 0.0;
-                    rFeat[f * p + f] = 0.0;
+                    rFeat[f * p + f] = 1.0;
                 }
             }
 
@@ -299,7 +299,7 @@ public class CorrelationBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     if (isSelected[f] != 0) continue;
                     double denom = Math.Sqrt(1.0 + selectedPairSum + 2.0 * pairSums[f]);
                     double merit = denom > tol ? (selectedTargetSum + rTarget[f]) / denom : 0.0;
-                    if (merit > bestMerit)
+                    if (bestIdx < 0 || (!double.IsNaN(merit) && (double.IsNaN(bestMerit) || merit > bestMerit)))
                     {
                         bestMerit = merit;
                         bestIdx = f;
@@ -352,6 +352,12 @@ public class CorrelationBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

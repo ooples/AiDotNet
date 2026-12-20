@@ -102,15 +102,32 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
 
         // Overall (population) standard deviation and class means of every feature
         var x = FilterStatisticTensorOps.AsTensor(data);
-        var overallStd = engine.TensorSqrt(engine.TensorDivideScalar(
-            FilterStatisticTensorOps.ColumnSumOfSquaredDeviations(x), NumOps.FromDouble(n)));
-        var (mean0, _) = FilterStatisticTensorOps.MaskedColumnMoments(x, class0, n0);
-        var (mean1, _) = FilterStatisticTensorOps.MaskedColumnMoments(x, class1, n1);
+        Tensor<T> correlations;
+        if (typeof(T) == typeof(float))
+        {
+            var xWide = x.Cast<double>();
+            var c0Wide = class0.Cast<double>();
+            var c1Wide = class1.Cast<double>();
+            var overallStdWide = engine.TensorSqrt(engine.TensorDivideScalar(
+                FilterStatisticTensorOps.ColumnSumOfSquaredDeviations(xWide), (double)n));
+            var (mean0Wide, _) = FilterStatisticTensorOps.MaskedColumnMoments(xWide, c0Wide, n0);
+            var (mean1Wide, _) = FilterStatisticTensorOps.MaskedColumnMoments(xWide, c1Wide, n1);
+            correlations = engine.TensorMultiplyScalar(
+                FilterStatisticTensorOps.GuardedDivide(engine.TensorSubtract(mean1Wide, mean0Wide), overallStdWide, 1e-10, 0.0),
+                Math.Sqrt(pProp * qProp)).Cast<T>();
+        }
+        else
+        {
+            var overallStd = engine.TensorSqrt(engine.TensorDivideScalar(
+                FilterStatisticTensorOps.ColumnSumOfSquaredDeviations(x), NumOps.FromDouble(n)));
+            var (mean0, _) = FilterStatisticTensorOps.MaskedColumnMoments(x, class0, n0);
+            var (mean1, _) = FilterStatisticTensorOps.MaskedColumnMoments(x, class1, n1);
 
-        // Point-biserial correlation ((mean1 - mean0) / std) sqrt(p q); 0 for a constant feature
-        var correlations = engine.TensorMultiplyScalar(
-            FilterStatisticTensorOps.GuardedDivide(engine.TensorSubtract(mean1, mean0), overallStd, 1e-10, NumOps.Zero),
-            NumOps.FromDouble(Math.Sqrt(pProp * qProp)));
+            // Point-biserial correlation ((mean1 - mean0) / std) sqrt(p q); 0 for a constant feature
+            correlations = engine.TensorMultiplyScalar(
+                FilterStatisticTensorOps.GuardedDivide(engine.TensorSubtract(mean1, mean0), overallStd, 1e-10, NumOps.Zero),
+                NumOps.FromDouble(Math.Sqrt(pProp * qProp)));
+        }
         _correlations = correlations.ToVector();
 
         // Select features above threshold or top by absolute correlation
@@ -246,24 +263,15 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
                 sortLen = p;
             }
 
-            for (int a = 1; a < sortLen; a++)
+            Array.Sort(order, 0, sortLen, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = Math.Abs(isDouble ? corrArr[key] : (float)corrArr[key]);
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = Math.Abs(isDouble ? corrArr[cur] : (float)corrArr[cur]);
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = Math.Abs(isDouble ? corrArr[a] : (float)corrArr[a]);
+                double vb = Math.Abs(isDouble ? corrArr[b] : (float)corrArr[b]);
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -299,6 +307,12 @@ public class PointBiserial<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

@@ -305,16 +305,22 @@ public class DispersionRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             }
 
             double tol = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+            double minRatio = isDouble ? _minRatio : (float)_minRatio;
             int candCount = 0;
             for (int f = 0; f < p; f++)
             {
                 double bv = betweenVar[f] * invN;
                 double wv = withinVar[f] * invN;
+                if (!isDouble)
+                {
+                    bv = (float)bv;
+                    wv = (float)wv;
+                }
                 betweenVar[f] = bv;
                 withinVar[f] = wv;
-                double r = wv > tol ? bv / wv : 0.0;
+                double r = wv > tol ? (isDouble ? bv / wv : (float)((float)bv / (float)wv)) : 0.0;
                 ratios[f] = r;
-                if (r >= _minRatio) candCount++;
+                if (r >= minRatio) candCount++;
             }
 
             var bvVec = new Vector<T>(p);
@@ -357,7 +363,7 @@ public class DispersionRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 {
                     int idx = 0;
                     for (int f = 0; f < p; f++)
-                        if (ratios[f] >= _minRatio) order[idx++] = f;
+                        if (ratios[f] >= minRatio) order[idx++] = f;
                     Array.Sort(order, 0, candCount, Comparer<int>.Create((a, b) =>
                     {
                         int cmp = ratios[b].CompareTo(ratios[a]);
@@ -419,6 +425,12 @@ public class DispersionRatio<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

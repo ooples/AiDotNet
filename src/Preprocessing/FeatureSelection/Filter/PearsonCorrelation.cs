@@ -140,16 +140,27 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     yCentered[i] = Unsafe.Add(ref yRef, i) - yMean;
             }
 
-            double syy = 0.0;
+            double yMaxAbs = 0.0;
             for (int i = 0; i < n; i++)
-                syy += yCentered[i] * yCentered[i];
+            {
+                double ay = Math.Abs(yCentered[i]);
+                if (ay > yMaxAbs) yMaxAbs = ay;
+            }
 
-            if (yMax == yMin || !(syy > 0.0))
+            if (yMax == yMin || !(yMaxAbs > 0.0))
             {
                 Array.Clear(corrArr, 0, p);
             }
             else
             {
+                double syy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = yCentered[i] / yMaxAbs;
+                    yCentered[i] = dy;
+                    syy += dy * dy;
+                }
+
                 double sqrtSyy = Math.Sqrt(syy);
                 ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
                 for (int j = 0; j < p; j++)
@@ -173,11 +184,17 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                             continue;
                         }
                         double xMean = xSum * invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (!(xMaxAbs > 0.0))
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
                         double sxx = 0.0;
                         double sxy = 0.0;
                         for (int i = 0; i < n; i++)
                         {
-                            double dx = Unsafe.Add(ref xRef, i * p + j) - xMean;
+                            double dx = (Unsafe.Add(ref xRef, i * p + j) - xMean) / xMaxAbs;
                             sxx += dx * dx;
                             sxy += dx * yCentered[i];
                         }
@@ -200,11 +217,17 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                             continue;
                         }
                         double xMean = xSum * invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (!(xMaxAbs > 0.0))
+                        {
+                            corrArr[j] = 0.0;
+                            continue;
+                        }
                         double sxx = 0.0;
                         double sxy = 0.0;
                         for (int i = 0; i < n; i++)
                         {
-                            double dx = Unsafe.Add(ref xRef, i * p + j) - xMean;
+                            double dx = (Unsafe.Add(ref xRef, i * p + j) - xMean) / xMaxAbs;
                             sxx += dx * dx;
                             sxy += dx * yCentered[i];
                         }
@@ -251,24 +274,15 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 sortLen = p;
             }
 
-            for (int a = 1; a < sortLen; a++)
+            Array.Sort(order, 0, sortLen, Comparer<int>.Create((a, b) =>
             {
-                int key = order[a];
-                double keyVal = Math.Abs(isDouble ? corrArr[key] : (float)corrArr[key]);
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = order[b];
-                    double curVal = Math.Abs(isDouble ? corrArr[cur] : (float)corrArr[cur]);
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
-                }
-                order[b + 1] = key;
-            }
+                double va = Math.Abs(isDouble ? corrArr[a] : (float)corrArr[a]);
+                double vb = Math.Abs(isDouble ? corrArr[b] : (float)corrArr[b]);
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -304,6 +318,12 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

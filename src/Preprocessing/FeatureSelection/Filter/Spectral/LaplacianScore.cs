@@ -302,7 +302,14 @@ public class LaplacianScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
                 if (spread > 0.0)
                 {
                     double invSpread = 1.0 / spread;
-                    for (int i = 0; i < n; i++) centered[i] *= invSpread;
+                    if (!double.IsInfinity(invSpread))
+                    {
+                        for (int i = 0; i < n; i++) centered[i] *= invSpread;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++) centered[i] /= spread;
+                    }
                 }
 
                 double denom = 0.0;
@@ -336,7 +343,7 @@ public class LaplacianScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
             }
 
             _laplacianScores = lVec;
-            _selectedIndices = SelectBottomKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p));
+            _selectedIndices = SelectBottomKIndicesSorted(scores, p, Math.Min(_nFeaturesToSelect, p), isDouble);
         }
         finally
         {
@@ -355,7 +362,7 @@ public class LaplacianScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
         }
     }
 
-    private static int[] SelectBottomKIndicesSorted(double[] scores, int p, int k)
+    private static int[] SelectBottomKIndicesSorted(double[] scores, int p, int k, bool isDouble)
     {
         int[] order = ArrayPool<int>.Shared.Rent(p);
         try
@@ -363,7 +370,9 @@ public class LaplacianScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
             for (int i = 0; i < p; i++) order[i] = i;
             Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int cmp = scores[a].CompareTo(scores[b]);
+                int cmp = isDouble
+                    ? scores[a].CompareTo(scores[b])
+                    : ((float)scores[a]).CompareTo((float)scores[b]);
                 return cmp != 0 ? cmp : a.CompareTo(b);
             }));
             var selected = new int[k];
@@ -382,6 +391,11 @@ public class LaplacianScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

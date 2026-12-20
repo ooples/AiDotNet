@@ -184,12 +184,19 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
+                    double normScale = 1.0;
                     double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        normScale = 0.5;
+                        minVal *= 0.5;
+                        maxVal *= 0.5;
+                        range = maxVal - minVal;
+                    }
                     if (range > tol)
                     {
-                        double invRange = 1.0 / range;
                         for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
+                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) * normScale - minVal) / range;
                     }
                     else
                     {
@@ -287,9 +294,11 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
 
             int m = Math.Min(_nSamples, n);
             int k = _nNeighbors;
+            int slotsPerClass = Math.Min(k, n - 1);
+            int bufferLength = checked(numClasses * slotsPerClass);
             double scale = 1.0 / ((double)m * k);
-            neighDist = ArrayPool<double>.Shared.Rent(numClasses * k);
-            neighIdx = ArrayPool<int>.Shared.Rent(numClasses * k);
+            neighDist = ArrayPool<double>.Shared.Rent(bufferLength);
+            neighIdx = ArrayPool<int>.Shared.Rent(bufferLength);
             neighCount = ArrayPool<int>.Shared.Rent(numClasses);
             Array.Clear(weights, 0, p);
 
@@ -310,8 +319,8 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
 
                     int c = classIndex[j];
                     int cnt = neighCount[c];
-                    int baseOff = c * k;
-                    if (cnt < k)
+                    int baseOff = c * slotsPerClass;
+                    if (cnt < slotsPerClass)
                     {
                         int pos = cnt;
                         while (pos > 0)
@@ -333,12 +342,12 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
                         neighIdx[baseOff + pos] = j;
                         neighCount[c] = cnt + 1;
                     }
-                    else
+                    else if (slotsPerClass > 0)
                     {
-                        int last = baseOff + k - 1;
+                        int last = baseOff + slotsPerClass - 1;
                         if (l1 < neighDist[last] || (l1 == neighDist[last] && j < neighIdx[last]))
                         {
-                            int pos = k - 1;
+                            int pos = slotsPerClass - 1;
                             while (pos > 0)
                             {
                                 double prevD = neighDist[baseOff + pos - 1];
@@ -366,7 +375,7 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
                     int cnt = neighCount[c];
                     if (cnt == 0) continue;
                     double coeff = c == ic ? -scale : missCoeff[coeffRow + c] * scale;
-                    int baseOff = c * k;
+                    int baseOff = c * slotsPerClass;
                     for (int ni = 0; ni < cnt; ni++)
                     {
                         int nbOff = neighIdx[baseOff + ni] * p;
@@ -436,6 +445,11 @@ public class ReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedF
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices), $"Column index {selectedIndices[c]} is out of range [0, {srcCols}).");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

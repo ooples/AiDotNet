@@ -294,7 +294,7 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 if (ss > 1e-10)
                 {
                     usable[j] = true;
-                    normInv[j] = 1.0 / Math.Sqrt(ss);
+                    normInv[j] = Math.Sqrt(ss);
                 }
                 else
                 {
@@ -308,7 +308,7 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 corrArr[a * p + a] = 1.0;
                 int aOff = a * n;
                 bool aOk = usable[a];
-                double aInv = normInv[a];
+                double aNorm = normInv[a];
                 for (int b = a + 1; b < p; b++)
                 {
                     double rVal = 0.0;
@@ -318,7 +318,9 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         double dot = 0.0;
                         for (int i = 0; i < n; i++)
                             dot += centered[aOff + i] * centered[bOff + i];
-                        rVal = dot * aInv * normInv[b];
+                        rVal = dot / (aNorm * normInv[b]);
+                        if (rVal > 1.0) rVal = 1.0;
+                        else if (rVal < -1.0) rVal = -1.0;
                     }
                     corrArr[a * p + b] = rVal;
                     corrArr[b * p + a] = rVal;
@@ -417,6 +419,12 @@ public class CorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedFeatures.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedFeatures[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedFeatures[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

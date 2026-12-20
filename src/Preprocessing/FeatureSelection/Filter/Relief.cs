@@ -168,12 +168,19 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
+                    double scale = 1.0;
                     double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        minVal *= scale;
+                        maxVal *= scale;
+                        range = maxVal - minVal;
+                    }
                     if (range > tol)
                     {
-                        double invRange = 1.0 / range;
                         for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
+                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) * scale - minVal) / range;
                     }
                     else
                     {
@@ -194,12 +201,19 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
+                    double scale = 1.0;
                     double range = maxVal - minVal;
+                    if (double.IsInfinity(range))
+                    {
+                        scale = 0.5;
+                        minVal *= scale;
+                        maxVal *= scale;
+                        range = maxVal - minVal;
+                    }
                     if (range > tol)
                     {
-                        double invRange = 1.0 / range;
                         for (int i = 0; i < n; i++)
-                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) - minVal) * invRange;
+                            xNorm[i * p + f] = (Unsafe.Add(ref dRef, i * p + f) * scale - minVal) / range;
                     }
                     else
                     {
@@ -327,6 +341,12 @@ public class Relief<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

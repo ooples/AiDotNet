@@ -232,24 +232,15 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 sortLen = p;
             }
 
-            for (int a = 1; a < sortLen; a++)
+            Array.Sort(featOrder, 0, sortLen, Comparer<int>.Create((a, b) =>
             {
-                int key = featOrder[a];
-                double keyVal = Math.Abs(isDouble ? corrArr[key] : (float)corrArr[key]);
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = featOrder[b];
-                    double curVal = Math.Abs(isDouble ? corrArr[cur] : (float)corrArr[cur]);
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    featOrder[b + 1] = cur;
-                    b--;
-                }
-                featOrder[b + 1] = key;
-            }
+                double va = Math.Abs(isDouble ? corrArr[a] : (float)corrArr[a]);
+                double vb = Math.Abs(isDouble ? corrArr[b] : (float)corrArr[b]);
+                if (double.IsNaN(va)) return double.IsNaN(vb) ? a.CompareTo(b) : 1;
+                if (double.IsNaN(vb)) return -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             var selected = new int[topK];
             Array.Copy(featOrder, 0, selected, 0, topK);
@@ -287,6 +278,12 @@ public class SpearmanCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for input with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

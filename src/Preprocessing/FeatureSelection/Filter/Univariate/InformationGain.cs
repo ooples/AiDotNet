@@ -291,24 +291,20 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             int topK = Math.Min(_nFeaturesToSelect, p);
             for (int j = 0; j < p; j++)
                 order[j] = j;
-            for (int a = 1; a < p; a++)
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
             {
-                int key = order[a];
-                double keyVal = isDouble ? scores[key] : (float)scores[key];
-                int b = a - 1;
-                while (b >= 0)
+                double v1 = isDouble ? scores[i1] : (float)scores[i1];
+                double v2 = isDouble ? scores[i2] : (float)scores[i2];
+                bool n1 = double.IsNaN(v1);
+                bool n2 = double.IsNaN(v2);
+                if (n1 != n2) return n1 ? 1 : -1;
+                if (!n1)
                 {
-                    int cur = order[b];
-                    double curVal = isDouble ? scores[cur] : (float)scores[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    order[b + 1] = cur;
-                    b--;
+                    int cmp = v2.CompareTo(v1);
+                    if (cmp != 0) return cmp;
                 }
-                order[b + 1] = key;
-            }
+                return i1.CompareTo(i2);
+            }));
 
             var selected = new int[topK];
             Array.Copy(order, 0, selected, 0, topK);
@@ -349,6 +345,12 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for matrix with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

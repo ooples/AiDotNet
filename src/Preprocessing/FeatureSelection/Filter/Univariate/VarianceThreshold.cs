@@ -198,22 +198,36 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
             else
             {
-                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int r = 0; r < n; r++)
+                float[] meansF = ArrayPool<float>.Shared.Rent(p);
+                float[] variancesF = ArrayPool<float>.Shared.Rent(p);
+                try
                 {
-                    int rowOff = r * p;
-                    for (int c = 0; c < p; c++)
-                        means[c] += Unsafe.Add(ref dRef, rowOff + c);
-                }
-                for (int c = 0; c < p; c++) means[c] *= invN;
-                for (int r = 0; r < n; r++)
-                {
-                    int rowOff = r * p;
-                    for (int c = 0; c < p; c++)
+                    Array.Clear(meansF, 0, p);
+                    Array.Clear(variancesF, 0, p);
+                    float nF = n;
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int r = 0; r < n; r++)
                     {
-                        double diff = Unsafe.Add(ref dRef, rowOff + c) - means[c];
-                        variances[c] += diff * diff;
+                        int rowOff = r * p;
+                        for (int c = 0; c < p; c++)
+                            meansF[c] += Unsafe.Add(ref dRef, rowOff + c);
                     }
+                    for (int c = 0; c < p; c++) meansF[c] /= nF;
+                    for (int r = 0; r < n; r++)
+                    {
+                        int rowOff = r * p;
+                        for (int c = 0; c < p; c++)
+                        {
+                            float diff = Unsafe.Add(ref dRef, rowOff + c) - meansF[c];
+                            variancesF[c] += diff * diff;
+                        }
+                    }
+                    for (int c = 0; c < p; c++) variances[c] = variancesF[c] / nF;
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(meansF);
+                    ArrayPool<float>.Shared.Return(variancesF);
                 }
             }
 
@@ -243,7 +257,7 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
                 for (int c = 0; c < p; c++)
                 {
-                    float v = (float)(variances[c] * invN);
+                    float v = (float)variances[c];
                     if (processed[c] != 0)
                     {
                         Unsafe.Add(ref vRef, c) = v;
@@ -283,6 +297,12 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        for (int c = 0; c < dstCols; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)srcCols)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices),
+                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {srcCols} columns.");
+        }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();

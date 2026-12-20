@@ -196,31 +196,6 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 ref T xBase = ref MemoryMarshal.GetReference(data.AsSpan());
                 for (int j = 0; j < p; j++)
                 {
-                    double minVal = double.PositiveInfinity;
-                    double maxVal = double.NegativeInfinity;
-                    if (isDouble)
-                    {
-                        ref double xRef = ref Unsafe.As<T, double>(ref xBase);
-                        for (int i = 0; i < n; i++)
-                        {
-                            double v = Unsafe.Add(ref xRef, i * p + j);
-                            if (v < minVal) minVal = v;
-                            if (v > maxVal) maxVal = v;
-                        }
-                    }
-                    else
-                    {
-                        ref float xRef = ref Unsafe.As<T, float>(ref xBase);
-                        for (int i = 0; i < n; i++)
-                        {
-                            double v = Unsafe.Add(ref xRef, i * p + j);
-                            if (v < minVal) minVal = v;
-                            if (v > maxVal) maxVal = v;
-                        }
-                    }
-
-                    double range = maxVal - minVal;
-                    bool hasRange = range > 1e-10;
                     Array.Clear(binCounts, 0, bins);
                     Array.Clear(jointCounts, 0, bins * k);
                     int colOff = j * n;
@@ -228,15 +203,32 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                     if (isDouble)
                     {
                         ref double xRef = ref Unsafe.As<T, double>(ref xBase);
+                        double minVal = double.PositiveInfinity;
+                        double maxVal = double.NegativeInfinity;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref xRef, i * p + j);
+                            if (v < minVal) minVal = v;
+                            if (v > maxVal) maxVal = v;
+                        }
+                        double scale = 1.0;
+                        double range = maxVal - minVal;
+                        if (double.IsInfinity(range))
+                        {
+                            scale = 0.5;
+                            minVal *= 0.5;
+                            maxVal *= 0.5;
+                            range = maxVal - minVal;
+                        }
+                        bool hasRange = range > 1e-10;
                         for (int i = 0; i < n; i++)
                         {
                             int b = 0;
                             if (hasRange)
                             {
-                                double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / range * bins;
-                                b = (int)Math.Truncate(pos);
-                                if (b < 0) b = 0;
-                                else if (b >= bins) b = bins - 1;
+                                double pos = (Unsafe.Add(ref xRef, i * p + j) * scale - minVal) / range * bins;
+                                double trunc = Math.Truncate(pos);
+                                b = !(trunc >= 0.0) ? 0 : (trunc >= bins - 1 ? bins - 1 : (int)trunc);
                             }
                             codes[colOff + i] = b;
                             binCounts[b]++;
@@ -246,15 +238,33 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                     else
                     {
                         ref float xRef = ref Unsafe.As<T, float>(ref xBase);
+                        float minVal = float.PositiveInfinity;
+                        float maxVal = float.NegativeInfinity;
+                        for (int i = 0; i < n; i++)
+                        {
+                            float v = Unsafe.Add(ref xRef, i * p + j);
+                            if (v < minVal) minVal = v;
+                            if (v > maxVal) maxVal = v;
+                        }
+                        float scale = 1.0f;
+                        float range = maxVal - minVal;
+                        if (float.IsInfinity(range))
+                        {
+                            scale = 0.5f;
+                            minVal *= 0.5f;
+                            maxVal *= 0.5f;
+                            range = maxVal - minVal;
+                        }
+                        bool hasRange = range > 1e-10f;
+                        float binsF = bins;
                         for (int i = 0; i < n; i++)
                         {
                             int b = 0;
                             if (hasRange)
                             {
-                                double pos = (Unsafe.Add(ref xRef, i * p + j) - minVal) / range * bins;
-                                b = (int)Math.Truncate(pos);
-                                if (b < 0) b = 0;
-                                else if (b >= bins) b = bins - 1;
+                                float pos = (Unsafe.Add(ref xRef, i * p + j) * scale - minVal) / range * binsF;
+                                double trunc = Math.Truncate(pos);
+                                b = !(trunc >= 0.0) ? 0 : (trunc >= bins - 1 ? bins - 1 : (int)trunc);
                             }
                             codes[colOff + i] = b;
                             binCounts[b]++;
@@ -321,24 +331,16 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             }
 
             // Stable descending sort of relevant features by SU(j, Y), ties by lower index
-            for (int a = 1; a < relCount; a++)
+            Array.Sort(relevantBuf, 0, relCount, Comparer<int>.Create((a, b) =>
             {
-                int key = relevantBuf[a];
-                double keyVal = suTarget[key];
-                int b = a - 1;
-                while (b >= 0)
-                {
-                    int cur = relevantBuf[b];
-                    double curVal = suTarget[cur];
-                    bool move = double.IsNaN(curVal)
-                        ? !double.IsNaN(keyVal)
-                        : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                    if (!move) break;
-                    relevantBuf[b + 1] = cur;
-                    b--;
-                }
-                relevantBuf[b + 1] = key;
-            }
+                double va = isDouble ? suTarget[a] : (float)suTarget[a];
+                double vb = isDouble ? suTarget[b] : (float)suTarget[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
 
             Array.Clear(processed, 0, p);
             int selCount = 0;
@@ -395,24 +397,16 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 int topK = Math.Min(10, p);
                 for (int j = 0; j < p; j++)
                     relevantBuf[j] = j;
-                for (int a = 1; a < p; a++)
+                Array.Sort(relevantBuf, 0, p, Comparer<int>.Create((a, b) =>
                 {
-                    int key = relevantBuf[a];
-                    double keyVal = suTarget[key];
-                    int b = a - 1;
-                    while (b >= 0)
-                    {
-                        int cur = relevantBuf[b];
-                        double curVal = suTarget[cur];
-                        bool move = double.IsNaN(curVal)
-                            ? !double.IsNaN(keyVal)
-                            : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                        if (!move) break;
-                        relevantBuf[b + 1] = cur;
-                        b--;
-                    }
-                    relevantBuf[b + 1] = key;
-                }
+                    double va = isDouble ? suTarget[a] : (float)suTarget[a];
+                    double vb = isDouble ? suTarget[b] : (float)suTarget[b];
+                    bool aNan = double.IsNaN(va);
+                    bool bNan = double.IsNaN(vb);
+                    if (aNan != bNan) return aNan ? 1 : -1;
+                    int cmp = vb.CompareTo(va);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
                 var selected = new int[topK];
                 Array.Copy(relevantBuf, 0, selected, 0, topK);
                 Array.Sort(selected);
@@ -457,6 +451,11 @@ public class FCBF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data), $"Column index {_selectedIndices[c]} is out of range [0, {cols}).");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {

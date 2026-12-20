@@ -291,50 +291,32 @@ public class ChiSquareTest<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
 
             if (sigCount >= topK)
             {
-                for (int a = 1; a < sigCount; a++)
+                Array.Sort(featOrder, 0, sigCount, Comparer<int>.Create((i1, i2) =>
                 {
-                    int key = featOrder[a];
-                    double keyVal = isDouble ? pArr[key] : (float)pArr[key];
-                    int b = a - 1;
-                    while (b >= 0)
-                    {
-                        int cur = featOrder[b];
-                        double curVal = isDouble ? pArr[cur] : (float)pArr[cur];
-                        if (keyVal < curVal || (keyVal == curVal && key < cur))
-                        {
-                            featOrder[b + 1] = cur;
-                            b--;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                    featOrder[b + 1] = key;
-                }
+                    double v1 = isDouble ? pArr[i1] : (float)pArr[i1];
+                    double v2 = isDouble ? pArr[i2] : (float)pArr[i2];
+                    int cmp = v1.CompareTo(v2);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
             }
             else
             {
                 for (int j = 0; j < p; j++)
                     featOrder[j] = j;
-                for (int a = 1; a < p; a++)
+                Array.Sort(featOrder, 0, p, Comparer<int>.Create((i1, i2) =>
                 {
-                    int key = featOrder[a];
-                    double keyVal = isDouble ? chiArr[key] : (float)chiArr[key];
-                    int b = a - 1;
-                    while (b >= 0)
+                    double v1 = isDouble ? chiArr[i1] : (float)chiArr[i1];
+                    double v2 = isDouble ? chiArr[i2] : (float)chiArr[i2];
+                    bool n1 = double.IsNaN(v1);
+                    bool n2 = double.IsNaN(v2);
+                    if (n1 != n2) return n1 ? 1 : -1;
+                    if (!n1)
                     {
-                        int cur = featOrder[b];
-                        double curVal = isDouble ? chiArr[cur] : (float)chiArr[cur];
-                        bool move = double.IsNaN(curVal)
-                            ? !double.IsNaN(keyVal)
-                            : (!double.IsNaN(keyVal) && (keyVal > curVal || (keyVal == curVal && key < cur)));
-                        if (!move) break;
-                        featOrder[b + 1] = cur;
-                        b--;
+                        int cmp = v2.CompareTo(v1);
+                        if (cmp != 0) return cmp;
                     }
-                    featOrder[b + 1] = key;
-                }
+                    return i1.CompareTo(i2);
+                }));
             }
 
             var selected = new int[topK];
@@ -455,6 +437,12 @@ public class ChiSquareTest<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuper
             int rows = data.Rows;
             int cols = data.Columns;
             int outCols = _selectedIndices.Length;
+            for (int c = 0; c < outCols; c++)
+            {
+                if ((uint)_selectedIndices[c] >= (uint)cols)
+                    throw new ArgumentOutOfRangeException(nameof(data),
+                        $"Selected column index {_selectedIndices[c]} is out of range for matrix with {cols} columns.");
+            }
             var result = new Matrix<T>(rows, outCols);
             if (rows > 0 && outCols > 0)
             {
