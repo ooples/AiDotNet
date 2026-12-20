@@ -734,6 +734,7 @@ internal sealed class SamNetwork<T>
         t = _engine.ReLU(hq.Mlp[1].Forward(t));
         var weights = _engine.Reshape(hq.Mlp[2].Forward(t), new[] { n, 1, low });
         var hqMask = _engine.Reshape(_engine.BatchMatMul(weights, _engine.Reshape(features, new[] { n, low, side * side })), new[] { n, 1, side, side });
+        var predicted = iou.Cast<double>().Contiguous().ToArray();
         var samMasks = new Tensor<T>[n];
         var samIou = new Tensor<T>[n];
         for (int i = 0; i < n; i++)
@@ -744,7 +745,7 @@ internal sealed class SamNetwork<T>
                 // torch.max over the multimask IoU predictions (the first maximum on ties).
                 chosen = 1;
                 for (int k = 2; k < m; k++)
-                    if (NumOps.ToDouble(iou[i, k]) > NumOps.ToDouble(iou[i, chosen])) chosen = k;
+                    if (predicted[i * m + k] > predicted[i * m + chosen]) chosen = k;
             }
             samMasks[i] = _engine.TensorSlice(masks, new[] { i, chosen, 0, 0 }, new[] { 1, 1, side, side });
             samIou[i] = _engine.TensorSlice(iou, new[] { i, chosen }, new[] { 1, 1 });
