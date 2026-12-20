@@ -135,8 +135,11 @@ public class ExplainableBoostingMachineRegressionFitTests
         var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
         {
             NumberOfOuterIterations = 2000,
+            LearningRate = 0.01,
+            SubsampleRatio = 0.5,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
+            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(trainX, new Vector<double>(trainY));
@@ -202,6 +205,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             MinSamplesPerBin = 1,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
+            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(x, new Vector<double>(new[] { -1e-7, 1e-7 }));
@@ -228,6 +232,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             MinSamplesPerBin = 2,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
+            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(x, new Vector<double>(new double[] { -1, -1, 1, 1 }));

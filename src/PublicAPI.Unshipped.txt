@@ -29632,3 +29632,5 @@ virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBui
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
